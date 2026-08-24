@@ -3,6 +3,7 @@ include(GoogleTest)
 add_executable(
   nalloc_tests
   base_test.cpp
+  descriptor_test.cpp
   foundation_test.cpp
   core_geometry_test.cpp
   geometry_arithmetic_test.cpp

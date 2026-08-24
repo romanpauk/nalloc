@@ -21,6 +21,10 @@ typedef struct {
 } nalloc_slot_id;
 
 typedef struct {
+  uint16_t value;
+} nalloc_chunk_page_id;
+
+typedef struct {
   uint8_t value;
 } nalloc_class_id;
 
@@ -29,6 +33,7 @@ static_assert(sizeof(nalloc_page_id) == sizeof(uint32_t));
 static_assert(sizeof(nalloc_chunk_id) == sizeof(uint32_t));
 static_assert(sizeof(nalloc_owner_token) == sizeof(uint32_t));
 static_assert(sizeof(nalloc_slot_id) == sizeof(uint16_t));
+static_assert(sizeof(nalloc_chunk_page_id) == sizeof(uint16_t));
 static_assert(sizeof(nalloc_class_id) == sizeof(uint8_t));
 #else
 _Static_assert(sizeof(nalloc_page_id) == sizeof(uint32_t),
@@ -39,6 +44,8 @@ _Static_assert(sizeof(nalloc_owner_token) == sizeof(uint32_t),
                "owner tokens must remain compact");
 _Static_assert(sizeof(nalloc_slot_id) == sizeof(uint16_t),
                "slot IDs must remain compact");
+_Static_assert(sizeof(nalloc_chunk_page_id) == sizeof(uint16_t),
+               "chunk-local page IDs must remain compact");
 _Static_assert(sizeof(nalloc_class_id) == sizeof(uint8_t),
                "class IDs must remain compact");
 #endif
@@ -47,6 +54,7 @@ _Static_assert(sizeof(nalloc_class_id) == sizeof(uint8_t),
 #define NALLOC_CHUNK_ID_INVALID_VALUE UINT32_MAX
 #define NALLOC_OWNER_TOKEN_INVALID_VALUE UINT32_MAX
 #define NALLOC_SLOT_ID_INVALID_VALUE UINT16_MAX
+#define NALLOC_CHUNK_PAGE_ID_INVALID_VALUE UINT16_MAX
 #define NALLOC_CLASS_ID_INVALID_VALUE UINT8_MAX
 
 static inline nalloc_page_id nalloc_page_id_make(uint32_t value) {
@@ -114,6 +122,19 @@ static inline nalloc_slot_id nalloc_slot_id_invalid(void) {
 
 static inline bool nalloc_slot_id_is_valid(nalloc_slot_id id) {
   return id.value != NALLOC_SLOT_ID_INVALID_VALUE;
+}
+
+static inline nalloc_chunk_page_id nalloc_chunk_page_id_make(uint16_t value) {
+  const nalloc_chunk_page_id result = {value};
+  return result;
+}
+
+static inline nalloc_chunk_page_id nalloc_chunk_page_id_invalid(void) {
+  return nalloc_chunk_page_id_make(NALLOC_CHUNK_PAGE_ID_INVALID_VALUE);
+}
+
+static inline bool nalloc_chunk_page_id_is_valid(nalloc_chunk_page_id id) {
+  return id.value != NALLOC_CHUNK_PAGE_ID_INVALID_VALUE;
 }
 
 static inline nalloc_class_id nalloc_class_id_make(uint8_t value) {

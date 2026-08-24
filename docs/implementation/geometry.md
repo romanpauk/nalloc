@@ -10,7 +10,8 @@ This package establishes the allocation-free C17 base on which later VM, slab,
 and page-run mechanisms can depend. It adds:
 
 - checked `size_t` and `uintptr_t` arithmetic;
-- strong 32-bit page/chunk/owner IDs, a 16-bit slot ID, and an 8-bit class ID;
+- strong 32-bit page/chunk/owner IDs, 16-bit slot/chunk-page IDs, and an 8-bit
+  class ID;
 - explicit all-ones invalid sentinels;
 - G16, G4, and G1 fixed-byte geometry profiles;
 - address/page/chunk conversion helpers;
@@ -101,7 +102,6 @@ Raw commands and measurements are in
 
 ## Next boundary
 
-The next Phase 1 package should add the generated, statically asserted 8-byte
-descriptor encoding. It should use this mapper rather than add another address
-index, and it must not introduce mutable occupancy state into the dense
-descriptor.
+The generated, statically asserted 8-byte descriptor encoding is now complete
+and recorded in [descriptor.md](descriptor.md). It uses this mapper without an
+additional address index and contains no mutable occupancy state.

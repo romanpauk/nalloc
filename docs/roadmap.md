@@ -6,8 +6,9 @@ Implementation status: Phase 0 is complete. Phase 0A has initial fixed-geometry,
 size-class/slab-shape, bitmap/remote-return, reciprocal slot-index, and Linux
 discard/refault results; cross-platform runtime probes remain. Phase 1 is in
 progress: checked arithmetic, strong compact IDs, geometry profiles, and the
-allocator-agnostic dense shadow mapper were completed on 2026-08-24. No
-allocation API or payload-page management is implemented.
+allocator-agnostic dense shadow mapper plus the generated eight-byte descriptor
+encoding were completed on 2026-08-24. No allocation API or payload-page
+management is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -104,10 +105,10 @@ If G16 is unreliable, choose G4/G1; do not hide failure with a general mapping.
 
 ## 4. Phase 1: base and geometry mechanisms
 
-Progress: the first package implements the base/ID/geometry/shadow items below
-and records its tests, assembly, footprint, and timings in
-[implementation/geometry.md](implementation/geometry.md). Descriptor encoding,
-bitmaps, and the generated size-class mapper remain.
+Progress: the base/ID/geometry/shadow package is recorded in
+[implementation/geometry.md](implementation/geometry.md), and the descriptor
+package in [implementation/descriptor.md](implementation/descriptor.md).
+Bitmaps and the generated size-class mapper remain.
 
 ### Deliverables
 
@@ -370,8 +371,8 @@ flags, allocator revision, affinity, page size, and THP state.
 4. **IDs/geometry:** complete; compact types, checked arithmetic, fixed profiles,
    generic shadow mapping, conversion tests, and benchmarks.
 5. **Bitmaps:** local/atomic/hierarchical leaf operations and model tests.
-6. **Descriptor:** 8-byte encoding and boundaries; generic shadow mapping is
-   already complete in package 4.
+6. **Descriptor:** complete; generated 8-byte encoding, canonical constructors,
+   inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
 7. **VM backend:** Phase 2 interface plus one platform implementation.
 8. **Page allocator:** independently model-tested page/run mechanism.
 9. **Local slab:** one class first, generated classes after assembly review.
@@ -386,7 +387,7 @@ GoogleTest/Benchmark and sanitizer processes independent during validation.
 |---|---|---|
 | Payload reservation | G16 then G4/G1 | Phase 0A |
 | Pages/chunk | 512 | Phase 0A |
-| Dense descriptor | tagged 8 bytes | Phase 0A/1 |
+| Dense descriptor | implemented tagged 8 bytes | Phase 1 complete |
 | Classes | 40 plus 44/48 competitors | Phase 0A |
 | Slots/slab | at most 256 | Phase 0A |
 | Max slab | 128 KiB | Phase 0A |

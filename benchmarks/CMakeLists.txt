@@ -1,6 +1,7 @@
 add_executable(
   nalloc_benchmarks
   core_geometry_benchmark.cpp
+  descriptor_benchmark.cpp
   foundation_benchmark.cpp
   bitmap_benchmark.cpp
   discard_benchmark.cpp

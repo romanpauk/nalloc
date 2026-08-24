@@ -121,9 +121,35 @@ nalloc_geometry_chunk_id_unchecked(nalloc_page_id page_id) {
   return nalloc_chunk_id_make(page_id.value >> NALLOC_CHUNK_PAGE_SHIFT);
 }
 
-static inline uint16_t
+static inline nalloc_chunk_page_id
 nalloc_geometry_page_in_chunk_unchecked(nalloc_page_id page_id) {
-  return (uint16_t)(page_id.value & (NALLOC_CHUNK_PAGES - 1U));
+  return nalloc_chunk_page_id_make(
+      (uint16_t)(page_id.value & (NALLOC_CHUNK_PAGES - 1U)));
+}
+
+static inline nalloc_page_id nalloc_geometry_page_id_in_same_chunk_unchecked(
+    nalloc_page_id reference, nalloc_chunk_page_id page_in_chunk) {
+  return nalloc_page_id_make((reference.value & ~(NALLOC_CHUNK_PAGES - 1U)) |
+                             (uint32_t)page_in_chunk.value);
+}
+
+static inline bool nalloc_geometry_page_id_in_same_chunk_checked(
+    const nalloc_geometry *geometry, nalloc_page_id reference,
+    nalloc_chunk_page_id page_in_chunk, nalloc_page_id *page_id) {
+  if (geometry == NULL || page_id == NULL ||
+      !nalloc_page_id_is_valid(reference) ||
+      reference.value >= geometry->page_count ||
+      !nalloc_chunk_page_id_is_valid(page_in_chunk) ||
+      page_in_chunk.value >= NALLOC_CHUNK_PAGES) {
+    return false;
+  }
+  const nalloc_page_id result =
+      nalloc_geometry_page_id_in_same_chunk_unchecked(reference, page_in_chunk);
+  if (result.value >= geometry->page_count) {
+    return false;
+  }
+  *page_id = result;
+  return true;
 }
 
 static inline bool

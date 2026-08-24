@@ -180,7 +180,7 @@ TEST(CoreGeometry, ConvertsAddressPageDescriptorAndChunkBoundaries) {
                   static_cast<std::uintptr_t>(value) * NALLOC_DESCRIPTOR_BYTES);
     const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(page_id);
     EXPECT_EQ(chunk.value, value / NALLOC_CHUNK_PAGES);
-    EXPECT_EQ(nalloc_geometry_page_in_chunk_unchecked(page_id),
+    EXPECT_EQ(nalloc_geometry_page_in_chunk_unchecked(page_id).value,
               value % NALLOC_CHUNK_PAGES);
   }
 
@@ -203,6 +203,36 @@ TEST(CoreGeometry, FindsChunkStartsIncludingTheFinalPartialChunk) {
   EXPECT_LT(first_page.value, geometry.page_count);
   EXPECT_FALSE(nalloc_geometry_chunk_first_page_checked(
       &geometry, nalloc_chunk_id_make(geometry.chunk_count), &first_page));
+}
+
+TEST(CoreGeometry, ReconstructsChunkLocalPageIdsIncludingFinalChunkBounds) {
+  const nalloc_geometry geometry =
+      make_geometry(NALLOC_GEOMETRY_G16, kibibytes(4U));
+  constexpr std::array<std::uint32_t, 4> references{0U, 511U, 512U, 700U};
+  constexpr std::array<std::uint16_t, 3> local_pages{0U, 255U, 511U};
+  for (const std::uint32_t reference_value : references) {
+    for (const std::uint16_t local_value : local_pages) {
+      nalloc_page_id page_id = nalloc_page_id_invalid();
+      ASSERT_TRUE(nalloc_geometry_page_id_in_same_chunk_checked(
+          &geometry, nalloc_page_id_make(reference_value),
+          nalloc_chunk_page_id_make(local_value), &page_id));
+      EXPECT_EQ(page_id.value,
+                (reference_value & ~(NALLOC_CHUNK_PAGES - 1U)) | local_value);
+    }
+  }
+
+  const nalloc_page_id final_reference =
+      nalloc_page_id_make(geometry.page_count - 1U);
+  nalloc_page_id page_id = nalloc_page_id_invalid();
+  EXPECT_TRUE(nalloc_geometry_page_id_in_same_chunk_checked(
+      &geometry, final_reference, nalloc_chunk_page_id_make(510U), &page_id));
+  EXPECT_FALSE(nalloc_geometry_page_id_in_same_chunk_checked(
+      &geometry, final_reference, nalloc_chunk_page_id_make(511U), &page_id));
+  EXPECT_FALSE(nalloc_geometry_page_id_in_same_chunk_checked(
+      &geometry, final_reference, nalloc_chunk_page_id_make(512U), &page_id));
+  EXPECT_FALSE(nalloc_geometry_page_id_in_same_chunk_checked(
+      &geometry, nalloc_page_id_invalid(), nalloc_chunk_page_id_make(0U),
+      &page_id));
 }
 
 TEST(CoreGeometry, RejectsInvalidOrOverlappingConfiguration) {

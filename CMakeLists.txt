@@ -13,6 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 include(CTest)
 include(cmake/binary-analysis.cmake)
 include(cmake/dependencies.cmake)
+include(cmake/descriptor-layout.cmake)
 include(cmake/quality.cmake)
 include(cmake/sanitizers.cmake)
 
@@ -94,19 +95,26 @@ else()
   endif()
 endif()
 
+set(nalloc_generated_include_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
+nalloc_generate_descriptor_layout("${nalloc_generated_include_dir}")
+
 add_library(
   nalloc_core
   STATIC
     include/nalloc/internal/base.h
+    include/nalloc/internal/descriptor.h
     include/nalloc/internal/geometry.h
     include/nalloc/internal/id.h
     include/nalloc/internal/shadow.h
+    src/descriptor.c
     src/geometry.c
 )
 add_library(nalloc::core ALIAS nalloc_core)
 target_include_directories(
   nalloc_core
-  PUBLIC ${PROJECT_SOURCE_DIR}/include
+  PUBLIC
+    ${nalloc_generated_include_dir}
+    ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(nalloc_core PUBLIC nalloc_project_options_c)
 

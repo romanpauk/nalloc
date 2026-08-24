@@ -1,0 +1,192 @@
+#ifndef NALLOC_INTERNAL_DESCRIPTOR_H
+#define NALLOC_INTERNAL_DESCRIPTOR_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "nalloc/internal/base.h"
+#include "nalloc/internal/generated/descriptor_layout.h"
+#include "nalloc/internal/id.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef uint8_t nalloc_page_kind;
+
+#define NALLOC_PAGE_KIND_UNUSED UINT8_C(0)
+#define NALLOC_PAGE_KIND_SLAB UINT8_C(1)
+#define NALLOC_PAGE_KIND_PAGE_RUN UINT8_C(2)
+#define NALLOC_PAGE_KIND_LARGE UINT8_C(3)
+#define NALLOC_PAGE_KIND_INTERNAL_GUARD UINT8_C(4)
+
+typedef struct {
+  uint64_t bits;
+} nalloc_page_descriptor;
+
+typedef struct {
+  nalloc_owner_token owner;
+  nalloc_chunk_page_id anchor;
+  nalloc_class_id size_class;
+  uint8_t shape_id;
+  uint8_t flags;
+} nalloc_slab_descriptor_fields;
+
+typedef struct {
+  nalloc_page_id anchor;
+  uint32_t page_count;
+  uint8_t flags;
+} nalloc_span_descriptor_fields;
+
+typedef struct {
+  nalloc_page_id anchor;
+  uint8_t flags;
+} nalloc_large_descriptor_fields;
+
+#define NALLOC_DESCRIPTOR_KIND_MASK                                            \
+  (NALLOC_DESCRIPTOR_KIND_VALUE_MASK << NALLOC_DESCRIPTOR_KIND_SHIFT)
+#define NALLOC_DESCRIPTOR_SLAB_CLASS_MASK                                      \
+  (NALLOC_DESCRIPTOR_SLAB_CLASS_VALUE_MASK                                     \
+   << NALLOC_DESCRIPTOR_SLAB_CLASS_SHIFT)
+#define NALLOC_DESCRIPTOR_SLAB_ANCHOR_MASK                                     \
+  (NALLOC_DESCRIPTOR_SLAB_ANCHOR_VALUE_MASK                                    \
+   << NALLOC_DESCRIPTOR_SLAB_ANCHOR_SHIFT)
+#define NALLOC_DESCRIPTOR_SLAB_OWNER_MASK                                      \
+  (NALLOC_DESCRIPTOR_SLAB_OWNER_VALUE_MASK                                     \
+   << NALLOC_DESCRIPTOR_SLAB_OWNER_SHIFT)
+#define NALLOC_DESCRIPTOR_SLAB_SHAPE_MASK                                      \
+  (NALLOC_DESCRIPTOR_SLAB_SHAPE_VALUE_MASK                                     \
+   << NALLOC_DESCRIPTOR_SLAB_SHAPE_SHIFT)
+#define NALLOC_DESCRIPTOR_SLAB_FLAGS_MASK                                      \
+  (NALLOC_DESCRIPTOR_SLAB_FLAGS_VALUE_MASK                                     \
+   << NALLOC_DESCRIPTOR_SLAB_FLAGS_SHIFT)
+#define NALLOC_DESCRIPTOR_SPAN_ANCHOR_MASK                                     \
+  (NALLOC_DESCRIPTOR_SPAN_ANCHOR_VALUE_MASK                                    \
+   << NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT)
+#define NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_MASK                                 \
+  (NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_VALUE_MASK                                \
+   << NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_SHIFT)
+#define NALLOC_DESCRIPTOR_SPAN_FLAGS_MASK                                      \
+  (NALLOC_DESCRIPTOR_SPAN_FLAGS_VALUE_MASK                                     \
+   << NALLOC_DESCRIPTOR_SPAN_FLAGS_SHIFT)
+
+#if defined(__cplusplus)
+static_assert(sizeof(nalloc_page_descriptor) == NALLOC_DESCRIPTOR_BYTES);
+static_assert((NALLOC_DESCRIPTOR_KIND_MASK | NALLOC_DESCRIPTOR_SLAB_CLASS_MASK |
+               NALLOC_DESCRIPTOR_SLAB_ANCHOR_MASK |
+               NALLOC_DESCRIPTOR_SLAB_OWNER_MASK |
+               NALLOC_DESCRIPTOR_SLAB_SHAPE_MASK |
+               NALLOC_DESCRIPTOR_SLAB_FLAGS_MASK) == UINT64_MAX);
+static_assert((NALLOC_DESCRIPTOR_KIND_MASK |
+               NALLOC_DESCRIPTOR_SPAN_ANCHOR_MASK |
+               NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_MASK |
+               NALLOC_DESCRIPTOR_SPAN_FLAGS_MASK) == UINT64_MAX);
+#else
+_Static_assert(sizeof(nalloc_page_descriptor) == NALLOC_DESCRIPTOR_BYTES,
+               "page descriptors must remain eight bytes");
+_Static_assert((NALLOC_DESCRIPTOR_KIND_MASK |
+                NALLOC_DESCRIPTOR_SLAB_CLASS_MASK |
+                NALLOC_DESCRIPTOR_SLAB_ANCHOR_MASK |
+                NALLOC_DESCRIPTOR_SLAB_OWNER_MASK |
+                NALLOC_DESCRIPTOR_SLAB_SHAPE_MASK |
+                NALLOC_DESCRIPTOR_SLAB_FLAGS_MASK) == UINT64_MAX,
+               "slab descriptor fields must consume 64 bits");
+_Static_assert((NALLOC_DESCRIPTOR_KIND_MASK |
+                NALLOC_DESCRIPTOR_SPAN_ANCHOR_MASK |
+                NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_MASK |
+                NALLOC_DESCRIPTOR_SPAN_FLAGS_MASK) == UINT64_MAX,
+               "span descriptor fields must consume 64 bits");
+#endif
+
+bool nalloc_page_descriptor_make_slab(nalloc_slab_descriptor_fields fields,
+                                      nalloc_page_descriptor *descriptor);
+bool nalloc_page_descriptor_make_page_run(nalloc_span_descriptor_fields fields,
+                                          nalloc_page_descriptor *descriptor);
+bool nalloc_page_descriptor_make_large(nalloc_large_descriptor_fields fields,
+                                       nalloc_page_descriptor *descriptor);
+bool nalloc_page_descriptor_is_canonical(nalloc_page_descriptor descriptor);
+
+static inline nalloc_page_descriptor
+nalloc_page_descriptor_from_raw(uint64_t bits) {
+  const nalloc_page_descriptor descriptor = {bits};
+  return descriptor;
+}
+
+static inline nalloc_page_descriptor nalloc_page_descriptor_unused(void) {
+  return nalloc_page_descriptor_from_raw(NALLOC_PAGE_KIND_UNUSED);
+}
+
+static inline nalloc_page_descriptor
+nalloc_page_descriptor_internal_guard(void) {
+  return nalloc_page_descriptor_from_raw(NALLOC_PAGE_KIND_INTERNAL_GUARD);
+}
+
+static inline uint64_t
+nalloc_page_descriptor_raw(nalloc_page_descriptor descriptor) {
+  return descriptor.bits;
+}
+
+static inline nalloc_page_kind
+nalloc_page_descriptor_kind(nalloc_page_descriptor descriptor) {
+  return (nalloc_page_kind)((descriptor.bits >> NALLOC_DESCRIPTOR_KIND_SHIFT) &
+                            NALLOC_DESCRIPTOR_KIND_VALUE_MASK);
+}
+
+static inline nalloc_class_id
+nalloc_page_descriptor_slab_class(nalloc_page_descriptor descriptor) {
+  return nalloc_class_id_make(
+      (uint8_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SLAB_CLASS_SHIFT) &
+                NALLOC_DESCRIPTOR_SLAB_CLASS_VALUE_MASK));
+}
+
+static inline nalloc_chunk_page_id
+nalloc_page_descriptor_slab_anchor(nalloc_page_descriptor descriptor) {
+  return nalloc_chunk_page_id_make(
+      (uint16_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SLAB_ANCHOR_SHIFT) &
+                 NALLOC_DESCRIPTOR_SLAB_ANCHOR_VALUE_MASK));
+}
+
+static inline nalloc_owner_token
+nalloc_page_descriptor_slab_owner(nalloc_page_descriptor descriptor) {
+  return nalloc_owner_token_make(
+      (uint32_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SLAB_OWNER_SHIFT) &
+                 NALLOC_DESCRIPTOR_SLAB_OWNER_VALUE_MASK));
+}
+
+static inline uint8_t
+nalloc_page_descriptor_slab_shape(nalloc_page_descriptor descriptor) {
+  return (uint8_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SLAB_SHAPE_SHIFT) &
+                   NALLOC_DESCRIPTOR_SLAB_SHAPE_VALUE_MASK);
+}
+
+static inline uint8_t
+nalloc_page_descriptor_slab_flags(nalloc_page_descriptor descriptor) {
+  return (uint8_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SLAB_FLAGS_SHIFT) &
+                   NALLOC_DESCRIPTOR_SLAB_FLAGS_VALUE_MASK);
+}
+
+static inline nalloc_page_id
+nalloc_page_descriptor_span_anchor(nalloc_page_descriptor descriptor) {
+  return nalloc_page_id_make(
+      (uint32_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT) &
+                 NALLOC_DESCRIPTOR_SPAN_ANCHOR_VALUE_MASK));
+}
+
+static inline uint32_t
+nalloc_page_descriptor_span_page_count(nalloc_page_descriptor descriptor) {
+  return (
+      uint32_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_SHIFT) &
+                NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_VALUE_MASK);
+}
+
+static inline uint8_t
+nalloc_page_descriptor_span_flags(nalloc_page_descriptor descriptor) {
+  return (uint8_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SPAN_FLAGS_SHIFT) &
+                   NALLOC_DESCRIPTOR_SPAN_FLAGS_VALUE_MASK);
+}
+
+#ifdef __cplusplus
+} // extern "C"
+#endif
+
+#endif
