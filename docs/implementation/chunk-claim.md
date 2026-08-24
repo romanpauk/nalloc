@@ -2,9 +2,9 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; lifecycle word implemented
-separately; no VM commitment, owner-local page arena, top-level group selection,
-or NUMA policy
+Status: implemented production mechanism; lifecycle word and guarded metadata
+commit are implemented separately; no owner-local page arena, top-level group
+selection, or NUMA policy
 
 ## Scope and ownership
 
@@ -129,9 +129,8 @@ Raw commands and results are in
 ## Next boundary
 
 The external per-chunk lifecycle/owner-generation word and claimed-to-owned
-transition are now recorded in [chunk-lifecycle.md](chunk-lifecycle.md). The
-standalone skip-don't-wait lifecycle is recorded in
-[metadata-commit.md](metadata-commit.md). The next package maps the lifecycle
-and commit-state planes, integrates the VM transaction, and connects exclusively
+transition are recorded in [chunk-lifecycle.md](chunk-lifecycle.md). The
+guarded lifecycle/commit-state transaction is recorded in
+[metadata-plane.md](metadata-plane.md). The next package connects exclusively
 owned chunks to the owner-local page arena. Claim bits return only after
 lifecycle rollback or retirement is safe.

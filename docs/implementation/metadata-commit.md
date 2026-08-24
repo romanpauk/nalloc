@@ -2,8 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production state mechanism; no commit-state-plane mapping,
-VM transaction wrapper, lifecycle-plane mapping, or owner-local page arena
+Status: implemented production state mechanism; guarded two-level mapping and
+VM transaction integration are complete, owner-local page arena remains
 
 ## Scope and representation
 
@@ -27,9 +27,10 @@ local allocation/free state. Top-level selection must spread simultaneous
 commit attempts across record lines; universal 64-byte padding would multiply
 this cold metadata by eight.
 
-The state plane must be accessible before any governed metadata page. Its
-mapping and bootstrap policy remain the next integration boundary. If one
-record governs each 4-KiB native page, the maximum G16 lifecycle plane needs
+The state plane must be accessible before any governed metadata page. The
+implemented root/state hierarchy enforces that order; see
+[metadata-plane.md](metadata-plane.md). With one record per 4-KiB native page,
+the maximum G16 lifecycle plane needs
 16,384 records (128 KiB) and the 1-GiB chunk-record plane needs 262,144 records
 (2 MiB). Thus this conservative page-granular baseline is 2.125 MiB of commit
 state for those two planes at the largest geometry. Larger commit units may
@@ -62,7 +63,7 @@ return without retrying, even if the winner completed or rolled back before the
 loser classified the result. Selection policy tries another unit rather than
 polling this one.
 
-The VM transaction using this mechanism must follow these steps:
+The implemented VM transaction follows these steps:
 
 1. validate the range and initializer before claiming the record;
 2. claim `UNCOMMITTED -> COMMITTING`;
@@ -77,8 +78,8 @@ operation leaves the complete range unchanged. Consequently a failed commit is
 not retryable merely because it returned an error. `abort_unstarted` is legal
 only before any possibly state-changing VM call. `finish_rollback` is legal
 only after successful decommit established inaccessible memory with fresh
-zeroes on recommit. The eventual VM wrapper must inject failure at every step
-and encode this sequence rather than asking callers to improvise it.
+zeroes on recommit. The wrapper injects failure at every fallible VM step and
+encodes this sequence rather than asking callers to improvise it.
 
 Generations make stale transaction stamps fail instead of completing a newer
 attempt. They never wrap: exhaustion atomically quarantines the unit. Normal
@@ -166,8 +167,7 @@ Raw commands and results are in
 
 ## Next boundary
 
-Add guarded arithmetic mappings for the lifecycle plane and its independently
-accessible commit-state plane. Then implement the fake-backend-tested VM
-transaction above for lifecycle pages and 128-byte chunk page records. Only
-after those pages can be safely initialized and published should an exclusive
-owner-local page arena connect `OWNED` chunks to the existing page bitmap.
+The guarded mappings and fake-backend-tested VM transaction are complete and
+recorded in [metadata-plane.md](metadata-plane.md). Next, top-level claim-group
+selection and an exclusive owner-local page arena connect `OWNED` chunks to the
+existing page bitmap.

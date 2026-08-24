@@ -187,9 +187,9 @@ wrapper. The production replacement is the atomic available-chunk claim plane
 and owner-local page arena described in the architecture and roadmap. Its
 256-chunk leaf group is implemented in [chunk-claim.md](chunk-claim.md), and its
 per-chunk lifecycle/owner word is implemented in
-[chunk-lifecycle.md](chunk-lifecycle.md), and the standalone commit lifecycle is
-implemented in [metadata-commit.md](metadata-commit.md). Next, independently
-guarded lifecycle/commit-state mapping and the VM transaction must connect
-`OWNED` chunks to the page arena. The replacement must reproduce this
+[chunk-lifecycle.md](chunk-lifecycle.md), and guarded metadata commitment is
+implemented in [metadata-plane.md](metadata-plane.md). Next, the owner-local
+page arena must connect `OWNED` chunks to page allocation. The replacement must
+reproduce this
 reference's density and rollback properties. Descriptor publication follows
 only after it passes its progress, contention, footprint, and failure gates.

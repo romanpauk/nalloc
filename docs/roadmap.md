@@ -13,11 +13,12 @@ Phase 2 VM, guarded geometry-bootstrap, within-chunk page/run work, an exact
 hierarchical directory, and a caller-selected transactional page-pool shard are
 implemented. The directory and locked shard are retained reference mechanisms,
 not the production synchronization design. The 256-chunk atomic claim group and
-eight-byte per-chunk lifecycle/owner-generation word and the standalone
-eight-byte skip-don't-wait metadata commit-unit lifecycle are implemented;
-Phase 2 continues with lifecycle/commit-state-plane mapping, VM transaction
-integration, and the owner-local page arena before descriptor publication. No
-public allocation API or top-level node/NUMA pool is implemented.
+eight-byte per-chunk lifecycle/owner-generation word, standalone eight-byte
+skip-don't-wait metadata commit-unit lifecycle, guarded lifecycle and
+two-level commit-state mappings, and failure-atomic VM transaction are
+implemented. Phase 2 continues with top-level group selection and the
+owner-local page arena before descriptor publication. No public allocation API
+or top-level node/NUMA pool is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -157,7 +158,7 @@ Phase 1 is complete.
 ## 5. Phase 2: VM and page-run mechanisms
 
 Progress: the injected VM contract, Linux/Windows lifecycle backends, and
-transactional six-region guarded geometry bootstrap are implemented and
+transactional nine-region guarded geometry bootstrap are implemented and
 recorded in [implementation/vm.md](implementation/vm.md) and
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
 The independently modeled chunk leaf/summary bitmap and within-chunk run search
@@ -173,10 +174,11 @@ is implemented at the 256-chunk leaf-group level and recorded in
 lock-free lifecycle/owner-generation word is recorded in
 [implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
 The independently reusable skip-don't-wait commit-unit lifecycle is recorded in
-[implementation/metadata-commit.md](implementation/metadata-commit.md).
-Lifecycle/commit-state-plane mapping, VM transaction integration, top-level
-group selection, owner-local page arenas, registry integration, and external
-descriptor publication/retirement remain.
+[implementation/metadata-commit.md](implementation/metadata-commit.md). Its
+two-level lazy commit hierarchy and VM transaction are recorded in
+[implementation/metadata-plane.md](implementation/metadata-plane.md).
+Top-level group selection, owner-local page arenas, registry integration, and
+external descriptor publication/retirement remain.
 
 ### Deliverables
 
@@ -192,6 +194,8 @@ descriptor publication/retirement remain.
 - Lock-free chunk lifecycle publication and runtime atomic-capability gate.
 - Owner-local page arena that allocates page runs from exclusively owned chunks.
 - Skip-don't-wait metadata commit-unit lifecycle and failed-claim rollback.
+- Arithmetic lifecycle/commit-state/root mapping and guarded lazy VM
+  transaction.
 - Idempotent same-range commit capability or quarantine of an uncertain
   abandoned commit unit.
 - External run-head records and descriptor publication/retirement.
@@ -438,20 +442,20 @@ flags, allocator revision, affinity, page size, and THP state.
    leaf/summary and within-chunk first-fit run mechanism.
 6. **Descriptor:** complete; generated 8-byte encoding, canonical constructors,
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
-7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, six guarded
-   arithmetic windows, and G16/G4/G1 transactional fallback complete.
+7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, nine guarded
+   arithmetic windows, bounded eager commit root, G16/G4/G1 transactional
+   fallback, and two-level lazy metadata commit transaction complete.
 8. **Page allocator reference:** chunk-local runs, compact exact directory, and
    caller-selected VM-integrated locked shard are complete as a model, rollback
    oracle, and contention baseline; they are not the production synchronization
    path.
 9. **Lock-free chunk ownership:** in progress; the 64-byte atomic 256-chunk
    claim group, eight-byte lifecycle/owner-generation word, and eight-byte
-   metadata commit-unit lifecycle are complete, including contention,
-   stale-summary, stale-generation, one-adopter, stalled-initializer,
-   publication, rollback, and quarantine evidence. Next are lifecycle and
-   commit-state-plane mapping, top-level group selection, VM transaction
-   integration, owner-local page arena, registry integration, and full
-   stalled-owner recovery tests.
+   metadata commit-unit lifecycle plus its guarded arithmetic planes and VM
+   transaction are complete, including contention, stale-summary,
+   stale-generation, one-adopter, stalled-initializer, publication, rollback,
+   and quarantine evidence. Next are top-level group selection, the owner-local
+   page arena, registry integration, and full stalled-owner recovery tests.
 10. **Descriptor publication:** publish/retire slab and run descriptors over an
     owner-local logical reservation; failure returns it to the same owner.
 11. **Local slab:** one class first, generated classes after assembly review.

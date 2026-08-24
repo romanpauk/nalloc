@@ -71,6 +71,18 @@ bool nalloc_metadata_commit_initialize(nalloc_metadata_commit_record *record) {
   return nalloc_metadata_commit_atomic_is_lock_free(record);
 }
 
+bool nalloc_metadata_commit_array_initialize(
+    nalloc_metadata_commit_record *records, size_t record_count) {
+  if (records == NULL || record_count == 0U ||
+      !nalloc_metadata_commit_atomic_is_lock_free(records)) {
+    return false;
+  }
+  for (size_t index = 0U; index < record_count; ++index) {
+    atomic_init(&records[index].word, UINT64_C(0));
+  }
+  return true;
+}
+
 static nalloc_metadata_commit_try_result
 nalloc_metadata_commit_classify_try(uint64_t observed) {
   if (!nalloc_metadata_commit_raw_is_canonical(observed)) {

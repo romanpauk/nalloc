@@ -14,6 +14,7 @@ add_executable(
   geometry_arithmetic_test.cpp
   id_test.cpp
   metadata_commit_test.cpp
+  metadata_transaction_test.cpp
   page_bitmap_test.cpp
   page_pool_test.cpp
   bitmap_model_test.cpp

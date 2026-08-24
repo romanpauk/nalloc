@@ -120,5 +120,6 @@ The pointer-free directory over `free_longest` is now recorded in
 [chunk-directory.md](chunk-directory.md), its locked transactional reference is
 recorded in [page-pool.md](page-pool.md), and the first production lock-free
 claim leaf is recorded in [chunk-claim.md](chunk-claim.md). Its lifecycle/owner
-word is recorded in [chunk-lifecycle.md](chunk-lifecycle.md). Commit-unit
-mapping and exclusive owner-local use of this bitmap are next.
+word is recorded in [chunk-lifecycle.md](chunk-lifecycle.md), and commit-unit
+mapping in [metadata-plane.md](metadata-plane.md). Exclusive owner-local use of
+this bitmap is next.

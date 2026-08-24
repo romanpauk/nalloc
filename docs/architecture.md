@@ -12,7 +12,8 @@ At initial design time the repository contained one commit and a two-line
 README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
 foundation, isolated Phase 0A experiments, the complete Phase 1 production
-mechanisms, and the Phase 2 VM/guarded-geometry bootstrap. The current
+mechanisms, and the Phase 2 VM/guarded-geometry bootstrap plus lazy metadata
+commit hierarchy. The current
 implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -191,9 +192,10 @@ The primary 64-bit profile has a nominal limit of `2^32` payload pages. The
 all-ones page ID is reserved as an invalid sentinel, so the concrete G16/4-KiB
 geometry exposes `2^32 - 1` pages: 16 TiB minus 4 KiB, with a 32-GiB-minus-8-byte
 logical descriptor range. Bootstrap page-rounds that descriptor extent and
-reserves six separate inaccessible VM regions: payload, dense descriptor,
-owner-local control, shared remote-return control, run control, and cold chunk
-control. None is committed or touched eagerly.
+reserves nine separate inaccessible VM regions: payload, dense descriptor,
+owner-local control, shared remote-return control, run control, cold chunk
+control, chunk lifecycle, metadata commit state, and metadata commit root.
+Only the bounded root is committed and initialized eagerly.
 
 Bases are selected at initialization and remain fixed, not hard-coded absolute
 addresses. Payload and metadata are separate mappings with guard regions around
@@ -253,7 +255,8 @@ target while the ID type and 512-page chunk geometry remain unchanged.
 
 The implemented transaction tries the selected profile and then smaller
 profiles only after reverse-order rollback. It publishes geometry only after
-all six reservations succeed. Every region has a trailing native-page guard.
+all nine reservations and commit-root initialization succeed. Every region has
+a trailing native-page guard.
 Metadata has a one-page leading guard; payload uses a one-chunk leading guard
 to preserve chunk alignment. A failed release leaves an explicit cleanup handle
 and prevents fallback. See
@@ -331,8 +334,9 @@ groups with a small always-accessible commit-state level, so a small process
 does not fault the full plane merely to initialize a node. Optional hierarchy
 bytes and native-page rounding are measured separately. The implemented
 eight-byte commit-unit lifecycle is recorded in
-[implementation/metadata-commit.md](implementation/metadata-commit.md); its
-independently accessible state-plane geometry is the next integration step.
+[implementation/metadata-commit.md](implementation/metadata-commit.md). The
+implemented two-level state-plane geometry and VM transaction are recorded in
+[implementation/metadata-plane.md](implementation/metadata-plane.md).
 
 The chunk lifecycle plane is a separate arithmetic shadow with one atomic
 eight-byte owner-generation word per chunk. It reserves 64 MiB across G16. A
@@ -343,11 +347,12 @@ tradeoffs are recorded in
 [implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
 
 Only pages corresponding to active, densely packed chunks will be committed.
-The implemented bootstrap currently reserves five metadata categories as
-independent mappings with guards, allowing category-specific read-only
-protection and optional protection keys. Lifecycle-plane and claim/commit-plane
-integration adds independently guarded mappings in the production page-pool
-bootstrap rather than changing the owner-local chunk-record stride.
+The bootstrap reserves eight metadata categories as independent mappings with
+guards, allowing category-specific read-only protection and optional protection
+keys. The commit root is always accessible; its record commits and initializes
+one commit-state page, whose records then govern native pages in the lifecycle
+and chunk-record planes. This preserves arithmetic lookup without changing the
+owner-local chunk-record stride.
 
 For the G16/4-KiB profile, each direct 64-byte slab-record shadow reserves
 almost 256 GiB, so owner-local plus remote shadows reserve almost 512 GiB. A
@@ -355,9 +360,11 @@ proposed 32-byte
 run-head shadow reserves another 128 GiB, and the implemented 128-byte chunk
 page record reserves 1 GiB. Including the 32 GiB dense descriptor window, the
 baseline virtual metadata budget is about 673 GiB beside a 16 TiB payload
-window. The lifecycle and materialized claim planes add 64 MiB and 2 MiB. These
-are sparse reservations. Bootstrap validation confirms that it makes no commit
-calls and falls back to smaller profiles on mapping failure; the implemented
+window. The lifecycle, commit-state, and commit-root reservations add 64 MiB,
+2.125 MiB, and 8 KiB. These are sparse reservations; only the 8-KiB root is
+eagerly committed at G16/4 KiB. Bootstrap validation confirms one root commit
+and falls back to smaller profiles on mapping or root-initialization failure;
+the implemented
 page-pool snapshot now reconciles committed metadata units, but workload-level
 resident behavior remains to be measured as shadows are populated. Smaller
 profiles scale them down proportionally.
@@ -753,10 +760,11 @@ The mechanism and measurements are recorded in
 
 ### 10.3 Metadata commitment and failure
 
-The atomic claim and lifecycle planes must be accessible before owner-local
-chunk page records. They are committed at node-pool bootstrap in bounded pieces
-or through an independently accessible commit-unit state plane. Native metadata
-pages shared by several chunk records use the implemented eight-byte
+The atomic claim plane will be bootstrapped separately before it can select a
+chunk. The lifecycle and owner-local chunk-record planes use the implemented
+two-level hierarchy: an eagerly committed root record governs one commit-state
+page, and each record in that initialized state page governs one native target
+page. Native metadata pages shared by several chunk records use the eight-byte
 owner-generation state word: `UNCOMMITTED`, `COMMITTING`, `COMMITTED`,
 `ROLLING_BACK`, or `QUARANTINED`. One claimer performs the VM operation. Other
 threads skip `COMMITTING` and `ROLLING_BACK`; they never poll an initializer or
@@ -766,7 +774,19 @@ reinitialization are documented and tested as idempotent. Otherwise the
 uncertain unit remains quarantined until heap teardown; correctness takes
 priority over recovering its capacity. The standalone mechanism, concrete
 failure transaction, footprint, and contention ceiling are recorded in
-[implementation/metadata-commit.md](implementation/metadata-commit.md).
+[implementation/metadata-commit.md](implementation/metadata-commit.md) and its
+geometry/VM integration in
+[implementation/metadata-plane.md](implementation/metadata-plane.md).
+
+Payload-to-lifecycle and target-to-state/root mapping is checked arithmetic at
+the cold boundary and has no table, tree, hash, stored pointer, or payload
+access. State-page publication uses release/acquire ordering, so no thread may
+form or dereference a target commit record until the root transaction reports
+`READY`. A contended root or target returns `SKIPPED`; selection tries other
+capacity. The transaction performs at most one commit and, only after an
+initializer failure, one rollback decommit. Failed/uncertain VM operations
+quarantine precisely that unit. Commit state remains accessible until heap
+teardown; governed metadata is not decommitted in the initial policy.
 
 After claiming a chunk, one transaction commits required metadata, initializes
 the page bitmap, records the owner, and release-publishes `OWNED`. Failure clears
@@ -862,7 +882,7 @@ baseline.
 The injected C backend exposes page/huge-page query, aligned reserve, commit,
 lazy discard, decommit, release, protect/guard, and later optional NUMA and
 pressure hooks. The implemented contract and measurements are recorded in
-[implementation/vm.md](implementation/vm.md). Its guarded six-region bootstrap
+[implementation/vm.md](implementation/vm.md). Its guarded nine-region bootstrap
 and fallback transaction are recorded in
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
 Regions are `uintptr_t` base plus `size_t` length; conversion to pointers is

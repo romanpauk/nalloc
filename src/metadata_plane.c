@@ -1,0 +1,60 @@
+#include "nalloc/internal/metadata_plane.h"
+
+// The callback ABI deliberately keeps address and length in their VM types.
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+static nalloc_vm_status nalloc_metadata_state_page_initialize(void *context,
+                                                              uintptr_t address,
+                                                              size_t bytes) {
+  // NOLINTEND(bugprone-easily-swappable-parameters)
+  (void)context;
+  if (bytes % NALLOC_METADATA_COMMIT_RECORD_BYTES != 0U) {
+    return NALLOC_VM_INVALID_ARGUMENT;
+  }
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  nalloc_metadata_commit_record *const records =
+      (nalloc_metadata_commit_record *)address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  return nalloc_metadata_commit_array_initialize(
+             records, bytes / NALLOC_METADATA_COMMIT_RECORD_BYTES)
+             ? NALLOC_VM_OK
+             : NALLOC_VM_UNSUPPORTED;
+}
+
+nalloc_metadata_transaction_result nalloc_metadata_page_ensure(
+    const nalloc_geometry_layout *layout,
+    nalloc_geometry_region_kind target_region, uintptr_t target_address,
+    nalloc_owner_token owner, const nalloc_vm_backend *backend,
+    nalloc_metadata_initializer_fn initializer, void *initializer_context) {
+  nalloc_geometry_commit_location location;
+  if (initializer == NULL ||
+      !nalloc_geometry_layout_commit_location_checked(
+          layout, target_region, target_address, &location)) {
+    return (nalloc_metadata_transaction_result){
+        .outcome = NALLOC_METADATA_TRANSACTION_INVALID,
+        .operation_status = NALLOC_VM_INVALID_ARGUMENT,
+    };
+  }
+
+  // The guarded bootstrap commits and initializes this root record before it
+  // publishes the layout.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  nalloc_metadata_commit_record *const root_record =
+      (nalloc_metadata_commit_record *)location.root_record;
+  // NOLINTEND(performance-no-int-to-ptr)
+  const nalloc_metadata_transaction_result state =
+      nalloc_metadata_transaction_execute(
+          root_record, owner, backend, location.state_page, layout->page_size,
+          nalloc_metadata_state_page_initialize, NULL);
+  if (state.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return state;
+  }
+
+  // State-page READY is an acquire observation of its initialization.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  nalloc_metadata_commit_record *const state_record =
+      (nalloc_metadata_commit_record *)location.state_record;
+  // NOLINTEND(performance-no-int-to-ptr)
+  return nalloc_metadata_transaction_execute(
+      state_record, owner, backend, location.target_page, layout->page_size,
+      initializer, initializer_context);
+}

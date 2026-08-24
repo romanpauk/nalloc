@@ -1,6 +1,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 
 #include <gtest/gtest.h>
@@ -20,8 +21,11 @@ struct SyntheticVm {
   unsigned int reserve_calls{};
   unsigned int release_calls{};
   unsigned int commit_calls{};
+  unsigned int failed_commit_call{};
   unsigned int release_failure_call{};
   std::size_t page_size{default_page_size};
+  alignas(64U * 1024U)
+      std::array<std::byte, std::size_t{4U} * 64U * 1024U> root_storage{};
 };
 
 bool synthetic_should_fail_reserve(const SyntheticVm &fake, unsigned int call) {
@@ -47,8 +51,24 @@ nalloc_vm_status synthetic_reserve(void *context, std::size_t bytes,
   if (synthetic_should_fail_reserve(fake, fake.reserve_calls)) {
     return NALLOC_VM_OUT_OF_MEMORY;
   }
+  std::size_t live_count = 0U;
+  for (const nalloc_vm_region entry : fake.live) {
+    live_count += entry.base != 0U ? 1U : 0U;
+  }
   std::uintptr_t base = 0U;
-  if (!nalloc_uintptr_align_up_checked(fake.next_base, alignment, &base)) {
+  if (live_count == NALLOC_GEOMETRY_REGION_COUNT - 1U) {
+    if (!nalloc_uintptr_align_up_checked(
+            reinterpret_cast<std::uintptr_t>(fake.root_storage.data()),
+            alignment, &base) ||
+        base < reinterpret_cast<std::uintptr_t>(fake.root_storage.data()) ||
+        bytes > fake.root_storage.size() -
+                    static_cast<std::size_t>(base -
+                                             reinterpret_cast<std::uintptr_t>(
+                                                 fake.root_storage.data()))) {
+      return NALLOC_VM_OUT_OF_MEMORY;
+    }
+  } else if (!nalloc_uintptr_align_up_checked(fake.next_base, alignment,
+                                              &base)) {
     return NALLOC_VM_OUT_OF_MEMORY;
   }
   std::uintptr_t end = 0U;
@@ -60,7 +80,9 @@ nalloc_vm_status synthetic_reserve(void *context, std::size_t bytes,
     if (entry.base == 0U) {
       entry = {base, bytes};
       *region = entry;
-      fake.next_base = end + alignment;
+      if (live_count != NALLOC_GEOMETRY_REGION_COUNT - 1U) {
+        fake.next_base = end + alignment;
+      }
       return NALLOC_VM_OK;
     }
   }
@@ -68,12 +90,29 @@ nalloc_vm_status synthetic_reserve(void *context, std::size_t bytes,
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-nalloc_vm_status synthetic_range(void *context, std::uintptr_t address,
-                                 std::size_t bytes) {
+nalloc_vm_status synthetic_commit(void *context, std::uintptr_t address,
+                                  std::size_t bytes) {
   auto &fake = *static_cast<SyntheticVm *>(context);
   ++fake.commit_calls;
-  static_cast<void>(address);
-  static_cast<void>(bytes);
+  if (fake.failed_commit_call == fake.commit_calls) {
+    return NALLOC_VM_OUT_OF_MEMORY;
+  }
+  const std::uintptr_t storage_begin =
+      reinterpret_cast<std::uintptr_t>(fake.root_storage.data());
+  std::uintptr_t storage_end = 0U;
+  std::uintptr_t range_end = 0U;
+  if (!nalloc_uintptr_range_end_checked(storage_begin, fake.root_storage.size(),
+                                        &storage_end) ||
+      !nalloc_uintptr_range_end_checked(address, bytes, &range_end) ||
+      address < storage_begin || range_end > storage_end) {
+    return NALLOC_VM_INVALID_ARGUMENT;
+  }
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  std::memset(reinterpret_cast<void *>(address), 0, bytes);
+  return NALLOC_VM_OK;
+}
+
+nalloc_vm_status synthetic_range(void *, std::uintptr_t, std::size_t) {
   return NALLOC_VM_SYSTEM_ERROR;
 }
 
@@ -102,7 +141,7 @@ nalloc_vm_status synthetic_release(void *context, nalloc_vm_region region) {
 
 nalloc_vm_backend synthetic_backend(SyntheticVm &fake) {
   return {
-      &fake,           synthetic_query, synthetic_reserve, synthetic_range,
+      &fake,           synthetic_query, synthetic_reserve, synthetic_commit,
       synthetic_range, synthetic_range, synthetic_protect, synthetic_release};
 }
 
@@ -114,7 +153,7 @@ std::size_t live_region_count(const SyntheticVm &fake) {
   return count;
 }
 
-TEST(GeometryBootstrap, ReservesEveryGuardedWindowWithoutCommitting) {
+TEST(GeometryBootstrap, ReservesEveryGuardedWindowAndOnlyCommitsRoot) {
   SyntheticVm fake;
   const nalloc_vm_backend backend = synthetic_backend(fake);
   nalloc_geometry_layout layout{};
@@ -125,7 +164,7 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowWithoutCommitting) {
   EXPECT_EQ(layout.geometry.page_count, UINT32_MAX);
   EXPECT_EQ(layout.page_size, SyntheticVm::default_page_size);
   EXPECT_EQ(fake.reserve_calls, NALLOC_GEOMETRY_REGION_COUNT);
-  EXPECT_EQ(fake.commit_calls, 0U);
+  EXPECT_EQ(fake.commit_calls, 1U);
   EXPECT_EQ(live_region_count(fake), NALLOC_GEOMETRY_REGION_COUNT);
 
   const std::size_t chunk_alignment =
@@ -155,6 +194,12 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowWithoutCommitting) {
             std::size_t{128U} * 1024U * 1024U * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK],
             std::size_t{1U} * 1024U * 1024U * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE],
+            std::size_t{64U} * 1024U * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
+            std::size_t{2176U} * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT],
+            std::size_t{8U} * 1024U);
 
   EXPECT_EQ(
       nalloc_geometry_layout_bootstrap(&backend, NALLOC_GEOMETRY_G1, &layout),
@@ -188,10 +233,158 @@ TEST(GeometryBootstrap, ScalesShadowsWithNativePageSize) {
             std::size_t{512U} * 1024U * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK],
             std::size_t{8U} * 1024U * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE],
+            std::size_t{256U} * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
+            std::size_t{64U} * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT],
+            std::size_t{64U} * 1024U);
   EXPECT_EQ(layout.bases[NALLOC_GEOMETRY_REGION_PAYLOAD] %
                 (fake.page_size * NALLOC_CHUNK_PAGES),
             0U);
   EXPECT_EQ(nalloc_geometry_layout_release(&backend, &layout), NALLOC_VM_OK);
+}
+
+TEST(GeometryBootstrap, MapsLifecycleAndCommitHierarchyWithArithmetic) {
+  SyntheticVm fake;
+  const nalloc_vm_backend backend = synthetic_backend(fake);
+  nalloc_geometry_layout layout{};
+  ASSERT_EQ(
+      nalloc_geometry_layout_bootstrap(&backend, NALLOC_GEOMETRY_G16, &layout),
+      NALLOC_VM_OK);
+
+  std::uintptr_t first_lifecycle = 0U;
+  std::uintptr_t last_lifecycle = 0U;
+  ASSERT_TRUE(nalloc_geometry_layout_lifecycle_record_checked(
+      &layout, nalloc_chunk_id_make(0U), &first_lifecycle));
+  ASSERT_TRUE(nalloc_geometry_layout_lifecycle_record_checked(
+      &layout, nalloc_chunk_id_make(layout.geometry.chunk_count - 1U),
+      &last_lifecycle));
+  EXPECT_EQ(first_lifecycle, layout.bases[NALLOC_GEOMETRY_REGION_LIFECYCLE]);
+  EXPECT_EQ(last_lifecycle,
+            first_lifecycle +
+                static_cast<std::uintptr_t>(layout.geometry.chunk_count - 1U) *
+                    NALLOC_CHUNK_LIFECYCLE_RECORD_BYTES);
+
+  nalloc_geometry_commit_location lifecycle_location{};
+  ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_LIFECYCLE, first_lifecycle,
+      &lifecycle_location));
+  EXPECT_EQ(lifecycle_location.target_page, first_lifecycle);
+  EXPECT_EQ(lifecycle_location.state_page,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE]);
+  EXPECT_EQ(lifecycle_location.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE]);
+  EXPECT_EQ(lifecycle_location.root_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT]);
+  nalloc_geometry_commit_location last_lifecycle_location{};
+  ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_LIFECYCLE, last_lifecycle,
+      &last_lifecycle_location));
+  EXPECT_LT(last_lifecycle_location.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE]);
+  EXPECT_LT(last_lifecycle_location.root_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT]);
+
+  std::uintptr_t first_chunk = 0U;
+  ASSERT_TRUE(nalloc_geometry_layout_chunk_record_checked(
+      &layout, nalloc_chunk_id_make(0U), &first_chunk));
+  nalloc_geometry_commit_location chunk_location{};
+  ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_CHUNK, first_chunk, &chunk_location));
+  const std::size_t lifecycle_state_bytes =
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE] / layout.page_size *
+      NALLOC_METADATA_COMMIT_RECORD_BYTES;
+  EXPECT_EQ(chunk_location.target_page, first_chunk);
+  EXPECT_EQ(chunk_location.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                lifecycle_state_bytes);
+  EXPECT_EQ(chunk_location.state_page, chunk_location.state_record);
+  EXPECT_EQ(chunk_location.root_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] +
+                lifecycle_state_bytes / layout.page_size *
+                    NALLOC_METADATA_COMMIT_RECORD_BYTES);
+
+  std::uintptr_t last_chunk = 0U;
+  ASSERT_TRUE(nalloc_geometry_layout_chunk_record_checked(
+      &layout, nalloc_chunk_id_make(layout.geometry.chunk_count - 1U),
+      &last_chunk));
+  nalloc_geometry_commit_location last_chunk_location{};
+  ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_CHUNK, last_chunk, &last_chunk_location));
+  EXPECT_LT(last_chunk_location.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE]);
+  EXPECT_LT(last_chunk_location.root_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT]);
+
+  EXPECT_FALSE(nalloc_geometry_layout_lifecycle_record_checked(
+      &layout, nalloc_chunk_id_make(layout.geometry.chunk_count),
+      &first_lifecycle));
+  EXPECT_FALSE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_DESCRIPTOR, first_chunk,
+      &chunk_location));
+  EXPECT_FALSE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_CHUNK,
+      layout.bases[NALLOC_GEOMETRY_REGION_CHUNK] - 1U, &chunk_location));
+  EXPECT_FALSE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_CHUNK,
+      layout.bases[NALLOC_GEOMETRY_REGION_CHUNK] +
+          layout.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK],
+      &chunk_location));
+  nalloc_geometry_layout invalid = layout;
+  invalid.page_size = 3U;
+  EXPECT_FALSE(nalloc_geometry_layout_commit_location_checked(
+      &invalid, NALLOC_GEOMETRY_REGION_CHUNK, first_chunk, &chunk_location));
+  invalid = layout;
+  invalid.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE] = 0U;
+  EXPECT_FALSE(nalloc_geometry_layout_commit_location_checked(
+      &invalid, NALLOC_GEOMETRY_REGION_CHUNK, first_chunk, &chunk_location));
+  invalid = layout;
+  invalid.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] = 0U;
+  EXPECT_FALSE(nalloc_geometry_layout_commit_location_checked(
+      &invalid, NALLOC_GEOMETRY_REGION_CHUNK, first_chunk, &chunk_location));
+  invalid = layout;
+  invalid.bases[NALLOC_GEOMETRY_REGION_LIFECYCLE] =
+      std::numeric_limits<std::uintptr_t>::max() - 1U;
+  EXPECT_FALSE(nalloc_geometry_layout_lifecycle_record_checked(
+      &invalid, nalloc_chunk_id_make(1U), &first_lifecycle));
+  EXPECT_EQ(nalloc_geometry_layout_release(&backend, &layout), NALLOC_VM_OK);
+}
+
+TEST(GeometryBootstrap, RollsBackFailedRootCommitBeforeFallingBack) {
+  SyntheticVm fake;
+  fake.failed_commit_call = 1U;
+  const nalloc_vm_backend backend = synthetic_backend(fake);
+  nalloc_geometry_layout layout{};
+  ASSERT_EQ(
+      nalloc_geometry_layout_bootstrap(&backend, NALLOC_GEOMETRY_G16, &layout),
+      NALLOC_VM_OK);
+  EXPECT_EQ(layout.geometry.profile, NALLOC_GEOMETRY_G4);
+  EXPECT_EQ(fake.reserve_calls, 2U * NALLOC_GEOMETRY_REGION_COUNT);
+  EXPECT_EQ(fake.release_calls, NALLOC_GEOMETRY_REGION_COUNT);
+  EXPECT_EQ(fake.commit_calls, 2U);
+  EXPECT_EQ(live_region_count(fake), NALLOC_GEOMETRY_REGION_COUNT);
+  EXPECT_EQ(nalloc_geometry_layout_release(&backend, &layout), NALLOC_VM_OK);
+}
+
+TEST(GeometryBootstrap, PreservesRootHandleWhenCommitCleanupReleaseFails) {
+  SyntheticVm fake;
+  fake.failed_commit_call = 1U;
+  fake.release_failure_call = 1U;
+  const nalloc_vm_backend backend = synthetic_backend(fake);
+  nalloc_geometry_layout layout{};
+  EXPECT_EQ(
+      nalloc_geometry_layout_bootstrap(&backend, NALLOC_GEOMETRY_G16, &layout),
+      NALLOC_VM_SYSTEM_ERROR);
+  EXPECT_EQ(layout.geometry.page_count, 0U);
+  EXPECT_TRUE(nalloc_geometry_layout_has_reservations(&layout));
+  EXPECT_EQ(live_region_count(fake), 1U);
+  EXPECT_EQ(nalloc_geometry_layout_release(&backend, &layout), NALLOC_VM_OK);
+  EXPECT_FALSE(nalloc_geometry_layout_has_reservations(&layout));
 }
 
 TEST(GeometryBootstrap, RollsBackPartialProfileBeforeFallingBack) {
@@ -203,7 +396,7 @@ TEST(GeometryBootstrap, RollsBackPartialProfileBeforeFallingBack) {
       nalloc_geometry_layout_bootstrap(&backend, NALLOC_GEOMETRY_G16, &layout),
       NALLOC_VM_OK);
   EXPECT_EQ(layout.geometry.profile, NALLOC_GEOMETRY_G4);
-  EXPECT_EQ(fake.reserve_calls, 9U);
+  EXPECT_EQ(fake.reserve_calls, 12U);
   EXPECT_EQ(fake.release_calls, 2U);
   EXPECT_EQ(live_region_count(fake), NALLOC_GEOMETRY_REGION_COUNT);
   EXPECT_GT(fake.released_bases[0], fake.released_bases[1]);
@@ -257,6 +450,12 @@ TEST(GeometryBootstrap, NamesRegionsAndRejectsInvalidRequests) {
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_RUN), "run");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_CHUNK),
                "chunk");
+  EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_LIFECYCLE),
+               "lifecycle");
+  EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_COMMIT_STATE),
+               "commit-state");
+  EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_COMMIT_ROOT),
+               "commit-root");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_COUNT),
                "invalid");
 

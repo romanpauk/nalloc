@@ -19,8 +19,10 @@ than the production synchronization design. Its replacement now has a
 one-cache-line lock-free claim primitive for each 256-chunk group and a dense
 eight-byte lock-free lifecycle/owner-generation word for each chunk. A compact
 skip-don't-wait metadata commit-unit lifecycle now supplies explicit rollback
-and quarantine states. Lifecycle/commit-state mapping, VM transaction
-integration, and owner-local page arenas are next. No allocation API,
+and quarantine states. A guarded lifecycle plane, two-level lazy commit-state
+hierarchy, and failure-atomic VM transaction now connect that protocol to the
+VM backend. Top-level group selection and owner-local page arenas are next. No
+allocation API,
 descriptor publication transaction, or top-level node/NUMA pool exists yet.
 
 Start with:

@@ -98,8 +98,9 @@ Raw commands and results are in
 
 ## Next boundary
 
-Phase 1 is complete. The injected VM interface is now implemented in
-[vm.md](vm.md). The next Phase 2 boundary is guarded geometry reservation,
-followed by hierarchical page/run bitmaps and descriptor
-publication/retirement. Those mechanisms should consume this class package
-without adding slab ownership policy to it.
+Phase 1 is complete. VM, guarded geometry, lazy metadata commitment, and
+hierarchical page/run mechanisms are recorded in [vm.md](vm.md),
+[geometry-bootstrap.md](geometry-bootstrap.md),
+[metadata-plane.md](metadata-plane.md), and
+[page-bitmap.md](page-bitmap.md). The future slab layer must consume this class
+package without adding ownership policy to it.

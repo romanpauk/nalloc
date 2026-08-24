@@ -71,6 +71,9 @@ typedef struct {
  * representation supplied by newly committed metadata pages. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_lifecycle_initialize(nalloc_chunk_lifecycle_record *record);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_chunk_lifecycle_array_initialize(nalloc_chunk_lifecycle_record *records,
+                                        size_t record_count);
 bool nalloc_chunk_lifecycle_atomic_is_lock_free(
     const nalloc_chunk_lifecycle_record *record);
 

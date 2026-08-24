@@ -62,6 +62,22 @@ TEST(ChunkLifecycle, UsesOneDenseLockFreeWordWithCanonicalZeroState) {
   EXPECT_FALSE(nalloc_owner_token_is_valid(snapshot.owner));
 }
 
+TEST(ChunkLifecycle, InitializesDenseCommittedRecordArraysCanonically) {
+  nalloc_chunk_lifecycle_record *const records =
+      nalloc_test_chunk_lifecycle_record(240U);
+  ASSERT_NE(records, nullptr);
+  ASSERT_TRUE(nalloc_chunk_lifecycle_array_initialize(records, 8U));
+  for (std::uint32_t index = 240U; index < 248U; ++index) {
+    nalloc_chunk_lifecycle_record *const record =
+        nalloc_test_chunk_lifecycle_record(index);
+    ASSERT_NE(record, nullptr);
+    EXPECT_TRUE(nalloc_chunk_lifecycle_is_canonical(record));
+    EXPECT_EQ(snapshot_of(record).raw, 0U);
+  }
+  EXPECT_FALSE(nalloc_chunk_lifecycle_array_initialize(nullptr, 8U));
+  EXPECT_FALSE(nalloc_chunk_lifecycle_array_initialize(records, 0U));
+}
+
 TEST(ChunkLifecycle, PublishesOwnsRetiresAndRollsBackWithoutReusingGeneration) {
   nalloc_chunk_lifecycle_record *const record = reset_record(1U);
   nalloc_chunk_owner_stamp first{};

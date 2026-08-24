@@ -49,6 +49,22 @@ TEST(MetadataCommit, UsesOneDenseLockFreeWordWithCanonicalZeroState) {
   EXPECT_FALSE(nalloc_owner_token_is_valid(snapshot.owner));
 }
 
+TEST(MetadataCommit, InitializesDenseCommittedRecordArraysCanonically) {
+  nalloc_metadata_commit_record *const records =
+      nalloc_test_metadata_commit_record(240U);
+  ASSERT_NE(records, nullptr);
+  ASSERT_TRUE(nalloc_metadata_commit_array_initialize(records, 8U));
+  for (std::uint32_t index = 240U; index < 248U; ++index) {
+    nalloc_metadata_commit_record *const record =
+        nalloc_test_metadata_commit_record(index);
+    ASSERT_NE(record, nullptr);
+    EXPECT_TRUE(nalloc_metadata_commit_is_canonical(record));
+    EXPECT_EQ(snapshot_of(record).raw, 0U);
+  }
+  EXPECT_FALSE(nalloc_metadata_commit_array_initialize(nullptr, 8U));
+  EXPECT_FALSE(nalloc_metadata_commit_array_initialize(records, 0U));
+}
+
 TEST(MetadataCommit, PublishesOnlyTheMatchingCommitOwner) {
   nalloc_metadata_commit_record *const record = reset_record(1U);
   nalloc_metadata_commit_stamp stamp{};

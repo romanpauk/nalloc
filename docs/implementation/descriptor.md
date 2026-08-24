@@ -119,6 +119,7 @@ generated size-class and slab-shape mechanism is also complete and recorded in
 [size-class.md](size-class.md). The Phase 2 lock-free chunk-ownership and
 owner-local page-arena boundary now has its first production claim leaf in
 [chunk-claim.md](chunk-claim.md) and its lifecycle/owner word in
-[chunk-lifecycle.md](chunk-lifecycle.md). Commit-unit mapping and exclusive
-page-arena access still precede descriptor publication and retirement; see
+[chunk-lifecycle.md](chunk-lifecycle.md), with commit-unit mapping in
+[metadata-plane.md](metadata-plane.md). Exclusive page-arena access still
+precedes descriptor publication and retirement; see
 [the roadmap](../roadmap.md#5-phase-2-vm-and-page-run-mechanisms).

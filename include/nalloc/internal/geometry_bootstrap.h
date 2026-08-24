@@ -5,7 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "nalloc/internal/chunk_lifecycle.h"
 #include "nalloc/internal/geometry.h"
+#include "nalloc/internal/metadata_commit.h"
 #include "nalloc/internal/page_bitmap.h"
 #include "nalloc/internal/vm.h"
 
@@ -21,7 +23,10 @@ typedef uint8_t nalloc_geometry_region_kind;
 #define NALLOC_GEOMETRY_REGION_REMOTE UINT8_C(3)
 #define NALLOC_GEOMETRY_REGION_RUN UINT8_C(4)
 #define NALLOC_GEOMETRY_REGION_CHUNK UINT8_C(5)
-#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(6)
+#define NALLOC_GEOMETRY_REGION_LIFECYCLE UINT8_C(6)
+#define NALLOC_GEOMETRY_REGION_COMMIT_STATE UINT8_C(7)
+#define NALLOC_GEOMETRY_REGION_COMMIT_ROOT UINT8_C(8)
+#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(9)
 
 #define NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_REMOTE_RECORD_BYTES ((size_t)UINT32_C(64))
@@ -37,6 +42,13 @@ typedef struct {
   size_t page_size;
 } nalloc_geometry_layout;
 
+typedef struct {
+  uintptr_t target_page;
+  uintptr_t state_page;
+  uintptr_t state_record;
+  uintptr_t root_record;
+} nalloc_geometry_commit_location;
+
 const char *
 nalloc_geometry_region_name(nalloc_geometry_region_kind region_kind);
 bool nalloc_geometry_layout_has_reservations(
@@ -45,13 +57,22 @@ bool nalloc_geometry_chunk_shard_stride(size_t page_size, size_t *stride);
 bool nalloc_geometry_layout_chunk_record_checked(
     const nalloc_geometry_layout *layout, nalloc_chunk_id chunk,
     uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_geometry_layout_lifecycle_record_checked(
+    const nalloc_geometry_layout *layout, nalloc_chunk_id chunk,
+    uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_commit_location_checked(
+    const nalloc_geometry_layout *layout,
+    nalloc_geometry_region_kind target_region, uintptr_t target_address,
+    nalloc_geometry_commit_location *location);
 
 /*
  * Tries preferred_profile and each smaller profile in numeric order. Every
- * region has an inaccessible leading and trailing guard. No usable page is
- * committed. Layout must not already own reservations. Ordinary failure leaves
- * layout empty; an OS release failure may leave cleanup-only reservation
- * handles that layout_release must retry.
+ * region has an inaccessible leading and trailing guard. Only the bounded
+ * commit-root region is committed and initialized; all other usable pages
+ * remain inaccessible. Layout must not already own reservations. Ordinary
+ * failure leaves layout empty; an OS release failure may leave cleanup-only
+ * reservation handles that layout_release must retry.
  */
 NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status nalloc_geometry_layout_bootstrap(
     const nalloc_vm_backend *backend, nalloc_geometry_profile preferred_profile,

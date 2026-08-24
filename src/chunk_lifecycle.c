@@ -73,6 +73,18 @@ bool nalloc_chunk_lifecycle_initialize(nalloc_chunk_lifecycle_record *record) {
   return nalloc_chunk_lifecycle_atomic_is_lock_free(record);
 }
 
+bool nalloc_chunk_lifecycle_array_initialize(
+    nalloc_chunk_lifecycle_record *records, size_t record_count) {
+  if (records == NULL || record_count == 0U ||
+      !nalloc_chunk_lifecycle_atomic_is_lock_free(records)) {
+    return false;
+  }
+  for (size_t index = 0U; index < record_count; ++index) {
+    atomic_init(&records[index].word, UINT64_C(0));
+  }
+  return true;
+}
+
 static nalloc_chunk_lifecycle_result
 nalloc_chunk_lifecycle_cas_failure(uint64_t observed) {
   return nalloc_chunk_lifecycle_raw_is_canonical(observed)

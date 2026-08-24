@@ -76,6 +76,9 @@ typedef struct {
  * contain the canonical UNCOMMITTED representation. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_metadata_commit_initialize(nalloc_metadata_commit_record *record);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_metadata_commit_array_initialize(nalloc_metadata_commit_record *records,
+                                        size_t record_count);
 bool nalloc_metadata_commit_atomic_is_lock_free(
     const nalloc_metadata_commit_record *record);
 

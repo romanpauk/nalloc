@@ -108,6 +108,7 @@ The generated, statically asserted 8-byte descriptor encoding is now complete
 and recorded in [descriptor.md](descriptor.md). It uses this mapper without an
 additional address index and contains no mutable occupancy state.
 
-The geometry is now consumed by the transactional six-region bootstrap in
-[geometry-bootstrap.md](geometry-bootstrap.md). Hierarchical page allocation is
-the next mechanism boundary.
+The geometry is now consumed by the transactional nine-region bootstrap in
+[geometry-bootstrap.md](geometry-bootstrap.md), including the two-level lazy
+metadata mapper in [metadata-plane.md](metadata-plane.md). The owner-local page
+arena is the next mechanism boundary.
