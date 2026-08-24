@@ -1,0 +1,60 @@
+#ifndef NALLOC_INTERNAL_GEOMETRY_BOOTSTRAP_H
+#define NALLOC_INTERNAL_GEOMETRY_BOOTSTRAP_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "nalloc/internal/geometry.h"
+#include "nalloc/internal/vm.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef uint8_t nalloc_geometry_region_kind;
+
+#define NALLOC_GEOMETRY_REGION_PAYLOAD UINT8_C(0)
+#define NALLOC_GEOMETRY_REGION_DESCRIPTOR UINT8_C(1)
+#define NALLOC_GEOMETRY_REGION_LOCAL UINT8_C(2)
+#define NALLOC_GEOMETRY_REGION_REMOTE UINT8_C(3)
+#define NALLOC_GEOMETRY_REGION_RUN UINT8_C(4)
+#define NALLOC_GEOMETRY_REGION_CHUNK UINT8_C(5)
+#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(6)
+
+#define NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ((size_t)UINT32_C(64))
+#define NALLOC_GEOMETRY_REMOTE_RECORD_BYTES ((size_t)UINT32_C(64))
+#define NALLOC_GEOMETRY_RUN_RECORD_BYTES ((size_t)UINT32_C(32))
+#define NALLOC_GEOMETRY_CHUNK_RECORD_BYTES ((size_t)UINT32_C(64))
+
+typedef struct {
+  nalloc_geometry geometry;
+  nalloc_vm_region reservations[NALLOC_GEOMETRY_REGION_COUNT];
+  uintptr_t bases[NALLOC_GEOMETRY_REGION_COUNT];
+  size_t usable_bytes[NALLOC_GEOMETRY_REGION_COUNT];
+  size_t page_size;
+} nalloc_geometry_layout;
+
+const char *
+nalloc_geometry_region_name(nalloc_geometry_region_kind region_kind);
+bool nalloc_geometry_layout_has_reservations(
+    const nalloc_geometry_layout *layout);
+
+/*
+ * Tries preferred_profile and each smaller profile in numeric order. Every
+ * region has an inaccessible leading and trailing guard. No usable page is
+ * committed. Layout must not already own reservations. Ordinary failure leaves
+ * layout empty; an OS release failure may leave cleanup-only reservation
+ * handles that layout_release must retry.
+ */
+NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status nalloc_geometry_layout_bootstrap(
+    const nalloc_vm_backend *backend, nalloc_geometry_profile preferred_profile,
+    nalloc_geometry_layout *layout);
+NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status nalloc_geometry_layout_release(
+    const nalloc_vm_backend *backend, nalloc_geometry_layout *layout);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif
+
+#endif

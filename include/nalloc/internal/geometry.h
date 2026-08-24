@@ -31,6 +31,15 @@ typedef struct {
 } nalloc_geometry_config;
 
 typedef struct {
+  uintptr_t window_bytes;
+  uintptr_t descriptor_bytes;
+  uint32_t page_count;
+  uint32_t chunk_count;
+  unsigned int page_shift;
+  nalloc_geometry_profile profile;
+} nalloc_geometry_dimensions;
+
+typedef struct {
   nalloc_shadow_mapper descriptors;
   uintptr_t user_base;
   uintptr_t descriptor_base;
@@ -45,6 +54,9 @@ typedef struct {
 const char *nalloc_geometry_profile_name(nalloc_geometry_profile profile);
 bool nalloc_geometry_profile_target_bytes(nalloc_geometry_profile profile,
                                           uint64_t *target_bytes);
+bool nalloc_geometry_dimensions_calculate(nalloc_geometry_profile profile,
+                                          size_t page_size,
+                                          nalloc_geometry_dimensions *result);
 bool nalloc_geometry_configure(nalloc_geometry_config config,
                                nalloc_geometry *geometry);
 

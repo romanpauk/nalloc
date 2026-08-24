@@ -9,9 +9,9 @@ architecture experiments, and the complete Phase 1 production mechanisms:
 checked arithmetic, compact IDs, fixed geometry, and an allocator-agnostic
 shadow mapper, the generated eight-byte page descriptor, and owner-local/remote
 bitmap primitives, plus the generated C40 size-class/slab-shape mapper. Phase 2
-has started with the injected VM interface and Linux/Windows reserve/commit
-lifecycle backends. No allocation API, geometry bootstrap, or page pool exists
-yet.
+now includes the injected VM interface, Linux/Windows reserve/commit lifecycle
+backends, and transactional guarded G16/G4/G1 geometry bootstrap. No allocation
+API or page pool exists yet.
 
 Start with:
 

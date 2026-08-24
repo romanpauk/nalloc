@@ -6,6 +6,7 @@ add_executable(
   bitmap_test.cpp
   descriptor_test.cpp
   foundation_test.cpp
+  geometry_bootstrap_test.cpp
   core_geometry_test.cpp
   geometry_arithmetic_test.cpp
   id_test.cpp

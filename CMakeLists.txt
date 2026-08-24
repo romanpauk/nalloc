@@ -108,6 +108,7 @@ add_library(
     include/nalloc/internal/bits.h
     include/nalloc/internal/descriptor.h
     include/nalloc/internal/geometry.h
+    include/nalloc/internal/geometry_bootstrap.h
     include/nalloc/internal/id.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/size_class.h
@@ -115,6 +116,7 @@ add_library(
     src/bitmap.c
     src/descriptor.c
     src/geometry.c
+    src/geometry_bootstrap.c
     src/size_class.c
     src/vm.c
     src/vm_platform.c

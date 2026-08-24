@@ -11,9 +11,9 @@ acceptance gates are in [roadmap.md](roadmap.md).
 At initial design time the repository contained one commit and a two-line
 README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
-foundation, isolated Phase 0A experiments, and the complete Phase 1 production
-mechanisms: compact geometry/descriptor, bitmap, and generated C40 size-class
-packages. The current implementation boundary is tracked in
+foundation, isolated Phase 0A experiments, the complete Phase 1 production
+mechanisms, and the Phase 2 VM/guarded-geometry bootstrap. The current
+implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
 
@@ -149,8 +149,10 @@ base overhead:       1 / 512    = 0.1953125%
 The primary 64-bit profile has a nominal limit of `2^32` payload pages. The
 all-ones page ID is reserved as an invalid sentinel, so the concrete G16/4-KiB
 geometry exposes `2^32 - 1` pages: 16 TiB minus 4 KiB, with a 32-GiB-minus-8-byte
-descriptor window. Both eventual VM windows are reserved, not committed or
-touched eagerly.
+logical descriptor range. Bootstrap page-rounds that descriptor extent and
+reserves six separate inaccessible VM regions: payload, dense descriptor,
+owner-local control, shared remote-return control, run control, and cold chunk
+control. None is committed or touched eagerly.
 
 Bases are selected at initialization and remain fixed, not hard-coded absolute
 addresses. Payload and metadata are separate mappings with guard regions around
@@ -207,6 +209,14 @@ All retain 32-bit IDs and descriptor arithmetic; bounds/top-level bitmap sizes
 differ. Initialization tries the largest policy-selected compatible profile.
 With larger pages, the valid page-ID count falls to preserve the profile's byte
 target while the ID type and 512-page chunk geometry remain unchanged.
+
+The implemented transaction tries the selected profile and then smaller
+profiles only after reverse-order rollback. It publishes geometry only after
+all six reservations succeed. Every region has a trailing native-page guard.
+Metadata has a one-page leading guard; payload uses a one-chunk leading guard
+to preserve chunk alignment. A failed release leaves an explicit cleanup handle
+and prevents fallback. See
+[implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
 
 A later segmented profile may use a small fixed number of equal aligned windows
 and one predictable range-selection branch, but no hash/tree on the small path.
@@ -273,8 +283,9 @@ reserved shadows use anchor page ID arithmetic for:
 - optional debug state;
 - cold chunk/reclamation records.
 
-Only pages corresponding to active, densely packed chunks are committed.
-Separate mappings allow category-specific guards, read-only protection, and
+Only pages corresponding to active, densely packed chunks will be committed.
+The implemented bootstrap reserves the five metadata categories as independent
+mappings with guards, allowing category-specific read-only protection and
 optional protection keys.
 
 For the full `2^32`-page profile, each direct 64-byte slab-record shadow reserves
@@ -282,9 +293,10 @@ For the full `2^32`-page profile, each direct 64-byte slab-record shadow reserve
 run-head shadow reserves another 128 GiB, and 64 bytes per chunk for cold chunk
 state reserves 512 MiB. Including the 32 GiB dense descriptor window, the
 baseline virtual metadata budget is about 672.5 GiB beside a 16 TiB payload
-window. These are sparse reservations; Phase 0A must validate both address-space
-availability and actual committed/RSS behavior. Smaller profiles scale them
-down proportionally.
+window. These are sparse reservations. Bootstrap validation confirms that it
+makes no commit calls and falls back to smaller profiles on mapping failure;
+page-pool work must still measure committed and resident behavior as shadows are
+populated. Smaller profiles scale them down proportionally.
 
 ## 5. Metadata categories and protection
 
@@ -642,8 +654,11 @@ start at 256 KiB and 1 MiB but are benchmarked. Geometry exhaustion returns
 The injected C backend exposes page/huge-page query, aligned reserve, commit,
 lazy discard, decommit, release, protect/guard, and later optional NUMA and
 pressure hooks. The implemented contract and measurements are recorded in
-[implementation/vm.md](implementation/vm.md). Regions are `uintptr_t` base plus
-`size_t` length; conversion to pointers is confined to platform-call edges.
+[implementation/vm.md](implementation/vm.md). Its guarded six-region bootstrap
+and fallback transaction are recorded in
+[implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
+Regions are `uintptr_t` base plus `size_t` length; conversion to pointers is
+confined to platform-call edges.
 
 Reservation is inaccessible and does not eagerly commit payload pages. Commit
 makes a range read/write but leaves physical allocation demand-faulted. Lazy

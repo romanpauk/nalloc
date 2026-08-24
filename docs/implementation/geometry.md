@@ -2,7 +2,7 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; no allocator or geometry bootstrap
+Status: implemented production mechanism; no allocator or page pool
 
 ## Scope
 
@@ -18,9 +18,11 @@ and page-run mechanisms can depend. It adds:
 - a reusable dense shadow mapper parameterized by payload base and size,
   granule shift, shadow base, and entry size.
 
-It does not reserve virtual memory, encode page descriptors, allocate pages, or
-expose malloc-family entry points. Configuration and validation are out of line;
-known-valid conversions are static inline.
+This package itself does not reserve virtual memory, encode page descriptors,
+allocate pages, or expose malloc-family entry points. The later guarded
+reservation mechanism is recorded in
+[geometry-bootstrap.md](geometry-bootstrap.md). Configuration and validation
+are out of line; known-valid conversions are static inline.
 
 ## Arithmetic contract
 
@@ -105,3 +107,7 @@ Raw commands and measurements are in
 The generated, statically asserted 8-byte descriptor encoding is now complete
 and recorded in [descriptor.md](descriptor.md). It uses this mapper without an
 additional address index and contains no mutable occupancy state.
+
+The geometry is now consumed by the transactional six-region bootstrap in
+[geometry-bootstrap.md](geometry-bootstrap.md). Hierarchical page allocation is
+the next mechanism boundary.

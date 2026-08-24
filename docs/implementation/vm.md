@@ -2,7 +2,7 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; no geometry bootstrap or page pool
+Status: implemented production mechanism; no page pool
 
 ## Contract
 
@@ -96,7 +96,8 @@ Raw commands and results are in
 
 ## Next boundary
 
-The next Phase 2 package should bootstrap guarded payload/metadata windows from
-this backend, trying G16 then explicit G4/G1 fallbacks with full rollback. It
-must keep reservations separate, publish no descriptors until every required
-window exists, and measure reserved-window RSS before page allocation begins.
+The guarded payload/metadata transaction is now complete and recorded in
+[geometry-bootstrap.md](geometry-bootstrap.md). The next backend consumer is
+the hierarchical page/run mechanism. It should commit metadata only for opened
+chunks and keep logical allocation, retention, lazy discard, and decommit as
+separate policy-visible states.

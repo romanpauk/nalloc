@@ -7,6 +7,7 @@ add_executable(
   production_bitmap_benchmark.cpp
   discard_benchmark.cpp
   geometry_benchmark.cpp
+  production_geometry_bootstrap_benchmark.cpp
   reciprocal_benchmark.cpp
   production_size_class_benchmark.cpp
   production_vm_benchmark.cpp
