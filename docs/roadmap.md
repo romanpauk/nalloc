@@ -2,8 +2,10 @@
 
 Status: proposed, 2026-08-24
 
-Implementation status: Phase 0 completed on 2026-08-24. Phase 0A is next. The
-allocator itself is not implemented.
+Implementation status: Phase 0 is complete. Phase 0A is in progress: the fixed
+geometry reservation/arithmetic package completed on 2026-08-24, while size
+class, slab-shape, bitmap, reciprocal, and discard probes remain. The allocator
+itself is not implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later

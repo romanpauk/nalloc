@@ -56,7 +56,7 @@ function(nalloc_configure_quality_targets)
       EXECUTABLE "${CLANG_TIDY_EXECUTABLE}"
       CHECKS ${tidy_checks}
       CONFIG "${tidy_config}"
-      HEADER_FILTER "^${PROJECT_SOURCE_DIR}/(benchmarks|include|src|tests|tools)/.*"
+      HEADER_FILTER "^${PROJECT_SOURCE_DIR}/(benchmarks|experiments|include|src|tests|tools)/.*"
     )
   else()
     nalloc_clang_tidy_init(
@@ -64,7 +64,7 @@ function(nalloc_configure_quality_targets)
       EXECUTABLE "${CLANG_TIDY_EXECUTABLE}"
       CHECKS ${tidy_checks}
       CONFIG "${tidy_config}"
-      HEADER_FILTER "^${PROJECT_SOURCE_DIR}/(benchmarks|include|src|tests|tools)/.*"
+      HEADER_FILTER "^${PROJECT_SOURCE_DIR}/(benchmarks|experiments|include|src|tests|tools)/.*"
       CONFIGURE_PRESET tidy
       BUILD_PRESET tidy
       SOURCE_DIR "${PROJECT_SOURCE_DIR}"
@@ -81,4 +81,3 @@ function(nalloc_configure_quality_targets)
 
   add_custom_target(check DEPENDS check-format check-tidy)
 endfunction()
-

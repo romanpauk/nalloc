@@ -8,9 +8,12 @@ acceptance gates are in [roadmap.md](roadmap.md).
 
 ## 1. Repository findings and project constraints
 
-At design time the repository contains one initial commit and a two-line README.
-There is no code, build system, style, platform layer, test suite, benchmark, or
-earlier architecture to preserve. The conventions here are new decisions.
+At initial design time the repository contained one commit and a two-line
+README, so there were no pre-existing implementation conventions to preserve.
+The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
+foundation plus isolated Phase 0A experiments. The current implementation
+boundary is tracked in [roadmap.md](roadmap.md); experiment code is evidence,
+not a production allocator API.
 
 The CMake conventions are based on `~/projects/latte/cmake`: target-scoped
 settings, CMake presets, CTest, and aggregate `format`, `check-format`,

@@ -20,10 +20,21 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
-Additional presets cover `sanitize`, `tsan`, `benchmark`, and `tidy`. GoogleTest
-and Google Benchmark are pinned and fetched only when their targets are enabled.
-The `format`, `check`, `environment-report`, `size-report`, and
-`assembly-report` targets provide the initial quality and measurement tooling.
+Additional presets cover `sanitize`, `tsan`, `benchmark`, `experiment-sanitize`,
+and `tidy`. GoogleTest and Google Benchmark are pinned and fetched only when
+their targets are enabled. The `format`, `check`, `environment-report`,
+`size-report`, and `assembly-report` targets provide the initial quality and
+measurement tooling.
+
+Architecture probes use the `experiment` preset. For example:
+
+```sh
+cmake --preset experiment
+cmake --build --preset experiment
+build/experiment/experiments/nalloc_geometry_probe --profile=g16
+```
+
+Recorded experiment reports live under [docs/experiments](docs/experiments/).
 
 The design is a benchmarkable hypothesis, not a performance claim. In
 particular, it must demonstrate that its deliberately constrained geometry and

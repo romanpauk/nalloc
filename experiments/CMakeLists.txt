@@ -1,0 +1,12 @@
+add_executable(
+  nalloc_geometry_probe
+  geometry/geometry_arithmetic.h
+  geometry/geometry_probe.c
+)
+target_include_directories(nalloc_geometry_probe PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(nalloc_geometry_probe PRIVATE nalloc_project_options_c)
+if(WIN32)
+  target_link_libraries(nalloc_geometry_probe PRIVATE psapi)
+else()
+  target_compile_definitions(nalloc_geometry_probe PRIVATE _GNU_SOURCE)
+endif()

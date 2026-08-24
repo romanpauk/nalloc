@@ -17,6 +17,7 @@ include(cmake/quality.cmake)
 include(cmake/sanitizers.cmake)
 
 option(NALLOC_BUILD_BENCHMARKS "Build nalloc benchmarks" OFF)
+option(NALLOC_BUILD_EXPERIMENTS "Build architecture assumption probes" OFF)
 option(NALLOC_ENABLE_CLANG_TIDY "Run clang-tidy in compile rules" OFF)
 option(NALLOC_ENABLE_QUALITY_TARGETS "Create format and tidy targets" ON)
 option(NALLOC_WARNINGS_AS_ERRORS "Treat nalloc warnings as errors" ON)
@@ -118,6 +119,12 @@ nalloc_binary_analysis_init()
 nalloc_binary_analysis_enable(TARGET nalloc_environment_report)
 
 set(nalloc_quality_targets nalloc_environment_report)
+
+if(NALLOC_BUILD_EXPERIMENTS)
+  add_subdirectory(experiments)
+  list(APPEND nalloc_quality_targets nalloc_geometry_probe)
+  nalloc_binary_analysis_enable(TARGET nalloc_geometry_probe)
+endif()
 
 if(BUILD_TESTING)
   nalloc_provide_googletest()

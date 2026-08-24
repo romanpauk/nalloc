@@ -45,6 +45,15 @@
       }
     },
     {
+      "name": "experiment-sanitize",
+      "displayName": "Sanitized architecture experiments",
+      "inherits": "sanitize",
+      "binaryDir": "${sourceDir}/build/experiment-sanitize",
+      "cacheVariables": {
+        "NALLOC_BUILD_EXPERIMENTS": "ON"
+      }
+    },
+    {
       "name": "benchmark",
       "displayName": "Release benchmarks",
       "generator": "Ninja",
@@ -53,6 +62,19 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BUILD_TESTING": "OFF",
         "NALLOC_BUILD_BENCHMARKS": "ON",
+        "NALLOC_SANITIZER": "none"
+      }
+    },
+    {
+      "name": "experiment",
+      "displayName": "Architecture experiments",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/experiment",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTING": "ON",
+        "NALLOC_BUILD_BENCHMARKS": "ON",
+        "NALLOC_BUILD_EXPERIMENTS": "ON",
         "NALLOC_SANITIZER": "none"
       }
     },
@@ -67,6 +89,7 @@
         "CMAKE_CXX_COMPILER": "clang++",
         "BUILD_TESTING": "ON",
         "NALLOC_BUILD_BENCHMARKS": "ON",
+        "NALLOC_BUILD_EXPERIMENTS": "ON",
         "NALLOC_ENABLE_CLANG_TIDY": "ON",
         "NALLOC_SANITIZER": "none"
       }
@@ -86,9 +109,24 @@
       "configurePreset": "tsan"
     },
     {
+      "name": "experiment-sanitize",
+      "configurePreset": "experiment-sanitize",
+      "targets": ["nalloc_geometry_probe", "nalloc_tests"]
+    },
+    {
       "name": "benchmark",
       "configurePreset": "benchmark",
       "targets": ["nalloc_benchmarks", "environment-report"]
+    },
+    {
+      "name": "experiment",
+      "configurePreset": "experiment",
+      "targets": [
+        "nalloc_geometry_probe",
+        "nalloc_tests",
+        "nalloc_benchmarks",
+        "environment-report"
+      ]
     },
     {
       "name": "tidy",
@@ -114,6 +152,20 @@
     {
       "name": "tsan",
       "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "experiment",
+      "configurePreset": "experiment",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "experiment-sanitize",
+      "configurePreset": "experiment-sanitize",
       "output": {
         "outputOnFailure": true
       }

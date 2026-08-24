@@ -1,6 +1,11 @@
 include(GoogleTest)
 
-add_executable(nalloc_tests foundation_test.cpp)
+add_executable(
+  nalloc_tests
+  foundation_test.cpp
+  geometry_arithmetic_test.cpp
+)
+target_include_directories(nalloc_tests PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(
   nalloc_tests
   PRIVATE
