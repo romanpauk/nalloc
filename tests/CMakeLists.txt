@@ -3,6 +3,7 @@ include(GoogleTest)
 add_executable(
   nalloc_tests
   base_test.cpp
+  bitmap_test.cpp
   descriptor_test.cpp
   foundation_test.cpp
   core_geometry_test.cpp
@@ -18,6 +19,7 @@ target_link_libraries(
   nalloc_tests
   PRIVATE
     nalloc_project_options_cxx
+    nalloc_bitmap_record_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model

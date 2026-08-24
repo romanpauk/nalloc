@@ -7,8 +7,8 @@ metadata-only remote frees.
 Implementation has started with the Phase 0 foundation, isolated Phase 0A
 architecture experiments, and the first Phase 1 production mechanisms:
 checked arithmetic, compact IDs, fixed geometry, and an allocator-agnostic
-shadow mapper, plus the generated eight-byte page descriptor. No allocation API
-or payload-page management exists yet.
+shadow mapper, the generated eight-byte page descriptor, and owner-local/remote
+bitmap primitives. No allocation API or payload-page management exists yet.
 
 Start with:
 

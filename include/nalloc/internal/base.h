@@ -6,12 +6,23 @@
 #include <stdint.h>
 
 #if defined(_MSC_VER)
+#define NALLOC_ALIGNAS(bytes) __declspec(align(bytes))
 #define NALLOC_NOINLINE __declspec(noinline)
 #define NALLOC_COLD
 #elif defined(__GNUC__) || defined(__clang__)
+#if defined(__cplusplus)
+#define NALLOC_ALIGNAS(bytes) alignas(bytes)
+#else
+#define NALLOC_ALIGNAS(bytes) _Alignas(bytes)
+#endif
 #define NALLOC_NOINLINE __attribute__((noinline))
 #define NALLOC_COLD __attribute__((cold))
 #else
+#if defined(__cplusplus)
+#define NALLOC_ALIGNAS(bytes) alignas(bytes)
+#else
+#define NALLOC_ALIGNAS(bytes) _Alignas(bytes)
+#endif
 #define NALLOC_NOINLINE
 #define NALLOC_COLD
 #endif

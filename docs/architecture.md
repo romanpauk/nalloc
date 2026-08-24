@@ -12,7 +12,8 @@ At initial design time the repository contained one commit and a two-line
 README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
 foundation, isolated Phase 0A experiments, and the first Phase 1 production
-mechanisms. The current implementation boundary is tracked in
+mechanisms, including the compact geometry/descriptor and bitmap packages. The
+current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
 
@@ -470,6 +471,10 @@ amortize line cost. Physical metadata overhead is benchmarked.
 
 No `used` atomic/counter changes each operation. Slow paths calculate exact
 occupancy from valid local bits and acquired remote snapshots.
+
+The reusable local/remote bitmap portion is implemented and measured in
+[implementation/bitmap.md](implementation/bitmap.md). Lifecycle and density
+fields remain reserved policy space; they are not part of the bitmap mechanism.
 
 ### 8.2 Local allocation
 

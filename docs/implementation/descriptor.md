@@ -112,7 +112,7 @@ Raw results are in
 
 ## Next boundary
 
-The next Phase 1 package should promote the proven bitmap experiment into
-allocation-free C11 local and atomic bitmap primitives. It must keep owner-local
-and remote state in separately placeable records; the dense descriptor remains
-unchanged.
+The allocation-free local and C11 atomic bitmap package is now complete and
+recorded in [bitmap.md](bitmap.md). It keeps owner-local and remote state in
+separately placeable records without changing this dense descriptor. The
+remaining Phase 1 boundary is the generated size-class and slab-shape mapper.

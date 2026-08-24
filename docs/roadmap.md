@@ -7,8 +7,8 @@ size-class/slab-shape, bitmap/remote-return, reciprocal slot-index, and Linux
 discard/refault results; cross-platform runtime probes remain. Phase 1 is in
 progress: checked arithmetic, strong compact IDs, geometry profiles, and the
 allocator-agnostic dense shadow mapper plus the generated eight-byte descriptor
-encoding were completed on 2026-08-24. No allocation API or payload-page
-management is implemented.
+encoding and production local/remote bitmap primitives were completed on
+2026-08-24. No allocation API or payload-page management is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -107,8 +107,10 @@ If G16 is unreliable, choose G4/G1; do not hide failure with a general mapping.
 
 Progress: the base/ID/geometry/shadow package is recorded in
 [implementation/geometry.md](implementation/geometry.md), and the descriptor
-package in [implementation/descriptor.md](implementation/descriptor.md).
-Bitmaps and the generated size-class mapper remain.
+package in [implementation/descriptor.md](implementation/descriptor.md). The
+bitmap package is recorded in
+[implementation/bitmap.md](implementation/bitmap.md). Only the generated
+size-class/shape table and mapper remain.
 
 ### Deliverables
 

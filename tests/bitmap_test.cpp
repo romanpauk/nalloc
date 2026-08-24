@@ -1,0 +1,278 @@
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <thread>
+
+#include <gtest/gtest.h>
+
+#include "nalloc/internal/bitmap.h"
+#include "test-support/bitmap_records.h"
+
+namespace {
+
+TEST(Bitmap, BitPrimitivesCoverBoundaries) {
+  EXPECT_EQ(nalloc_u64_low_bits(0U), 0U);
+  EXPECT_EQ(nalloc_u64_low_bits(1U), 1U);
+  EXPECT_EQ(nalloc_u64_low_bits(63U), UINT64_MAX >> 1U);
+  EXPECT_EQ(nalloc_u64_low_bits(64U), UINT64_MAX);
+  EXPECT_EQ(nalloc_u64_low_bits(65U), UINT64_MAX);
+
+  EXPECT_EQ(nalloc_u64_trailing_zeroes(UINT64_C(1)), 0U);
+  EXPECT_EQ(nalloc_u64_trailing_zeroes(UINT64_C(1) << 63U), 63U);
+  EXPECT_EQ(nalloc_u64_population_count(UINT64_C(0)), 0U);
+  EXPECT_EQ(nalloc_u64_population_count(UINT64_MAX), 64U);
+}
+
+TEST(Bitmap, WordGeometryCoversEverySupportedSlotCount) {
+  for (std::uint16_t slot_count = 1U; slot_count <= NALLOC_BITMAP_MAX_SLOTS;
+       ++slot_count) {
+    const std::uint8_t expected_words = static_cast<std::uint8_t>(
+        (slot_count + NALLOC_BITMAP_WORD_BITS - 1U) / NALLOC_BITMAP_WORD_BITS);
+    EXPECT_EQ(nalloc_bitmap_word_count(slot_count), expected_words);
+
+    unsigned int valid_slots = 0U;
+    for (std::uint8_t word = 0U; word < NALLOC_BITMAP_MAX_WORDS; ++word) {
+      const std::uint64_t valid = nalloc_bitmap_valid_word(slot_count, word);
+      valid_slots += nalloc_u64_population_count(valid);
+      if (word >= expected_words) {
+        EXPECT_EQ(valid, 0U);
+      }
+    }
+    EXPECT_EQ(valid_slots, slot_count);
+  }
+}
+
+TEST(Bitmap, RecordsAreSeparateCacheLineUnits) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(0U, 256U, true));
+  nalloc_local_bitmap *local = nalloc_test_local_bitmap(0U);
+  nalloc_remote_bitmap *remote = nalloc_test_remote_bitmap(0U);
+  ASSERT_NE(local, nullptr);
+  ASSERT_NE(remote, nullptr);
+  const auto local_address = reinterpret_cast<std::uintptr_t>(local);
+  const auto remote_address = reinterpret_cast<std::uintptr_t>(remote);
+  EXPECT_EQ(sizeof(nalloc_local_bitmap), NALLOC_CACHE_LINE_BYTES);
+  EXPECT_EQ(alignof(nalloc_local_bitmap), NALLOC_CACHE_LINE_BYTES);
+  EXPECT_EQ(local_address % NALLOC_CACHE_LINE_BYTES, 0U);
+  EXPECT_EQ(remote_address % NALLOC_CACHE_LINE_BYTES, 0U);
+  EXPECT_EQ(remote_address - local_address, NALLOC_CACHE_LINE_BYTES);
+  EXPECT_TRUE(nalloc_remote_bitmap_atomics_are_lock_free(remote));
+}
+
+TEST(Bitmap, AllocatesAndReturnsEveryValidSlot) {
+  constexpr std::array<std::uint16_t, 12> slot_counts{
+      1, 63, 64, 65, 127, 128, 129, 191, 192, 193, 255, 256,
+  };
+  for (const std::uint16_t slot_count : slot_counts) {
+    nalloc_local_bitmap bitmap{};
+    ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, slot_count, true));
+    ASSERT_TRUE(nalloc_local_bitmap_is_canonical(&bitmap));
+    EXPECT_EQ(nalloc_local_bitmap_available(&bitmap), slot_count);
+
+    for (std::uint16_t expected = 0U; expected < slot_count; ++expected) {
+      nalloc_slot_id slot = nalloc_slot_id_invalid();
+      ASSERT_TRUE(nalloc_local_bitmap_allocate(&bitmap, &slot));
+      EXPECT_EQ(slot.value, expected);
+      ASSERT_TRUE(nalloc_local_bitmap_is_canonical(&bitmap));
+    }
+    nalloc_slot_id exhausted = nalloc_slot_id_invalid();
+    EXPECT_FALSE(nalloc_local_bitmap_allocate(&bitmap, &exhausted));
+    EXPECT_EQ(nalloc_local_bitmap_available(&bitmap), 0U);
+
+    for (std::uint16_t slot = slot_count; slot > 0U; --slot) {
+      const nalloc_slot_id returned =
+          nalloc_slot_id_make(static_cast<std::uint16_t>(slot - 1U));
+      EXPECT_TRUE(nalloc_local_bitmap_return_checked(&bitmap, returned));
+      EXPECT_FALSE(nalloc_local_bitmap_return_checked(&bitmap, returned));
+    }
+    EXPECT_EQ(nalloc_local_bitmap_available(&bitmap), slot_count);
+    EXPECT_TRUE(nalloc_local_bitmap_is_canonical(&bitmap));
+  }
+}
+
+TEST(Bitmap, UncheckedLocalPathMaintainsSummaryTransitions) {
+  nalloc_local_bitmap bitmap{};
+  ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, 65U, true));
+  for (std::uint16_t expected = 0U; expected < 65U; ++expected) {
+    nalloc_slot_id slot = nalloc_slot_id_invalid();
+    ASSERT_TRUE(nalloc_local_bitmap_allocate(&bitmap, &slot));
+    EXPECT_EQ(slot.value, expected);
+  }
+  EXPECT_EQ(bitmap.nonempty_word_mask, 0U);
+
+  nalloc_local_bitmap_return(&bitmap, nalloc_slot_id_make(64U));
+  EXPECT_EQ(bitmap.nonempty_word_mask, UINT8_C(2));
+  nalloc_slot_id slot = nalloc_slot_id_invalid();
+  ASSERT_TRUE(nalloc_local_bitmap_allocate(&bitmap, &slot));
+  EXPECT_EQ(slot.value, 64U);
+  EXPECT_EQ(bitmap.nonempty_word_mask, 0U);
+}
+
+TEST(Bitmap, MatchesDeterministicRandomAvailabilityModel) {
+  constexpr std::uint16_t slot_count = 197U;
+  constexpr std::size_t operation_count = 100000U;
+  nalloc_local_bitmap bitmap{};
+  ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, slot_count, true));
+  std::array<bool, slot_count> available{};
+  available.fill(true);
+  std::uint32_t random_state = UINT32_C(0x9e3779b9);
+
+  for (std::size_t operation = 0U; operation < operation_count; ++operation) {
+    random_state ^= random_state << 13U;
+    random_state ^= random_state >> 17U;
+    random_state ^= random_state << 5U;
+    const std::uint16_t candidate =
+        static_cast<std::uint16_t>(random_state % slot_count);
+
+    if (available[candidate]) {
+      nalloc_slot_id allocated = nalloc_slot_id_invalid();
+      ASSERT_TRUE(nalloc_local_bitmap_allocate(&bitmap, &allocated));
+      const auto expected = static_cast<std::uint16_t>(
+          std::find(available.begin(), available.end(), true) -
+          available.begin());
+      EXPECT_EQ(allocated.value, expected);
+      available[expected] = false;
+    } else {
+      ASSERT_TRUE(nalloc_local_bitmap_return_checked(
+          &bitmap, nalloc_slot_id_make(candidate)));
+      available[candidate] = true;
+    }
+    ASSERT_TRUE(nalloc_local_bitmap_is_canonical(&bitmap));
+    EXPECT_EQ(nalloc_local_bitmap_available(&bitmap),
+              std::count(available.begin(), available.end(), true));
+  }
+}
+
+TEST(Bitmap, CheckedOperationsRejectInvalidStateAndSlots) {
+  nalloc_local_bitmap local{};
+  EXPECT_FALSE(nalloc_local_bitmap_initialize(nullptr, 64U, true));
+  EXPECT_FALSE(nalloc_local_bitmap_initialize(&local, 0U, true));
+  EXPECT_FALSE(nalloc_local_bitmap_initialize(
+      &local, static_cast<std::uint16_t>(NALLOC_BITMAP_MAX_SLOTS + 1U), true));
+
+  ASSERT_TRUE(nalloc_local_bitmap_initialize(&local, 65U, false));
+  EXPECT_FALSE(
+      nalloc_local_bitmap_return_checked(&local, nalloc_slot_id_make(65U)));
+  local.free_words[1] = UINT64_C(2);
+  EXPECT_FALSE(nalloc_local_bitmap_is_canonical(&local));
+
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(7U, 65U, false));
+  nalloc_remote_bitmap *remote = nalloc_test_remote_bitmap(7U);
+  EXPECT_FALSE(nalloc_remote_bitmap_return_checked(nullptr, 65U,
+                                                   nalloc_slot_id_make(1U)));
+  EXPECT_FALSE(
+      nalloc_remote_bitmap_return_checked(remote, 0U, nalloc_slot_id_make(1U)));
+  EXPECT_FALSE(nalloc_remote_bitmap_return_checked(remote, 65U,
+                                                   nalloc_slot_id_make(65U)));
+  EXPECT_EQ(nalloc_remote_bitmap_pending(remote, 1U), 0U);
+  EXPECT_EQ(nalloc_remote_bitmap_pending(nullptr, 1U), 0U);
+  EXPECT_EQ(nalloc_remote_bitmap_pending(remote, 0U), 0U);
+  EXPECT_EQ(
+      nalloc_remote_bitmap_pending(
+          remote, static_cast<std::uint8_t>(NALLOC_BITMAP_MAX_WORDS + 1U)),
+      0U);
+  EXPECT_FALSE(nalloc_remote_bitmap_atomics_are_lock_free(nullptr));
+}
+
+TEST(Bitmap, RemoteDuplicateAndOwnerOverlapAreReported) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(1U, 128U, false));
+  nalloc_local_bitmap *local = nalloc_test_local_bitmap(1U);
+  nalloc_remote_bitmap *remote = nalloc_test_remote_bitmap(1U);
+
+  EXPECT_TRUE(nalloc_remote_bitmap_return_checked(remote, 128U,
+                                                  nalloc_slot_id_make(73U)));
+  EXPECT_FALSE(nalloc_remote_bitmap_return_checked(remote, 128U,
+                                                   nalloc_slot_id_make(73U)));
+  EXPECT_EQ(nalloc_local_bitmap_available(local), 0U);
+  EXPECT_EQ(nalloc_remote_bitmap_pending(remote, local->word_count), 1U);
+
+  nalloc_bitmap_drain_result first{};
+  ASSERT_TRUE(nalloc_remote_bitmap_drain_checked(local, remote, &first));
+  EXPECT_EQ(first.returned_count, 1U);
+  EXPECT_FALSE(first.overlap_with_local);
+  EXPECT_EQ(nalloc_local_bitmap_available(local), 1U);
+
+  EXPECT_TRUE(nalloc_remote_bitmap_return_checked(remote, 128U,
+                                                  nalloc_slot_id_make(73U)));
+  nalloc_bitmap_drain_result second{};
+  ASSERT_TRUE(nalloc_remote_bitmap_drain_checked(local, remote, &second));
+  EXPECT_TRUE(second.overlap_with_local);
+}
+
+TEST(Bitmap, RemoteFastPathDrainsAcrossAllWords) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(2U, 256U, false));
+  nalloc_local_bitmap *local = nalloc_test_local_bitmap(2U);
+  nalloc_remote_bitmap *remote = nalloc_test_remote_bitmap(2U);
+
+  constexpr std::array<std::uint16_t, 4> slots{1U, 65U, 129U, 255U};
+  for (const std::uint16_t slot : slots) {
+    nalloc_remote_bitmap_return(remote, nalloc_slot_id_make(slot));
+  }
+  EXPECT_EQ(nalloc_remote_bitmap_pending(remote, local->word_count),
+            slots.size());
+  nalloc_remote_bitmap_drain(local, remote);
+  EXPECT_EQ(nalloc_local_bitmap_available(local), slots.size());
+  EXPECT_EQ(nalloc_remote_bitmap_pending(remote, local->word_count), 0U);
+}
+
+TEST(Bitmap, RemoteReturnsAreNotLostDuringDrain) {
+  constexpr std::size_t producer_count = 4U;
+  ASSERT_TRUE(
+      nalloc_test_bitmap_records_reset(3U, NALLOC_BITMAP_MAX_SLOTS, false));
+  nalloc_local_bitmap *local = nalloc_test_local_bitmap(3U);
+  nalloc_remote_bitmap *remote = nalloc_test_remote_bitmap(3U);
+
+  std::array<std::uint32_t, NALLOC_BITMAP_MAX_SLOTS> publication{};
+  std::array<std::thread, producer_count> producers;
+  std::atomic<bool> start{false};
+  std::atomic<std::size_t> finished{0U};
+
+  for (std::size_t producer = 0U; producer < producer_count; ++producer) {
+    producers[producer] = std::thread([&, producer] {
+      while (!start.load(std::memory_order_acquire)) {
+      }
+      for (std::size_t slot = producer; slot < publication.size();
+           slot += producer_count) {
+        publication[slot] = static_cast<std::uint32_t>(slot + 1U);
+        nalloc_remote_bitmap_return(
+            remote, nalloc_slot_id_make(static_cast<std::uint16_t>(slot)));
+      }
+      finished.fetch_add(1U, std::memory_order_release);
+    });
+  }
+
+  start.store(true, std::memory_order_release);
+  std::uint32_t returned_count = 0U;
+  bool drain_succeeded = true;
+  while (finished.load(std::memory_order_acquire) != producer_count) {
+    nalloc_bitmap_drain_result result{};
+    if (!nalloc_remote_bitmap_drain_checked(local, remote, &result)) {
+      drain_succeeded = false;
+      break;
+    }
+    returned_count += result.returned_count;
+    for (std::size_t word = 0U; word < NALLOC_BITMAP_MAX_WORDS; ++word) {
+      std::uint64_t bits = result.returned_words[word];
+      while (bits != 0U) {
+        const unsigned int bit = nalloc_u64_trailing_zeroes(bits);
+        const std::size_t slot = word * NALLOC_BITMAP_WORD_BITS + bit;
+        EXPECT_EQ(publication[slot], slot + 1U);
+        bits &= bits - 1U;
+      }
+    }
+  }
+  for (auto &producer : producers) {
+    producer.join();
+  }
+  ASSERT_TRUE(drain_succeeded);
+  nalloc_bitmap_drain_result final_result{};
+  ASSERT_TRUE(nalloc_remote_bitmap_drain_checked(local, remote, &final_result));
+  returned_count += final_result.returned_count;
+
+  EXPECT_EQ(returned_count, NALLOC_BITMAP_MAX_SLOTS);
+  EXPECT_EQ(nalloc_local_bitmap_available(local), NALLOC_BITMAP_MAX_SLOTS);
+  EXPECT_EQ(nalloc_remote_bitmap_pending(remote, local->word_count), 0U);
+}
+
+} // namespace
