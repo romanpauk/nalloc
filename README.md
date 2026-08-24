@@ -32,8 +32,10 @@ corruption quarantines only that stable domain. The production run-record plane
 now uses three-level lazy commitment and arithmetic readiness resolution with no
 additional eagerly committed root page. The owned-chunk manifests now also use
 lazy guarded arithmetic placement, and production recovery no longer accepts
-fixture manifest storage. No allocation API or top-level node/NUMA pool exists
-yet.
+fixture manifest storage. The explicitly shared owner registry now has a
+separate lazily committed guarded plane with arithmetic slot and token routing.
+No allocation API, production registry-slot allocator, or top-level node/NUMA
+pool exists yet.
 
 Start with:
 

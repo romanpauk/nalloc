@@ -3,7 +3,7 @@
 Date: 2026-08-24
 
 Status: implemented production mechanism for lifecycle, chunk-record, dense-
-descriptor, manifest, and three-level run-record pages
+descriptor, manifest, registry, and three-level run-record pages
 
 ## Boundary and invariant
 
@@ -16,6 +16,7 @@ VM backend without putting state in payload. It provides:
 - a two-level lazy commit hierarchy for lifecycle, chunk-record, and dense
   descriptor pages;
 - a two-level lazy hierarchy and arithmetic resolver for owned-chunk manifests;
+- a two-level lazy hierarchy and arithmetic resolver for owner-registry records;
 - a three-level lazy hierarchy and arithmetic resolver for run-record pages.
 
 No allocator metadata or allocator pointer resides in payload pages. Commit,
@@ -49,7 +50,8 @@ target_page = align_down(target, page_size);
 
 The lifecycle bias is zero. The chunk-record bias follows all lifecycle pages;
 the descriptor bias follows all lifecycle and chunk-record pages; the manifest
-bias follows all three. Run-root records follow the primary target records in
+bias follows all three; and the registry bias follows the manifest. Run-root
+records follow the primary target records in
 the same state plane and govern pages in a separate run commit-state region.
 Bases, extents, multiply/add, and final record bounds are checked before any
 integer-to-pointer conversion. There is no table, tree, hash, stored pointer,
@@ -64,7 +66,8 @@ At G16/4 KiB:
 | chunk-record target pages | 262,144 / 1 GiB |
 | descriptor target pages | 8,388,608 / 32 GiB |
 | manifest target pages | 64 / 256 KiB |
-| primary target records | 8,667,200 / 66.1255 MiB |
+| registry target pages | 64 / 256 KiB |
+| primary target records | 8,667,264 / 66.1260 MiB |
 | appended run-root records | 65,536 / 512 KiB |
 | page-rounded commit state | 68,228 KiB |
 | commit-state pages | 17,057 |
@@ -235,3 +238,5 @@ its arithmetic resolver are implemented in [run-plane.md](run-plane.md).
 Returned-run drain integration is implemented in
 [returned-run.md](returned-run.md). Guarded manifest placement and production
 recovery resolution are implemented in [manifest-plane.md](manifest-plane.md).
+Guarded owner-registry placement and arithmetic token routing are implemented
+in [registry-plane.md](registry-plane.md).

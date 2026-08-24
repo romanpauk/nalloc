@@ -21,6 +21,7 @@ add_executable(
   production_page_bitmap_benchmark.cpp
   production_page_arena_benchmark.cpp
   production_page_pool_benchmark.cpp
+  production_registry_plane_benchmark.cpp
   production_run_head_benchmark.cpp
   production_run_plane_benchmark.cpp
   production_returned_run_benchmark.cpp

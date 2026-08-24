@@ -24,6 +24,8 @@ nalloc_geometry_region_name(nalloc_geometry_region_kind region_kind) {
     return "lifecycle";
   case NALLOC_GEOMETRY_REGION_MANIFEST:
     return "manifest";
+  case NALLOC_GEOMETRY_REGION_REGISTRY:
+    return "registry";
   case NALLOC_GEOMETRY_REGION_COMMIT_STATE:
     return "commit-state";
   case NALLOC_GEOMETRY_REGION_COMMIT_ROOT:
@@ -129,6 +131,26 @@ bool nalloc_geometry_layout_manifest_record_checked(
              record);
 }
 
+bool nalloc_geometry_layout_registry_record_checked(
+    const nalloc_geometry_layout *layout, uint16_t slot, uintptr_t *record) {
+  if (layout == NULL || record == NULL ||
+      slot >= NALLOC_GEOMETRY_REGISTRY_RECORD_COUNT ||
+      layout->bases[NALLOC_GEOMETRY_REGION_REGISTRY] == 0U ||
+      layout->usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY] <
+          NALLOC_GEOMETRY_REGISTRY_RECORD_BYTES) {
+    return false;
+  }
+  size_t offset = 0U;
+  return nalloc_size_multiply_checked(
+             (size_t)slot, NALLOC_GEOMETRY_REGISTRY_RECORD_BYTES, &offset) &&
+         offset <= layout->usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY] -
+                       NALLOC_GEOMETRY_REGISTRY_RECORD_BYTES &&
+         offset <= UINTPTR_MAX &&
+         nalloc_uintptr_add_checked(
+             layout->bases[NALLOC_GEOMETRY_REGION_REGISTRY], (uintptr_t)offset,
+             record);
+}
+
 bool nalloc_geometry_layout_run_record_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id page,
     uintptr_t *record) {
@@ -171,6 +193,11 @@ nalloc_geometry_primary_target_unit_count(const nalloc_geometry_layout *layout,
              count,
              layout->usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST] /
                  layout->page_size,
+             &count) &&
+         nalloc_size_add_checked(
+             count,
+             layout->usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY] /
+                 layout->page_size,
              target_unit_count);
 }
 
@@ -179,7 +206,8 @@ static bool nalloc_geometry_commit_target_is_supported(
   return target_region == NALLOC_GEOMETRY_REGION_LIFECYCLE ||
          target_region == NALLOC_GEOMETRY_REGION_CHUNK ||
          target_region == NALLOC_GEOMETRY_REGION_DESCRIPTOR ||
-         target_region == NALLOC_GEOMETRY_REGION_MANIFEST;
+         target_region == NALLOC_GEOMETRY_REGION_MANIFEST ||
+         target_region == NALLOC_GEOMETRY_REGION_REGISTRY;
 }
 
 bool nalloc_geometry_layout_commit_location_checked(
@@ -215,6 +243,8 @@ bool nalloc_geometry_layout_commit_location_checked(
   const size_t descriptor_units =
       layout->usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] /
       layout->page_size;
+  const size_t manifest_units =
+      layout->usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST] / layout->page_size;
   size_t state_index = target_unit;
   if (target_region == NALLOC_GEOMETRY_REGION_CHUNK) {
     if (!nalloc_size_add_checked(lifecycle_units, target_unit, &state_index)) {
@@ -235,6 +265,17 @@ bool nalloc_geometry_layout_commit_location_checked(
         !nalloc_size_add_checked(manifest_offset, descriptor_units,
                                  &manifest_offset) ||
         !nalloc_size_add_checked(manifest_offset, target_unit, &state_index)) {
+      return false;
+    }
+  } else if (target_region == NALLOC_GEOMETRY_REGION_REGISTRY) {
+    size_t registry_offset = 0U;
+    if (!nalloc_size_add_checked(lifecycle_units, chunk_units,
+                                 &registry_offset) ||
+        !nalloc_size_add_checked(registry_offset, descriptor_units,
+                                 &registry_offset) ||
+        !nalloc_size_add_checked(registry_offset, manifest_units,
+                                 &registry_offset) ||
+        !nalloc_size_add_checked(registry_offset, target_unit, &state_index)) {
       return false;
     }
   }
@@ -399,6 +440,15 @@ static NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_region_sizes(
           &usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST])) {
     return false;
   }
+  size_t registry_bytes = 0U;
+  if (!nalloc_size_multiply_checked(
+          (size_t)NALLOC_GEOMETRY_REGISTRY_RECORD_COUNT,
+          NALLOC_GEOMETRY_REGISTRY_RECORD_BYTES, &registry_bytes) ||
+      !nalloc_size_align_up_checked(
+          registry_bytes, page_size,
+          &usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY])) {
+    return false;
+  }
   size_t chunk_shard_stride = 0U;
   size_t chunk_shard_count = 0U;
   if (!nalloc_geometry_chunk_shard_stride(page_size, &chunk_shard_stride) ||
@@ -450,6 +500,10 @@ static NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_region_sizes(
                                &target_unit_count) ||
       !nalloc_size_add_checked(target_unit_count,
                                usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST] /
+                                   page_size,
+                               &target_unit_count) ||
+      !nalloc_size_add_checked(target_unit_count,
+                               usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY] /
                                    page_size,
                                &target_unit_count) ||
       !nalloc_size_add_checked(

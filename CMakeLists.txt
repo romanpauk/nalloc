@@ -127,6 +127,7 @@ add_library(
     include/nalloc/internal/page_bitmap.h
     include/nalloc/internal/page_arena.h
     include/nalloc/internal/page_pool.h
+    include/nalloc/internal/registry_plane.h
     include/nalloc/internal/run_head.h
     include/nalloc/internal/run_plane.h
     include/nalloc/internal/returned_run.h
@@ -154,6 +155,7 @@ add_library(
     src/page_bitmap.c
     src/page_arena.c
     src/page_pool.c
+    src/registry_plane.c
     src/run_head.c
     src/run_plane.c
     src/returned_run.c

@@ -198,6 +198,8 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowAndOnlyCommitsRoot) {
             std::size_t{64U} * 1024U * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST],
             std::size_t{256U} * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY],
+            std::size_t{256U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
             std::size_t{68228U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE],
@@ -240,6 +242,8 @@ TEST(GeometryBootstrap, ScalesShadowsWithNativePageSize) {
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE],
             std::size_t{256U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST],
+            std::size_t{256U} * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY],
             std::size_t{256U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
             std::size_t{64U} * 1024U);
@@ -396,6 +400,31 @@ TEST(GeometryBootstrap, MapsLifecycleAndCommitHierarchyWithArithmetic) {
   EXPECT_FALSE(nalloc_geometry_layout_manifest_record_checked(
       &layout, NALLOC_GEOMETRY_MANIFEST_RECORD_COUNT, &last_manifest));
 
+  std::uintptr_t first_registry = 0U;
+  std::uintptr_t last_registry = 0U;
+  ASSERT_TRUE(nalloc_geometry_layout_registry_record_checked(&layout, 0U,
+                                                             &first_registry));
+  ASSERT_TRUE(nalloc_geometry_layout_registry_record_checked(
+      &layout, NALLOC_GEOMETRY_REGISTRY_RECORD_COUNT - 1U, &last_registry));
+  EXPECT_EQ(first_registry, layout.bases[NALLOC_GEOMETRY_REGION_REGISTRY]);
+  EXPECT_EQ(last_registry,
+            first_registry + static_cast<std::uintptr_t>(
+                                 NALLOC_GEOMETRY_REGISTRY_RECORD_COUNT - 1U) *
+                                 NALLOC_GEOMETRY_REGISTRY_RECORD_BYTES);
+  nalloc_geometry_commit_location registry_location{};
+  ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_REGISTRY, first_registry,
+      &registry_location));
+  const std::size_t manifest_state_bytes =
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST] / layout.page_size *
+      NALLOC_METADATA_COMMIT_RECORD_BYTES;
+  EXPECT_EQ(registry_location.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                lifecycle_state_bytes + chunk_state_bytes +
+                descriptor_state_bytes + manifest_state_bytes);
+  EXPECT_FALSE(nalloc_geometry_layout_registry_record_checked(
+      &layout, NALLOC_GEOMETRY_REGISTRY_RECORD_COUNT, &last_registry));
+
   nalloc_geometry_run_commit_location first_run_location{};
   ASSERT_TRUE(nalloc_geometry_layout_run_commit_location_checked(
       &layout, nalloc_page_id_make(0U), &first_run_location));
@@ -404,7 +433,8 @@ TEST(GeometryBootstrap, MapsLifecycleAndCommitHierarchyWithArithmetic) {
       layout.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] / layout.page_size +
       layout.usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] /
           layout.page_size +
-      layout.usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST] / layout.page_size;
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST] / layout.page_size +
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY] / layout.page_size;
   EXPECT_EQ(first_run_location.record,
             layout.bases[NALLOC_GEOMETRY_REGION_RUN]);
   EXPECT_EQ(first_run_location.target_page, first_run_location.record);
@@ -595,6 +625,8 @@ TEST(GeometryBootstrap, NamesRegionsAndRejectsInvalidRequests) {
                "lifecycle");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_MANIFEST),
                "manifest");
+  EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_REGISTRY),
+               "registry");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_COMMIT_STATE),
                "commit-state");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_COMMIT_ROOT),

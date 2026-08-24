@@ -146,5 +146,6 @@ in
 
 The compact owned-chunk manifests now use the guarded arithmetic plane recorded
 in [manifest-plane.md](manifest-plane.md), so stable-domain recovery no longer
-depends on test-fixture storage. Registry-plane bootstrap and top-level node
-ownership remain later integration boundaries.
+depends on test-fixture manifest storage. Guarded registry placement is
+implemented in [registry-plane.md](registry-plane.md); top-level node ownership
+remains a later integration boundary.

@@ -192,11 +192,11 @@ The primary 64-bit profile has a nominal limit of `2^32` payload pages. The
 all-ones page ID is reserved as an invalid sentinel, so the concrete G16/4-KiB
 geometry exposes `2^32 - 1` pages: 16 TiB minus 4 KiB, with a 32-GiB-minus-8-byte
 logical descriptor range. Bootstrap page-rounds that descriptor extent and
-reserves ten separate inaccessible VM regions: payload, dense descriptor,
+reserves twelve separate inaccessible VM regions: payload, dense descriptor,
 owner-local control, shared remote-return control, run control, cold chunk
-control, chunk lifecycle, primary metadata commit state, run commit state, and
-metadata commit root. Only the bounded root is committed and initialized
-eagerly.
+control, chunk lifecycle, owned-chunk manifest, owner registry, primary
+metadata commit state, run commit state, and metadata commit root. Only the
+bounded root is committed and initialized eagerly.
 
 Bases are selected at initialization and remain fixed, not hard-coded absolute
 addresses. Payload and metadata are separate mappings with guard regions around
@@ -256,7 +256,7 @@ target while the ID type and 512-page chunk geometry remain unchanged.
 
 The implemented transaction tries the selected profile and then smaller
 profiles only after reverse-order rollback. It publishes geometry only after
-all ten reservations and commit-root initialization succeed. Every region has
+all twelve reservations and commit-root initialization succeed. Every region has
 a trailing native-page guard.
 Metadata has a one-page leading guard; payload uses a one-chunk leading guard
 to preserve chunk alignment. A failed release leaves an explicit cleanup handle
@@ -350,7 +350,7 @@ tradeoffs are recorded in
 [implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
 
 Only pages corresponding to active, densely packed chunks will be committed.
-The bootstrap reserves ten metadata categories as independent mappings with
+The bootstrap reserves eleven metadata categories as independent mappings with
 guards, allowing category-specific read-only protection and optional protection
 keys. The commit root is always accessible; its record commits and initializes
 one commit-state page, whose records then govern native pages in the lifecycle,
@@ -361,6 +361,10 @@ plane govern a separate run commit-state plane, whose records govern native
 run-record pages.
 The 64-byte owned-chunk manifests occupy a 256-KiB guarded slot-indexed plane
 governed by the same primary hierarchy.
+The 64-byte explicitly shared owner-registry records occupy a separate 256-KiB
+guarded slot-indexed plane governed by that hierarchy. Keeping registry writes
+off immutable manifest and owner-local pages preserves their different
+ownership and future protection policies.
 
 For the G16/4-KiB profile, each direct 64-byte slab-record shadow reserves
 almost 256 GiB, so owner-local plus remote shadows reserve almost 512 GiB. The
@@ -368,10 +372,12 @@ implemented 32-byte run-head shadow reserves another 128 GiB, and the
 implemented 128-byte chunk page record reserves 1 GiB. Including the 32 GiB
 dense descriptor window, the
 baseline virtual metadata budget is about 673 GiB beside a 16 TiB payload
-window. The lifecycle, manifest, primary commit-state, run commit-state, and
-commit-root reservations add 64 MiB, 256 KiB, 68,228 KiB, 256 MiB, and 136 KiB.
+window. The lifecycle, manifest, registry, primary commit-state, run commit-
+state, and commit-root reservations add 64 MiB, 256 KiB, 256 KiB, 68,228 KiB,
+256 MiB, and 136 KiB.
 Descriptor pages account for 64 MiB of primary state records; run-state pages
-add 512 KiB and manifest target pages add 512 bytes of records to that plane.
+add 512 KiB, and manifest plus registry target pages add 1,024 bytes of records
+to that plane.
 These are sparse reservations; only the unchanged 136-KiB root is eagerly
 committed at G16/4 KiB. Bootstrap validation confirms one root commit and falls
 back to smaller profiles on mapping or root-
@@ -1025,7 +1031,7 @@ baseline.
 The injected C backend exposes page/huge-page query, aligned reserve, commit,
 lazy discard, decommit, release, protect/guard, and later optional NUMA and
 pressure hooks. The implemented contract and measurements are recorded in
-[implementation/vm.md](implementation/vm.md). Its guarded eleven-region bootstrap
+[implementation/vm.md](implementation/vm.md). Its guarded twelve-region bootstrap
 and fallback transaction are recorded in
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
 Regions are `uintptr_t` base plus `size_t` length; conversion to pointers is
@@ -1097,6 +1103,7 @@ Stable mechanisms:
 - owner-local chunk page arena;
 - stable-owner versioned return queue, level-triggered abandoned set, and
   immutable owned-chunk manifest;
+- guarded arithmetic owner-registry placement and compact-token routing;
 - stable-domain abandonment, validated recovery, returned-run reconciliation,
   rejection rollback, and exact-domain quarantine;
 - hierarchical page/run allocation;

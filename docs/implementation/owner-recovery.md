@@ -160,6 +160,7 @@ Raw commands, variability, object sizes, and assembly notes are in
 ## Next boundary
 
 Guarded manifest placement is complete in
-[manifest-plane.md](manifest-plane.md). A production node bootstrap must next
-own registry, abandoned-set, and claim-directory storage before Phase 3 thread
-registration can stop using fixtures.
+[manifest-plane.md](manifest-plane.md), and guarded registry placement is
+complete in [registry-plane.md](registry-plane.md). A production node bootstrap
+must next own registry slot policy, abandoned-set, and claim-directory storage
+before Phase 3 thread registration can stop using fixtures.
