@@ -1,0 +1,63 @@
+#ifndef NALLOC_INTERNAL_DESCRIPTOR_SPAN_H
+#define NALLOC_INTERNAL_DESCRIPTOR_SPAN_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "nalloc/internal/descriptor.h"
+#include "nalloc/internal/geometry_bootstrap.h"
+#include "nalloc/internal/metadata_transaction.h"
+#include "nalloc/internal/vm.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NALLOC_DESCRIPTOR_SPAN_CAPACITY UINT16_C(512)
+
+#if defined(__cplusplus)
+static_assert(NALLOC_DESCRIPTOR_SPAN_CAPACITY == NALLOC_CHUNK_PAGES);
+#else
+_Static_assert(NALLOC_DESCRIPTOR_SPAN_CAPACITY == NALLOC_CHUNK_PAGES,
+               "descriptor spans are bounded by one payload chunk");
+#endif
+
+/* Baseline spans stay in one chunk and therefore in one native descriptor
+ * page. Validation performs no metadata access. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_span_is_valid(const nalloc_geometry_layout *layout,
+                                nalloc_page_id first_page, uint16_t page_count,
+                                nalloc_page_descriptor descriptor);
+
+/* Makes the span's descriptor page accessible through the shared
+ * skip-don't-wait metadata transaction. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_metadata_transaction_result
+nalloc_descriptor_span_prepare(const nalloc_geometry_layout *layout,
+                               const nalloc_vm_backend *backend,
+                               nalloc_owner_token owner,
+                               nalloc_page_id first_page, uint16_t page_count);
+
+/* Prepare must have returned READY. The owner is the only writer of this
+ * span. Publish requires all records UNUSED; retire requires an exact match
+ * and is failure-atomic with respect to descriptor contents. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_publish_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t page_count, nalloc_page_descriptor descriptor);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_retire_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t page_count, nalloc_page_descriptor expected);
+
+/* The caller establishes that this chunk's descriptor metadata page is
+ * committed and remains accessible. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_chunk_is_unused(const nalloc_geometry_layout *layout,
+                                  nalloc_chunk_id chunk);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_chunk_is_canonical(const nalloc_geometry_layout *layout,
+                                     nalloc_chunk_id chunk);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif
+
+#endif

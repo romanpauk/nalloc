@@ -111,6 +111,7 @@ add_library(
     include/nalloc/internal/chunk_lifecycle.h
     include/nalloc/internal/chunk_directory.h
     include/nalloc/internal/descriptor.h
+    include/nalloc/internal/descriptor_span.h
     include/nalloc/internal/geometry.h
     include/nalloc/internal/geometry_bootstrap.h
     include/nalloc/internal/hierarchical_bitmap.h
@@ -130,6 +131,7 @@ add_library(
     src/chunk_lifecycle.c
     src/chunk_directory.c
     src/descriptor.c
+    src/descriptor_span.c
     src/geometry.c
     src/geometry_bootstrap.c
     src/hierarchical_bitmap.c

@@ -9,6 +9,7 @@ add_executable(
   chunk_lifecycle_test.cpp
   chunk_directory_test.cpp
   descriptor_test.cpp
+  descriptor_span_test.cpp
   foundation_test.cpp
   geometry_bootstrap_test.cpp
   core_geometry_test.cpp

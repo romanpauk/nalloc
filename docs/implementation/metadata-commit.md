@@ -37,6 +37,12 @@ state for those two planes at the largest geometry. Larger commit units may
 reduce the cost, but must not couple unrelated hot ownership or enlarge the
 capacity stranded by one stalled initializer without measurement.
 
+Descriptor publication appends 8,388,608 native descriptor pages to the same
+arithmetic hierarchy at G16/4 KiB. Their additional 64 MiB of lazy state and
+128 KiB of page-rounded eager root growth are recorded in
+[metadata-plane.md](metadata-plane.md); the standalone record mechanism and its
+eight-byte cost do not change.
+
 ## State and transaction contract
 
 ```text
@@ -170,4 +176,6 @@ Raw commands and results are in
 The guarded mappings and fake-backend-tested VM transaction are complete and
 recorded in [metadata-plane.md](metadata-plane.md). Their top-level claim and
 owner-local integration is recorded in [page-arena.md](page-arena.md).
-Descriptor publication is the next acquisition boundary.
+Descriptor publication is implemented in
+[descriptor-publication.md](descriptor-publication.md). External run-head
+records and owner-registry recovery are the next acquisition boundary.

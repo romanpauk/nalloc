@@ -1,12 +1,14 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "nalloc/internal/chunk_lifecycle.h"
+#include "nalloc/internal/descriptor_span.h"
 #include "nalloc/internal/geometry_bootstrap.h"
 #include "nalloc/internal/metadata_plane.h"
 #include "nalloc/internal/page_arena.h"
@@ -20,6 +22,65 @@ struct BlockingInitializer {
   std::atomic_bool entered{false};
   std::atomic_bool proceed{false};
 };
+
+struct FailingCommitBackend {
+  const nalloc_vm_backend *inner{};
+  unsigned int commit_calls{};
+  unsigned int failed_commit_call{};
+};
+
+nalloc_vm_status forwarding_query(void *context, nalloc_vm_info *info) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  return failing.inner->query(failing.inner->context, info);
+}
+
+nalloc_vm_status forwarding_reserve(void *context, std::size_t bytes,
+                                    std::size_t alignment,
+                                    nalloc_vm_region *region) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  return failing.inner->reserve(failing.inner->context, bytes, alignment,
+                                region);
+}
+
+nalloc_vm_status failing_commit(void *context, std::uintptr_t address,
+                                std::size_t bytes) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  ++failing.commit_calls;
+  if (failing.commit_calls == failing.failed_commit_call) {
+    return NALLOC_VM_OUT_OF_MEMORY;
+  }
+  return failing.inner->commit(failing.inner->context, address, bytes);
+}
+
+nalloc_vm_status forwarding_decommit(void *context, std::uintptr_t address,
+                                     std::size_t bytes) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  return failing.inner->decommit(failing.inner->context, address, bytes);
+}
+
+nalloc_vm_status forwarding_discard(void *context, std::uintptr_t address,
+                                    std::size_t bytes) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  return failing.inner->discard(failing.inner->context, address, bytes);
+}
+
+nalloc_vm_status forwarding_protect(void *context, std::uintptr_t address,
+                                    std::size_t bytes,
+                                    nalloc_vm_access access) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  return failing.inner->protect(failing.inner->context, address, bytes, access);
+}
+
+nalloc_vm_status forwarding_release(void *context, nalloc_vm_region region) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  return failing.inner->release(failing.inner->context, region);
+}
+
+nalloc_vm_backend make_failing_backend(FailingCommitBackend &failing) {
+  return {&failing,           forwarding_query,    forwarding_reserve,
+          failing_commit,     forwarding_decommit, forwarding_discard,
+          forwarding_protect, forwarding_release};
+}
 
 struct ModelRun {
   nalloc_page_id page;
@@ -83,6 +144,19 @@ nalloc_vm_status initialize_lifecycle_blocking(void *context,
   // NOLINTEND(performance-no-int-to-ptr)
 }
 
+nalloc_vm_status initialize_descriptor_blocking(void *context,
+                                                std::uintptr_t address,
+                                                std::size_t bytes) {
+  auto &state = *static_cast<BlockingInitializer *>(context);
+  state.entered.store(true, std::memory_order_release);
+  while (!state.proceed.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  std::memset(reinterpret_cast<void *>(address), 0, bytes);
+  return NALLOC_VM_OK;
+}
+
 bool reset_claim_plane() {
   for (std::uint32_t group = 0U; group < group_count; ++group) {
     if (!nalloc_test_chunk_claim_group_reset(
@@ -126,6 +200,24 @@ protected:
         arena, nalloc_test_chunk_claim_directory(),
         nalloc_test_chunk_claim_groups(), group_count, &layout_, backend_,
         start_group, start_local, group_count, chunk);
+  }
+
+  nalloc_page_descriptor page_run(nalloc_page_id first, std::uint16_t count,
+                                  std::uint8_t flags = 0U) {
+    nalloc_page_descriptor descriptor{};
+    EXPECT_TRUE(nalloc_page_descriptor_make_page_run({first, count, flags},
+                                                     &descriptor));
+    return descriptor;
+  }
+
+  nalloc_page_descriptor slab(const nalloc_page_arena &arena,
+                              nalloc_page_id first) {
+    nalloc_page_descriptor descriptor{};
+    EXPECT_TRUE(nalloc_page_descriptor_make_slab(
+        {arena.owner, nalloc_geometry_page_in_chunk_unchecked(first),
+         nalloc_class_id_make(4U), 4U, 0U},
+        &descriptor));
+    return descriptor;
   }
 
   const nalloc_vm_backend *backend_{};
@@ -241,6 +333,314 @@ TEST_F(PageArenaPlatform, BoundsOwnedCapacityAndRejectsNonemptyRetirement) {
             NALLOC_PAGE_ARENA_UNAVAILABLE);
   EXPECT_TRUE(
       nalloc_page_arena_release_run_checked(&arena, &layout_, page, 1U));
+}
+
+TEST_F(PageArenaPlatform, PublishesAndRetiresSlabAndRunDescriptorsExternally) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(27))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+
+  nalloc_page_id slab_first = nalloc_page_id_invalid();
+  ASSERT_TRUE(
+      nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 8U, &slab_first));
+  const nalloc_page_descriptor slab_descriptor = slab(arena, slab_first);
+  EXPECT_EQ(nalloc_page_arena_publish_reserved_run(
+                &arena, &layout_, backend_, slab_first, 8U, slab_descriptor)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  EXPECT_EQ(arena.described_chunk_mask, 1U);
+
+  nalloc_page_id run_first = nalloc_page_id_invalid();
+  ASSERT_TRUE(
+      nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 32U, &run_first));
+  const nalloc_page_descriptor run_descriptor = page_run(run_first, 32U, 7U);
+  EXPECT_EQ(nalloc_page_arena_publish_reserved_run(
+                &arena, &layout_, backend_, run_first, 32U, run_descriptor)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena, &layout_));
+
+  uintptr_t descriptor_address = 0U;
+  ASSERT_TRUE(nalloc_geometry_descriptor_checked(&layout_.geometry, run_first,
+                                                 &descriptor_address));
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const auto *descriptors =
+      reinterpret_cast<const nalloc_page_descriptor *>(descriptor_address);
+  // NOLINTEND(performance-no-int-to-ptr)
+  for (std::uint16_t page = 0U; page < 32U; ++page) {
+    EXPECT_EQ(nalloc_page_descriptor_raw(descriptors[page]),
+              nalloc_page_descriptor_raw(run_descriptor));
+  }
+
+  EXPECT_TRUE(nalloc_page_arena_release_described_run_checked(&arena, &layout_,
+                                                              slab_first, 8U));
+  EXPECT_TRUE(nalloc_page_arena_release_described_run_checked(&arena, &layout_,
+                                                              run_first, 32U));
+  EXPECT_TRUE(nalloc_descriptor_chunk_is_unused(&layout_, chunk));
+  EXPECT_EQ(nalloc_page_arena_retire_empty(
+                &arena, 0U, nalloc_test_chunk_claim_directory(),
+                nalloc_test_chunk_claim_groups(), group_count, &layout_)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+}
+
+TEST_F(PageArenaPlatform, EmptyRetirementRequiresDescriptorsToDisappearFirst) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(28))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  nalloc_page_id first = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 4U, &first));
+  ASSERT_EQ(nalloc_page_arena_publish_reserved_run(
+                &arena, &layout_, backend_, first, 4U, page_run(first, 4U))
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+
+  ASSERT_TRUE(
+      nalloc_page_arena_release_run_checked(&arena, &layout_, first, 4U));
+  EXPECT_EQ(nalloc_page_arena_retire_empty(
+                &arena, 0U, nalloc_test_chunk_claim_directory(),
+                nalloc_test_chunk_claim_groups(), group_count, &layout_)
+                .outcome,
+            NALLOC_PAGE_ARENA_UNAVAILABLE);
+
+  nalloc_page_id reserved_again = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 4U,
+                                             &reserved_again));
+  ASSERT_EQ(reserved_again.value, first.value);
+  ASSERT_TRUE(nalloc_page_arena_release_described_run_checked(
+      &arena, &layout_, reserved_again, 4U));
+  EXPECT_EQ(nalloc_page_arena_retire_empty(
+                &arena, 0U, nalloc_test_chunk_claim_directory(),
+                nalloc_test_chunk_claim_groups(), group_count, &layout_)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+}
+
+TEST_F(PageArenaPlatform,
+       StalledDescriptorInitializerReturnsReservationAndDoesNotBlockOthers) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(29))));
+  nalloc_chunk_id first_chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &first_chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  const auto chunks_per_descriptor_page = static_cast<std::uint16_t>(
+      layout_.page_size / (NALLOC_CHUNK_PAGES * NALLOC_DESCRIPTOR_BYTES));
+  nalloc_chunk_id independent_chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &independent_chunk, 0U, chunks_per_descriptor_page)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+
+  nalloc_page_id blocked_page = nalloc_page_id_invalid();
+  ASSERT_TRUE(
+      nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 6U, &blocked_page));
+  uintptr_t descriptor_address = 0U;
+  ASSERT_TRUE(nalloc_geometry_descriptor_checked(
+      &layout_.geometry, blocked_page, &descriptor_address));
+  BlockingInitializer blocker{};
+  nalloc_metadata_transaction_result blocked_result{};
+  std::thread blocked([&] {
+    blocked_result = nalloc_metadata_page_ensure(
+        &layout_, NALLOC_GEOMETRY_REGION_DESCRIPTOR, descriptor_address,
+        nalloc_owner_token_make(UINT32_C(91)), backend_,
+        initialize_descriptor_blocking, &blocker);
+  });
+  while (!blocker.entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  EXPECT_EQ(nalloc_page_arena_publish_reserved_run(&arena, &layout_, backend_,
+                                                   blocked_page, 6U,
+                                                   page_run(blocked_page, 6U))
+                .outcome,
+            NALLOC_PAGE_ARENA_SKIPPED);
+  nalloc_page_id returned_page = nalloc_page_id_invalid();
+  ASSERT_TRUE(
+      nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 6U, &returned_page));
+  EXPECT_EQ(returned_page.value, blocked_page.value);
+
+  nalloc_page_id independent_page = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&arena, &layout_, 1U, 5U,
+                                             &independent_page));
+  ASSERT_EQ(nalloc_geometry_chunk_id_unchecked(independent_page).value,
+            independent_chunk.value);
+  EXPECT_EQ(nalloc_page_arena_publish_reserved_run(
+                &arena, &layout_, backend_, independent_page, 5U,
+                page_run(independent_page, 5U))
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+
+  blocker.proceed.store(true, std::memory_order_release);
+  blocked.join();
+  ASSERT_EQ(blocked_result.outcome, NALLOC_METADATA_TRANSACTION_READY);
+  EXPECT_EQ(nalloc_page_arena_publish_reserved_run(&arena, &layout_, backend_,
+                                                   returned_page, 6U,
+                                                   page_run(returned_page, 6U))
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  EXPECT_TRUE(nalloc_page_arena_release_described_run_checked(
+      &arena, &layout_, returned_page, 6U));
+  EXPECT_TRUE(nalloc_page_arena_release_described_run_checked(
+      &arena, &layout_, independent_page, 5U));
+}
+
+TEST_F(PageArenaPlatform, DescriptorStateCommitFailureReturnsLogicalRun) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(30))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  nalloc_page_id first = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 3U, &first));
+
+  FailingCommitBackend failing{backend_, 0U, 1U};
+  const nalloc_vm_backend injected = make_failing_backend(failing);
+  const nalloc_page_arena_result result =
+      nalloc_page_arena_publish_reserved_run(&arena, &layout_, &injected, first,
+                                             3U, page_run(first, 3U));
+  EXPECT_EQ(result.outcome, NALLOC_PAGE_ARENA_QUARANTINED);
+  EXPECT_EQ(result.operation_status, NALLOC_VM_OUT_OF_MEMORY);
+  EXPECT_EQ(arena.described_chunk_mask, 0U);
+  nalloc_page_id returned = nalloc_page_id_invalid();
+  ASSERT_TRUE(
+      nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 3U, &returned));
+  EXPECT_EQ(returned.value, first.value);
+  EXPECT_TRUE(
+      nalloc_page_arena_release_run_checked(&arena, &layout_, returned, 3U));
+}
+
+TEST_F(PageArenaPlatform, DescriptorTargetCommitFailureReturnsLogicalRun) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(31))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  nalloc_page_id first = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 9U, &first));
+
+  FailingCommitBackend failing{backend_, 0U, 2U};
+  const nalloc_vm_backend injected = make_failing_backend(failing);
+  const nalloc_page_arena_result result =
+      nalloc_page_arena_publish_reserved_run(&arena, &layout_, &injected, first,
+                                             9U, page_run(first, 9U));
+  EXPECT_EQ(result.outcome, NALLOC_PAGE_ARENA_QUARANTINED);
+  EXPECT_EQ(result.operation_status, NALLOC_VM_OUT_OF_MEMORY);
+  EXPECT_EQ(failing.commit_calls, 2U);
+  EXPECT_EQ(arena.described_chunk_mask, 0U);
+  nalloc_page_id returned = nalloc_page_id_invalid();
+  ASSERT_TRUE(
+      nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 9U, &returned));
+  EXPECT_EQ(returned.value, first.value);
+  EXPECT_TRUE(
+      nalloc_page_arena_release_run_checked(&arena, &layout_, returned, 9U));
+}
+
+TEST_F(PageArenaPlatform, DescriptorMaskFollowsCompactedArenaEntry) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(32))));
+  nalloc_chunk_id first_chunk = nalloc_chunk_id_invalid();
+  nalloc_chunk_id second_chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &first_chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  ASSERT_EQ(acquire(&arena, &second_chunk, 0U, 1U).outcome,
+            NALLOC_PAGE_ARENA_OK);
+  nalloc_page_id page = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&arena, &layout_, 1U, 2U, &page));
+  ASSERT_EQ(nalloc_page_arena_publish_reserved_run(&arena, &layout_, backend_,
+                                                   page, 2U, page_run(page, 2U))
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  EXPECT_EQ(arena.described_chunk_mask, 2U);
+
+  ASSERT_EQ(nalloc_page_arena_retire_empty(
+                &arena, 0U, nalloc_test_chunk_claim_directory(),
+                nalloc_test_chunk_claim_groups(), group_count, &layout_)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  ASSERT_EQ(arena.chunk_count, 1U);
+  EXPECT_EQ(arena.entries[0].chunk.value, second_chunk.value);
+  EXPECT_EQ(arena.described_chunk_mask, 1U);
+  EXPECT_TRUE(nalloc_page_arena_release_described_run_checked(&arena, &layout_,
+                                                              page, 2U));
+}
+
+TEST_F(PageArenaPlatform, MatchesRandomDescribedRunModel) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(33))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  std::array<bool, NALLOC_CHUNK_PAGES> available{};
+  available.fill(true);
+  std::vector<ModelRun> live;
+  std::uint32_t random = UINT32_C(0x1db4c7a9);
+  for (std::size_t operation = 0U; operation < 5000U; ++operation) {
+    const bool allocate =
+        live.empty() || (random_next(random) & UINT32_C(3)) != 0U;
+    if (allocate) {
+      const std::uint16_t count =
+          static_cast<std::uint16_t>(1U + random_next(random) % UINT32_C(32));
+      std::uint16_t expected = NALLOC_CHUNK_PAGES;
+      std::uint16_t length = 0U;
+      for (std::uint16_t page = 0U; page < NALLOC_CHUNK_PAGES; ++page) {
+        length = available[page] ? static_cast<std::uint16_t>(length + 1U) : 0U;
+        if (length == count) {
+          expected = static_cast<std::uint16_t>(page + 1U - count);
+          break;
+        }
+      }
+      nalloc_page_id first = nalloc_page_id_invalid();
+      const bool allocated =
+          nalloc_page_arena_allocate_run(&arena, &layout_, 0U, count, &first);
+      ASSERT_EQ(allocated, expected != NALLOC_CHUNK_PAGES);
+      if (allocated) {
+        EXPECT_EQ(nalloc_geometry_page_in_chunk_unchecked(first).value,
+                  expected);
+        ASSERT_EQ(nalloc_page_arena_publish_reserved_run(
+                      &arena, &layout_, backend_, first, count,
+                      page_run(first, count,
+                               static_cast<std::uint8_t>(random & UINT32_C(7))))
+                      .outcome,
+                  NALLOC_PAGE_ARENA_OK);
+        for (std::uint16_t page = expected;
+             page < static_cast<std::uint16_t>(expected + count); ++page) {
+          ASSERT_TRUE(available[page]);
+          available[page] = false;
+        }
+        live.push_back({first, count, 0U, expected});
+      }
+    } else {
+      const std::size_t selected = random_next(random) % live.size();
+      const ModelRun run = live[selected];
+      ASSERT_TRUE(nalloc_page_arena_release_described_run_checked(
+          &arena, &layout_, run.page, run.count));
+      for (std::uint16_t page = run.local;
+           page < static_cast<std::uint16_t>(run.local + run.count); ++page) {
+        ASSERT_FALSE(available[page]);
+        available[page] = true;
+      }
+      live[selected] = live.back();
+      live.pop_back();
+    }
+    if ((operation & 63U) == 0U) {
+      ASSERT_TRUE(nalloc_page_arena_is_canonical(&arena, &layout_));
+    }
+  }
+  for (const ModelRun run : live) {
+    ASSERT_TRUE(nalloc_page_arena_release_described_run_checked(
+        &arena, &layout_, run.page, run.count));
+  }
+  EXPECT_TRUE(nalloc_descriptor_chunk_is_unused(&layout_, chunk));
 }
 
 TEST_F(PageArenaPlatform, RejectsIncompleteBackendBeforeConsumingClaim) {

@@ -2,6 +2,7 @@
 
 #include <benchmark/benchmark.h>
 
+#include "nalloc/internal/descriptor_span.h"
 #include "nalloc/internal/geometry_bootstrap.h"
 #include "nalloc/internal/page_arena.h"
 #include "test-support/chunk_claim_groups.h"
@@ -93,6 +94,18 @@ public:
                  nalloc_test_chunk_claim_groups(), benchmark_group_count,
                  &layout_, backend_, 0U, 0U, benchmark_group_count, &chunk)
                  .outcome == NALLOC_PAGE_ARENA_OK;
+    if (ready_) {
+      nalloc_page_id page = nalloc_page_id_invalid();
+      nalloc_page_descriptor descriptor{};
+      ready_ =
+          nalloc_page_arena_allocate_run(&arena_, &layout_, 0U, 1U, &page) &&
+          nalloc_page_descriptor_make_page_run({page, 1U, 0U}, &descriptor) &&
+          nalloc_page_arena_publish_reserved_run(&arena_, &layout_, backend_,
+                                                 page, 1U, descriptor)
+                  .outcome == NALLOC_PAGE_ARENA_OK &&
+          nalloc_page_arena_release_described_run_checked(&arena_, &layout_,
+                                                          page, 1U);
+    }
   }
 
   void TearDown(const benchmark::State &) override {
@@ -151,9 +164,82 @@ BENCHMARK_DEFINE_F(PageArenaFixture, local_run_32_allocate_release)
   }
 }
 
+BENCHMARK_DEFINE_F(PageArenaFixture, descriptor_span_publish_retire)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform arena setup failed");
+    return;
+  }
+  const auto page_count = static_cast<std::uint16_t>(state.range(0));
+  const nalloc_page_id first = nalloc_page_id_make(0U);
+  nalloc_page_descriptor descriptor{};
+  if (!nalloc_page_descriptor_make_page_run({first, page_count, 0U},
+                                            &descriptor)) {
+    state.SkipWithError("descriptor construction failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    const bool published = nalloc_descriptor_span_publish_checked(
+        &layout_, first, page_count, descriptor);
+    const bool retired =
+        published && nalloc_descriptor_span_retire_checked(
+                         &layout_, first, page_count, descriptor);
+    benchmark::DoNotOptimize(descriptor.bits);
+    if (!retired) {
+      state.SkipWithError("descriptor span operation failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() * page_count);
+}
+
+BENCHMARK_DEFINE_F(PageArenaFixture, described_run_allocate_release)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform arena setup failed");
+    return;
+  }
+  const auto page_count = static_cast<std::uint16_t>(state.range(0));
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    nalloc_page_id page = nalloc_page_id_invalid();
+    nalloc_page_descriptor descriptor{};
+    const bool allocated = nalloc_page_arena_allocate_run(&arena_, &layout_, 0U,
+                                                          page_count, &page);
+    const bool constructed =
+        allocated && nalloc_page_descriptor_make_page_run(
+                         {page, page_count, 0U}, &descriptor);
+    const bool published =
+        constructed &&
+        nalloc_page_arena_publish_reserved_run(&arena_, &layout_, backend_,
+                                               page, page_count, descriptor)
+                .outcome == NALLOC_PAGE_ARENA_OK;
+    const bool released =
+        published && nalloc_page_arena_release_described_run_checked(
+                         &arena_, &layout_, page, page_count);
+    benchmark::DoNotOptimize(page.value);
+    if (!released) {
+      state.SkipWithError("described arena operation failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() * page_count);
+}
+
 BENCHMARK(claim_directory_select_release);
 BENCHMARK(claim_directory_ceiling_empty);
 BENCHMARK_REGISTER_F(PageArenaFixture, local_page_allocate_release);
 BENCHMARK_REGISTER_F(PageArenaFixture, local_run_32_allocate_release);
+BENCHMARK_REGISTER_F(PageArenaFixture, descriptor_span_publish_retire)
+    ->Arg(1)
+    ->Arg(8)
+    ->Arg(32)
+    ->Arg(NALLOC_CHUNK_PAGES);
+BENCHMARK_REGISTER_F(PageArenaFixture, described_run_allocate_release)
+    ->Arg(1)
+    ->Arg(8)
+    ->Arg(32)
+    ->Arg(NALLOC_CHUNK_PAGES);
 
 } // namespace

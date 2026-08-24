@@ -350,9 +350,9 @@ Only pages corresponding to active, densely packed chunks will be committed.
 The bootstrap reserves eight metadata categories as independent mappings with
 guards, allowing category-specific read-only protection and optional protection
 keys. The commit root is always accessible; its record commits and initializes
-one commit-state page, whose records then govern native pages in the lifecycle
-and chunk-record planes. This preserves arithmetic lookup without changing the
-owner-local chunk-record stride.
+one commit-state page, whose records then govern native pages in the lifecycle,
+chunk-record, and dense-descriptor planes. Fixed plane biases preserve
+arithmetic lookup without changing owner-local record geometry.
 
 For the G16/4-KiB profile, each direct 64-byte slab-record shadow reserves
 almost 256 GiB, so owner-local plus remote shadows reserve almost 512 GiB. A
@@ -361,13 +361,13 @@ run-head shadow reserves another 128 GiB, and the implemented 128-byte chunk
 page record reserves 1 GiB. Including the 32 GiB dense descriptor window, the
 baseline virtual metadata budget is about 673 GiB beside a 16 TiB payload
 window. The lifecycle, commit-state, and commit-root reservations add 64 MiB,
-2.125 MiB, and 8 KiB. These are sparse reservations; only the 8-KiB root is
-eagerly committed at G16/4 KiB. Bootstrap validation confirms one root commit
-and falls back to smaller profiles on mapping or root-initialization failure;
-the implemented
-page-pool snapshot now reconciles committed metadata units, but workload-level
-resident behavior remains to be measured as shadows are populated. Smaller
-profiles scale them down proportionally.
+66.125 MiB, and 136 KiB. Descriptor pages account for 64 MiB of commit-state
+records at the G16 ceiling. These are sparse reservations; only the 136-KiB
+root is eagerly committed at G16/4 KiB. Bootstrap validation confirms one root
+commit and falls back to smaller profiles on mapping or root-initialization
+failure; the implemented page-pool snapshot now reconciles committed metadata
+units, but workload-level resident behavior remains to be measured as shadows
+are populated. Smaller profiles scale them down proportionally.
 
 ## 5. Metadata categories and protection
 
@@ -829,6 +829,17 @@ access. Empty retirement removes the local entry before publishing lifecycle
 eight-chunk bound is an initial replaceable policy ceiling, not a claim that
 eight is optimal.
 
+The implemented descriptor-span mechanism publishes one immutable slab or
+page-run descriptor across an already reserved owner-local run of at most 512
+pages. Such a run occupies at most one native descriptor page. The existing
+metadata hierarchy makes that page accessible before ordinary descriptor
+writes; a skipped, retryable, or quarantined preparation returns the
+unpublished logical pages to the same arena. Retirement validates and clears
+the complete span before returning page-bitmap bits. One byte in the unchanged
+80-byte arena records which of its eight entries has observed a descriptor
+page, so empty chunk retirement refuses availability until every descriptor in
+that chunk is `UNUSED`.
+
 Large requests initially use size-segregated fixed-geometry extent zones. Each
 zone is an array of equal-size, naturally aligned extents, so one authoritative
 atomic bit claims the whole multi-chunk extent and the VM backend commits its
@@ -861,6 +872,13 @@ not spin on `COMMITTING` or `ROLLING_BACK`. Failed initialization first
 release-publishes `ROLLING_BACK`; only successful decommit restores
 `UNCOMMITTED`. A failed or otherwise uncertain VM operation release-publishes
 `QUARANTINED` instead of assuming failure atomicity.
+
+Descriptor-page `COMMITTED` publication means only that the zero-initialized
+metadata page is accessible. The owner writes a complete descriptor span
+afterward and before application-level pointer publication. That later pointer
+publication supplies the happens-before edge to a legitimate freeing thread;
+descriptor records require no allocator atomic operation and remain immutable
+until retirement.
 
 Remote run return release-publishes an initialized external next ID through its
 MPSC-head CAS. Owner drain uses acquire exchange before following IDs or

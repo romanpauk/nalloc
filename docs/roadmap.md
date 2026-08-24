@@ -19,9 +19,11 @@ two-level commit-state mappings, and failure-atomic VM transaction are
 implemented. The bounded top-level advisory claim directory and eight-chunk
 owner-local page arena now connect guarded metadata acquisition, `OWNED`
 publication, atomic-free local page/run operations, rollback/quarantine, and
-empty retirement. Phase 2 continues with registry integration and external
-descriptor publication/retirement. No public allocation API or top-level
-node/NUMA pool is implemented.
+empty retirement. External slab/run descriptor spans now publish and retire
+over those logical reservations with failure rollback and descriptor-gated
+chunk retirement. Phase 2 continues with external run-head records and owner
+registry integration. No public allocation API or top-level node/NUMA pool is
+implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -181,8 +183,10 @@ The independently reusable skip-don't-wait commit-unit lifecycle is recorded in
 two-level lazy commit hierarchy and VM transaction are recorded in
 [implementation/metadata-plane.md](implementation/metadata-plane.md).
 Top-level group selection and the owner-local arena are recorded in
-[implementation/page-arena.md](implementation/page-arena.md). Registry
-integration and external descriptor publication/retirement remain.
+[implementation/page-arena.md](implementation/page-arena.md). External
+descriptor publication/retirement is recorded in
+[implementation/descriptor-publication.md](implementation/descriptor-publication.md).
+Run-head records and registry integration remain.
 
 ### Deliverables
 
@@ -202,7 +206,7 @@ integration and external descriptor publication/retirement remain.
   transaction.
 - Idempotent same-range commit capability or quarantine of an uncertain
   abandoned commit unit.
-- External run-head records and descriptor publication/retirement.
+- External descriptor publication/retirement; external run-head records remain.
 - VM failure injection.
 
 ### Verification
@@ -461,8 +465,10 @@ flags, allocator revision, affinity, page size, and THP state.
    acquisition, atomic-free local page runs, empty retirement, stale-summary
    repair, and skip-don't-wait independent-page progress. Next are registry
    integration and full stalled-owner recovery tests.
-10. **Descriptor publication:** publish/retire slab and run descriptors over an
-    owner-local logical reservation; failure returns it to the same owner.
+10. **Descriptor publication:** complete; bounded slab/run descriptor spans
+    publish over an owner-local logical reservation, metadata failure returns
+    it to the same owner, retirement clears descriptors before bitmap return,
+    and chunk retirement checks descriptor absence.
 11. **Local slab:** one class first, generated classes after assembly review.
 12. **Remote protocol:** standalone state machine before integration.
 

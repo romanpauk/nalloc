@@ -2,7 +2,7 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; no descriptor publication or VM
+Status: encoding and bounded external publication/retirement implemented
 
 ## Scope and invariants
 
@@ -17,8 +17,9 @@ shadow mapper. It contains only immutable routing and classification data:
 It contains no occupancy bitmap, free count, linked-list pointer, remote-return
 state, or payload address. Checked construction happens before publication;
 inline extraction is the intended free-path mechanism after kind dispatch.
-Publication and retirement synchronization belong to the later VM/page and slab
-lifecycle packages.
+Publication and retirement synchronization are implemented separately in
+[descriptor-publication.md](descriptor-publication.md), keeping this encoding
+allocator-policy neutral.
 
 ## Generated layout
 
@@ -120,7 +121,8 @@ generated size-class and slab-shape mechanism is also complete and recorded in
 owner-local page-arena boundary now has its first production claim leaf in
 [chunk-claim.md](chunk-claim.md) and its lifecycle/owner word in
 [chunk-lifecycle.md](chunk-lifecycle.md), with commit-unit mapping in
-[metadata-plane.md](metadata-plane.md). Exclusive page-arena access is now
-recorded in [page-arena.md](page-arena.md); descriptor publication and
-retirement remain next; see
+[metadata-plane.md](metadata-plane.md). Exclusive page-arena access is
+recorded in [page-arena.md](page-arena.md), and bounded slab/run publication is
+recorded in [descriptor-publication.md](descriptor-publication.md). Run-head
+state and the local slab mechanism remain; see
 [the roadmap](../roadmap.md#5-phase-2-vm-and-page-run-mechanisms).

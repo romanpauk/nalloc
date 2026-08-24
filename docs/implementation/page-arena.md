@@ -2,8 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism through chunk ownership and local page
-runs; descriptor publication, registry recovery, NUMA placement, and payload VM
+Status: implemented through chunk ownership, local page runs, and external
+descriptor publication; registry recovery, NUMA placement, and payload VM
 policy remain
 
 ## Boundary and ownership
@@ -21,9 +21,10 @@ metadata-commit words are cold shared publication state. The arena and each
 owned 128-byte page bitmap have exactly one writer. No state or pointer is
 stored in payload pages, and none of these operations reads or writes payload.
 
-The package deliberately stops before page descriptors or payload commitment.
-A returned page ID is only an owner-local logical page reservation at this
-boundary.
+Raw page-run allocation still returns only an owner-local logical reservation.
+The integrated cold publication call can now make that reservation
+arithmetically routable through external descriptors. Payload commitment
+remains a later policy boundary.
 
 ## Top-level advisory directory
 
@@ -71,7 +72,7 @@ operation is sequentially consistent.
 
 | State | Bytes |
 |---|---:|
-| owner token, count, cursor, reserved | 8 |
+| owner token, count, cursor, descriptor mask, reserved | 8 |
 | eight `(chunk_id, generation)` entries | 64 |
 | padding | 8 |
 
@@ -113,11 +114,15 @@ leaves the authoritative claim cleared and quarantines the exact lifecycle
 transition when that record is accessible. Heap teardown retains final cleanup
 authority. There is no wait, lock, helping loop, or repeated uncertain VM call.
 
-An empty chunk retires in the opposite publication order: verify every valid
-page free, transition `OWNED -> RETIRING`, remove the local arena entry,
-release-publish `AVAILABLE`, then release-return the authoritative claim bit.
-Nonempty chunks are not retired. Metadata remains committed under the initial
-policy.
+Descriptor publication and retirement are recorded in
+[descriptor-publication.md](descriptor-publication.md). One arena header byte
+tracks which of the eight entries has observed an accessible descriptor page;
+the bit follows entry compaction. An empty chunk retires in the opposite
+publication order: verify every valid page free, verify every descriptor
+`UNUSED` for a tracked entry, transition `OWNED -> RETIRING`, remove the local
+arena entry, release-publish `AVAILABLE`, then release-return the authoritative
+claim bit. Nonempty or still-described chunks are not retired. Metadata remains
+committed under the initial policy.
 
 ## Verification
 
@@ -130,14 +135,18 @@ empty retirement. A 20,000-operation deterministic model checks bounded
 multi-chunk allocation and return against independent page state. A stalled
 lifecycle-page initializer test proves that another refill returns `SKIPPED`,
 acquires from an independent metadata page, and later reuses the returned claim
-without polling the stalled owner. The complete 161-test development,
+without polling the stalled owner. Descriptor integration adds exact slab/run
+publication, state/target commit failures, stalled descriptor initialization,
+mask compaction, retirement ordering, and a 5,000-operation model. The complete
+172-test development,
 ASan+UBSan, and TSan suites pass, along with dependency-aware clang-tidy,
 clang-format, the dependency-free minimal build, and MinGW Windows x64
 cross-compilation.
 
 The metadata transaction's existing fake-backend tests inject failure at every
-commit/initializer/rollback edge. This package adds reverse-order integration;
-descriptor failure edges will extend the same transaction in the next slice.
+commit/initializer/rollback edge. Arena integration injects descriptor
+state-page and target-page commit failures and proves the unpublished logical
+run returns to the same owner.
 
 ## Benchmark and footprint
 
@@ -171,8 +180,7 @@ assembly notes are in
 
 ## Next boundary
 
-Add external descriptor publication and retirement to this transaction. A page
-must become arithmetically routable only after all fallible acquisition work is
-safe, and descriptors must disappear before an empty chunk can return. Then add
-the owner registry and abandoned-chunk queue needed for thread-exit recovery;
-neither step may introduce polling or shared mutation into local page paths.
+Add the owner registry and abandoned-chunk queue needed for thread-exit
+recovery, plus the separately addressed external run-head record. Neither step
+may introduce polling or shared mutation into local page paths. Payload
+commitment remains policy above the logical/descriptor transaction.

@@ -108,7 +108,8 @@ bool nalloc_geometry_layout_lifecycle_record_checked(
 static bool nalloc_geometry_commit_target_is_supported(
     nalloc_geometry_region_kind target_region) {
   return target_region == NALLOC_GEOMETRY_REGION_LIFECYCLE ||
-         target_region == NALLOC_GEOMETRY_REGION_CHUNK;
+         target_region == NALLOC_GEOMETRY_REGION_CHUNK ||
+         target_region == NALLOC_GEOMETRY_REGION_DESCRIPTOR;
 }
 
 bool nalloc_geometry_layout_commit_location_checked(
@@ -139,10 +140,21 @@ bool nalloc_geometry_layout_commit_location_checked(
   const size_t lifecycle_units =
       layout->usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE] /
       layout->page_size;
+  const size_t chunk_units =
+      layout->usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] / layout->page_size;
   size_t state_index = target_unit;
-  if (target_region == NALLOC_GEOMETRY_REGION_CHUNK &&
-      !nalloc_size_add_checked(lifecycle_units, target_unit, &state_index)) {
-    return false;
+  if (target_region == NALLOC_GEOMETRY_REGION_CHUNK) {
+    if (!nalloc_size_add_checked(lifecycle_units, target_unit, &state_index)) {
+      return false;
+    }
+  } else if (target_region == NALLOC_GEOMETRY_REGION_DESCRIPTOR) {
+    size_t descriptor_offset = 0U;
+    if (!nalloc_size_add_checked(lifecycle_units, chunk_units,
+                                 &descriptor_offset) ||
+        !nalloc_size_add_checked(descriptor_offset, target_unit,
+                                 &state_index)) {
+      return false;
+    }
   }
 
   size_t state_offset = 0U;
@@ -244,6 +256,10 @@ static NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_region_sizes(
           usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE] / page_size,
           usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] / page_size,
           &target_unit_count) ||
+      !nalloc_size_add_checked(target_unit_count,
+                               usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] /
+                                   page_size,
+                               &target_unit_count) ||
       !nalloc_size_multiply_checked(target_unit_count,
                                     NALLOC_METADATA_COMMIT_RECORD_BYTES,
                                     &commit_state_bytes) ||

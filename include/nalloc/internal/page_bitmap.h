@@ -63,6 +63,9 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_page_bitmap_release_run_checked(nalloc_chunk_page_bitmap *bitmap,
                                              nalloc_chunk_page_id first_page,
                                              uint16_t page_count);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_chunk_page_bitmap_run_is_allocated(
+    const nalloc_chunk_page_bitmap *bitmap, nalloc_chunk_page_id first_page,
+    uint16_t page_count);
 
 static inline bool
 nalloc_chunk_page_bitmap_can_allocate(const nalloc_chunk_page_bitmap *bitmap,

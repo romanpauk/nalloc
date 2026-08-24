@@ -40,15 +40,17 @@ At G16 with 4-KiB native pages, `UINT32_MAX` payload pages produce:
 | run | 128 GiB |
 | chunk | 1 GiB |
 | lifecycle | 64 MiB |
-| commit state | 2.125 MiB |
-| commit root | 8 KiB |
+| commit state | 66.125 MiB |
+| commit root | 136 KiB |
 
 The large values are virtual reservations, not committed or resident memory.
-Only the 8-KiB root is committed and initialized during bootstrap. G4 and G1
-scale with page count. A tested 64-KiB/G1 layout uses 128 MiB of descriptors,
-1 GiB each of local and remote state, 512 MiB of run state, 8 MiB of chunk
-state, 256 KiB of lifecycle state, and one 64-KiB native page each for commit
-state and root.
+Only the 136-KiB root is committed and initialized during bootstrap. The
+increase from the earlier 8-KiB root adds arithmetic commit ownership for all
+8,388,608 possible descriptor pages at G16; their 64-MiB state plane remains
+reserved and lazy. G4 and G1 scale with page count. A tested 64-KiB/G1 layout
+uses 128 MiB of descriptors, 1 GiB each of local and remote state, 512 MiB of
+run state, 8 MiB of chunk state, 256 KiB of lifecycle state, and one 64-KiB
+native page each for commit state and root.
 
 ## Guards and publication
 
@@ -107,12 +109,16 @@ Seven-repetition optimized WSL2 AArch64 medians for bootstrap plus release are:
 
 | Profile | GCC 16.2 CPU | Clang 22.1 CPU |
 |---|---:|---:|
-| G16 | 21.6 us | 23.0 us |
-| G1 | 21.7 us | 23.9 us |
+| G16 | 40.8 us | 45.0 us |
+| G1 | 23.2 us | 25.6 us |
 
 This is one-time initialization dominated by nine reserve/release pairs plus
-one root commit and initialization, not an allocation-path result. The current
-geometry-bootstrap object is 2,864 bytes with GCC and 2,973 bytes with Clang.
+one root commit and initialization, not an allocation-path result. G16 now
+initializes 136 KiB rather than 8 KiB of root records; this is the measured
+startup cost of descriptor commit ownership. A fresh G1 platform smoke run
+showed no maximum-RSS increase over the empty GoogleTest process on this host.
+The current geometry-bootstrap object is 2,928 bytes with GCC and 3,053 bytes
+with Clang.
 Historical six-region/no-commit results remain in the older raw baseline; the
 updated command and results are recorded with the metadata-plane checkpoint.
 
@@ -120,5 +126,6 @@ updated command and results are recorded with the metadata-plane checkpoint.
 
 The guarded planes and transaction are complete. Top-level claim-group
 selection and the exclusive owner-local page arena are recorded in
-[page-arena.md](page-arena.md). Descriptor publication and retirement follow
-that integration.
+[page-arena.md](page-arena.md). Descriptor publication and retirement are
+recorded in [descriptor-publication.md](descriptor-publication.md); run-head
+records and owner-registry recovery remain.

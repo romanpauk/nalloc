@@ -2,8 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism for chunk-lifecycle and chunk-page
-records; integrated by the owner-local page arena
+Status: implemented production mechanism for lifecycle, chunk-record, and
+dense-descriptor pages; integrated by the owner-local page arena
 
 ## Boundary and invariant
 
@@ -13,7 +13,8 @@ VM backend without putting state in payload. It provides:
 - arithmetic chunk-to-lifecycle-record mapping;
 - arithmetic target-page-to-commit-state/root mapping;
 - a failure-atomic single-unit VM transaction;
-- a two-level lazy commit hierarchy for lifecycle and chunk-record pages.
+- a two-level lazy commit hierarchy for lifecycle, chunk-record, and dense
+  descriptor pages.
 
 No allocator metadata or allocator pointer resides in payload pages. Commit,
 initialization, free-state, and rollback bookkeeping access metadata mappings
@@ -29,7 +30,7 @@ commit root (eager, bounded)
   one 8-byte record per commit-state native page
     -> commit state (lazy)
        one 8-byte record per governed target native page
-         -> lifecycle or chunk-record target page (lazy)
+         -> lifecycle, chunk-record, or descriptor target page (lazy)
 ```
 
 For a target address, checked arithmetic computes:
@@ -44,10 +45,11 @@ root_record = root_base + root_index * 8;
 target_page = align_down(target, page_size);
 ```
 
-The lifecycle bias is zero. The chunk-record bias is the number of native pages
-in the lifecycle region. Bases, extents, multiply/add, and final record bounds
-are checked before any integer-to-pointer conversion. There is no table, tree,
-hash, stored pointer, or payload access.
+The lifecycle bias is zero. The chunk-record bias follows all lifecycle pages;
+the descriptor bias follows all lifecycle and chunk-record pages. Existing
+indices remain stable when the descriptor domain is appended. Bases, extents,
+multiply/add, and final record bounds are checked before any integer-to-pointer
+conversion. There is no table, tree, hash, stored pointer, or payload access.
 
 At G16/4 KiB:
 
@@ -56,14 +58,15 @@ At G16/4 KiB:
 | chunks / lifecycle records | 8,388,608 / 64 MiB |
 | lifecycle target pages | 16,384 |
 | chunk-record target pages | 262,144 / 1 GiB |
-| commit-state records | 278,528 / 2.125 MiB |
-| commit-state pages | 544 |
-| live root records | 544 / 4,352 bytes |
-| page-rounded root | 8 KiB |
+| descriptor target pages | 8,388,608 / 32 GiB |
+| commit-state records | 8,667,136 / 66.125 MiB |
+| commit-state pages | 16,928 |
+| live root records | 16,928 / 135,424 bytes |
+| page-rounded root | 136 KiB |
 
 The 64-MiB lifecycle reservation is eight bytes per 2-MiB payload chunk, about
 0.000381%. Commit state adds eight bytes per governed metadata page. Only the
-8-KiB root is eagerly committed. At G1/64 KiB, lifecycle has four target pages
+136-KiB root is eagerly committed. At G1/64 KiB, lifecycle has four target pages
 and the chunk plane has 128; state and root each round to one 64-KiB native
 page. Native-page rounding, not a hidden 4-KiB assumption, controls all three
 levels.
@@ -144,6 +147,9 @@ Focused GoogleTests cover:
 - invalid work rejected before claim or VM access;
 - state-page publication before target-record access;
 - independent lifecycle/chunk targets sharing one initialized state page;
+- first/last descriptor target mapping after stable lifecycle/chunk biases;
+- descriptor state-page and target-page commit failure returning the logical
+  reservation without descriptor publication;
 - a stalled state-page owner while an unrelated caller returns and later
   retries;
 - real platform bootstrap, state commit, lifecycle commit, and release.
@@ -151,10 +157,11 @@ Focused GoogleTests cover:
 Failure injection covers every fallible VM edge in this transaction. The
 existing metadata-commit model tests cover stale stamps, generation exhaustion,
 one-winner contention, recovery authorization, and release/acquire visibility.
-The complete 147-test development, ASan+UBSan, TSan, and
-experiment-sanitizer suites pass. Dependency-aware clang-tidy, clang-format,
-the dependency-free minimal build, and MinGW Windows x64 cross-compilation also
-pass.
+The complete 172-test development, ASan+UBSan, and TSan suites pass.
+Dependency-aware clang-tidy, clang-format, the dependency-free minimal build,
+and MinGW Windows x64 cross-compilation also pass. Experiment-sanitizer results
+at the original metadata-plane checkpoint remain historical rather than current
+descriptor-publication evidence.
 
 ## Release benchmark and footprint
 
@@ -175,7 +182,7 @@ latency and record reset. These are cold-mechanism baselines, not malloc/free
 latency. The warm ensure deliberately measures checked mapping plus two acquire
 observations; future arena policy should not call it on local allocation/free.
 
-Production `.text` at this checkpoint:
+Production `.text` at the original lifecycle/chunk metadata-plane checkpoint:
 
 | Object | GCC 16.2 | Clang 22.1 |
 |---|---:|---:|
@@ -188,11 +195,13 @@ All public transaction/ensure paths are cold and out of line. AArch64 assembly
 shows bounded branches/calls and no polling loop. Raw commands, repetitions,
 environment, bootstrap update, and sizes are in
 [`benchmark-results/2026-08-24-production-metadata-plane-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-production-metadata-plane-wsl2-aarch64.txt).
+The later descriptor target-domain extension and current archive footprint are
+recorded in [descriptor-publication.md](descriptor-publication.md).
 
 ## Next boundary
 
 The top-level claim-group selector and exclusive owner-local page arena are
-implemented in [page-arena.md](page-arena.md). Next, descriptor publication must
-extend its acquisition/retirement transaction without exposing a partially
-routable page. Registry integration must then make abandoned owned chunks
-recoverable without polling the old owner.
+implemented in [page-arena.md](page-arena.md). Bounded descriptor publication
+is implemented in [descriptor-publication.md](descriptor-publication.md).
+Registry integration must next make abandoned owned chunks recoverable without
+polling the old owner; external run-head records remain separate.

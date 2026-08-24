@@ -1,5 +1,7 @@
 #include "nalloc/internal/page_arena.h"
 
+#include "nalloc/internal/bits.h"
+#include "nalloc/internal/descriptor_span.h"
 #include "nalloc/internal/metadata_plane.h"
 #include "nalloc/internal/page_bitmap.h"
 
@@ -10,6 +12,9 @@ nalloc_page_arena_make_result(nalloc_page_arena_outcome outcome,
   return result;
 }
 
+static nalloc_page_arena_result
+nalloc_page_arena_metadata_result(nalloc_metadata_transaction_result result);
+
 static bool
 nalloc_page_arena_context_is_valid(const nalloc_page_arena *arena,
                                    const nalloc_geometry_layout *layout) {
@@ -17,7 +22,9 @@ nalloc_page_arena_context_is_valid(const nalloc_page_arena *arena,
          nalloc_owner_token_is_valid(arena->owner) &&
          arena->chunk_count <= NALLOC_PAGE_ARENA_CHUNK_CAPACITY &&
          (arena->chunk_count == 0U || arena->cursor < arena->chunk_count) &&
-         layout->geometry.chunk_count != 0U &&
+         (arena->described_chunk_mask &
+          (uint8_t)~nalloc_u64_low_bits(arena->chunk_count)) == 0U &&
+         arena->reserved == 0U && layout->geometry.chunk_count != 0U &&
          layout->geometry.page_count != 0U && layout->page_size != 0U;
 }
 
@@ -120,6 +127,114 @@ bool nalloc_page_arena_release_run_checked(nalloc_page_arena *arena,
                                    bitmap, local, page_count);
     }
   }
+  return false;
+}
+
+static bool nalloc_page_arena_find_run(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count, uint8_t *entry_index,
+    nalloc_chunk_page_id *local_page, nalloc_chunk_page_bitmap **bitmap) {
+  if (!nalloc_page_arena_context_is_valid(arena, layout) ||
+      !nalloc_page_id_is_valid(first_page) || page_count == 0U ||
+      page_count > NALLOC_CHUNK_PAGES || entry_index == NULL ||
+      local_page == NULL || bitmap == NULL ||
+      first_page.value >= layout->geometry.page_count ||
+      page_count > layout->geometry.page_count - first_page.value) {
+    return false;
+  }
+  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(first_page);
+  *local_page = nalloc_geometry_page_in_chunk_unchecked(first_page);
+  if (page_count > (uint16_t)(NALLOC_CHUNK_PAGES - local_page->value)) {
+    return false;
+  }
+  for (uint8_t entry = 0U; entry < arena->chunk_count; ++entry) {
+    if (nalloc_chunk_id_equal(arena->entries[entry].chunk, chunk)) {
+      *bitmap = nalloc_page_arena_bitmap(layout, chunk);
+      if (*bitmap == NULL) {
+        return false;
+      }
+      *entry_index = entry;
+      return true;
+    }
+  }
+  return false;
+}
+
+nalloc_page_arena_result nalloc_page_arena_publish_reserved_run(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    const nalloc_vm_backend *backend, nalloc_page_id first_page,
+    uint16_t page_count, nalloc_page_descriptor descriptor) {
+  uint8_t entry = 0U;
+  nalloc_chunk_page_id local = nalloc_chunk_page_id_invalid();
+  nalloc_chunk_page_bitmap *bitmap = NULL;
+  if (!nalloc_descriptor_span_is_valid(layout, first_page, page_count,
+                                       descriptor) ||
+      !nalloc_page_arena_find_run(arena, layout, first_page, page_count, &entry,
+                                  &local, &bitmap) ||
+      (nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_SLAB &&
+       !nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
+                                 arena->owner)) ||
+      !nalloc_chunk_page_bitmap_run_is_allocated(bitmap, local, page_count)) {
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_INVALID,
+                                         NALLOC_VM_INVALID_ARGUMENT);
+  }
+
+  const nalloc_metadata_transaction_result metadata =
+      nalloc_descriptor_span_prepare(layout, backend, arena->owner, first_page,
+                                     page_count);
+  if (metadata.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    if (!nalloc_chunk_page_bitmap_release_run_checked(bitmap, local,
+                                                      page_count)) {
+      return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_INVALID,
+                                           metadata.operation_status);
+    }
+    return nalloc_page_arena_metadata_result(metadata);
+  }
+  arena->described_chunk_mask |= (uint8_t)(UINT8_C(1) << entry);
+  if (!nalloc_descriptor_span_publish_checked(layout, first_page, page_count,
+                                              descriptor)) {
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
+                                         NALLOC_VM_OK);
+  }
+  return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_OK, NALLOC_VM_OK);
+}
+
+bool nalloc_page_arena_release_described_run_checked(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count) {
+  uint8_t entry = 0U;
+  nalloc_chunk_page_id local = nalloc_chunk_page_id_invalid();
+  nalloc_chunk_page_bitmap *bitmap = NULL;
+  if (!nalloc_page_arena_find_run(arena, layout, first_page, page_count, &entry,
+                                  &local, &bitmap) ||
+      (arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U ||
+      !nalloc_chunk_page_bitmap_run_is_allocated(bitmap, local, page_count)) {
+    return false;
+  }
+  uintptr_t descriptor_address = 0U;
+  if (!nalloc_geometry_descriptor_checked(&layout->geometry, first_page,
+                                          &descriptor_address)) {
+    return false;
+  }
+  // The described-entry bit proves this descriptor page was observed READY.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor expected =
+      *(const nalloc_page_descriptor *)descriptor_address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  if (!nalloc_descriptor_span_is_valid(layout, first_page, page_count,
+                                       expected) ||
+      (nalloc_page_descriptor_kind(expected) == NALLOC_PAGE_KIND_SLAB &&
+       !nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(expected),
+                                 arena->owner)) ||
+      !nalloc_descriptor_span_retire_checked(layout, first_page, page_count,
+                                             expected)) {
+    return false;
+  }
+  if (nalloc_chunk_page_bitmap_release_run_checked(bitmap, local, page_count)) {
+    return true;
+  }
+  (void)nalloc_descriptor_span_publish_checked(layout, first_page, page_count,
+                                               expected);
   return false;
 }
 
@@ -286,6 +401,8 @@ nalloc_page_arena_result nalloc_page_arena_acquire_chunk(
 
   arena->entries[arena->chunk_count] =
       (nalloc_page_arena_entry){chunk, stamp.generation};
+  arena->described_chunk_mask &=
+      (uint8_t)~(uint8_t)(UINT8_C(1) << arena->chunk_count);
   ++arena->chunk_count;
   if (arena->chunk_count == 1U) {
     arena->cursor = 0U;
@@ -299,7 +416,15 @@ static void nalloc_page_arena_remove_entry(nalloc_page_arena *arena,
   const uint8_t last = (uint8_t)(arena->chunk_count - UINT8_C(1));
   if (entry_index != last) {
     arena->entries[entry_index] = arena->entries[last];
+    const uint8_t last_bit =
+        (uint8_t)(arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << last));
+    arena->described_chunk_mask &=
+        (uint8_t)~(uint8_t)(UINT8_C(1) << entry_index);
+    if (last_bit != 0U) {
+      arena->described_chunk_mask |= (uint8_t)(UINT8_C(1) << entry_index);
+    }
   }
+  arena->described_chunk_mask &= (uint8_t)~(uint8_t)(UINT8_C(1) << last);
   arena->entries[last].chunk = nalloc_chunk_id_invalid();
   arena->entries[last].generation = 0U;
   --arena->chunk_count;
@@ -324,6 +449,12 @@ nalloc_page_arena_result nalloc_page_arena_retire_empty(
       nalloc_page_arena_bitmap(layout, entry.chunk);
   if (bitmap == NULL ||
       nalloc_chunk_page_bitmap_available(bitmap) != bitmap->valid_page_count) {
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_UNAVAILABLE,
+                                         NALLOC_VM_OK);
+  }
+  if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry_index)) !=
+          0U &&
+      !nalloc_descriptor_chunk_is_unused(layout, entry.chunk)) {
     return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_UNAVAILABLE,
                                          NALLOC_VM_OK);
   }
@@ -374,6 +505,11 @@ bool nalloc_page_arena_is_canonical(const nalloc_page_arena *arena,
     }
     if (!nalloc_chunk_page_bitmap_is_canonical(
             nalloc_page_arena_bitmap(layout, arena->entries[entry].chunk))) {
+      return false;
+    }
+    if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) != 0U &&
+        !nalloc_descriptor_chunk_is_canonical(layout,
+                                              arena->entries[entry].chunk)) {
       return false;
     }
     uintptr_t lifecycle_address = 0U;

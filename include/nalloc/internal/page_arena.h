@@ -7,6 +7,7 @@
 
 #include "nalloc/internal/chunk_claim_directory.h"
 #include "nalloc/internal/chunk_lifecycle.h"
+#include "nalloc/internal/descriptor.h"
 #include "nalloc/internal/geometry_bootstrap.h"
 #include "nalloc/internal/id.h"
 #include "nalloc/internal/vm.h"
@@ -27,7 +28,8 @@ typedef struct {
   nalloc_owner_token owner;
   uint8_t chunk_count;
   uint8_t cursor;
-  uint16_t reserved;
+  uint8_t described_chunk_mask;
+  uint8_t reserved;
   nalloc_page_arena_entry entries[NALLOC_PAGE_ARENA_CHUNK_CAPACITY];
   uint8_t padding[8];
 } nalloc_page_arena;
@@ -77,6 +79,24 @@ bool nalloc_page_arena_release_run_checked(nalloc_page_arena *arena,
                                            const nalloc_geometry_layout *layout,
                                            nalloc_page_id first_page,
                                            uint16_t page_count);
+
+/* Publishes one immutable descriptor value over an already reserved
+ * owner-local run. Metadata preparation failure returns the logical run to the
+ * same arena before reporting the outcome. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
+nalloc_page_arena_publish_reserved_run(nalloc_page_arena *arena,
+                                       const nalloc_geometry_layout *layout,
+                                       const nalloc_vm_backend *backend,
+                                       nalloc_page_id first_page,
+                                       uint16_t page_count,
+                                       nalloc_page_descriptor descriptor);
+
+/* The owner validates and clears the complete descriptor span before returning
+ * the logical pages. This is slab/run lifecycle work, not object free. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_page_arena_release_described_run_checked(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count);
 
 /* Refill claims one chunk and publishes its lifecycle only after its external
  * page bitmap is committed and initialized. It never polls another owner. */
