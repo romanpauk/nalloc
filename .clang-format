@@ -1,0 +1,7 @@
+BasedOnStyle: LLVM
+IndentWidth: 2
+ColumnLimit: 80
+SortIncludes: true
+NamespaceIndentation: None
+FixNamespaceComments: true
+

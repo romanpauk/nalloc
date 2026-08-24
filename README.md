@@ -4,13 +4,26 @@ Nano Allocator is a planned high-performance C/C++ allocator built around
 fixed virtual-address geometry, out-of-band metadata, thread-owned slabs, and
 metadata-only remote frees.
 
-The repository is currently in its architecture phase. No allocator has been
-implemented yet.
+Implementation has started with the Phase 0 build and measurement foundation.
+No allocator behavior has been implemented yet.
 
 Start with:
 
 - [Architecture](docs/architecture.md)
 - [Implementation roadmap](docs/roadmap.md)
+
+Configure, build, and test the development preset with:
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev
+```
+
+Additional presets cover `sanitize`, `tsan`, `benchmark`, and `tidy`. GoogleTest
+and Google Benchmark are pinned and fetched only when their targets are enabled.
+The `format`, `check`, `environment-report`, `size-report`, and
+`assembly-report` targets provide the initial quality and measurement tooling.
 
 The design is a benchmarkable hypothesis, not a performance claim. In
 particular, it must demonstrate that its deliberately constrained geometry and

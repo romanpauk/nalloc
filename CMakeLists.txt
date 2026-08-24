@@ -1,0 +1,142 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(nalloc VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_C_STANDARD 17)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+include(CTest)
+include(cmake/binary-analysis.cmake)
+include(cmake/dependencies.cmake)
+include(cmake/quality.cmake)
+include(cmake/sanitizers.cmake)
+
+option(NALLOC_BUILD_BENCHMARKS "Build nalloc benchmarks" OFF)
+option(NALLOC_ENABLE_CLANG_TIDY "Run clang-tidy in compile rules" OFF)
+option(NALLOC_ENABLE_QUALITY_TARGETS "Create format and tidy targets" ON)
+option(NALLOC_WARNINGS_AS_ERRORS "Treat nalloc warnings as errors" ON)
+
+add_library(nalloc_sanitizers INTERFACE)
+nalloc_configure_sanitizers(nalloc_sanitizers)
+
+add_library(nalloc_project_options_c INTERFACE)
+target_compile_features(nalloc_project_options_c INTERFACE c_std_17)
+target_link_libraries(nalloc_project_options_c INTERFACE nalloc_sanitizers)
+
+add_library(nalloc_project_options_cxx INTERFACE)
+target_compile_features(nalloc_project_options_cxx INTERFACE cxx_std_17)
+target_link_libraries(nalloc_project_options_cxx INTERFACE nalloc_sanitizers)
+
+add_library(nalloc_cxx_throw_options INTERFACE)
+
+if(MSVC)
+  target_compile_options(
+    nalloc_project_options_c
+    INTERFACE
+      /W4
+  )
+  target_compile_options(
+    nalloc_project_options_cxx
+    INTERFACE
+      /W4
+      /permissive-
+      /EHs-c-
+      /GR-
+  )
+  target_compile_options(nalloc_cxx_throw_options INTERFACE /EHsc /GR-)
+  if(NALLOC_WARNINGS_AS_ERRORS)
+    target_compile_options(
+      nalloc_project_options_c
+      INTERFACE /WX
+    )
+    target_compile_options(
+      nalloc_project_options_cxx
+      INTERFACE /WX
+    )
+  endif()
+else()
+  target_compile_options(
+    nalloc_project_options_c
+    INTERFACE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Wconversion
+      -Wsign-conversion
+  )
+  target_compile_options(
+    nalloc_project_options_cxx
+    INTERFACE
+      -Wall
+      -Wextra
+      -Wpedantic
+      -Wconversion
+      -Wsign-conversion
+      -fno-exceptions
+      -fno-rtti
+  )
+  target_compile_options(nalloc_cxx_throw_options INTERFACE -fexceptions)
+  if(NALLOC_WARNINGS_AS_ERRORS)
+    target_compile_options(
+      nalloc_project_options_c
+      INTERFACE -Werror
+    )
+    target_compile_options(
+      nalloc_project_options_cxx
+      INTERFACE -Werror
+    )
+  endif()
+endif()
+
+add_executable(nalloc_environment_report tools/environment_report.c)
+target_link_libraries(nalloc_environment_report PRIVATE nalloc_project_options_c)
+
+add_custom_command(
+  OUTPUT ${CMAKE_BINARY_DIR}/environment.txt
+  COMMAND
+    ${CMAKE_COMMAND}
+    "-DPROGRAM=$<TARGET_FILE:nalloc_environment_report>"
+    "-DOUTPUT=${CMAKE_BINARY_DIR}/environment.txt"
+    -P ${PROJECT_SOURCE_DIR}/cmake/run-and-capture.cmake
+  DEPENDS
+    nalloc_environment_report
+    cmake/run-and-capture.cmake
+  COMMENT "Recording the nalloc build environment"
+  VERBATIM
+)
+add_custom_target(
+  environment-report
+  DEPENDS ${CMAKE_BINARY_DIR}/environment.txt
+)
+
+nalloc_binary_analysis_init()
+nalloc_binary_analysis_enable(TARGET nalloc_environment_report)
+
+set(nalloc_quality_targets nalloc_environment_report)
+
+if(BUILD_TESTING)
+  nalloc_provide_googletest()
+  add_subdirectory(tests)
+  list(
+    APPEND nalloc_quality_targets
+    nalloc_tests
+    nalloc_throwing_adapter_compile_test
+  )
+  nalloc_binary_analysis_enable(TARGET nalloc_tests)
+endif()
+
+if(NALLOC_BUILD_BENCHMARKS)
+  nalloc_provide_benchmark()
+  add_subdirectory(benchmarks)
+  list(APPEND nalloc_quality_targets nalloc_benchmarks)
+  nalloc_binary_analysis_enable(TARGET nalloc_benchmarks)
+endif()
+
+if(NALLOC_ENABLE_QUALITY_TARGETS)
+  nalloc_configure_quality_targets(TARGETS ${nalloc_quality_targets})
+endif()

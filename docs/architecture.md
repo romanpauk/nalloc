@@ -313,6 +313,14 @@ explicit and IDs are never silently interchangeable. `2^32 * 4 KiB = 16 TiB`;
 larger OS pages cover more. Chunk-local page indices need 9 bits. Slabs initially
 cap at 256 slots.
 
+Address representations and byte offsets use `uintptr_t`, not `intptr_t`.
+Signed integer overflow is undefined and therefore does not make address
+arithmetic safer. Supported targets must provide `uintptr_t` with enough bits
+to round-trip a data pointer. Pointer-window bounds are checked before unsigned
+base subtraction on checked paths; page IDs are widened to `uintptr_t` before
+shifts/multiplication. Sizes use `size_t` with centralized checked add,
+multiply, and alignment helpers. Code never subtracts unrelated C pointers.
+
 Owner tokens are monotonically issued and never reused while a slab can refer
 to them. Wrap enters a safe slow/failure mode; it never aliases a live token.
 
