@@ -4,8 +4,9 @@ Status: proposed, 2026-08-24
 
 Implementation status: Phase 0 is complete. Phase 0A is in progress: fixed
 geometry, initial size-class/slab-shape, bitmap/remote-return, and reciprocal
-slot-index packages completed on 2026-08-24, while discard and cross-platform
-probes remain. The allocator itself is not implemented.
+slot-index packages plus the Linux discard/refault package completed on
+2026-08-24. Cross-platform runtime probes remain. The allocator itself is not
+implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -82,11 +83,14 @@ Small standalone experiments, not allocator implementation:
    [reciprocal experiment](experiments/reciprocals.md) selects one Q32
    multiplier and correction-free multiply-high under the 128-KiB slab bound.
 8. Probe `MADV_FREE`, `MADV_DONTNEED`, Windows reset/decommit, THP, and refault
-   behavior without embedding policy.
+   behavior without embedding policy. The initial
+   [discard experiment](experiments/discard.md) measures Linux base/huge-page
+   behavior and compile-checks the Windows mechanisms; Windows runtime and
+   pressure-driven lazy reclamation remain open.
 
-Write `docs/experiments/geometry.md` and `size-classes.md`, with machine-readable
-results retained as artifacts. Freeze only initial profile order, descriptor
-layout, class/shape table, control-record size, and initial small threshold.
+Write focused reports under `docs/experiments/`, with machine-readable results
+retained as artifacts. Freeze only initial profile order, descriptor layout,
+class/shape table, control-record size, and initial small threshold.
 
 ### Gates
 
@@ -254,7 +258,8 @@ If G16 is unreliable, choose G4/G1; do not hide failure with a general mapping.
 - Node-local retained empty page/chunk cache.
 - Threshold/epoch reclamation with Linux/Windows policy adapters.
 - Manual purge/pressure hooks.
-- Reserved/committed/retained/resident-estimated payload/metadata telemetry.
+- Reserved/committed/retained-dirty/lazy-reclaimable/eagerly-discarded and
+  resident-estimated payload/metadata telemetry.
 - THP/chunk policy hook.
 
 ### Workloads and gates

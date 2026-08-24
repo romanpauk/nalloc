@@ -543,8 +543,8 @@ RSS fragmentation    = allocator-attributed RSS / live requested bytes
 metadata density     = resident metadata bytes / live requested MiB
 ```
 
-Reports separate payload RSS, metadata RSS, retained dirty, unbacked reserved,
-absolute values, and high-water marks.
+Reports separate payload RSS, metadata RSS, retained dirty, lazy reclaimable,
+eagerly discarded, unbacked reserved, absolute values, and high-water marks.
 
 ## 10. Page/chunk allocation and NUMA
 
@@ -610,9 +610,27 @@ chunk/huge-page density. It does not immediately decommit every empty page.
 Metadata persists until lifecycle marks a chunk unused; descriptor pages can be
 discarded only when the described chunk is inactive.
 
+The initial [discard experiment](experiments/discard.md) requires telemetry to
+distinguish three physical states:
+
+```text
+retained dirty       resident and immediately reusable
+lazy reclaimable     MADV_FREE/MEM_RESET issued; may remain resident
+eagerly discarded    DONTNEED/decommitted; zero/fault on reuse
+```
+
+On the measured Linux host, `MADV_FREE` retained RSS and contents without
+pressure but still made a later write scan slower than retained reuse.
+`MADV_DONTNEED` removed RSS immediately and caused one write fault per 4-KiB
+page. Thus a lazy-discard byte is not reported as released RSS, and policy must
+not eagerly discard pages likely to be reused. Eager discard establishes an
+externally recorded fresh-zero state.
+
 THP may be advised for dense 2 MiB chunks. Reclaiming 4 KiB holes can split a
 huge page, so huge-page benefit is policy input. Explicit huge pages are later
-specialized large-allocation work.
+specialized large-allocation work. Whole-range discard/refault was much cheaper
+for dense THP-backed mappings in the initial probe, but sparse-hole behavior is
+still an explicit gate before enabling THP policy.
 
 ## 13. Mechanism versus policy
 
@@ -801,8 +819,9 @@ It remains false until benchmark gates demonstrate it.
 ## 17. Observability and benchmark contract
 
 Disabled instrumentation adds no hot writes. Snapshot APIs report reserved,
-committed, resident-estimated, retained, decommitted, live requested/usable,
-payload/metadata, density categories, remote pending, faults, and per-node data.
+committed, resident-estimated, retained dirty, lazy reclaimable, eagerly
+discarded/decommitted, live requested/usable, payload/metadata, density
+categories, remote pending, faults, and per-node data.
 
 Comparisons run as separate identical seeded processes against system malloc,
 current jemalloc, current Google TCMalloc where available, and nalloc policies.

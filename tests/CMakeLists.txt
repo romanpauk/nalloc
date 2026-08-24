@@ -5,6 +5,7 @@ add_executable(
   foundation_test.cpp
   geometry_arithmetic_test.cpp
   bitmap_model_test.cpp
+  discard_model_test.cpp
   reciprocal_model_test.cpp
   size_class_model_test.cpp
 )
@@ -14,6 +15,7 @@ target_link_libraries(
   PRIVATE
     nalloc_project_options_cxx
     nalloc_bitmap_experiment_model
+    nalloc_discard_experiment_model
     nalloc_reciprocal_experiment_model
     nalloc_size_class_experiment_model
     GTest::gtest_main

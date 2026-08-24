@@ -18,6 +18,13 @@ add_library(
     reciprocals/reciprocal_model.c
     reciprocals/reciprocal_model.h
 )
+
+add_library(
+  nalloc_discard_experiment_model
+  STATIC
+    vm/discard_model.c
+    vm/discard_model.h
+)
 target_include_directories(
   nalloc_bitmap_experiment_model
   PUBLIC ${PROJECT_SOURCE_DIR}
@@ -42,6 +49,19 @@ target_link_libraries(
   nalloc_reciprocal_experiment_model
   PUBLIC nalloc_project_options_c
 )
+target_include_directories(
+  nalloc_discard_experiment_model
+  PUBLIC ${PROJECT_SOURCE_DIR}
+)
+target_link_libraries(
+  nalloc_discard_experiment_model
+  PUBLIC nalloc_project_options_c
+)
+if(WIN32)
+  target_link_libraries(nalloc_discard_experiment_model PUBLIC psapi)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(nalloc_discard_experiment_model PRIVATE _GNU_SOURCE)
+endif()
 
 if(NALLOC_BUILD_EXPERIMENTS)
   add_executable(
@@ -85,4 +105,19 @@ if(NALLOC_BUILD_EXPERIMENTS)
       nalloc_reciprocal_experiment_model
       nalloc_size_class_experiment_model
   )
+
+  add_executable(
+    nalloc_discard_probe
+    vm/discard_probe.c
+  )
+  target_link_libraries(
+    nalloc_discard_probe
+    PRIVATE nalloc_discard_experiment_model
+  )
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(
+      nalloc_discard_probe
+      PRIVATE _POSIX_C_SOURCE=200809L
+    )
+  endif()
 endif()
