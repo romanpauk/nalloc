@@ -1,7 +1,7 @@
 # Stable-domain owner recovery
 
-Status: implemented recovery, guarded manifest resolution, and returned-run
-reconciliation, 2026-08-25
+Status: implemented recovery, guarded manifest/registry resolution, node
+integration, and returned-run reconciliation, 2026-08-25
 
 This slice connects the owner registry, owned-chunk manifest, abandoned-domain
 set, guarded metadata plane, and owner-local page arena into a cold recovery
@@ -161,7 +161,8 @@ Raw commands, variability, object sizes, and assembly notes are in
 
 Guarded manifest placement is complete in
 [manifest-plane.md](manifest-plane.md), and guarded registry placement is
-complete in [registry-plane.md](registry-plane.md). A production node bootstrap
-must next own the implemented [registry slot pool](registry-slot-pool.md),
-abandoned set, and claim-directory storage, and prepare its registry range,
-before Phase 3 thread registration can stop using fixtures.
+complete in [registry-plane.md](registry-plane.md). The production
+[node pool](node-pool.md) now owns the registry slot pool, abandoned set, claim
+directory, and claim groups and prepares its complete registry range.
+Production owner-domain registration can next replace fixture records before
+the Phase 3 small allocator.

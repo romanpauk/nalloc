@@ -2,8 +2,8 @@
 
 Date: 2026-08-25
 
-Status: implemented lazy commitment and arithmetic resolution; node slot policy
-is deferred
+Status: implemented lazy commitment, arithmetic resolution, and guarded node
+range integration
 
 ## Decision
 
@@ -70,21 +70,23 @@ the later runtime has already resolved the stable owner token.
 This slice is a reusable guarded-plane mechanism, not a node policy. The
 fixture-backed abandoned-set scan currently accepts a contiguous accessible
 record array. Pointing it at the virtual maximum plane would be unsafe because
-unprepared pages remain inaccessible. The production node bootstrap must
-acquire an immutable slot range from the implemented slot-pool mechanism,
-prepare every registry page covering that range, and then establish either:
+unprepared pages remain inaccessible. The production node pool therefore
+accepts an immutable assigned slot range, initializes its slot-pool mechanism,
+and prepares every registry page covering that range before publication. This
+selects the first of the two considered discovery contracts:
 
 - an accessible committed-prefix invariant for bounded direct scans; or
 - a resolver-aware discovery scan that never dereferences an unready page.
 
-Only that next slice should place registry preparation, abandoned discovery,
-claim roots, and NUMA-node identity behind one lifetime. This avoids hiding a
-committed-page assumption inside the generic registry mechanism.
+The [node-pool transaction](node-pool.md) places registry preparation,
+abandoned discovery, and claim roots behind one lifetime while leaving NUMA
+identity and placement as policy. The accessible-range invariant is explicit
+at that boundary rather than hidden inside the generic registry mechanism.
 
 The lock-free range allocation and nonzero-range discovery prerequisite is now
 implemented in [registry-slot-pool.md](registry-slot-pool.md). The guarded node
-bootstrap still must prepare every page in its assigned range before publishing
-direct scanning.
+bootstrap now prepares every page in its assigned range before publishing
+direct scanning; see [node-pool.md](node-pool.md).
 
 ## Footprint and measurements
 
@@ -131,7 +133,6 @@ Raw commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-Implement the production node bootstrap. It must connect guarded registry range
-preparation to abandoned-set discovery without scanning inaccessible metadata,
-and it must keep NUMA placement policy outside these geometry and lifecycle
-mechanisms.
+Production node integration is complete in [node-pool.md](node-pool.md). The
+next boundary is owner-domain registration against a resolved node, while NUMA
+placement remains outside these geometry and lifecycle mechanisms.

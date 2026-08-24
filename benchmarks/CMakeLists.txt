@@ -14,6 +14,7 @@ add_executable(
   production_manifest_plane_benchmark.cpp
   production_metadata_commit_benchmark.cpp
   production_metadata_plane_benchmark.cpp
+  production_node_pool_benchmark.cpp
   production_owned_chunk_manifest_benchmark.cpp
   production_owner_recovery_benchmark.cpp
   production_owner_registry_benchmark.cpp

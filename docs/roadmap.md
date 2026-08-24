@@ -35,8 +35,9 @@ owned-chunk manifest commitment and production recovery resolution are also
 implemented. The owner registry now has a separate guarded lazy plane with
 arithmetic slot/token routing; production slot allocation and nonzero-range
 abandoned discovery now have a compact lock-free mechanism. Guarded node
-ownership and preparation of accessible registry pages remain. No public
-allocation API or top-level node/NUMA pool is implemented.
+ownership and preparation of accessible registry pages are now connected by a
+guarded production node pool with failure cleanup. No public allocation API or
+production owner-domain registration is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -524,8 +525,10 @@ flags, allocator revision, affinity, page size, and THP state.
     validation, descriptor retirement, page-bitmap return, and terminal domain
     quarantine are complete. Guarded run-record and manifest mapping are
     complete. Guarded registry placement, lock-free range allocation, and
-    nonzero-range abandoned discovery are also complete; the production node
-    bootstrap must prepare its range before publishing direct scanning.
+    nonzero-range abandoned discovery are also complete. The guarded node pool
+    now prepares its complete range before publishing direct scanning;
+    production owner-domain registration remains before Phase 3 consumes it
+    without fixtures.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

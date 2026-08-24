@@ -2,7 +2,7 @@
 
 Date: 2026-08-25
 
-Status: implemented mechanism and nonzero-range abandoned discovery
+Status: implemented mechanism, nonzero-range discovery, and node integration
 
 ## Decision
 
@@ -68,8 +68,9 @@ Bounds prove the complete `[first_slot, first_slot + count)` range fits the
 This is the missing representation prerequisite for NUMA-capable node
 bootstrap. The bootstrap can assign disjoint contiguous global slot ranges,
 prepare every guarded registry page intersecting a range, and then permit the
-existing direct fallback scan over only those known-accessible records. The VM
-reservation/commit transaction remains the next slice.
+existing direct fallback scan over only those known-accessible records. The
+guarded reservation/commit transaction is implemented in
+[node-pool.md](node-pool.md).
 
 ## Footprint and measurements
 
@@ -111,8 +112,7 @@ Raw commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-Implement the guarded production node bootstrap. It should reserve and
-initialize one contiguous chunk-claim group plane, embed the claim directory,
-abandoned set, and slot pool in node-owned metadata, prepare the assigned
-registry pages before publishing the node, and preserve the reservation handle
-on release failure.
+The guarded production node bootstrap is complete in
+[node-pool.md](node-pool.md). Next, production owner-domain registration should
+acquire and activate slots through the resolved node components and eliminate
+the remaining registry fixtures from the runtime path.

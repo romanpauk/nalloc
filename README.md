@@ -35,8 +35,11 @@ lazy guarded arithmetic placement, and production recovery no longer accepts
 fixture manifest storage. The explicitly shared owner registry now has a
 separate lazily committed guarded plane with arithmetic slot and token routing.
 A compact lock-free bitmap now allocates contiguous global registry-slot ranges,
-and abandoned discovery maps node-local bits over nonzero ranges. No allocation
-API or guarded top-level node/NUMA bootstrap exists yet.
+and abandoned discovery maps node-local bits over nonzero ranges. A guarded
+production node pool now owns the claim directory, contiguous claim groups,
+abandoned set, and slot pool, and prepares every assigned registry page before
+publishing direct scans. No allocation API or production owner-domain
+registration exists yet.
 
 Start with:
 

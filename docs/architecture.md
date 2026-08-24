@@ -747,8 +747,13 @@ one advisory bit per 64 group words. It is 4,224 bytes for the G16 ceiling of
 32,768 groups and stores no group pointers. A caller supplies the contiguous
 group plane, a starting group, and a bounded attempt budget. Its protocol and
 the owner-local arena are recorded in
-[implementation/page-arena.md](implementation/page-arena.md). Per-node mapping
-and claim-plane commitment remain separate.
+[implementation/page-arena.md](implementation/page-arena.md). The guarded
+production node pool now places that directory beside one contiguous claim
+group plane, the abandoned set, and registry slot pool. It commits and
+initializes this out-of-band region before preparing every assigned registry
+page and publishing the node. NUMA range assignment and placement remain policy
+above the mechanism. See
+[implementation/node-pool.md](implementation/node-pool.md).
 
 Hierarchical nonempty summaries accelerate selection but are hints, not
 allocation truth. A stale-positive hint only causes a failed group attempt.

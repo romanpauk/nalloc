@@ -19,6 +19,7 @@ add_executable(
   manifest_plane_test.cpp
   metadata_commit_test.cpp
   metadata_transaction_test.cpp
+  node_pool_test.cpp
   owned_chunk_manifest_test.cpp
   owner_recovery_test.cpp
   page_bitmap_test.cpp

@@ -114,7 +114,8 @@ Raw commands, variability, sizes, and assembly notes are in
 ## Next boundary
 
 The guarded owner-registry plane is complete in
-[registry-plane.md](registry-plane.md). Place it and node-local
-discovery/claim roots behind one production node bootstrap so Phase 3 thread
-state can register a stable token without test fixtures. The manifest plane
-itself is policy-neutral and complete.
+[registry-plane.md](registry-plane.md). The production
+[node pool](node-pool.md) now places it and node-local discovery/claim roots
+behind one guarded lifetime. Owner-domain registration can next give Phase 3
+thread state a stable token without test fixtures. The manifest plane itself is
+policy-neutral and complete.
