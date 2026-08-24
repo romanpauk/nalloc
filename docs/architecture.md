@@ -329,7 +329,10 @@ than a pointer-derived shadow. Its authoritative cost is one bit per chunk: one
 MiB across the complete G16 window. It is reserved/committed in bounded claim
 groups with a small always-accessible commit-state level, so a small process
 does not fault the full plane merely to initialize a node. Optional hierarchy
-bytes and native-page rounding are measured separately.
+bytes and native-page rounding are measured separately. The implemented
+eight-byte commit-unit lifecycle is recorded in
+[implementation/metadata-commit.md](implementation/metadata-commit.md); its
+independently accessible state-plane geometry is the next integration step.
 
 The chunk lifecycle plane is a separate arithmetic shadow with one atomic
 eight-byte owner-generation word per chunk. It reserves 64 MiB across G16. A
@@ -753,13 +756,17 @@ The mechanism and measurements are recorded in
 The atomic claim and lifecycle planes must be accessible before owner-local
 chunk page records. They are committed at node-pool bootstrap in bounded pieces
 or through an independently accessible commit-unit state plane. Native metadata
-pages shared by several chunk records use states such as `UNCOMMITTED`,
-`COMMITTING`, `COMMITTED`, and `FAILED`. One claimer performs the VM operation.
-Other threads skip a `COMMITTING` unit; they never poll its initializer. An
-abandoned initializer is recoverable through its stable registry record only
-when the backend's same-range commit is documented and tested as idempotent.
-Otherwise the uncertain unit is quarantined until heap teardown; correctness
-takes priority over recovering its capacity.
+pages shared by several chunk records use the implemented eight-byte
+owner-generation state word: `UNCOMMITTED`, `COMMITTING`, `COMMITTED`,
+`ROLLING_BACK`, or `QUARANTINED`. One claimer performs the VM operation. Other
+threads skip `COMMITTING` and `ROLLING_BACK`; they never poll an initializer or
+rollback owner. An abandoned initializer is recoverable through its stable
+registry record only when the backend's same-range commit and complete
+reinitialization are documented and tested as idempotent. Otherwise the
+uncertain unit remains quarantined until heap teardown; correctness takes
+priority over recovering its capacity. The standalone mechanism, concrete
+failure transaction, footprint, and contention ceiling are recorded in
+[implementation/metadata-commit.md](implementation/metadata-commit.md).
 
 After claiming a chunk, one transaction commits required metadata, initializes
 the page bitmap, records the owner, and release-publishes `OWNED`. Failure clears
@@ -805,8 +812,10 @@ release or acquire-release CAS as appropriate; observers use acquire before
 reading the state named by that transition. A commit-unit initializer claims
 `UNCOMMITTED -> COMMITTING` with acquire-release and release-publishes
 `COMMITTED` only after the VM call and initialization succeed. Other threads do
-not spin on `COMMITTING`. Failed initialization publishes `FAILED` or restores
-`UNCOMMITTED` only after rollback ownership is unambiguous.
+not spin on `COMMITTING` or `ROLLING_BACK`. Failed initialization first
+release-publishes `ROLLING_BACK`; only successful decommit restores
+`UNCOMMITTED`. A failed or otherwise uncertain VM operation release-publishes
+`QUARANTINED` instead of assuming failure atomicity.
 
 Remote run return release-publishes an initialized external next ID through its
 MPSC-head CAS. Owner drain uses acquire exchange before following IDs or

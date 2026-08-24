@@ -114,6 +114,7 @@ add_library(
     include/nalloc/internal/geometry_bootstrap.h
     include/nalloc/internal/hierarchical_bitmap.h
     include/nalloc/internal/id.h
+    include/nalloc/internal/metadata_commit.h
     include/nalloc/internal/page_bitmap.h
     include/nalloc/internal/page_pool.h
     include/nalloc/internal/shadow.h
@@ -127,6 +128,7 @@ add_library(
     src/geometry.c
     src/geometry_bootstrap.c
     src/hierarchical_bitmap.c
+    src/metadata_commit.c
     src/page_bitmap.c
     src/page_pool.c
     src/size_class.c
@@ -190,6 +192,21 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
     nalloc_chunk_lifecycle_fixture
     PRIVATE nalloc_project_options_c nalloc_core
   )
+
+  add_library(
+    nalloc_metadata_commit_fixture
+    STATIC
+      test-support/metadata_commit_records.c
+      test-support/metadata_commit_records.h
+  )
+  target_include_directories(
+    nalloc_metadata_commit_fixture
+    PUBLIC ${PROJECT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    nalloc_metadata_commit_fixture
+    PRIVATE nalloc_project_options_c nalloc_core
+  )
 endif()
 
 add_executable(nalloc_environment_report tools/environment_report.c)
@@ -227,6 +244,9 @@ if(TARGET nalloc_chunk_claim_fixture)
 endif()
 if(TARGET nalloc_chunk_lifecycle_fixture)
   list(APPEND nalloc_quality_targets nalloc_chunk_lifecycle_fixture)
+endif()
+if(TARGET nalloc_metadata_commit_fixture)
+  list(APPEND nalloc_quality_targets nalloc_metadata_commit_fixture)
 endif()
 
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS OR NALLOC_BUILD_EXPERIMENTS)

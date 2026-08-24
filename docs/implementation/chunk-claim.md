@@ -130,6 +130,8 @@ Raw commands and results are in
 
 The external per-chunk lifecycle/owner-generation word and claimed-to-owned
 transition are now recorded in [chunk-lifecycle.md](chunk-lifecycle.md). The
-next package maps that plane, establishes skip-don't-wait metadata commit units,
-and connects exclusively owned chunks to the owner-local page arena. Claim bits
-return only after lifecycle rollback or retirement is safe.
+standalone skip-don't-wait lifecycle is recorded in
+[metadata-commit.md](metadata-commit.md). The next package maps the lifecycle
+and commit-state planes, integrates the VM transaction, and connects exclusively
+owned chunks to the owner-local page arena. Claim bits return only after
+lifecycle rollback or retirement is safe.

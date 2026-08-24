@@ -2,9 +2,9 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; no lifecycle-plane VM mapping,
-commit-unit protocol, owner registry, owner-local page arena, or top-level
-selection policy
+Status: implemented production mechanism; standalone commit-unit protocol is
+available, but no lifecycle/commit-state-plane mapping, VM integration, owner
+registry, owner-local page arena, or top-level selection policy
 
 ## Scope and representation
 
@@ -167,8 +167,10 @@ Raw commands and results are in
 
 ## Next boundary
 
-The next package maps and lazily commits the lifecycle plane and 128-byte page
-records through skip-don't-wait commit units. It then builds a bounded
-owner-local page arena over exclusively `OWNED` chunks. Registry allocation,
-thread-exit queue publication, and complete abandonment recovery must be added
-before production adoption is enabled by policy.
+The standalone skip-don't-wait state mechanism is now recorded in
+[metadata-commit.md](metadata-commit.md). Next map its independently accessible
+state plane and use its failure transaction to lazily commit the lifecycle
+plane and 128-byte page records. Then build a bounded owner-local page arena
+over exclusively `OWNED` chunks. Registry allocation, thread-exit queue
+publication, and complete abandonment recovery must be added before production
+adoption is enabled by policy.

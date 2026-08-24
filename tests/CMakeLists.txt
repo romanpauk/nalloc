@@ -13,6 +13,7 @@ add_executable(
   core_geometry_test.cpp
   geometry_arithmetic_test.cpp
   id_test.cpp
+  metadata_commit_test.cpp
   page_bitmap_test.cpp
   page_pool_test.cpp
   bitmap_model_test.cpp
@@ -30,6 +31,7 @@ target_link_libraries(
     nalloc_bitmap_record_fixture
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
+    nalloc_metadata_commit_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model

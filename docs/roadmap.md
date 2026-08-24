@@ -13,10 +13,11 @@ Phase 2 VM, guarded geometry-bootstrap, within-chunk page/run work, an exact
 hierarchical directory, and a caller-selected transactional page-pool shard are
 implemented. The directory and locked shard are retained reference mechanisms,
 not the production synchronization design. The 256-chunk atomic claim group and
-eight-byte per-chunk lifecycle/owner-generation word are implemented; Phase 2
-continues with lifecycle-plane/commit-unit mapping and the owner-local page
-arena before descriptor publication. No public allocation API or top-level
-node/NUMA pool is implemented.
+eight-byte per-chunk lifecycle/owner-generation word and the standalone
+eight-byte skip-don't-wait metadata commit-unit lifecycle are implemented;
+Phase 2 continues with lifecycle/commit-state-plane mapping, VM transaction
+integration, and the owner-local page arena before descriptor publication. No
+public allocation API or top-level node/NUMA pool is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -171,9 +172,11 @@ is implemented at the 256-chunk leaf-group level and recorded in
 [implementation/chunk-claim.md](implementation/chunk-claim.md). The dense
 lock-free lifecycle/owner-generation word is recorded in
 [implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
-Lifecycle-plane mapping, top-level group selection, owner-local page arenas,
-commit-unit publication, registry integration, and external descriptor
-publication/retirement remain.
+The independently reusable skip-don't-wait commit-unit lifecycle is recorded in
+[implementation/metadata-commit.md](implementation/metadata-commit.md).
+Lifecycle/commit-state-plane mapping, VM transaction integration, top-level
+group selection, owner-local page arenas, registry integration, and external
+descriptor publication/retirement remain.
 
 ### Deliverables
 
@@ -442,11 +445,13 @@ flags, allocator revision, affinity, page size, and THP state.
    oracle, and contention baseline; they are not the production synchronization
    path.
 9. **Lock-free chunk ownership:** in progress; the 64-byte atomic 256-chunk
-   claim group and eight-byte lifecycle/owner-generation word are complete,
-   including contention, stale-summary, stale-generation, one-adopter, and
-   stalled-initializer evidence. Next are lifecycle-plane mapping, top-level
-   group selection, commit-unit protocol, owner-local page arena, registry
-   integration, and full stalled-owner recovery tests.
+   claim group, eight-byte lifecycle/owner-generation word, and eight-byte
+   metadata commit-unit lifecycle are complete, including contention,
+   stale-summary, stale-generation, one-adopter, stalled-initializer,
+   publication, rollback, and quarantine evidence. Next are lifecycle and
+   commit-state-plane mapping, top-level group selection, VM transaction
+   integration, owner-local page arena, registry integration, and full
+   stalled-owner recovery tests.
 10. **Descriptor publication:** publish/retire slab and run descriptors over an
     owner-local logical reservation; failure returns it to the same owner.
 11. **Local slab:** one class first, generated classes after assembly review.

@@ -10,6 +10,7 @@ add_executable(
   production_bitmap_benchmark.cpp
   discard_benchmark.cpp
   geometry_benchmark.cpp
+  production_metadata_commit_benchmark.cpp
   production_geometry_bootstrap_benchmark.cpp
   production_page_bitmap_benchmark.cpp
   production_page_pool_benchmark.cpp
@@ -26,6 +27,7 @@ target_link_libraries(
     nalloc_bitmap_record_fixture
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
+    nalloc_metadata_commit_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model

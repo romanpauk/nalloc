@@ -146,7 +146,9 @@ The independently modeled chunk bitmap/run mechanism is now recorded in
 recorded in [chunk-directory.md](chunk-directory.md). The first production
 lock-free chunk-claim leaf is recorded in [chunk-claim.md](chunk-claim.md), and
 its lifecycle/owner word is recorded in
-[chunk-lifecycle.md](chunk-lifecycle.md). The next Phase 2 boundary adds the
-independently guarded lifecycle/commit mappings and exclusive owner-local page
-arena, replacing the locked reference in [page-pool.md](page-pool.md).
+[chunk-lifecycle.md](chunk-lifecycle.md); the standalone commit lifecycle is
+recorded in [metadata-commit.md](metadata-commit.md). The next Phase 2 boundary
+adds the independently guarded lifecycle/commit-state mappings, VM transaction,
+and exclusive owner-local page arena, replacing the locked reference in
+[page-pool.md](page-pool.md).
 Descriptor publication and retirement follow that replacement.

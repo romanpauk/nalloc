@@ -103,8 +103,10 @@ and [chunk-directory.md](chunk-directory.md). Their transactional backend
 consumer is recorded in [page-pool.md](page-pool.md), which is now a locked
 reference mechanism. Its first production lock-free claim leaf is recorded in
 [chunk-claim.md](chunk-claim.md), and the lifecycle/owner word is recorded in
-[chunk-lifecycle.md](chunk-lifecycle.md). The next boundary maps those planes
-through skip-don't-wait commit units and connects `OWNED` chunks to exclusive
-owner-local page-arena access. External descriptor publication follows that
-replacement; logical allocation, payload commitment, retention, lazy discard,
-and decommit remain separate policy-visible states.
+[chunk-lifecycle.md](chunk-lifecycle.md). The standalone skip-don't-wait state
+mechanism is recorded in [metadata-commit.md](metadata-commit.md). The next
+boundary maps its independently accessible state plane and integrates the VM
+failure transaction for lifecycle and chunk-record pages before connecting
+`OWNED` chunks to exclusive owner-local page-arena access. External descriptor
+publication follows that replacement; logical allocation, payload commitment,
+retention, lazy discard, and decommit remain separate policy-visible states.
