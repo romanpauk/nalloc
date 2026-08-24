@@ -3,9 +3,9 @@
 Status: proposed, 2026-08-24
 
 Implementation status: Phase 0 is complete. Phase 0A is in progress: fixed
-geometry, initial size-class/slab-shape, and bitmap/remote-return packages
-completed on 2026-08-24, while reciprocal, discard, and cross-platform probes
-remain. The allocator itself is not implemented.
+geometry, initial size-class/slab-shape, bitmap/remote-return, and reciprocal
+slot-index packages completed on 2026-08-24, while discard and cross-platform
+probes remain. The allocator itself is not implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -78,7 +78,9 @@ Small standalone experiments, not allocator implementation:
    report resident metadata by workload distribution.
 6. Benchmark one-to-four-word local bitmaps and remote atomics, including many
    producers on one word.
-7. Validate reciprocal slot division and exact-boundary checks.
+7. Validate reciprocal slot division and exact-boundary checks. The initial
+   [reciprocal experiment](experiments/reciprocals.md) selects one Q32
+   multiplier and correction-free multiply-high under the 128-KiB slab bound.
 8. Probe `MADV_FREE`, `MADV_DONTNEED`, Windows reset/decommit, THP, and refault
    behavior without embedding policy.
 

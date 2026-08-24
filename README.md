@@ -34,9 +34,12 @@ cmake --build --preset experiment
 build/experiment/experiments/nalloc_geometry_probe --profile=g16
 build/experiment/experiments/nalloc_size_class_probe
 build/experiment/experiments/nalloc_bitmap_probe
+build/experiment/experiments/nalloc_reciprocal_probe
 ```
 
 Recorded experiment reports live under [docs/experiments](docs/experiments/).
+The current packages cover geometry, size classes/slab shapes, bitmap remote
+returns, and reciprocal slot indexing.
 
 The design is a benchmarkable hypothesis, not a performance claim. In
 particular, it must demonstrate that its deliberately constrained geometry and

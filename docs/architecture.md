@@ -388,6 +388,25 @@ Normal malloc alignment is at least `alignof(max_align_t)`. Over-alignment up to
 a page may choose a compatible shape; wasteful/larger alignment uses a page run.
 External descriptors/run records retain free information, never a prefix.
 
+### 7.4 Slot arithmetic
+
+The initial [reciprocal experiment](experiments/reciprocals.md) selects a
+32-bit Q32 ceiling multiplier per small class. For valid slab offsets below
+128 KiB, `high32(offset * multiplier)` is the exact quotient without a
+correction or per-class shift. The proof depends on both the maximum slab and
+maximum class size and must be regenerated if either changes. The multiplier
+costs four bytes/class because the divisor is the existing class size.
+
+Checked/debug deallocation first orders `uintptr_t` addresses, then subtracts,
+checks the slab bound, verifies `slot * class_size == offset`, and checks the
+slot count. Normal paths operate under the valid-pointer contract and use the
+bounded quotient directly. Address arithmetic remains unsigned: `intptr_t`
+would introduce signed-overflow undefined behavior rather than prevent it.
+
+Fixed-size C++ paths expose the class as a constant and allow the compiler to
+choose constant multiply/shift or power-of-two arithmetic. They do not
+instantiate a separate reciprocal implementation per type.
+
 ## 8. Slab mechanism
 
 ### 8.1 Metadata layout
@@ -438,9 +457,9 @@ calls an out-of-line drain/select/acquire slow path.
 ### 8.3 Local free
 
 Descriptor supplies class, immutable owner, and chunk-local anchor. If owner
-equals TLS, generated reciprocal/constant arithmetic finds the slot and sets
-the local bit. No atomic or payload access occurs. Debug validates object-start
-alignment and that the bit was clear.
+equals TLS, generated bounded reciprocal/constant arithmetic finds the slot and
+sets the local bit. No atomic or payload access occurs. Debug validates the
+slab bound, exact object start, slot count, and that the bit was clear.
 
 ### 8.4 Remote free and drain
 

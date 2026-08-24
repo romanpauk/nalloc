@@ -125,6 +125,7 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS OR NALLOC_BUILD_EXPERIMENTS)
   list(APPEND
     nalloc_quality_targets
     nalloc_bitmap_experiment_model
+    nalloc_reciprocal_experiment_model
     nalloc_size_class_experiment_model
   )
 endif()
@@ -134,10 +135,12 @@ if(NALLOC_BUILD_EXPERIMENTS)
     nalloc_quality_targets
     nalloc_geometry_probe
     nalloc_bitmap_probe
+    nalloc_reciprocal_probe
     nalloc_size_class_probe
   )
   nalloc_binary_analysis_enable(TARGET nalloc_geometry_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_bitmap_probe)
+  nalloc_binary_analysis_enable(TARGET nalloc_reciprocal_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_size_class_probe)
 endif()
 

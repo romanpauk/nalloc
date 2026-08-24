@@ -11,6 +11,13 @@ add_library(
     bitmaps/bitmap_model.c
     bitmaps/bitmap_model.h
 )
+
+add_library(
+  nalloc_reciprocal_experiment_model
+  STATIC
+    reciprocals/reciprocal_model.c
+    reciprocals/reciprocal_model.h
+)
 target_include_directories(
   nalloc_bitmap_experiment_model
   PUBLIC ${PROJECT_SOURCE_DIR}
@@ -25,6 +32,14 @@ target_include_directories(
 )
 target_link_libraries(
   nalloc_size_class_experiment_model
+  PUBLIC nalloc_project_options_c
+)
+target_include_directories(
+  nalloc_reciprocal_experiment_model
+  PUBLIC ${PROJECT_SOURCE_DIR}
+)
+target_link_libraries(
+  nalloc_reciprocal_experiment_model
   PUBLIC nalloc_project_options_c
 )
 
@@ -58,5 +73,16 @@ if(NALLOC_BUILD_EXPERIMENTS)
   target_link_libraries(
     nalloc_size_class_probe
     PRIVATE nalloc_size_class_experiment_model
+  )
+
+  add_executable(
+    nalloc_reciprocal_probe
+    reciprocals/reciprocal_probe.c
+  )
+  target_link_libraries(
+    nalloc_reciprocal_probe
+    PRIVATE
+      nalloc_reciprocal_experiment_model
+      nalloc_size_class_experiment_model
   )
 endif()
