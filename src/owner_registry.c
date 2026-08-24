@@ -135,7 +135,6 @@ bool nalloc_owner_registry_initialize(nalloc_owner_registry_record *record) {
   atomic_init(&record->control, UINT64_C(0));
   atomic_init(&record->returned_runs,
               nalloc_owner_registry_queue_pack(0U, nalloc_page_id_invalid()));
-  record->next_abandoned = nalloc_owner_token_invalid();
   (void)memset(record->padding, 0, sizeof(record->padding));
   return true;
 }
@@ -216,7 +215,6 @@ nalloc_owner_registry_activate(nalloc_owner_registry_record *record,
       &record->returned_runs,
       nalloc_owner_registry_queue_pack(0U, nalloc_page_id_invalid()),
       memory_order_relaxed);
-  record->next_abandoned = nalloc_owner_token_invalid();
   (void)memset(record->padding, 0, sizeof(record->padding));
 
   expected = initializing;
@@ -544,9 +542,6 @@ bool nalloc_owner_registry_is_canonical(
        snapshot.state == NALLOC_OWNER_REGISTRY_AVAILABLE ||
        snapshot.state == NALLOC_OWNER_REGISTRY_QUARANTINED) &&
       nalloc_page_id_is_valid(nalloc_owner_registry_queue_head(queue))) {
-    return false;
-  }
-  if (nalloc_owner_token_is_valid(record->next_abandoned)) {
     return false;
   }
   for (size_t index = 0U; index < sizeof(record->padding); ++index) {

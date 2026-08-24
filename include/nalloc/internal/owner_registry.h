@@ -59,8 +59,7 @@ typedef _Atomic uint64_t nalloc_owner_registry_atomic_word;
 typedef struct nalloc_owner_registry_record {
   NALLOC_ALIGNAS(64) nalloc_owner_registry_atomic_word control;
   nalloc_owner_registry_atomic_word returned_runs;
-  nalloc_owner_token next_abandoned;
-  uint8_t padding[44];
+  uint8_t padding[48];
 } nalloc_owner_registry_record;
 
 _Static_assert(sizeof(nalloc_owner_registry_record) ==

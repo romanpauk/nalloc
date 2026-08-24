@@ -103,6 +103,7 @@ nalloc_generate_size_classes("${nalloc_generated_include_dir}")
 add_library(
   nalloc_core
   STATIC
+    include/nalloc/internal/abandoned_set.h
     include/nalloc/internal/base.h
     include/nalloc/internal/bitmap.h
     include/nalloc/internal/bits.h
@@ -127,6 +128,7 @@ add_library(
     include/nalloc/internal/shadow.h
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
+    src/abandoned_set.c
     src/bitmap.c
     src/chunk_claim.c
     src/chunk_claim_directory.c
@@ -225,6 +227,8 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   add_library(
     nalloc_owner_registry_fixture
     STATIC
+      test-support/abandoned_sets.c
+      test-support/abandoned_sets.h
       test-support/owner_registry_records.c
       test-support/owner_registry_records.h
   )

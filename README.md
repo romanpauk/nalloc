@@ -10,8 +10,8 @@ checked arithmetic, compact IDs, fixed geometry, and an allocator-agnostic
 shadow mapper, the generated eight-byte page descriptor, and owner-local/remote
 bitmap primitives, plus the generated C40 size-class/slab-shape mapper. Phase 2
 now includes the injected VM interface, Linux/Windows reserve/commit lifecycle
-backends, transactional guarded G16/G4/G1 geometry bootstrap, and the
-independently modeled 512-page chunk bitmap/run-search mechanism, and its
+backends, transactional guarded G16/G4/G1 geometry bootstrap, the independently
+modeled 512-page chunk bitmap/run-search mechanism, and its
 pointer-free hierarchical chunk directory. A caller-selected transactional
 page-pool shard now integrates those mechanisms with lazy external-metadata
 commit and rollback, but its lock makes it a reference/rollback oracle rather
@@ -20,10 +20,12 @@ one-cache-line lock-free claim primitive for each 256-chunk group and a dense
 eight-byte lock-free lifecycle/owner-generation word for each chunk. A compact
 skip-don't-wait metadata commit-unit lifecycle now supplies explicit rollback
 and quarantine states. A guarded lifecycle plane, two-level lazy commit-state
-hierarchy, and failure-atomic VM transaction now connect that protocol to the
-VM backend. Top-level group selection and owner-local page arenas are next. No
-allocation API,
-descriptor publication transaction, or top-level node/NUMA pool exists yet.
+hierarchy, and failure-atomic VM transaction now connect that protocol to the VM
+backend. Bounded global chunk selection, owner-local page arenas, external
+descriptor publication, run-head state, the owner registry/returned-run queue,
+and node-local abandoned-domain discovery are also implemented. Owned-chunk
+manifest adoption and guarded run-shadow commitment are next. No allocation API
+or top-level node/NUMA pool exists yet.
 
 Start with:
 

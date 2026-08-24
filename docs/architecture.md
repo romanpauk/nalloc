@@ -768,6 +768,24 @@ abandonment visible. Generation never wraps: exhaustion quarantines the chunk.
 The mechanism and measurements are recorded in
 [implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
 
+The implemented node-local abandoned-domain set uses one atomic bit per owner
+registry slot. Its fixed 4,096-bit plane is 512 bytes/node for the 4,095-slot
+registry ceiling. Registry `ABANDONED` state remains authoritative; the bitmap
+is an idempotent level signal, so stale bits and owner-generation reuse need no
+intrusive links or ABA tag. Selection first consumes signaled slots, then scans
+the same caller-bounded registry groups directly. The second pass lets progress
+continue when a publisher is paused before signaling or a candidate clearer is
+paused before the adoption CAS. See
+[implementation/abandoned-set.md](implementation/abandoned-set.md).
+
+The set has no global summary word: a complete hint scan is bounded by 64 atomic
+loads, while a summary would add shared publication traffic to this cold path.
+One owner signal is a release bitmap OR. Exactly one adopter still wins the
+registry's acquire-release `ABANDONED -> ADOPTING` transition. A paused adopter
+after that CAS can strand its domain but cannot prevent adoption of another
+domain. Publishing owned-chunk manifests and transferring their lifecycle
+records remain the next transaction boundary.
+
 ### 10.3 Metadata commitment and failure
 
 The atomic claim plane will be bootstrapped separately before it can select a
@@ -1026,7 +1044,7 @@ Stable mechanisms:
 - remote-return bitmap/drain;
 - atomic chunk claim plane and lifecycle publication;
 - owner-local chunk page arena;
-- stable-owner versioned return queue and abandoned-only adoption;
+- stable-owner versioned return queue and level-triggered abandoned set;
 - hierarchical page/run allocation;
 - generated size-class mapper interface;
 - zero-cost-when-disabled statistics primitives.

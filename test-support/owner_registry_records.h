@@ -11,7 +11,8 @@
 extern "C" {
 #endif
 
-#define NALLOC_TEST_OWNER_REGISTRY_RECORD_COUNT UINT16_C(64)
+#define NALLOC_TEST_OWNER_REGISTRY_RECORD_COUNT                                \
+  NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX
 
 bool nalloc_test_owner_registry_record_reset(uint16_t record_index);
 bool nalloc_test_owner_registry_record_range_reset(uint16_t first_record,

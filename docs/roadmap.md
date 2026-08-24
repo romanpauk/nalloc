@@ -22,10 +22,11 @@ publication, atomic-free local page/run operations, rollback/quarantine, and
 empty retirement. External slab/run descriptor spans now publish and retire
 over those logical reservations with failure rollback and descriptor-gated
 chunk retirement. The standalone 32-byte run-head lifecycle, cache-line-isolated
-owner registry, publication leases, and versioned returned-run head are now
-implemented. Guarded run-shadow mapping and global abandoned-domain publication
-remain. Phase 2 continues with abandonment integration. No public allocation
-API or top-level node/NUMA pool is implemented.
+owner registry, publication leases, versioned returned-run head, and 4,096-bit
+node-local abandoned-domain set are now implemented. Guarded run-shadow mapping
+and owned-chunk-manifest adoption remain. Phase 2 continues with abandonment
+integration. No public allocation API or top-level node/NUMA pool is
+implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -192,8 +193,10 @@ Standalone run-head state is recorded in
 [implementation/run-head.md](implementation/run-head.md). The cache-line
 isolated owner registry, stable compact tokens, publication leases, and
 versioned returned-run MPSC head are recorded in
-[implementation/owner-registry.md](implementation/owner-registry.md). Global
-abandoned-domain publication and guarded run-shadow commitment remain.
+[implementation/owner-registry.md](implementation/owner-registry.md). Bounded,
+level-triggered abandoned-domain discovery is recorded in
+[implementation/abandoned-set.md](implementation/abandoned-set.md). The compact
+owned-chunk manifest and guarded run-shadow commitment remain.
 
 ### Deliverables
 
@@ -214,8 +217,9 @@ abandoned-domain publication and guarded run-shadow commitment remain.
 - Idempotent same-range commit capability or quarantine of an uncertain
   abandoned commit unit.
 - External descriptor publication/retirement.
-- Standalone external run-head record and owner-registry returned-run queue;
-  guarded commitment and global abandoned-domain publication remain.
+- Standalone external run-head record, owner-registry returned-run queue, and
+  node-local abandoned-domain set; guarded commitment and owned-chunk adoption
+  remain.
 - VM failure injection.
 
 ### Verification
@@ -472,18 +476,21 @@ flags, allocator revision, affinity, page size, and THP state.
    transaction are complete. The 4,224-byte top-level advisory directory and
    80-byte/eight-chunk owner-local page arena add bounded selection, guarded
    acquisition, atomic-free local page runs, empty retirement, stale-summary
-   repair, and skip-don't-wait independent-page progress. Next are registry
-   integration and full stalled-owner recovery tests.
+   repair, and skip-don't-wait independent-page progress. Owner registration
+   and bounded abandoned-domain discovery are complete; publishing and adopting
+   the compact owned-chunk manifest is next.
 10. **Descriptor publication:** complete; bounded slab/run descriptor spans
     publish over an owner-local logical reservation, metadata failure returns
     it to the same owner, retirement clears descriptors before bitmap return,
     and chunk retirement checks descriptor absence.
 11. **Run head:** complete as a standalone 32-byte state mechanism with
     immutable compact fields, nonwrapping owner generation, exact one-winner
-    return, and external next-page ID; guarded mapping and registry enqueue
-    remain.
+    return, and external next-page ID. Registry enqueue is complete; guarded
+    mapping remains.
 12. **Local slab:** one class first, generated classes after assembly review.
-13. **Remote protocol:** standalone state machine before integration.
+13. **Abandoned ownership:** registry state and bounded node-local discovery are
+    complete. Implement the compact immutable owned-chunk manifest, then connect
+    one-winner domain adoption to exact chunk-lifecycle transfer.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

@@ -6,8 +6,9 @@ This slice gives each allocator ownership domain a stable compact identity and
 a cache-line-isolated shared publication record. It completes metadata-only
 remote return for medium page runs by connecting the external
 [run-head record](run-head.md) to a versioned MPSC head. It does not allocate
-the registry plane, publish abandoned domains globally, commit the guarded run
-shadow, or mutate an owner-local page arena.
+the registry plane, commit the guarded run shadow, or mutate an owner-local page
+arena. Abandoned-domain publication is now a separate level-triggered bitmap;
+see [abandoned-set.md](abandoned-set.md).
 
 ## Representation and limits
 
@@ -16,8 +17,7 @@ One registry record is exactly one 64-byte cache line:
 ```text
 bytes  0..7   atomic lifecycle/generation/publisher word
 bytes  8..15  atomic versioned returned-run head
-bytes 16..19  reserved next abandoned owner token
-bytes 20..63  zero padding
+bytes 16..63  zero padding
 ```
 
 No field is a pointer. The first word is:
@@ -166,7 +166,8 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 
 ## Next boundary
 
-Implement the global abandoned-domain publication mechanism using the reserved
-compact next token, then connect registry adoption to chunk-lifecycle adoption.
-Guarded lazy commitment of the run-head shadow and the complete
+The global [abandoned-domain set](abandoned-set.md) now begins one registry
+adoption without an intrusive token link. Publish the abandoned domain's compact
+owned-chunk manifest next, then connect registry adoption to chunk-lifecycle
+adoption. Guarded lazy commitment of the run-head shadow and the complete
 descriptor/run/page retirement transaction follow as separate slices.
