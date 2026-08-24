@@ -116,6 +116,6 @@ Raw commands, variability, sizes, and assembly notes are in
 The guarded owner-registry plane is complete in
 [registry-plane.md](registry-plane.md). The production
 [node pool](node-pool.md) now places it and node-local discovery/claim roots
-behind one guarded lifetime. Owner-domain registration can next give Phase 3
-thread state a stable token without test fixtures. The manifest plane itself is
-policy-neutral and complete.
+behind one guarded lifetime. [Owner-domain registration](owner-domain.md) now
+gives Phase 3 thread state a stable token without test fixtures. The manifest
+plane itself is policy-neutral and complete.

@@ -2,7 +2,8 @@
 
 Date: 2026-08-25
 
-Status: implemented mechanism, nonzero-range discovery, and node integration
+Status: implemented mechanism, nonzero-range discovery, node integration, and
+production owner registration
 
 ## Decision
 
@@ -112,7 +113,7 @@ Raw commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-The guarded production node bootstrap is complete in
-[node-pool.md](node-pool.md). Next, production owner-domain registration should
-acquire and activate slots through the resolved node components and eliminate
-the remaining registry fixtures from the runtime path.
+The guarded production node bootstrap in [node-pool.md](node-pool.md) and
+[owner-domain registration](owner-domain.md) now acquire, activate, close, and
+return these slots through production storage. The next boundary is the Phase
+3 single-thread slab path.

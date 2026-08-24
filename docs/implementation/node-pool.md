@@ -2,7 +2,8 @@
 
 Date: 2026-08-25
 
-Status: implemented guarded bootstrap, registry-range publication, and cleanup
+Status: implemented guarded bootstrap, registry-range publication, and cleanup;
+consumed by production owner registration
 
 ## Decision and layout
 
@@ -124,8 +125,7 @@ Raw commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-Implement the production owner-domain registration transaction against a
-resolved node: acquire one node-local registry slot, activate its already-ready
-global record, initialize compact thread state/page arena, and return the slot
-only after a complete close. That removes the remaining fixture boundary before
-the Phase 3 single-thread small allocator.
+Production owner registration and final close now consume this node in
+[owner-domain.md](owner-domain.md). The next boundary is the Phase 3
+single-thread small allocator, beginning with one class and one owner-local
+active slab ID.

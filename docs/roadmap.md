@@ -2,7 +2,7 @@
 
 Status: proposed, 2026-08-24
 
-Implementation status: Phases 0 and 1 are complete. Phase 0A has initial
+Implementation status: Phases 0, 1, and 2 are complete. Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
 slot-index, and Linux discard/refault results; cross-platform runtime probes
 remain. Phase 1 is complete: checked arithmetic, strong compact IDs, geometry
@@ -37,7 +37,9 @@ arithmetic slot/token routing; production slot allocation and nonzero-range
 abandoned discovery now have a compact lock-free mechanism. Guarded node
 ownership and preparation of accessible registry pages are now connected by a
 guarded production node pool with failure cleanup. No public allocation API or
-production owner-domain registration is implemented.
+small-allocation path is implemented. Production owner-domain registration and
+nonblocking final slot reuse now remove the last fixture boundary before Phase
+3.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -222,6 +224,8 @@ recorded in [implementation/registry-plane.md](implementation/registry-plane.md)
 The lock-free registry range bitmap and nonzero-range abandoned discovery are
 recorded in
 [implementation/registry-slot-pool.md](implementation/registry-slot-pool.md).
+The compact node-backed owner registration and final-close transaction are
+recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 
 ### Deliverables
 
@@ -246,6 +250,8 @@ recorded in
   node-local abandoned-domain set, compact owned-chunk manifest, and stable-
   domain recovery transaction with returned-run reconciliation; guarded run-
   record, manifest, and registry commitment are integrated.
+- Guarded production node pool plus compact owner-domain registration and
+  nonblocking final close/slot reuse.
 - VM failure injection.
 
 ### Verification
@@ -497,8 +503,9 @@ flags, allocator revision, affinity, page size, and THP state.
    caller-selected VM-integrated locked shard are complete as a model, rollback
    oracle, and contention baseline; they are not the production synchronization
    path.
-9. **Lock-free chunk ownership:** in progress; the 64-byte atomic 256-chunk
-   claim group, eight-byte lifecycle/owner-generation word, and eight-byte
+9. **Lock-free chunk ownership:** complete for the Phase 2 boundary; the
+   64-byte atomic 256-chunk claim group, eight-byte lifecycle/owner-generation
+   word, and eight-byte
    metadata commit-unit lifecycle plus its guarded arithmetic planes and VM
    transaction are complete. The 4,224-byte top-level advisory directory and
    80-byte/eight-chunk owner-local page arena add bounded selection, guarded
@@ -508,7 +515,9 @@ flags, allocator revision, affinity, page size, and THP state.
    complete. Stable-domain recovery now restores the exact arena only after
    committed-metadata preflight and external-state validation, with rejection
    rollback. It also reconciles a bounded detached returned-run chain and
-   quarantines only the exact domain after destructive-boundary failure.
+   quarantines only the exact domain after destructive-boundary failure. The
+   guarded node pool and production owner-domain transaction now register that
+   arena against a real slot and recycle it only after complete final close.
 10. **Descriptor publication:** complete; bounded slab/run descriptor spans
     publish over an owner-local logical reservation, metadata failure returns
     it to the same owner, retirement clears descriptors before bitmap return,
@@ -526,9 +535,8 @@ flags, allocator revision, affinity, page size, and THP state.
     quarantine are complete. Guarded run-record and manifest mapping are
     complete. Guarded registry placement, lock-free range allocation, and
     nonzero-range abandoned discovery are also complete. The guarded node pool
-    now prepares its complete range before publishing direct scanning;
-    production owner-domain registration remains before Phase 3 consumes it
-    without fixtures.
+    prepares its complete range before publishing direct scanning, and compact
+    owner-domain registration/final close now consume it without fixtures.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

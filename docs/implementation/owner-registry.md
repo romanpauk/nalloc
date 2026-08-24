@@ -191,4 +191,6 @@ complete in [manifest-plane.md](manifest-plane.md) and
 nonzero-range discovery are complete in
 [registry-slot-pool.md](registry-slot-pool.md). The production
 [node pool](node-pool.md) now prepares those registry pages before publishing
-direct scans. Owner-domain registration is the next integration boundary.
+direct scans. [Production owner-domain registration](owner-domain.md) now
+activates and finally closes these records without fixture storage. The next
+integration boundary is the Phase 3 single-thread slab path.

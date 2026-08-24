@@ -164,5 +164,7 @@ Guarded manifest placement is complete in
 complete in [registry-plane.md](registry-plane.md). The production
 [node pool](node-pool.md) now owns the registry slot pool, abandoned set, claim
 directory, and claim groups and prepares its complete registry range.
-Production owner-domain registration can next replace fixture records before
-the Phase 3 small allocator.
+[Production owner-domain registration](owner-domain.md) now replaces fixture
+records for fresh activation and final close. The Phase 3 small allocator can
+consume the recovered or freshly registered 80-byte arena through the same
+owner-local representation.

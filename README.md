@@ -38,8 +38,11 @@ A compact lock-free bitmap now allocates contiguous global registry-slot ranges,
 and abandoned discovery maps node-local bits over nonzero ranges. A guarded
 production node pool now owns the claim directory, contiguous claim groups,
 abandoned set, and slot pool, and prepares every assigned registry page before
-publishing direct scans. No allocation API or production owner-domain
-registration exists yet.
+publishing direct scans. Compact production owner-domain registration now
+acquires and activates those node slots, exposes the existing 80-byte page
+arena as owner-local state, and returns a slot only after nonblocking final
+close proves publishers and returned runs quiescent. No allocation API exists
+yet.
 
 Start with:
 

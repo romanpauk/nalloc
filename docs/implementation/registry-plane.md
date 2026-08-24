@@ -134,5 +134,6 @@ Raw commands, variability, sizes, and assembly notes are in
 ## Next boundary
 
 Production node integration is complete in [node-pool.md](node-pool.md). The
-next boundary is owner-domain registration against a resolved node, while NUMA
+owner-domain registration against a resolved node is now implemented in
+[owner-domain.md](owner-domain.md), while NUMA
 placement remains outside these geometry and lifecycle mechanisms.

@@ -21,6 +21,7 @@ add_executable(
   metadata_transaction_test.cpp
   node_pool_test.cpp
   owned_chunk_manifest_test.cpp
+  owner_domain_test.cpp
   owner_recovery_test.cpp
   page_bitmap_test.cpp
   page_arena_test.cpp

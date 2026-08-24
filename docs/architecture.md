@@ -807,6 +807,18 @@ allowing later NUMA nodes to receive disjoint ranges without widening the
 32-bit token. See
 [implementation/registry-slot-pool.md](implementation/registry-slot-pool.md).
 
+The implemented production owner-domain transaction joins these node and
+registry mechanisms without adding another TLS record. A successful
+registration acquires a node-local slot, arithmetically resolves its prepared
+global record, activates the next nonwrapping token generation, initializes an
+80-byte private page arena, and only then publishes the output. Final close
+requires that arena to own zero chunks, advances `ACTIVE -> CLOSING`, and
+returns immediately while any publisher lease or returned run remains. Only a
+proved-empty `CLOSING -> AVAILABLE` record is release-returned to the slot
+bitmap. Thus a paused publisher can strand one closing domain but cannot hold a
+lock or block registration against other slots. See
+[implementation/owner-domain.md](implementation/owner-domain.md).
+
 The set has no global summary word: a complete hint scan is bounded by 64 atomic
 loads, while a summary would add shared publication traffic to this cold path.
 One owner signal is a release bitmap OR. Exactly one adopter still wins the
@@ -1119,6 +1131,7 @@ Stable mechanisms:
   immutable owned-chunk manifest;
 - guarded arithmetic owner-registry placement and compact-token routing;
 - lock-free registry range allocation and range-aware abandoned discovery;
+- compact node-backed owner registration and nonblocking final slot reuse;
 - stable-domain abandonment, validated recovery, returned-run reconciliation,
   rejection rollback, and exact-domain quarantine;
 - hierarchical page/run allocation;
