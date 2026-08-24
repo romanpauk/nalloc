@@ -196,8 +196,10 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowAndOnlyCommitsRoot) {
             std::size_t{1U} * 1024U * 1024U * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE],
             std::size_t{64U} * 1024U * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST],
+            std::size_t{256U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
-            std::size_t{68224U} * 1024U);
+            std::size_t{68228U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE],
             std::size_t{256U} * 1024U * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT],
@@ -236,6 +238,8 @@ TEST(GeometryBootstrap, ScalesShadowsWithNativePageSize) {
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK],
             std::size_t{8U} * 1024U * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE],
+            std::size_t{256U} * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST],
             std::size_t{256U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
             std::size_t{64U} * 1024U);
@@ -360,13 +364,47 @@ TEST(GeometryBootstrap, MapsLifecycleAndCommitHierarchyWithArithmetic) {
             layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] +
                 layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT]);
 
+  std::uintptr_t first_manifest = 0U;
+  std::uintptr_t last_manifest = 0U;
+  ASSERT_TRUE(nalloc_geometry_layout_manifest_record_checked(&layout, 0U,
+                                                             &first_manifest));
+  ASSERT_TRUE(nalloc_geometry_layout_manifest_record_checked(
+      &layout, NALLOC_GEOMETRY_MANIFEST_RECORD_COUNT - 1U, &last_manifest));
+  EXPECT_EQ(first_manifest, layout.bases[NALLOC_GEOMETRY_REGION_MANIFEST]);
+  EXPECT_EQ(last_manifest,
+            first_manifest + static_cast<std::uintptr_t>(
+                                 NALLOC_GEOMETRY_MANIFEST_RECORD_COUNT - 1U) *
+                                 NALLOC_GEOMETRY_MANIFEST_RECORD_BYTES);
+  nalloc_geometry_commit_location manifest_location{};
+  ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_MANIFEST, first_manifest,
+      &manifest_location));
+  const std::size_t descriptor_state_bytes =
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] /
+      layout.page_size * NALLOC_METADATA_COMMIT_RECORD_BYTES;
+  EXPECT_EQ(manifest_location.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                lifecycle_state_bytes + chunk_state_bytes +
+                descriptor_state_bytes);
+  nalloc_geometry_commit_location last_manifest_location{};
+  ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_MANIFEST, last_manifest,
+      &last_manifest_location));
+  EXPECT_LT(last_manifest_location.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE]);
+  EXPECT_FALSE(nalloc_geometry_layout_manifest_record_checked(
+      &layout, NALLOC_GEOMETRY_MANIFEST_RECORD_COUNT, &last_manifest));
+
   nalloc_geometry_run_commit_location first_run_location{};
   ASSERT_TRUE(nalloc_geometry_layout_run_commit_location_checked(
       &layout, nalloc_page_id_make(0U), &first_run_location));
   const std::size_t primary_target_units =
       layout.usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE] / layout.page_size +
       layout.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] / layout.page_size +
-      layout.usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] / layout.page_size;
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] /
+          layout.page_size +
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_MANIFEST] / layout.page_size;
   EXPECT_EQ(first_run_location.record,
             layout.bases[NALLOC_GEOMETRY_REGION_RUN]);
   EXPECT_EQ(first_run_location.target_page, first_run_location.record);
@@ -376,7 +414,10 @@ TEST(GeometryBootstrap, MapsLifecycleAndCommitHierarchyWithArithmetic) {
   EXPECT_EQ(first_run_location.root_record,
             layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
                 primary_target_units * NALLOC_METADATA_COMMIT_RECORD_BYTES);
-  EXPECT_EQ(first_run_location.root_page, first_run_location.root_record);
+  EXPECT_EQ(first_run_location.root_page,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                primary_target_units * NALLOC_METADATA_COMMIT_RECORD_BYTES /
+                    layout.page_size * layout.page_size);
   EXPECT_EQ(first_run_location.top_record,
             layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] +
                 primary_target_units /
@@ -552,6 +593,8 @@ TEST(GeometryBootstrap, NamesRegionsAndRejectsInvalidRequests) {
                "chunk");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_LIFECYCLE),
                "lifecycle");
+  EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_MANIFEST),
+               "manifest");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_COMMIT_STATE),
                "commit-state");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_COMMIT_ROOT),

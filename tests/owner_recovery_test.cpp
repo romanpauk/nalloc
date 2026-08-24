@@ -1,14 +1,16 @@
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include <gtest/gtest.h>
 
 #include "nalloc/internal/descriptor.h"
 #include "nalloc/internal/geometry_bootstrap.h"
+#include "nalloc/internal/manifest_plane.h"
 #include "nalloc/internal/owner_recovery.h"
 #include "nalloc/internal/run_plane.h"
 #include "test-support/abandoned_sets.h"
 #include "test-support/chunk_claim_groups.h"
-#include "test-support/owned_chunk_manifests.h"
 #include "test-support/owner_registry_records.h"
 
 namespace {
@@ -42,11 +44,6 @@ protected:
         !nalloc_test_owner_registry_record_range_reset(0U, record_count) ||
         !nalloc_test_abandoned_set_reset(0U)) {
       return;
-    }
-    for (std::uint8_t index = 0U; index < record_count; ++index) {
-      if (!nalloc_test_owned_chunk_manifest_reset(index)) {
-        return;
-      }
     }
     status_ = nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
                                                &layout_);
@@ -86,18 +83,38 @@ protected:
 
   nalloc_owner_recovery_result abandon(const nalloc_page_arena *arena,
                                        nalloc_owner_token token) {
-    return nalloc_owner_recovery_abandon(nalloc_test_abandoned_set(0U),
-                                         nalloc_test_owned_chunk_manifest(0U),
-                                         nalloc_test_owner_registry_record(0U),
-                                         record_count, arena, &layout_, token);
+    return nalloc_owner_recovery_abandon(
+        nalloc_test_abandoned_set(0U), nalloc_test_owner_registry_record(0U),
+        record_count, arena, &layout_, backend_, token);
   }
 
   nalloc_owner_recovery_result adopt(nalloc_page_arena *arena,
                                      nalloc_owner_token *token) {
     return nalloc_owner_recovery_try_adopt(
-        nalloc_test_abandoned_set(0U), nalloc_test_owned_chunk_manifest(0U),
-        nalloc_test_owner_registry_record(0U), record_count, &layout_, 0U, 1U,
-        arena, token);
+        nalloc_test_abandoned_set(0U), nalloc_test_owner_registry_record(0U),
+        record_count, &layout_, 0U, 1U, arena, token);
+  }
+
+  nalloc_owned_chunk_manifest *resolve_manifest() {
+    nalloc_owned_chunk_manifest *manifest = nullptr;
+    EXPECT_TRUE(nalloc_manifest_plane_resolve(&layout_, 0U, &manifest));
+    return manifest;
+  }
+
+  std::uint64_t first_manifest_entry() {
+    std::uint64_t raw = 0U;
+    nalloc_owned_chunk_manifest *const manifest = resolve_manifest();
+    if (manifest != nullptr) {
+      std::memcpy(&raw, reinterpret_cast<const std::byte *>(manifest),
+                  sizeof(raw));
+    }
+    return raw;
+  }
+
+  void force_first_manifest_entry(std::uint64_t raw) {
+    nalloc_owned_chunk_manifest *const manifest = resolve_manifest();
+    ASSERT_NE(manifest, nullptr);
+    std::memcpy(reinterpret_cast<std::byte *>(manifest), &raw, sizeof(raw));
   }
 
   nalloc_page_id publish_medium_return(nalloc_page_arena *arena,
@@ -220,8 +237,13 @@ TEST_F(OwnerRecoveryPlatform, DirectScanRecoversOwnerPausedBeforeSetSignal) {
   nalloc_page_arena original{};
   const nalloc_owner_token owner = activate(0U, &original);
   static_cast<void>(acquire(&original, 23U));
-  ASSERT_TRUE(nalloc_owned_chunk_manifest_publish(
-      nalloc_test_owned_chunk_manifest(0U), &original, &layout_));
+  nalloc_owned_chunk_manifest *manifest = nullptr;
+  ASSERT_EQ(
+      nalloc_manifest_plane_prepare(&layout_, 0U, owner, backend_, &manifest)
+          .outcome,
+      NALLOC_METADATA_TRANSACTION_READY);
+  ASSERT_TRUE(
+      nalloc_owned_chunk_manifest_publish(manifest, &original, &layout_));
   ASSERT_EQ(nalloc_owner_registry_abandon(nalloc_test_owner_registry_record(0U),
                                           owner),
             NALLOC_OWNER_REGISTRY_OK);
@@ -346,10 +368,8 @@ TEST_F(OwnerRecoveryPlatform,
   const nalloc_owner_token owner = activate(0U, &original);
   static_cast<void>(acquire(&original, 31U));
   ASSERT_EQ(abandon(&original, owner), NALLOC_OWNER_RECOVERY_OK);
-  std::uint64_t raw = 0U;
-  ASSERT_TRUE(nalloc_test_owned_chunk_manifest_load_entry(0U, 0U, &raw));
-  ASSERT_TRUE(nalloc_test_owned_chunk_manifest_force_entry(
-      0U, 0U, raw + (UINT64_C(1) << 23U)));
+  const std::uint64_t raw = first_manifest_entry();
+  force_first_manifest_entry(raw + (UINT64_C(1) << 23U));
 
   nalloc_page_arena output{};
   ASSERT_TRUE(nalloc_page_arena_initialize(
@@ -372,7 +392,7 @@ TEST_F(OwnerRecoveryPlatform,
   const nalloc_owner_token owner = activate(0U, &empty);
   ASSERT_EQ(abandon(&empty, owner), NALLOC_OWNER_RECOVERY_OK);
   const std::uint64_t forged = UINT64_C(37) | (UINT64_C(1) << 23U);
-  ASSERT_TRUE(nalloc_test_owned_chunk_manifest_force_entry(0U, 0U, forged));
+  force_first_manifest_entry(forged);
 
   nalloc_page_arena output{};
   nalloc_owner_token token{};
@@ -389,12 +409,12 @@ TEST_F(OwnerRecoveryPlatform, EmptyAndInvalidRequestsPreserveOutputs) {
   EXPECT_EQ(adopt(&output, &token), NALLOC_OWNER_RECOVERY_NONE);
   EXPECT_EQ(output.owner.value, 777U);
   EXPECT_EQ(token.value, 778U);
-  EXPECT_EQ(nalloc_owner_recovery_abandon(nullptr, nullptr, nullptr, 0U,
+  EXPECT_EQ(nalloc_owner_recovery_abandon(nullptr, nullptr, 0U, nullptr,
                                           nullptr, nullptr,
                                           nalloc_owner_token_invalid()),
             NALLOC_OWNER_RECOVERY_INVALID);
-  EXPECT_EQ(nalloc_owner_recovery_try_adopt(nullptr, nullptr, nullptr, 0U,
-                                            nullptr, 0U, 0U, nullptr, nullptr),
+  EXPECT_EQ(nalloc_owner_recovery_try_adopt(nullptr, nullptr, 0U, nullptr, 0U,
+                                            0U, nullptr, nullptr),
             NALLOC_OWNER_RECOVERY_INVALID);
 }
 

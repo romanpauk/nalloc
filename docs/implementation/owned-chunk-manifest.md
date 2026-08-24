@@ -1,13 +1,15 @@
 # Owned-chunk manifest
 
-Status: implemented and integrated by stable-domain recovery, 2026-08-24
+Status: implemented and integrated through guarded stable-domain recovery,
+2026-08-25
 
 This slice serializes one quiesced owner-local page arena into immutable,
 out-of-band state that a sole registry adopter can restore. Manifest
 publication, abandoned-set discovery, root-first metadata readiness checks,
 full external-state validation, rollback signaling, and registry reactivation
 are now integrated by [owner-recovery.md](owner-recovery.md). Returned-run
-draining remains separate.
+draining and guarded placement are integrated by
+[returned-run.md](returned-run.md) and [manifest-plane.md](manifest-plane.md).
 
 ## Stable-domain recovery
 
@@ -46,9 +48,9 @@ which external descriptor chunk must be validated before retirement.
 The record stores no pointer and no owner token. The registry slot selects the
 manifest, while the registry generation prevents an old owner lifetime from
 authorizing its contents. Sixty-four records fit exactly in one 4-KiB metadata
-page. At the 4,095-domain ceiling the plane is 262,080 bytes. Each record can be
-independently cache-line isolated and a future arithmetic mapping can guard or
-protect this immutable/read-mostly plane independently from payload.
+page. At the 4,095-domain ceiling the plane is 262,080 bytes. Each record is
+independently cache-line isolated, and the arithmetic mapping now guards this
+immutable/read-mostly plane independently from payload.
 
 ## Ownership and publication
 
@@ -117,6 +119,6 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 ## Next boundary
 
 Detached returned-run validation and bitmap return are integrated in
-[returned-run.md](returned-run.md), and guarded run-head mapping is implemented
-in [run-plane.md](run-plane.md). Guarded allocation/mapping of this manifest is
-the next VM slice.
+[returned-run.md](returned-run.md), guarded run-head mapping is implemented in
+[run-plane.md](run-plane.md), and guarded allocation/mapping of this manifest
+is complete in [manifest-plane.md](manifest-plane.md).

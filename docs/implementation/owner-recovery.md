@@ -1,13 +1,14 @@
 # Stable-domain owner recovery
 
-Status: implemented recovery and returned-run reconciliation, 2026-08-24
+Status: implemented recovery, guarded manifest resolution, and returned-run
+reconciliation, 2026-08-25
 
 This slice connects the owner registry, owned-chunk manifest, abandoned-domain
 set, guarded metadata plane, and owner-local page arena into a cold recovery
 transaction. It revives an abandoned ownership domain under its original
 compact token. It now drains and reconciles one acquire-detached returned-run
-chain through the guarded production run plane. It does not yet map the
-manifest into a guarded virtual region.
+chain through the guarded production run plane. Manifest publication and
+resolution now use the guarded production plane rather than injected storage.
 
 ## Contract and boundary
 
@@ -41,16 +42,19 @@ thread-lifecycle work, not allocation-path work.
 The already-quiescent owner performs:
 
 1. validate the arena owner and exact external arena state;
-2. publish all eight ordinary manifest words, including the zero tail;
-3. release-transition the registry from `ACTIVE` to `ABANDONED`;
-4. release-OR its idempotent abandoned-set bit.
+2. lazily prepare the guarded manifest page through its commit hierarchy;
+3. publish all eight ordinary manifest words, including the zero tail;
+4. release-transition the registry from `ACTIVE` to `ABANDONED`;
+5. release-OR its idempotent abandoned-set bit.
 
 The registry publication makes the ordinary manifest visible. The set is only
 an advisory level signal: if its publication is interrupted or rejected after
 registry abandonment, bounded direct registry scanning can still discover the
 domain. The API reports `UNSIGNALED` so policy can account for this recoverable
 interval. No rollback may reactivate a thread that has already declared itself
-quiescent.
+quiescent. A skipped, failed, or quarantined manifest preparation happens
+before registry abandonment and reports `METADATA_UNAVAILABLE`; the active
+domain remains unchanged.
 
 ## Adopt transaction
 
@@ -58,7 +62,8 @@ Selection consumes a hint or performs the caller-budgeted direct scan, then one
 winner acquire-release transitions the exact token from `ABANDONED` to
 `ADOPTING`. That adopter:
 
-1. restores a private candidate arena from the immutable slot manifest;
+1. arithmetically resolves the ready immutable slot manifest and restores a
+   private candidate arena;
 2. checks commitment from the always-accessible root downward before reading
    any referenced lifecycle, chunk, or descriptor page;
 3. validates exact `OWNED` lifecycle stamps, page bitmaps, and every descriptor
@@ -132,28 +137,29 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 
 | Stable-domain handoff | GCC 16.2 | Clang 22.1 |
 |---|---:|---:|
-| one owned chunk, no descriptors | 162 ns | 139 ns |
-| one owned chunk, one live descriptor | 1,714 ns | 1,692 ns |
+| one owned chunk, no descriptors | 193 ns | 164 ns |
+| one owned chunk, one live descriptor | 1,746 ns | 1,710 ns |
 
 The described case pays the deliberate full 512-descriptor canonical scan at
 both abandonment and adoption. A later validation summary may reduce this
 thread-lifecycle cost, but only if it preserves exactness without adding shared
 hot-path writes.
 
-Relative to the pre-drain checkpoint, the complete empty-queue integration adds
-15/11 ns in the undescribed GCC/Clang case and 17/11 ns in the described case.
-Production guarded-resolution chain cost is recorded in
-[run-plane.md](run-plane.md).
+Relative to the guarded-run checkpoint, production manifest resolution adds
+31/25 ns in the undescribed GCC/Clang case and 32/18 ns in the described case.
+Production guarded manifest and returned-run resolution costs are recorded in
+[manifest-plane.md](manifest-plane.md) and [run-plane.md](run-plane.md).
 
 The original recovery checkpoint's object and archive sizes remain below; the
 current integration footprint is recorded in [returned-run.md](returned-run.md).
 The code remains cold/out of line and adds no payload or VM access.
 
 Raw commands, variability, object sizes, and assembly notes are in
-[`benchmark-results/2026-08-24-owner-recovery-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-owner-recovery-wsl2-aarch64.txt).
+[`benchmark-results/2026-08-25-manifest-plane-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-manifest-plane-wsl2-aarch64.txt).
 
 ## Next boundary
 
-Place the compact per-slot manifest in a guarded arithmetic plane. Run-head
-mapping, lazy commitment, and production resolution are complete in
-[run-plane.md](run-plane.md).
+Guarded manifest placement is complete in
+[manifest-plane.md](manifest-plane.md). A production node bootstrap must next
+own registry, abandoned-set, and claim-directory storage before Phase 3 thread
+registration can stop using fixtures.

@@ -1,5 +1,6 @@
 #include "nalloc/internal/owner_recovery.h"
 
+#include "nalloc/internal/manifest_plane.h"
 #include "nalloc/internal/metadata_plane.h"
 #include "nalloc/internal/returned_run.h"
 #include "nalloc/internal/run_plane.h"
@@ -83,18 +84,28 @@ static bool nalloc_owner_recovery_transition_until_stable(
 }
 
 nalloc_owner_recovery_result nalloc_owner_recovery_abandon(
-    nalloc_abandoned_set *set, nalloc_owned_chunk_manifest *manifests,
-    nalloc_owner_registry_record *records, uint16_t record_count,
-    const nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_abandoned_set *set, nalloc_owner_registry_record *records,
+    uint16_t record_count, const nalloc_page_arena *arena,
+    const nalloc_geometry_layout *layout, const nalloc_vm_backend *backend,
     nalloc_owner_token token) {
   uint16_t slot = 0U;
-  if (set == NULL || manifests == NULL || records == NULL || arena == NULL ||
-      layout == NULL || record_count == 0U ||
+  if (set == NULL || records == NULL || arena == NULL || layout == NULL ||
+      backend == NULL || record_count == 0U ||
       record_count > NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX ||
       !nalloc_owner_recovery_token_slot(token, record_count, &slot) ||
       !nalloc_owner_token_equal(arena->owner, token) ||
-      !nalloc_page_arena_is_canonical(arena, layout) ||
-      !nalloc_owned_chunk_manifest_publish(&manifests[slot], arena, layout)) {
+      !nalloc_page_arena_is_canonical(arena, layout)) {
+    return NALLOC_OWNER_RECOVERY_INVALID;
+  }
+  nalloc_owned_chunk_manifest *manifest = NULL;
+  const nalloc_metadata_transaction_result prepared =
+      nalloc_manifest_plane_prepare(layout, slot, token, backend, &manifest);
+  if (prepared.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return prepared.outcome == NALLOC_METADATA_TRANSACTION_INVALID
+               ? NALLOC_OWNER_RECOVERY_INVALID
+               : NALLOC_OWNER_RECOVERY_METADATA_UNAVAILABLE;
+  }
+  if (!nalloc_owned_chunk_manifest_publish(manifest, arena, layout)) {
     return NALLOC_OWNER_RECOVERY_INVALID;
   }
   const nalloc_owner_registry_result abandoned =
@@ -132,13 +143,12 @@ nalloc_owner_recovery_quarantine(nalloc_owner_registry_record *record,
 }
 
 nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt(
-    nalloc_abandoned_set *set, nalloc_owned_chunk_manifest *manifests,
-    nalloc_owner_registry_record *records, uint16_t record_count,
-    const nalloc_geometry_layout *layout, uint8_t start_group,
-    uint8_t group_budget, nalloc_page_arena *arena,
+    nalloc_abandoned_set *set, nalloc_owner_registry_record *records,
+    uint16_t record_count, const nalloc_geometry_layout *layout,
+    uint8_t start_group, uint8_t group_budget, nalloc_page_arena *arena,
     nalloc_owner_token *adopted_token) {
-  if (set == NULL || manifests == NULL || records == NULL || layout == NULL ||
-      arena == NULL || adopted_token == NULL || record_count == 0U ||
+  if (set == NULL || records == NULL || layout == NULL || arena == NULL ||
+      adopted_token == NULL || record_count == 0U ||
       record_count > NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX) {
     return NALLOC_OWNER_RECOVERY_INVALID;
   }
@@ -156,7 +166,9 @@ nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt(
     return NALLOC_OWNER_RECOVERY_STRANDED;
   }
   nalloc_page_arena candidate;
-  if (!nalloc_owned_chunk_manifest_restore(&manifests[slot], token, layout,
+  nalloc_owned_chunk_manifest *manifest = NULL;
+  if (!nalloc_manifest_plane_resolve(layout, slot, &manifest) ||
+      !nalloc_owned_chunk_manifest_restore(manifest, token, layout,
                                            &candidate) ||
       !nalloc_owner_recovery_metadata_is_ready(&candidate, layout) ||
       !nalloc_page_arena_is_canonical(&candidate, layout)) {

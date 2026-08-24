@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #include "nalloc/internal/abandoned_set.h"
-#include "nalloc/internal/owned_chunk_manifest.h"
+#include "nalloc/internal/page_arena.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -20,17 +20,19 @@ typedef uint8_t nalloc_owner_recovery_result;
 #define NALLOC_OWNER_RECOVERY_REJECTED UINT8_C(5)
 #define NALLOC_OWNER_RECOVERY_STRANDED UINT8_C(6)
 #define NALLOC_OWNER_RECOVERY_QUARANTINED UINT8_C(7)
+#define NALLOC_OWNER_RECOVERY_METADATA_UNAVAILABLE UINT8_C(8)
 
 /* The owner is already quiescent. This transaction validates its external
- * arena, writes the immutable slot manifest, release-publishes ABANDONED, then
- * signals the advisory set. UNSIGNALED is recoverable by its direct scan. */
+ * arena, prepares and writes the guarded immutable slot manifest, release-
+ * publishes ABANDONED, then signals the advisory set. UNSIGNALED is recoverable
+ * by its direct scan; METADATA_UNAVAILABLE leaves the registry ACTIVE. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_recovery_result
 nalloc_owner_recovery_abandon(nalloc_abandoned_set *set,
-                              nalloc_owned_chunk_manifest *manifests,
                               nalloc_owner_registry_record *records,
                               uint16_t record_count,
                               const nalloc_page_arena *arena,
                               const nalloc_geometry_layout *layout,
+                              const nalloc_vm_backend *backend,
                               nalloc_owner_token token);
 
 /* Selects one abandoned domain, restores its private arena under the same
@@ -41,7 +43,6 @@ nalloc_owner_recovery_abandon(nalloc_abandoned_set *set,
  * completes. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_recovery_result
 nalloc_owner_recovery_try_adopt(nalloc_abandoned_set *set,
-                                nalloc_owned_chunk_manifest *manifests,
                                 nalloc_owner_registry_record *records,
                                 uint16_t record_count,
                                 const nalloc_geometry_layout *layout,

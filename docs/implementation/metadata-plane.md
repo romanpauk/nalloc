@@ -3,7 +3,7 @@
 Date: 2026-08-24
 
 Status: implemented production mechanism for lifecycle, chunk-record, dense-
-descriptor, and three-level run-record pages
+descriptor, manifest, and three-level run-record pages
 
 ## Boundary and invariant
 
@@ -15,6 +15,7 @@ VM backend without putting state in payload. It provides:
 - a failure-atomic single-unit VM transaction;
 - a two-level lazy commit hierarchy for lifecycle, chunk-record, and dense
   descriptor pages;
+- a two-level lazy hierarchy and arithmetic resolver for owned-chunk manifests;
 - a three-level lazy hierarchy and arithmetic resolver for run-record pages.
 
 No allocator metadata or allocator pointer resides in payload pages. Commit,
@@ -47,12 +48,12 @@ target_page = align_down(target, page_size);
 ```
 
 The lifecycle bias is zero. The chunk-record bias follows all lifecycle pages;
-the descriptor bias follows all lifecycle and chunk-record pages. Existing
-indices remain stable when the descriptor domain is appended. Run-root records
-follow the primary target records in the same state plane and govern pages in a
-separate run commit-state region. Bases, extents, multiply/add, and final record
-bounds are checked before any integer-to-pointer conversion. There is no table,
-tree, hash, stored pointer, or payload access.
+the descriptor bias follows all lifecycle and chunk-record pages; the manifest
+bias follows all three. Run-root records follow the primary target records in
+the same state plane and govern pages in a separate run commit-state region.
+Bases, extents, multiply/add, and final record bounds are checked before any
+integer-to-pointer conversion. There is no table, tree, hash, stored pointer,
+or payload access.
 
 At G16/4 KiB:
 
@@ -62,10 +63,12 @@ At G16/4 KiB:
 | lifecycle target pages | 16,384 |
 | chunk-record target pages | 262,144 / 1 GiB |
 | descriptor target pages | 8,388,608 / 32 GiB |
-| primary target records | 8,667,136 / 66.125 MiB |
+| manifest target pages | 64 / 256 KiB |
+| primary target records | 8,667,200 / 66.1255 MiB |
 | appended run-root records | 65,536 / 512 KiB |
-| commit-state pages | 17,056 |
-| live root records | 17,056 / 136,448 bytes |
+| page-rounded commit state | 68,228 KiB |
+| commit-state pages | 17,057 |
+| live root records | 17,057 / 136,456 bytes |
 | page-rounded root | 136 KiB |
 | run target pages | 33,554,432 |
 | run commit-state records | 33,554,432 / 256 MiB |
@@ -230,4 +233,5 @@ is recorded in [owner-recovery.md](owner-recovery.md). Standalone run-head state
 is implemented in [run-head.md](run-head.md); guarded run-shadow commitment and
 its arithmetic resolver are implemented in [run-plane.md](run-plane.md).
 Returned-run drain integration is implemented in
-[returned-run.md](returned-run.md). Guarded manifest placement remains.
+[returned-run.md](returned-run.md). Guarded manifest placement and production
+recovery resolution are implemented in [manifest-plane.md](manifest-plane.md).

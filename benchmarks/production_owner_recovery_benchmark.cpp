@@ -6,7 +6,6 @@
 #include "nalloc/internal/owner_recovery.h"
 #include "test-support/abandoned_sets.h"
 #include "test-support/chunk_claim_groups.h"
-#include "test-support/owned_chunk_manifests.h"
 #include "test-support/owner_registry_records.h"
 
 namespace {
@@ -34,7 +33,6 @@ public:
         !nalloc_test_owner_registry_record_range_reset(0U,
                                                        recovery_record_count) ||
         !nalloc_test_abandoned_set_reset(0U) ||
-        !nalloc_test_owned_chunk_manifest_reset(recovery_slot) ||
         nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
                                          &layout_) != NALLOC_VM_OK ||
         nalloc_owner_registry_activate(
@@ -87,15 +85,14 @@ BENCHMARK_DEFINE_F(OwnerRecoveryFixture, stable_domain_handoff)
     nalloc_page_arena restored{};
     nalloc_owner_token adopted{};
     const nalloc_owner_recovery_result abandoned =
-        nalloc_owner_recovery_abandon(
-            nalloc_test_abandoned_set(0U), nalloc_test_owned_chunk_manifest(0U),
-            nalloc_test_owner_registry_record(0U), recovery_record_count,
-            &arena_, &layout_, owner_);
+        nalloc_owner_recovery_abandon(nalloc_test_abandoned_set(0U),
+                                      nalloc_test_owner_registry_record(0U),
+                                      recovery_record_count, &arena_, &layout_,
+                                      backend_, owner_);
     nalloc_owner_recovery_result recovered =
         abandoned == NALLOC_OWNER_RECOVERY_OK
             ? nalloc_owner_recovery_try_adopt(
                   nalloc_test_abandoned_set(0U),
-                  nalloc_test_owned_chunk_manifest(0U),
                   nalloc_test_owner_registry_record(0U), recovery_record_count,
                   &layout_, 0U, 1U, &restored, &adopted)
             : NALLOC_OWNER_RECOVERY_INVALID;

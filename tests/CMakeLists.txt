@@ -16,6 +16,7 @@ add_executable(
   core_geometry_test.cpp
   geometry_arithmetic_test.cpp
   id_test.cpp
+  manifest_plane_test.cpp
   metadata_commit_test.cpp
   metadata_transaction_test.cpp
   owned_chunk_manifest_test.cpp

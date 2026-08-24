@@ -115,4 +115,5 @@ The standalone external run-head record, owner registry, stable-domain
 recovery, and guarded run plane are implemented in
 [run-head.md](run-head.md), [owner-registry.md](owner-registry.md),
 [owner-recovery.md](owner-recovery.md), and [run-plane.md](run-plane.md).
-Guarded manifest placement remains the next recovery-storage boundary.
+Guarded manifest placement and recovery resolution are implemented in
+[manifest-plane.md](manifest-plane.md).

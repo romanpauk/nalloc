@@ -11,6 +11,7 @@ add_executable(
   production_bitmap_benchmark.cpp
   discard_benchmark.cpp
   geometry_benchmark.cpp
+  production_manifest_plane_benchmark.cpp
   production_metadata_commit_benchmark.cpp
   production_metadata_plane_benchmark.cpp
   production_owned_chunk_manifest_benchmark.cpp

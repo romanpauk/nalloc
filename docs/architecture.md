@@ -350,7 +350,7 @@ tradeoffs are recorded in
 [implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
 
 Only pages corresponding to active, densely packed chunks will be committed.
-The bootstrap reserves nine metadata categories as independent mappings with
+The bootstrap reserves ten metadata categories as independent mappings with
 guards, allowing category-specific read-only protection and optional protection
 keys. The commit root is always accessible; its record commits and initializes
 one commit-state page, whose records then govern native pages in the lifecycle,
@@ -359,19 +359,22 @@ arithmetic lookup without changing owner-local record geometry. Run-record
 pages add one deeper lazy level: appended records in the ordinary commit-state
 plane govern a separate run commit-state plane, whose records govern native
 run-record pages.
+The 64-byte owned-chunk manifests occupy a 256-KiB guarded slot-indexed plane
+governed by the same primary hierarchy.
 
 For the G16/4-KiB profile, each direct 64-byte slab-record shadow reserves
-almost 256 GiB, so owner-local plus remote shadows reserve almost 512 GiB. A
+almost 256 GiB, so owner-local plus remote shadows reserve almost 512 GiB. The
 implemented 32-byte run-head shadow reserves another 128 GiB, and the
-implemented 128-byte chunk
-page record reserves 1 GiB. Including the 32 GiB dense descriptor window, the
+implemented 128-byte chunk page record reserves 1 GiB. Including the 32 GiB
+dense descriptor window, the
 baseline virtual metadata budget is about 673 GiB beside a 16 TiB payload
-window. The lifecycle, primary commit-state, run commit-state, and commit-root
-reservations add 64 MiB, 66.625 MiB, 256 MiB, and 136 KiB. Descriptor pages
-account for 64 MiB of primary state records; run-state pages add 512 KiB of
-records to that plane. These are sparse reservations; only the unchanged
-136-KiB root is eagerly committed at G16/4 KiB. Bootstrap validation confirms one
-root commit and falls back to smaller profiles on mapping or root-
+window. The lifecycle, manifest, primary commit-state, run commit-state, and
+commit-root reservations add 64 MiB, 256 KiB, 68,228 KiB, 256 MiB, and 136 KiB.
+Descriptor pages account for 64 MiB of primary state records; run-state pages
+add 512 KiB and manifest target pages add 512 bytes of records to that plane.
+These are sparse reservations; only the unchanged 136-KiB root is eagerly
+committed at G16/4 KiB. Bootstrap validation confirms one root commit and falls
+back to smaller profiles on mapping or root-
 initialization failure; workload-level resident behavior remains to be measured
 as shadows are populated. Smaller profiles scale proportionally.
 
@@ -1022,7 +1025,7 @@ baseline.
 The injected C backend exposes page/huge-page query, aligned reserve, commit,
 lazy discard, decommit, release, protect/guard, and later optional NUMA and
 pressure hooks. The implemented contract and measurements are recorded in
-[implementation/vm.md](implementation/vm.md). Its guarded ten-region bootstrap
+[implementation/vm.md](implementation/vm.md). Its guarded eleven-region bootstrap
 and fallback transaction are recorded in
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
 Regions are `uintptr_t` base plus `size_t` length; conversion to pointers is

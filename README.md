@@ -30,8 +30,10 @@ reactivation without rewriting live ownership. Acquire-detached medium-run
 chains are now validated, retired, and returned to the owner-local page bitmap;
 corruption quarantines only that stable domain. The production run-record plane
 now uses three-level lazy commitment and arithmetic readiness resolution with no
-additional eagerly committed root page. Guarded manifest placement is next. No
-allocation API or top-level node/NUMA pool exists yet.
+additional eagerly committed root page. The owned-chunk manifests now also use
+lazy guarded arithmetic placement, and production recovery no longer accepts
+fixture manifest storage. No allocation API or top-level node/NUMA pool exists
+yet.
 
 Start with:
 

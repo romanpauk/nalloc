@@ -181,4 +181,5 @@ Descriptor publication is implemented in
 state in [run-head.md](run-head.md). Guarded run-shadow commitment and its
 arithmetic resolver are implemented in [run-plane.md](run-plane.md); owner
 recovery is recorded in [owner-recovery.md](owner-recovery.md) and
-[returned-run.md](returned-run.md). Guarded manifest placement remains.
+[returned-run.md](returned-run.md). Guarded manifest placement and production
+recovery resolution are implemented in [manifest-plane.md](manifest-plane.md).

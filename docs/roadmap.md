@@ -30,8 +30,9 @@ exact arena validation, rollback signaling, and registry reactivation. Bounded
 two-pass returned-run reconciliation now clears descriptors, restores owner-
 local page bits, and quarantines only a corrupt detached domain. Guarded
 native-page run-shadow commitment and its production arithmetic resolver are
-now implemented without increasing the eagerly committed root. Guarded manifest
-mapping remains. No public allocation API or top-level node/NUMA pool is
+now implemented without increasing the eagerly committed root. Guarded
+owned-chunk manifest commitment and production recovery resolution are also
+implemented. No public allocation API or top-level node/NUMA pool is
 implemented.
 
 This turns [the architecture](architecture.md) into independently testable
@@ -172,7 +173,7 @@ Phase 1 is complete.
 ## 5. Phase 2: VM and page-run mechanisms
 
 Progress: the injected VM contract, Linux/Windows lifecycle backends, and
-transactional ten-region guarded geometry bootstrap are implemented and
+transactional eleven-region guarded geometry bootstrap are implemented and
 recorded in [implementation/vm.md](implementation/vm.md) and
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
 The independently modeled chunk leaf/summary bitmap and within-chunk run search
@@ -209,8 +210,9 @@ Stable-domain handoff and rejection rollback are recorded in
 medium-run reconciliation and its terminal failure boundary are recorded in
 [implementation/returned-run.md](implementation/returned-run.md). Three-level
 guarded run-shadow commitment and production resolution are recorded in
-[implementation/run-plane.md](implementation/run-plane.md). Guarded manifest
-commitment remains.
+[implementation/run-plane.md](implementation/run-plane.md). Two-level guarded
+manifest commitment and production recovery resolution are recorded in
+[implementation/manifest-plane.md](implementation/manifest-plane.md).
 
 ### Deliverables
 
@@ -233,8 +235,8 @@ commitment remains.
 - External descriptor publication/retirement.
 - Standalone external run-head record, owner-registry returned-run queue,
   node-local abandoned-domain set, compact owned-chunk manifest, and stable-
-  domain recovery transaction with returned-run reconciliation; guarded
-  run-record commitment is integrated and guarded manifest commitment remains.
+  domain recovery transaction with returned-run reconciliation; guarded run-
+  record and manifest commitment are integrated.
 - VM failure injection.
 
 ### Verification
@@ -478,7 +480,7 @@ flags, allocator revision, affinity, page size, and THP state.
    leaf/summary and within-chunk first-fit run mechanism.
 6. **Descriptor:** complete; generated 8-byte encoding, canonical constructors,
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
-7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, ten guarded
+7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, eleven guarded
    arithmetic windows, bounded eager commit root, G16/G4/G1 transactional
    fallback, two-level primary metadata commitment, and three-level run-record
    commitment complete.
@@ -512,8 +514,8 @@ flags, allocator revision, affinity, page size, and THP state.
     exact arena validation, rollback signaling, and stable-domain reactivation
     without rewriting live descriptor ownership. Detached returned-run
     validation, descriptor retirement, page-bitmap return, and terminal domain
-    quarantine are complete. Guarded run-record mapping is complete; manifest
-    placement remains.
+    quarantine are complete. Guarded run-record and manifest mapping are
+    complete; production registry/node bootstrap remains.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

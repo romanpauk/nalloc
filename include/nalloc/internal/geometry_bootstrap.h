@@ -24,14 +24,17 @@ typedef uint8_t nalloc_geometry_region_kind;
 #define NALLOC_GEOMETRY_REGION_RUN UINT8_C(4)
 #define NALLOC_GEOMETRY_REGION_CHUNK UINT8_C(5)
 #define NALLOC_GEOMETRY_REGION_LIFECYCLE UINT8_C(6)
-#define NALLOC_GEOMETRY_REGION_COMMIT_STATE UINT8_C(7)
-#define NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE UINT8_C(8)
-#define NALLOC_GEOMETRY_REGION_COMMIT_ROOT UINT8_C(9)
-#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(10)
+#define NALLOC_GEOMETRY_REGION_MANIFEST UINT8_C(7)
+#define NALLOC_GEOMETRY_REGION_COMMIT_STATE UINT8_C(8)
+#define NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE UINT8_C(9)
+#define NALLOC_GEOMETRY_REGION_COMMIT_ROOT UINT8_C(10)
+#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(11)
 
 #define NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_REMOTE_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_RUN_RECORD_BYTES ((size_t)UINT32_C(32))
+#define NALLOC_GEOMETRY_MANIFEST_RECORD_BYTES NALLOC_CACHE_LINE_BYTES
+#define NALLOC_GEOMETRY_MANIFEST_RECORD_COUNT UINT16_C(4095)
 #define NALLOC_GEOMETRY_CHUNK_RECORD_BYTES NALLOC_CHUNK_PAGE_BITMAP_BYTES
 #define NALLOC_GEOMETRY_CHUNK_RECORD_GROUP UINT32_C(256)
 
@@ -72,6 +75,8 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_geometry_layout_lifecycle_record_checked(
     const nalloc_geometry_layout *layout, nalloc_chunk_id chunk,
     uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_manifest_record_checked(
+    const nalloc_geometry_layout *layout, uint16_t slot, uintptr_t *record);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_commit_location_checked(
     const nalloc_geometry_layout *layout,
     nalloc_geometry_region_kind target_region, uintptr_t target_address,

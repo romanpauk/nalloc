@@ -185,4 +185,5 @@ committed-metadata preflight, exact validation, rejection rollback, and
 reactivation. [Returned-run reconciliation](returned-run.md) now consumes one
 detached chain and adds terminal exact-domain quarantine when cleanup ownership
 cannot be preserved. Guarded run-head commitment is implemented in
-[run-plane.md](run-plane.md); guarded manifest and registry placement follow.
+[run-plane.md](run-plane.md); guarded manifest placement is complete in
+[manifest-plane.md](manifest-plane.md), while registry placement follows.

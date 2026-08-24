@@ -108,7 +108,7 @@ The generated, statically asserted 8-byte descriptor encoding is now complete
 and recorded in [descriptor.md](descriptor.md). It uses this mapper without an
 additional address index and contains no mutable occupancy state.
 
-The geometry is now consumed by the transactional ten-region bootstrap in
+The geometry is now consumed by the transactional eleven-region bootstrap in
 [geometry-bootstrap.md](geometry-bootstrap.md), including the two-level lazy
 metadata mapper in [metadata-plane.md](metadata-plane.md). The owner-local page
 arena using those mappings is recorded in [page-arena.md](page-arena.md).

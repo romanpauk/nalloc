@@ -117,6 +117,7 @@ add_library(
     include/nalloc/internal/geometry_bootstrap.h
     include/nalloc/internal/hierarchical_bitmap.h
     include/nalloc/internal/id.h
+    include/nalloc/internal/manifest_plane.h
     include/nalloc/internal/metadata_commit.h
     include/nalloc/internal/metadata_plane.h
     include/nalloc/internal/metadata_transaction.h
@@ -143,6 +144,7 @@ add_library(
     src/geometry.c
     src/geometry_bootstrap.c
     src/hierarchical_bitmap.c
+    src/manifest_plane.c
     src/metadata_commit.c
     src/metadata_plane.c
     src/metadata_transaction.c
