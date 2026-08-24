@@ -183,9 +183,12 @@ Raw commands and results are in
 ## Next boundary
 
 Do not add descriptor publication or allocator policy on top of this locked
-wrapper. The next mechanism is the atomic available-chunk claim plane and
-owner-local page arena described in the architecture and roadmap. It must reuse
-the chunk bitmap under exclusive ownership, establish skip-don't-wait metadata
-commit states, and reproduce this reference's density and rollback properties.
-Descriptor publication follows only after that replacement passes its progress,
-contention, footprint, and failure gates.
+wrapper. The production replacement is the atomic available-chunk claim plane
+and owner-local page arena described in the architecture and roadmap. Its
+256-chunk leaf group is implemented in [chunk-claim.md](chunk-claim.md). Next,
+lifecycle/owner publication must connect a successful claim to exclusive
+chunk-bitmap ownership, followed by
+skip-don't-wait metadata commit state and the page arena. The replacement must
+reproduce this reference's density and rollback properties. Descriptor
+publication follows only after it passes its progress, contention, footprint,
+and failure gates.

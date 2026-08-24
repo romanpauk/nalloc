@@ -698,6 +698,14 @@ bit; return uses release `fetch_or` after routing descriptors and owner state
 have been retired. For G16, the authoritative leaves cost one MiB of virtual
 storage for the entire 16-TiB payload window before optional summaries.
 
+The implemented leaf-level mechanism groups 256 aligned chunk IDs in one
+64-byte cache line: four atomic 64-bit leaves, a 32-bit advisory word summary,
+and compact immutable geometry. It costs 0.25 bytes per governed chunk, or
+2 MiB if every G16 group is materialized, including alignment and summaries.
+Its protocol and measurements are recorded in
+[implementation/chunk-claim.md](implementation/chunk-claim.md). Per-node group
+storage, top-level selection, lifecycle words, and commitment remain separate.
+
 Hierarchical nonempty summaries may accelerate selection but are hints, not
 allocation truth. A stale-positive hint only causes a failed leaf attempt. The
 implementation must repair summary races and provide a bounded leaf fallback

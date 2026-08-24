@@ -117,5 +117,7 @@ recorded in [bitmap.md](bitmap.md). It keeps owner-local and remote state in
 separately placeable records without changing this dense descriptor. The
 generated size-class and slab-shape mechanism is also complete and recorded in
 [size-class.md](size-class.md). The Phase 2 lock-free chunk-ownership and
-owner-local page-arena boundary precedes descriptor publication and retirement;
-see [the roadmap](../roadmap.md#5-phase-2-vm-and-page-run-mechanisms).
+owner-local page-arena boundary now has its first production claim leaf in
+[chunk-claim.md](chunk-claim.md). Lifecycle/owner publication and exclusive
+page-arena access still precede descriptor publication and retirement; see
+[the roadmap](../roadmap.md#5-phase-2-vm-and-page-run-mechanisms).

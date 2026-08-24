@@ -12,10 +12,10 @@ generated C40 size-class/slab-shape mechanism were completed on 2026-08-24.
 Phase 2 VM, guarded geometry-bootstrap, within-chunk page/run work, an exact
 hierarchical directory, and a caller-selected transactional page-pool shard are
 implemented. The directory and locked shard are retained reference mechanisms,
-not the production synchronization design. Phase 2 now continues with the
-lock-free chunk-claim plane and owner-local page arena before descriptor
-publication. No public allocation API or top-level node/NUMA pool is
-implemented.
+not the production synchronization design. The 256-chunk atomic claim group is
+now implemented; Phase 2 continues with chunk lifecycle/owner publication,
+commit-unit state, and the owner-local page arena before descriptor publication.
+No public allocation API or top-level node/NUMA pool is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -165,9 +165,11 @@ The pointer-free 256-chunk hierarchical directory is recorded in
 caller-selected transactional shard and VM integration are recorded in
 [implementation/page-pool.md](implementation/page-pool.md). The locked shard
 demonstrated transaction and density behavior but is now a reference oracle:
-its TTAS lock violates the production progress contract. Atomic chunk claiming,
-owner-local page arenas, commit-unit publication, and external descriptor
-publication/retirement remain.
+its TTAS lock violates the production progress contract. Atomic chunk claiming
+is implemented at the 256-chunk leaf-group level and recorded in
+[implementation/chunk-claim.md](implementation/chunk-claim.md). Chunk
+lifecycle/owner publication, top-level group selection, owner-local page arenas,
+commit-unit publication, and external descriptor publication/retirement remain.
 
 ### Deliverables
 
@@ -435,9 +437,11 @@ flags, allocator revision, affinity, page size, and THP state.
    caller-selected VM-integrated locked shard are complete as a model, rollback
    oracle, and contention baseline; they are not the production synchronization
    path.
-9. **Lock-free chunk ownership:** next; atomic available-chunk claim plane,
-   lifecycle publication, commit-unit protocol, owner-local page arena, stalled
-   owner tests, and replacement benchmarks.
+9. **Lock-free chunk ownership:** in progress; the 64-byte atomic 256-chunk
+   claim group, stale-summary protocol, contention benchmarks, and stalled
+   summary tests are complete. Next are lifecycle/owner publication, top-level
+   group selection, commit-unit protocol, owner-local page arena, and stalled
+   owner tests.
 10. **Descriptor publication:** publish/retire slab and run descriptors over an
     owner-local logical reservation; failure returns it to the same owner.
 11. **Local slab:** one class first, generated classes after assembly review.

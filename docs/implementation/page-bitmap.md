@@ -117,5 +117,7 @@ Raw commands and results are in
 ## Next boundary
 
 The pointer-free directory over `free_longest` is now recorded in
-[chunk-directory.md](chunk-directory.md). The next package is its sharded
-node-pool/VM transaction.
+[chunk-directory.md](chunk-directory.md), its locked transactional reference is
+recorded in [page-pool.md](page-pool.md), and the first production lock-free
+claim leaf is recorded in [chunk-claim.md](chunk-claim.md). Lifecycle/owner
+publication and exclusive owner-local use of this bitmap are next.

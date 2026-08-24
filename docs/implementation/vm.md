@@ -101,7 +101,9 @@ The guarded payload/metadata transaction is now complete and recorded in
 hierarchical chunk directory are recorded in [page-bitmap.md](page-bitmap.md)
 and [chunk-directory.md](chunk-directory.md). Their transactional backend
 consumer is recorded in [page-pool.md](page-pool.md), which is now a locked
-reference mechanism. The next boundary is the lock-free chunk-claim and
-owner-local page-arena replacement. External descriptor publication follows
-that replacement; logical allocation, payload commitment, retention, lazy
-discard, and decommit remain separate policy-visible states.
+reference mechanism. Its first production lock-free claim leaf is recorded in
+[chunk-claim.md](chunk-claim.md). The next boundary connects a claim to
+lifecycle/owner publication and exclusive owner-local page-arena access.
+External descriptor publication follows that replacement; logical allocation,
+payload commitment, retention, lazy discard, and decommit remain separate
+policy-visible states.
