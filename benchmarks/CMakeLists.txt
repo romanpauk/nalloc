@@ -8,6 +8,7 @@ add_executable(
   discard_benchmark.cpp
   geometry_benchmark.cpp
   reciprocal_benchmark.cpp
+  production_size_class_benchmark.cpp
   size_class_benchmark.cpp
 )
 target_include_directories(nalloc_benchmarks PRIVATE ${PROJECT_SOURCE_DIR})

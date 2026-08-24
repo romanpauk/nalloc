@@ -1,0 +1,29 @@
+#ifndef NALLOC_INTERNAL_GENERATED_SIZE_CLASSES_H
+#define NALLOC_INTERNAL_GENERATED_SIZE_CLASSES_H
+
+#include <stdint.h>
+
+#define NALLOC_SIZE_CLASS_COUNT UINT8_C(@NALLOC_SIZE_CLASS_COUNT@)
+#define NALLOC_SIZE_CLASS_QUANTUM UINT16_C(@NALLOC_SIZE_CLASS_QUANTUM@)
+#define NALLOC_SIZE_CLASS_QUANTUM_SHIFT                                       \
+  UINT32_C(@NALLOC_SIZE_CLASS_QUANTUM_SHIFT@)
+#define NALLOC_SIZE_CLASS_MIN_ALIGNMENT                                       \
+  UINT16_C(@NALLOC_SIZE_CLASS_MIN_ALIGNMENT@)
+#define NALLOC_SIZE_CLASS_TINY_LIMIT                                          \
+  UINT16_C(@NALLOC_SIZE_CLASS_TINY_LIMIT@)
+#define NALLOC_SIZE_CLASS_SMALL_LIMIT                                         \
+  UINT32_C(@NALLOC_SIZE_CLASS_SMALL_LIMIT@)
+#define NALLOC_SIZE_CLASS_PAGE_BYTES                                          \
+  UINT32_C(@NALLOC_SIZE_CLASS_PAGE_BYTES@)
+#define NALLOC_SIZE_CLASS_PAGE_SHIFT                                          \
+  UINT32_C(@NALLOC_SIZE_CLASS_PAGE_SHIFT@)
+#define NALLOC_SIZE_CLASS_MAX_SLAB_PAGES                                      \
+  UINT8_C(@NALLOC_SIZE_CLASS_MAX_SLAB_PAGES@)
+#define NALLOC_SIZE_CLASS_MAX_SLAB_BYTES                                      \
+  UINT32_C(@NALLOC_SIZE_CLASS_MAX_SLAB_BYTES@)
+#define NALLOC_SIZE_CLASS_MAX_SLOTS                                           \
+  UINT16_C(@NALLOC_SIZE_CLASS_MAX_SLOTS@)
+#define NALLOC_SIZE_CLASS_RECORD_BYTES                                        \
+  UINT32_C(@NALLOC_SIZE_CLASS_RECORD_BYTES@)
+
+#endif

@@ -11,9 +11,9 @@ acceptance gates are in [roadmap.md](roadmap.md).
 At initial design time the repository contained one commit and a two-line
 README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
-foundation, isolated Phase 0A experiments, and the first Phase 1 production
-mechanisms, including the compact geometry/descriptor and bitmap packages. The
-current implementation boundary is tracked in
+foundation, isolated Phase 0A experiments, and the complete Phase 1 production
+mechanisms: compact geometry/descriptor, bitmap, and generated C40 size-class
+packages. The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
 
@@ -365,7 +365,7 @@ to them. Wrap enters a safe slow/failure mode; it never aliases a live token.
 
 ## 7. Size classes and slab shapes
 
-### 7.1 Candidate table
+### 7.1 Generated baseline table
 
 The baseline candidate has 40 classes, 16-byte minimum alignment, and four
 classes per doubling above 128:
@@ -387,22 +387,27 @@ which requires workload evidence. The initial
 [size-class experiment](experiments/size-classes.md) found that its C44
 construction barely improves aggregate synthetic waste, while C48 reduces it
 by about 1.4 percentage points at the cost of eight more per-thread active IDs
-and larger average slabs. C40 remains the provisional baseline and C48 remains
-the active challenger. They compete on:
+and larger average slabs. C40 is now the generated implementation baseline and
+C48 remains the active challenger. They compete on:
 
 ```text
 requested-to-class waste + slab tail waste + resident control bytes
 + mapper latency/code + generated C++ text + alignment inflation
 ```
 
-The eventual checked-in generated table will include class size, alignment,
-slab pages, slot count, final-word mask, reciprocal, and specialization tier.
-Generation is offline and deterministically verified by CMake.
+The generated table has one 16-byte record per class: final-word mask, Q32
+reciprocal, size in 16-byte units, encoded slot count, and slab pages. Common
+16-byte alignment, bitmap word count, and baseline shape ID are derived instead
+of repeated, so the complete table occupies 640 bytes. C++ specialization tier
+is a later policy and is not stored in allocator mechanism data. Generation is
+offline and deterministically verified by CMake. The implementation and
+measurements are recorded in
+[implementation/size-class.md](implementation/size-class.md).
 
 ### 7.2 Mapping
 
 - Through 128: direct rounded 16-byte-quantum arithmetic.
-- Above: C40 supports a compact `clz`/shift arithmetic path; general generated
+- Above: C40 uses a compact `clz`/shift arithmetic path; general generated
   tables use `clz` plus three or four boundary comparisons.
 - A full 2-KiB quantum map remains a benchmark competitor because it was fastest
   while hot, but is not the default without cache-pressure evidence.
@@ -417,8 +422,11 @@ AArch64 assembly.
 A slab is a payload-page run containing only user objects. It never crosses a
 512-page chunk, has at most 256 slots, is page-aligned, jointly limits tail waste
 and stranded pages, and initially caps at 128 KiB. Offline search chooses
-`slab_pages`/`slot_count` per class. Whether objects may cross pages is a search
-input because it trades tail waste against fault/TLB behavior.
+`slab_pages`/`slot_count` per class. Its current score includes slab tail,
+projected 128-byte control state, dense descriptors, and a page-count penalty.
+Every selected C40 shape happens to have zero slab tail. Whether objects may
+cross pages remains a future search input because it trades tail waste against
+fault/TLB behavior.
 
 Normal malloc alignment is at least `alignof(max_align_t)`. Over-alignment up to
 a page may choose a compatible shape; wasteful/larger alignment uses a page run.

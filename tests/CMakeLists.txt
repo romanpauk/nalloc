@@ -12,6 +12,7 @@ add_executable(
   bitmap_model_test.cpp
   discard_model_test.cpp
   reciprocal_model_test.cpp
+  size_class_test.cpp
   size_class_model_test.cpp
 )
 target_include_directories(nalloc_tests PRIVATE ${PROJECT_SOURCE_DIR})

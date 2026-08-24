@@ -2,13 +2,15 @@
 
 Status: proposed, 2026-08-24
 
-Implementation status: Phase 0 is complete. Phase 0A has initial fixed-geometry,
-size-class/slab-shape, bitmap/remote-return, reciprocal slot-index, and Linux
-discard/refault results; cross-platform runtime probes remain. Phase 1 is in
-progress: checked arithmetic, strong compact IDs, geometry profiles, and the
-allocator-agnostic dense shadow mapper plus the generated eight-byte descriptor
-encoding and production local/remote bitmap primitives were completed on
-2026-08-24. No allocation API or payload-page management is implemented.
+Implementation status: Phases 0 and 1 are complete. Phase 0A has initial
+fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
+slot-index, and Linux discard/refault results; cross-platform runtime probes
+remain. Phase 1 is complete: checked arithmetic, strong compact IDs, geometry
+profiles, and the allocator-agnostic dense shadow mapper plus the generated
+eight-byte descriptor
+encoding, production local/remote bitmap primitives, and generated C40
+size-class/slab-shape mechanism were completed on 2026-08-24. No allocation API
+or payload-page management is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -109,8 +111,9 @@ Progress: the base/ID/geometry/shadow package is recorded in
 [implementation/geometry.md](implementation/geometry.md), and the descriptor
 package in [implementation/descriptor.md](implementation/descriptor.md). The
 bitmap package is recorded in
-[implementation/bitmap.md](implementation/bitmap.md). Only the generated
-size-class/shape table and mapper remain.
+[implementation/bitmap.md](implementation/bitmap.md), and the generated C40
+mechanism in [implementation/size-class.md](implementation/size-class.md).
+Phase 1 is complete.
 
 ### Deliverables
 
@@ -369,10 +372,12 @@ flags, allocator revision, affinity, page size, and THP state.
 
 1. **CMake foundation:** Phase 0 only; no allocator behavior.
 2. **Geometry probe:** reservation experiment/report, no production VM.
-3. **Class generator:** candidate search/report, no runtime allocation.
+3. **Class generator:** complete; generated C40 records and arithmetic mapper,
+   no runtime allocation.
 4. **IDs/geometry:** complete; compact types, checked arithmetic, fixed profiles,
    generic shadow mapping, conversion tests, and benchmarks.
-5. **Bitmaps:** local/atomic/hierarchical leaf operations and model tests.
+5. **Bitmaps:** complete local/atomic slab operations and model tests;
+   hierarchical page bitmap work begins in Phase 2.
 6. **Descriptor:** complete; generated 8-byte encoding, canonical constructors,
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
 7. **VM backend:** Phase 2 interface plus one platform implementation.

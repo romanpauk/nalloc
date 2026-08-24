@@ -16,6 +16,7 @@ include(cmake/dependencies.cmake)
 include(cmake/descriptor-layout.cmake)
 include(cmake/quality.cmake)
 include(cmake/sanitizers.cmake)
+include(cmake/size-classes.cmake)
 
 option(NALLOC_BUILD_BENCHMARKS "Build nalloc benchmarks" OFF)
 option(NALLOC_BUILD_EXPERIMENTS "Build architecture assumption probes" OFF)
@@ -97,6 +98,7 @@ endif()
 
 set(nalloc_generated_include_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
 nalloc_generate_descriptor_layout("${nalloc_generated_include_dir}")
+nalloc_generate_size_classes("${nalloc_generated_include_dir}")
 
 add_library(
   nalloc_core
@@ -108,9 +110,11 @@ add_library(
     include/nalloc/internal/geometry.h
     include/nalloc/internal/id.h
     include/nalloc/internal/shadow.h
+    include/nalloc/internal/size_class.h
     src/bitmap.c
     src/descriptor.c
     src/geometry.c
+    src/size_class.c
 )
 add_library(nalloc::core ALIAS nalloc_core)
 target_include_directories(

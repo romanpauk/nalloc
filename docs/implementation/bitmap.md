@@ -135,7 +135,6 @@ Raw commands and results are in
 
 ## Next boundary
 
-The remaining Phase 1 package should generate and statically verify the selected
-C40 size-class and slab-shape table, mapper, tail masks, and reciprocal data.
-It should consume these bitmap word/mask primitives without implementing slab
-or VM allocation.
+The generated C40 size-class/slab-shape package is now complete and recorded in
+[size-class.md](size-class.md). Phase 2 should build the VM and page-run
+mechanisms while continuing to keep bitmap state outside payload pages.

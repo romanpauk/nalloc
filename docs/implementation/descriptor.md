@@ -115,4 +115,6 @@ Raw results are in
 The allocation-free local and C11 atomic bitmap package is now complete and
 recorded in [bitmap.md](bitmap.md). It keeps owner-local and remote state in
 separately placeable records without changing this dense descriptor. The
-remaining Phase 1 boundary is the generated size-class and slab-shape mapper.
+generated size-class and slab-shape mechanism is also complete and recorded in
+[size-class.md](size-class.md). Descriptor publication and retirement now
+belong to the Phase 2 VM/page-run boundary.
