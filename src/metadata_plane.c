@@ -2,9 +2,9 @@
 
 // The callback ABI deliberately keeps address and length in their VM types.
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-static nalloc_vm_status nalloc_metadata_state_page_initialize(void *context,
-                                                              uintptr_t address,
-                                                              size_t bytes) {
+nalloc_vm_status nalloc_metadata_commit_page_initialize(void *context,
+                                                        uintptr_t address,
+                                                        size_t bytes) {
   // NOLINTEND(bugprone-easily-swappable-parameters)
   (void)context;
   if (bytes % NALLOC_METADATA_COMMIT_RECORD_BYTES != 0U) {
@@ -44,7 +44,7 @@ nalloc_metadata_transaction_result nalloc_metadata_page_ensure(
   const nalloc_metadata_transaction_result state =
       nalloc_metadata_transaction_execute(
           root_record, owner, backend, location.state_page, layout->page_size,
-          nalloc_metadata_state_page_initialize, NULL);
+          nalloc_metadata_commit_page_initialize, NULL);
   if (state.outcome != NALLOC_METADATA_TRANSACTION_READY) {
     return state;
   }

@@ -7,7 +7,7 @@ committed eagerly
 
 ## Layout
 
-The bootstrap reserves nine independent inaccessible virtual-memory regions
+The bootstrap reserves ten independent inaccessible virtual-memory regions
 through the injected backend. Every usable address is derived from a
 reservation handle; no absolute address is compiled into the allocator.
 
@@ -21,6 +21,7 @@ reservation handle; no absolute address is compiled into the allocator.
 | chunk page/control record | 512-page chunk | 128 |
 | chunk lifecycle | 512-page chunk | 8 |
 | metadata commit state | governed native metadata page | 8 |
+| run commit state | native run-record page | 8 |
 | metadata commit root | commit-state native page | 8 |
 
 Page-indexed records use scaled adds. Chunk records are grouped in sets of 256;
@@ -40,17 +41,20 @@ At G16 with 4-KiB native pages, `UINT32_MAX` payload pages produce:
 | run | 128 GiB |
 | chunk | 1 GiB |
 | lifecycle | 64 MiB |
-| commit state | 66.125 MiB |
+| commit state | 66.625 MiB |
+| run commit state | 256 MiB |
 | commit root | 136 KiB |
 
 The large values are virtual reservations, not committed or resident memory.
 Only the 136-KiB root is committed and initialized during bootstrap. The
-increase from the earlier 8-KiB root adds arithmetic commit ownership for all
-8,388,608 possible descriptor pages at G16; their 64-MiB state plane remains
-reserved and lazy. G4 and G1 scale with page count. A tested 64-KiB/G1 layout
-uses 128 MiB of descriptors, 1 GiB each of local and remote state, 512 MiB of
-run state, 8 MiB of chunk state, 256 KiB of lifecycle state, and one 64-KiB
-native page each for commit state and root.
+run plane uses a third lazy level: its 256-MiB state region is governed by 512
+KiB of records appended to the ordinary commit-state plane. The 1,024
+additional top-record bytes fit the existing 136-KiB rounded root, so run
+support adds no eager commit. G4 and G1 scale with page count. A tested
+64-KiB/G1 layout uses 128 MiB of descriptors, 1 GiB each of local and remote
+state, 512 MiB of run records, 8 MiB of chunk state, 256 KiB of lifecycle
+state, and one 64-KiB native page each for primary commit state, run commit
+state, and root.
 
 ## Guards and publication
 
@@ -60,7 +64,7 @@ the usable base stays chunk-aligned. Guards belong to the reservation handle
 but not the usable extent.
 
 Bootstrap commits only the root, initializes each of its eight-byte atomic
-records, and publishes the layout only after all nine reservations, geometry
+records, and publishes the layout only after all ten reservations, geometry
 validation, root commit, and root initialization succeed. Every other usable
 page remains inaccessible until its lifecycle transaction commits it. Metadata
 and payload remain separately guardable/protectable; no `mprotect` toggling is
@@ -70,7 +74,7 @@ The publication sequence is:
 
 ```text
 empty layout
-  -> reserve nine inaccessible guarded regions privately
+  -> reserve ten inaccessible guarded regions privately
   -> validate arithmetic geometry
   -> commit and initialize bounded commit root
   -> publish complete layout
@@ -93,9 +97,9 @@ whole private reservation is the cleanup authority.
 ## Verification
 
 The synthetic-VM tests freeze G16/4-KiB and G1/64-KiB sizes, every guard and
-alignment, exact first/last lifecycle and commit-hierarchy mappings, and the
-single eager root commit. They inject root-commit failure, cleanup-release
-failure, every partial reservation failure, fallback, and total profile
+alignment, exact first/last lifecycle, primary-commit, and run-commit mappings,
+and the single eager root commit. They inject root-commit failure, cleanup-
+release failure, every partial reservation failure, fallback, and total profile
 exhaustion. A real-backend smoke test bootstraps and releases G1.
 
 The metadata-plane suite separately proves that no state record is accessed
@@ -109,25 +113,25 @@ Seven-repetition optimized WSL2 AArch64 medians for bootstrap plus release are:
 
 | Profile | GCC 16.2 CPU | Clang 22.1 CPU |
 |---|---:|---:|
-| G16 | 40.8 us | 45.0 us |
-| G1 | 23.2 us | 25.6 us |
+| G16 | 45.8 us | 46.8 us |
+| G1 | 26.1 us | 26.9 us |
 
-This is one-time initialization dominated by nine reserve/release pairs plus
-one root commit and initialization, not an allocation-path result. G16 now
-initializes 136 KiB rather than 8 KiB of root records; this is the measured
-startup cost of descriptor commit ownership. A fresh G1 platform smoke run
-showed no maximum-RSS increase over the empty GoogleTest process on this host.
-The current geometry-bootstrap object is 2,928 bytes with GCC and 3,053 bytes
-with Clang.
-Historical six-region/no-commit results remain in the older raw baseline; the
-updated command and results are recorded with the metadata-plane checkpoint.
+This is one-time initialization dominated by ten reserve/release pairs plus
+one root commit and initialization, not an allocation-path result. G16 still
+initializes 136 KiB: the run hierarchy consumes existing page-rounding
+slack rather than adding eager RSS. A fresh G1 platform smoke run showed no
+maximum-RSS increase over the empty GoogleTest process on this host. The
+current geometry-bootstrap object is 3,684 bytes with GCC and 3,926 bytes with
+Clang. Current commands and variability are in
+[`benchmark-results/2026-08-25-run-plane-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-run-plane-wsl2-aarch64.txt).
 
 ## Next boundary
 
 The guarded planes and transaction are complete. Top-level claim-group
 selection and the exclusive owner-local page arena are recorded in
 [page-arena.md](page-arena.md). Descriptor publication and retirement are
-recorded in [descriptor-publication.md](descriptor-publication.md). Standalone
-run-head state is recorded in [run-head.md](run-head.md); guarded run-shadow
-commitment remains, while owner-registry recovery is recorded in
-[owner-recovery.md](owner-recovery.md) and [returned-run.md](returned-run.md).
+recorded in [descriptor-publication.md](descriptor-publication.md). Guarded
+run-head state, commitment, and resolution are recorded in
+[run-head.md](run-head.md) and [run-plane.md](run-plane.md), while owner-
+registry recovery is recorded in [owner-recovery.md](owner-recovery.md) and
+[returned-run.md](returned-run.md). Guarded manifest placement remains.

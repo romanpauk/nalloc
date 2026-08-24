@@ -184,4 +184,5 @@ The owner registry, returned-run queue, abandoned-domain set, and compact
 [owned-chunk manifest](owned-chunk-manifest.md) are integrated by stable-domain
 recovery. [Returned-run reconciliation](returned-run.md) now uses the arena's
 read-only page-run preflight and descriptor-before-bitmap retirement. Guarded
-manifest/run-head commitment and payload commitment remain separate boundaries.
+run-head commitment is implemented in [run-plane.md](run-plane.md). Guarded
+manifest placement and payload commitment remain separate boundaries.

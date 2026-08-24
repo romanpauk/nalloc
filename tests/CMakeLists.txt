@@ -25,6 +25,7 @@ add_executable(
   page_pool_test.cpp
   owner_registry_test.cpp
   run_head_test.cpp
+  run_plane_test.cpp
   returned_run_test.cpp
   bitmap_model_test.cpp
   discard_model_test.cpp

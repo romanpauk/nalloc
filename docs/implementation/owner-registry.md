@@ -6,10 +6,11 @@ This slice gives each allocator ownership domain a stable compact identity and
 a cache-line-isolated shared publication record. It completes metadata-only
 remote return for medium page runs by connecting the external
 [run-head record](run-head.md) to a versioned MPSC head. It does not allocate
-the registry plane, commit the guarded run shadow, or mutate an owner-local page
-arena. Abandoned-domain publication is now a separate level-triggered bitmap;
-see [abandoned-set.md](abandoned-set.md). Stable-domain recovery now consumes
-one detached chain through [returned-run.md](returned-run.md).
+the registry plane or mutate an owner-local page arena. Guarded run storage is
+now supplied separately by [run-plane.md](run-plane.md). Abandoned-domain
+publication is a separate level-triggered bitmap; see
+[abandoned-set.md](abandoned-set.md). Stable-domain recovery consumes one
+detached chain through [returned-run.md](returned-run.md).
 
 ## Representation and limits
 
@@ -183,5 +184,5 @@ without an intrusive token link, and the
 committed-metadata preflight, exact validation, rejection rollback, and
 reactivation. [Returned-run reconciliation](returned-run.md) now consumes one
 detached chain and adds terminal exact-domain quarantine when cleanup ownership
-cannot be preserved. Guarded lazy commitment of the manifest/run-head shadows
-follows.
+cannot be preserved. Guarded run-head commitment is implemented in
+[run-plane.md](run-plane.md); guarded manifest and registry placement follow.

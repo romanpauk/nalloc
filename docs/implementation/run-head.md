@@ -2,8 +2,8 @@
 
 Date: 2026-08-24
 
-Status: production state, registry publication, and page-arena retirement
-integration implemented; guarded run-shadow commitment remains
+Status: production state, guarded run-plane commitment, registry publication,
+and page-arena retirement integration implemented
 
 ## Boundary
 
@@ -155,6 +155,6 @@ notes are in
 ## Next boundary
 
 The complete descriptor/run/page retirement transaction is implemented in
-[returned-run.md](returned-run.md) and integrated with stable-domain recovery.
-Choose guarded run-record commitment geometry and provide its arithmetic
-resolver next.
+[returned-run.md](returned-run.md), and the production guarded storage and
+arithmetic resolver are implemented in [run-plane.md](run-plane.md). Guarded
+manifest placement is the next recovery bootstrap boundary.

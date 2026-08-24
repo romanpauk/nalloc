@@ -5,8 +5,8 @@
 #include "nalloc/internal/descriptor.h"
 #include "nalloc/internal/geometry_bootstrap.h"
 #include "nalloc/internal/returned_run.h"
+#include "nalloc/internal/run_plane.h"
 #include "test-support/chunk_claim_groups.h"
-#include "test-support/run_head_records.h"
 
 namespace {
 
@@ -23,15 +23,6 @@ bool reset_return_claim_plane() {
   return nalloc_test_chunk_claim_directory_reset(0U, return_group_count);
 }
 
-bool resolve_returned_run(void *, nalloc_page_id page,
-                          nalloc_run_head_record **record) {
-  if (record == nullptr) {
-    return false;
-  }
-  *record = nalloc_test_run_head_record(page.value);
-  return *record != nullptr;
-}
-
 class ReturnedRunFixture : public benchmark::Fixture {
 public:
   void SetUp(const benchmark::State &state) override {
@@ -39,8 +30,6 @@ public:
     run_count_ = static_cast<std::uint16_t>(state.range(0));
     if (backend_ == nullptr || run_count_ == 0U ||
         !reset_return_claim_plane() ||
-        !nalloc_test_run_head_record_range_reset(
-            0U, NALLOC_TEST_RUN_HEAD_RECORD_COUNT) ||
         nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
                                          &layout_) != NALLOC_VM_OK ||
         !nalloc_page_arena_initialize(&arena_,
@@ -70,6 +59,7 @@ protected:
       nalloc_page_id page = nalloc_page_id_invalid();
       nalloc_page_descriptor descriptor{};
       nalloc_run_head_stamp stamp{};
+      nalloc_run_head_record *record = nullptr;
       const std::size_t span = layout_.page_size * NALLOC_RUN_HEAD_MIN_PAGES;
       if (span > UINT32_MAX ||
           !nalloc_page_arena_allocate_run(&arena_, &layout_, 0U,
@@ -80,16 +70,18 @@ protected:
               &arena_, &layout_, backend_, page, NALLOC_RUN_HEAD_MIN_PAGES,
               descriptor)
                   .outcome != NALLOC_PAGE_ARENA_OK ||
+          nalloc_run_plane_prepare(&layout_, page, arena_.owner, backend_,
+                                   &record)
+                  .outcome != NALLOC_METADATA_TRANSACTION_READY ||
+          record == nullptr ||
           nalloc_run_head_activate(
-              nalloc_test_run_head_record(page.value), arena_.owner,
+              record, arena_.owner,
               {static_cast<std::uint32_t>(span), NALLOC_RUN_HEAD_MIN_PAGES, 0U,
                0U, static_cast<std::uint8_t>(layout_.geometry.page_shift),
                NALLOC_RUN_HEAD_FLAG_COMMITTED},
               &stamp) != NALLOC_RUN_HEAD_OK ||
-          nalloc_run_head_begin_return(nalloc_test_run_head_record(page.value),
-                                       stamp) != NALLOC_RUN_HEAD_OK ||
-          nalloc_run_head_publish_returned(
-              nalloc_test_run_head_record(page.value), stamp, head_) !=
+          nalloc_run_head_begin_return(record, stamp) != NALLOC_RUN_HEAD_OK ||
+          nalloc_run_head_publish_returned(record, stamp, head_) !=
               NALLOC_RUN_HEAD_OK) {
         return false;
       }
@@ -115,7 +107,7 @@ BENCHMARK_DEFINE_F(ReturnedRunFixture, reclaim_chain)
   for (auto iteration : state) {
     static_cast<void>(iteration);
     nalloc_returned_run_result result = nalloc_returned_run_reclaim_chain(
-        &arena_, &layout_, {resolve_returned_run, nullptr}, head_);
+        &arena_, &layout_, {nalloc_run_plane_resolve, &layout_}, head_);
     benchmark::DoNotOptimize(result);
     if (result.outcome != NALLOC_RETURNED_RUN_OK ||
         result.reclaimed_count != run_count_) {

@@ -2,8 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism for lifecycle, chunk-record, and
-dense-descriptor pages; integrated by the owner-local page arena
+Status: implemented production mechanism for lifecycle, chunk-record, dense-
+descriptor, and three-level run-record pages
 
 ## Boundary and invariant
 
@@ -14,7 +14,8 @@ VM backend without putting state in payload. It provides:
 - arithmetic target-page-to-commit-state/root mapping;
 - a failure-atomic single-unit VM transaction;
 - a two-level lazy commit hierarchy for lifecycle, chunk-record, and dense
-  descriptor pages.
+  descriptor pages;
+- a three-level lazy hierarchy and arithmetic resolver for run-record pages.
 
 No allocator metadata or allocator pointer resides in payload pages. Commit,
 initialization, free-state, and rollback bookkeeping access metadata mappings
@@ -47,9 +48,11 @@ target_page = align_down(target, page_size);
 
 The lifecycle bias is zero. The chunk-record bias follows all lifecycle pages;
 the descriptor bias follows all lifecycle and chunk-record pages. Existing
-indices remain stable when the descriptor domain is appended. Bases, extents,
-multiply/add, and final record bounds are checked before any integer-to-pointer
-conversion. There is no table, tree, hash, stored pointer, or payload access.
+indices remain stable when the descriptor domain is appended. Run-root records
+follow the primary target records in the same state plane and govern pages in a
+separate run commit-state region. Bases, extents, multiply/add, and final record
+bounds are checked before any integer-to-pointer conversion. There is no table,
+tree, hash, stored pointer, or payload access.
 
 At G16/4 KiB:
 
@@ -59,10 +62,13 @@ At G16/4 KiB:
 | lifecycle target pages | 16,384 |
 | chunk-record target pages | 262,144 / 1 GiB |
 | descriptor target pages | 8,388,608 / 32 GiB |
-| commit-state records | 8,667,136 / 66.125 MiB |
-| commit-state pages | 16,928 |
-| live root records | 16,928 / 135,424 bytes |
+| primary target records | 8,667,136 / 66.125 MiB |
+| appended run-root records | 65,536 / 512 KiB |
+| commit-state pages | 17,056 |
+| live root records | 17,056 / 136,448 bytes |
 | page-rounded root | 136 KiB |
+| run target pages | 33,554,432 |
+| run commit-state records | 33,554,432 / 256 MiB |
 
 The 64-MiB lifecycle reservation is eight bytes per 2-MiB payload chunk, about
 0.000381%. Commit state adds eight bytes per governed metadata page. Only the
@@ -73,8 +79,9 @@ levels.
 
 Dense eight-byte root/state records deliberately share cache lines because
 commit is cold and happens at most once normally. One 4-KiB root-governed state
-page contains 512 target records. A paused root owner can therefore make that
-bounded group return `SKIPPED`, but cannot block unrelated state pages.
+page contains 512 target or run-root records. A paused root owner can therefore
+make that bounded group return `SKIPPED`, but cannot block unrelated state
+pages.
 Top-level selection must spread first-use attempts and try other groups. A
 finer root or cache-line-spaced cold records remain policy/geometry alternatives
 if stalled-first-touch or HITM evidence outweighs their resident cost.
@@ -140,6 +147,13 @@ Metadata is not decommitted after publication in the initial policy. This
 avoids a concurrent close protocol and keeps arithmetic routing stable. The
 root remains accessible until geometry teardown; state and governed pages
 remain independently guarded from payload.
+
+The run hierarchy applies the same publication argument one level deeper. An
+eager top record publishes a page of run-root records; the exact root record
+publishes a run-state page; the exact state record publishes a run-record page.
+The production resolver acquire-observes those three records in order and
+short-circuits before every inaccessible child. See
+[run-plane.md](run-plane.md).
 
 ## Verification
 
@@ -214,5 +228,6 @@ is implemented in [descriptor-publication.md](descriptor-publication.md).
 Stable-domain registry recovery now uses the read-only commitment preflight and
 is recorded in [owner-recovery.md](owner-recovery.md). Standalone run-head state
 is implemented in [run-head.md](run-head.md); guarded run-shadow commitment and
-its arithmetic resolver remain separate. Returned-run drain integration is
-implemented in [returned-run.md](returned-run.md).
+its arithmetic resolver are implemented in [run-plane.md](run-plane.md).
+Returned-run drain integration is implemented in
+[returned-run.md](returned-run.md). Guarded manifest placement remains.

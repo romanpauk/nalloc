@@ -18,12 +18,13 @@ strict responsibility:
 page ID -> exact accessible external run-head record
 ```
 
-This separates cleanup mechanics from the still-open guarded run-shadow
-commitment policy. A future production resolver will use arithmetic over the
-reserved run region and prove its metadata unit committed before returning a
-record. Tests and benchmarks use a direct compact-ID fixture mapping. The
-indirect call is cold medium-run cleanup, never local allocation/free or the
-one-atomic small remote-free path.
+This separates cleanup mechanics from guarded run-shadow commitment policy. The
+production source now uses [run-plane.md](run-plane.md): checked arithmetic over
+the reserved run region acquire-proves all three metadata levels committed
+before returning a record. Isolated reclaimer tests retain a direct compact-ID
+fixture so they can inject resolution failures. The indirect call is cold
+medium-run cleanup, never local allocation/free or the one-atomic small remote-
+free path.
 
 The source is two transient machine words. Reconciliation uses one 32-byte
 stack entry and returns a four-byte result. It adds no persistent production
@@ -136,9 +137,9 @@ is accepted.
 Raw commands, variability, footprint, and assembly notes are in
 [`benchmark-results/2026-08-24-returned-run-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-returned-run-wsl2-aarch64.txt).
 
-## Next boundary
+## Production integration update
 
-Choose and measure guarded commitment geometry for the sparse 32-byte run
-shadow, then supply its arithmetic readiness-checking resolver. The direct
-native-page scheme is not assumed optimal: at G16/4 KiB it would add about 256
-MiB of commit-state records for a 128-GiB virtual run plane.
+The selected three-level native-page geometry and production resolver are
+recorded in [run-plane.md](run-plane.md). With production resolution, the
+current 64-run medians are 85.0/86.5 ns per run for GCC/Clang. Guarded manifest
+placement is the next stable-domain recovery boundary.

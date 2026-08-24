@@ -11,6 +11,11 @@
 extern "C" {
 #endif
 
+/* Reusable initializer for a native page of dense commit-state records. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status
+nalloc_metadata_commit_page_initialize(void *context, uintptr_t address,
+                                       size_t bytes);
+
 /* Ensures the commit-state page through its always-accessible root record,
  * then ensures the selected lifecycle or chunk-record page. A skipped state
  * page prevents access to its target record and is returned immediately. */

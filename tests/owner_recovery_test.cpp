@@ -5,11 +5,11 @@
 #include "nalloc/internal/descriptor.h"
 #include "nalloc/internal/geometry_bootstrap.h"
 #include "nalloc/internal/owner_recovery.h"
+#include "nalloc/internal/run_plane.h"
 #include "test-support/abandoned_sets.h"
 #include "test-support/chunk_claim_groups.h"
 #include "test-support/owned_chunk_manifests.h"
 #include "test-support/owner_registry_records.h"
-#include "test-support/run_head_records.h"
 
 namespace {
 
@@ -25,19 +25,6 @@ bool reset_claim_plane() {
     }
   }
   return nalloc_test_chunk_claim_directory_reset(0U, group_count);
-}
-
-bool no_returned_run(void *, nalloc_page_id, nalloc_run_head_record **) {
-  return false;
-}
-
-bool resolve_test_run(void *, nalloc_page_id page,
-                      nalloc_run_head_record **record) {
-  if (record == nullptr) {
-    return false;
-  }
-  *record = nalloc_test_run_head_record(page.value);
-  return *record != nullptr;
 }
 
 nalloc_owner_registry_state registry_state(std::uint16_t slot) {
@@ -107,16 +94,10 @@ protected:
 
   nalloc_owner_recovery_result adopt(nalloc_page_arena *arena,
                                      nalloc_owner_token *token) {
-    return adopt_with_source(arena, token, {no_returned_run, nullptr});
-  }
-
-  nalloc_owner_recovery_result
-  adopt_with_source(nalloc_page_arena *arena, nalloc_owner_token *token,
-                    nalloc_returned_run_source source) {
     return nalloc_owner_recovery_try_adopt(
         nalloc_test_abandoned_set(0U), nalloc_test_owned_chunk_manifest(0U),
-        nalloc_test_owner_registry_record(0U), record_count, source, &layout_,
-        0U, 1U, arena, token);
+        nalloc_test_owner_registry_record(0U), record_count, &layout_, 0U, 1U,
+        arena, token);
   }
 
   nalloc_page_id publish_medium_return(nalloc_page_arena *arena,
@@ -132,23 +113,37 @@ protected:
                   descriptor)
                   .outcome,
               NALLOC_PAGE_ARENA_OK);
-    EXPECT_TRUE(nalloc_test_run_head_record_reset(page.value));
+    nalloc_run_head_record *record = nullptr;
+    const nalloc_metadata_transaction_result prepared =
+        nalloc_run_plane_prepare(&layout_, page, owner, backend_, &record);
+    EXPECT_EQ(prepared.outcome, NALLOC_METADATA_TRANSACTION_READY);
+    EXPECT_NE(record, nullptr);
+    if (prepared.outcome != NALLOC_METADATA_TRANSACTION_READY ||
+        record == nullptr) {
+      return nalloc_page_id_invalid();
+    }
     nalloc_run_head_stamp stamp{};
     const std::size_t span = layout_.page_size * NALLOC_RUN_HEAD_MIN_PAGES;
     EXPECT_LE(span, UINT32_MAX);
     EXPECT_EQ(
         nalloc_run_head_activate(
-            nalloc_test_run_head_record(page.value), owner,
+            record, owner,
             {static_cast<std::uint32_t>(span), NALLOC_RUN_HEAD_MIN_PAGES, 0U,
              0U, static_cast<std::uint8_t>(layout_.geometry.page_shift),
              NALLOC_RUN_HEAD_FLAG_COMMITTED},
             &stamp),
         NALLOC_RUN_HEAD_OK);
-    EXPECT_EQ(nalloc_owner_registry_return_run(
-                  nalloc_test_owner_registry_record(0U), owner, page,
-                  nalloc_test_run_head_record(page.value), stamp),
-              NALLOC_OWNER_REGISTRY_OK);
+    EXPECT_EQ(
+        nalloc_owner_registry_return_run(nalloc_test_owner_registry_record(0U),
+                                         owner, page, record, stamp),
+        NALLOC_OWNER_REGISTRY_OK);
     return page;
+  }
+
+  nalloc_run_head_record *resolve_medium_run(nalloc_page_id page) {
+    nalloc_run_head_record *record = nullptr;
+    EXPECT_TRUE(nalloc_run_plane_resolve(&layout_, page, &record));
+    return record;
   }
 
   const nalloc_vm_backend *backend_{};
@@ -290,12 +285,11 @@ TEST_F(OwnerRecoveryPlatform,
 
   nalloc_page_arena restored{};
   nalloc_owner_token adopted{};
-  ASSERT_EQ(adopt_with_source(&restored, &adopted, {resolve_test_run, nullptr}),
-            NALLOC_OWNER_RECOVERY_OK);
+  ASSERT_EQ(adopt(&restored, &adopted), NALLOC_OWNER_RECOVERY_OK);
   EXPECT_EQ(registry_state(0U), NALLOC_OWNER_REGISTRY_ACTIVE);
   nalloc_run_head_snapshot snapshot{};
-  ASSERT_TRUE(nalloc_run_head_snapshot_read(
-      nalloc_test_run_head_record(returned.value), &snapshot));
+  ASSERT_TRUE(
+      nalloc_run_head_snapshot_read(resolve_medium_run(returned), &snapshot));
   EXPECT_EQ(snapshot.state, NALLOC_RUN_HEAD_AVAILABLE);
   nalloc_page_id reused = nalloc_page_id_invalid();
   ASSERT_TRUE(nalloc_page_arena_allocate_run(
@@ -310,8 +304,7 @@ TEST_F(OwnerRecoveryPlatform,
   const nalloc_owner_token owner = activate(0U, &original);
   static_cast<void>(acquire(&original, 0U));
   const nalloc_page_id returned = publish_medium_return(&original, owner);
-  nalloc_run_head_record *const record =
-      nalloc_test_run_head_record(returned.value);
+  nalloc_run_head_record *const record = resolve_medium_run(returned);
   nalloc_run_head_snapshot run{};
   ASSERT_TRUE(nalloc_run_head_snapshot_read(record, &run));
   ASSERT_TRUE(nalloc_run_head_returned_next_update(
@@ -326,8 +319,7 @@ TEST_F(OwnerRecoveryPlatform,
   ASSERT_TRUE(nalloc_page_arena_initialize(
       &output, nalloc_owner_token_make(UINT32_C(888))));
   nalloc_owner_token adopted = nalloc_owner_token_make(UINT32_C(889));
-  EXPECT_EQ(adopt_with_source(&output, &adopted, {resolve_test_run, nullptr}),
-            NALLOC_OWNER_RECOVERY_QUARANTINED);
+  EXPECT_EQ(adopt(&output, &adopted), NALLOC_OWNER_RECOVERY_QUARANTINED);
   EXPECT_EQ(output.owner.value, 888U);
   EXPECT_EQ(adopted.value, 889U);
   EXPECT_EQ(registry_state(0U), NALLOC_OWNER_REGISTRY_QUARANTINED);
@@ -402,8 +394,7 @@ TEST_F(OwnerRecoveryPlatform, EmptyAndInvalidRequestsPreserveOutputs) {
                                           nalloc_owner_token_invalid()),
             NALLOC_OWNER_RECOVERY_INVALID);
   EXPECT_EQ(nalloc_owner_recovery_try_adopt(nullptr, nullptr, nullptr, 0U,
-                                            {nullptr, nullptr}, nullptr, 0U, 0U,
-                                            nullptr, nullptr),
+                                            nullptr, 0U, 0U, nullptr, nullptr),
             NALLOC_OWNER_RECOVERY_INVALID);
 }
 

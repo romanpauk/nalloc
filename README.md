@@ -28,8 +28,10 @@ stable-domain recovery transaction now joins the one-cache-line owned-chunk
 manifest to guarded external-state validation, rollback signaling, and registry
 reactivation without rewriting live ownership. Acquire-detached medium-run
 chains are now validated, retired, and returned to the owner-local page bitmap;
-corruption quarantines only that stable domain. Guarded manifest/run-shadow
-commitment is next. No allocation API or top-level node/NUMA pool exists yet.
+corruption quarantines only that stable domain. The production run-record plane
+now uses three-level lazy commitment and arithmetic readiness resolution with no
+additional eagerly committed root page. Guarded manifest placement is next. No
+allocation API or top-level node/NUMA pool exists yet.
 
 Start with:
 

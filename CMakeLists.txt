@@ -127,6 +127,7 @@ add_library(
     include/nalloc/internal/page_arena.h
     include/nalloc/internal/page_pool.h
     include/nalloc/internal/run_head.h
+    include/nalloc/internal/run_plane.h
     include/nalloc/internal/returned_run.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/size_class.h
@@ -152,6 +153,7 @@ add_library(
     src/page_arena.c
     src/page_pool.c
     src/run_head.c
+    src/run_plane.c
     src/returned_run.c
     src/size_class.c
     src/vm.c

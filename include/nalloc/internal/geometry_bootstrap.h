@@ -25,8 +25,9 @@ typedef uint8_t nalloc_geometry_region_kind;
 #define NALLOC_GEOMETRY_REGION_CHUNK UINT8_C(5)
 #define NALLOC_GEOMETRY_REGION_LIFECYCLE UINT8_C(6)
 #define NALLOC_GEOMETRY_REGION_COMMIT_STATE UINT8_C(7)
-#define NALLOC_GEOMETRY_REGION_COMMIT_ROOT UINT8_C(8)
-#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(9)
+#define NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE UINT8_C(8)
+#define NALLOC_GEOMETRY_REGION_COMMIT_ROOT UINT8_C(9)
+#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(10)
 
 #define NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_REMOTE_RECORD_BYTES ((size_t)UINT32_C(64))
@@ -49,6 +50,16 @@ typedef struct {
   uintptr_t root_record;
 } nalloc_geometry_commit_location;
 
+typedef struct {
+  uintptr_t record;
+  uintptr_t target_page;
+  uintptr_t state_page;
+  uintptr_t state_record;
+  uintptr_t root_page;
+  uintptr_t root_record;
+  uintptr_t top_record;
+} nalloc_geometry_run_commit_location;
+
 const char *
 nalloc_geometry_region_name(nalloc_geometry_region_kind region_kind);
 bool nalloc_geometry_layout_has_reservations(
@@ -65,6 +76,14 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_commit_location_checked(
     const nalloc_geometry_layout *layout,
     nalloc_geometry_region_kind target_region, uintptr_t target_address,
     nalloc_geometry_commit_location *location);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_geometry_layout_run_record_checked(const nalloc_geometry_layout *layout,
+                                          nalloc_page_id page,
+                                          uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_geometry_layout_run_commit_location_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id page,
+    nalloc_geometry_run_commit_location *location);
 
 /*
  * Tries preferred_profile and each smaller profile in numeric order. Every

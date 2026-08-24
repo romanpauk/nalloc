@@ -6,8 +6,8 @@ This slice connects the owner registry, owned-chunk manifest, abandoned-domain
 set, guarded metadata plane, and owner-local page arena into a cold recovery
 transaction. It revives an abandoned ownership domain under its original
 compact token. It now drains and reconciles one acquire-detached returned-run
-chain. It does not yet map the manifest and run-head planes into guarded virtual
-regions.
+chain through the guarded production run plane. It does not yet map the
+manifest into a guarded virtual region.
 
 ## Contract and boundary
 
@@ -132,18 +132,18 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 
 | Stable-domain handoff | GCC 16.2 | Clang 22.1 |
 |---|---:|---:|
-| one owned chunk, no descriptors | 159 ns | 136 ns |
-| one owned chunk, one live descriptor | 1,711 ns | 1,692 ns |
+| one owned chunk, no descriptors | 162 ns | 139 ns |
+| one owned chunk, one live descriptor | 1,714 ns | 1,692 ns |
 
 The described case pays the deliberate full 512-descriptor canonical scan at
 both abandonment and adoption. A later validation summary may reduce this
 thread-lifecycle cost, but only if it preserves exactness without adding shared
 hot-path writes.
 
-Relative to the pre-drain checkpoint, acquire-checking and detaching an empty
-returned-run head adds 12/8 ns in the undescribed GCC/Clang case and 14/11 ns in
-the described case. Actual chain cost is recorded in
-[returned-run.md](returned-run.md).
+Relative to the pre-drain checkpoint, the complete empty-queue integration adds
+15/11 ns in the undescribed GCC/Clang case and 17/11 ns in the described case.
+Production guarded-resolution chain cost is recorded in
+[run-plane.md](run-plane.md).
 
 The original recovery checkpoint's object and archive sizes remain below; the
 current integration footprint is recorded in [returned-run.md](returned-run.md).
@@ -154,6 +154,6 @@ Raw commands, variability, object sizes, and assembly notes are in
 
 ## Next boundary
 
-Choose guarded arithmetic mappings and lazy commitment policy for the manifest
-and run-head planes. The returned-run resolver is the integration boundary for
-the latter.
+Place the compact per-slot manifest in a guarded arithmetic plane. Run-head
+mapping, lazy commitment, and production resolution are complete in
+[run-plane.md](run-plane.md).

@@ -26,6 +26,8 @@ nalloc_geometry_region_name(nalloc_geometry_region_kind region_kind) {
     return "commit-state";
   case NALLOC_GEOMETRY_REGION_COMMIT_ROOT:
     return "commit-root";
+  case NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE:
+    return "run-commit-state";
   default:
     return "invalid";
   }
@@ -103,6 +105,46 @@ bool nalloc_geometry_layout_lifecycle_record_checked(
          nalloc_uintptr_add_checked(
              layout->bases[NALLOC_GEOMETRY_REGION_LIFECYCLE], (uintptr_t)offset,
              record);
+}
+
+bool nalloc_geometry_layout_run_record_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id page,
+    uintptr_t *record) {
+  if (layout == NULL || record == NULL || !nalloc_page_id_is_valid(page) ||
+      page.value >= layout->geometry.page_count ||
+      layout->bases[NALLOC_GEOMETRY_REGION_RUN] == 0U ||
+      layout->usable_bytes[NALLOC_GEOMETRY_REGION_RUN] <
+          NALLOC_GEOMETRY_RUN_RECORD_BYTES) {
+    return false;
+  }
+  size_t offset = 0U;
+  return nalloc_size_multiply_checked(
+             (size_t)page.value, NALLOC_GEOMETRY_RUN_RECORD_BYTES, &offset) &&
+         offset <= layout->usable_bytes[NALLOC_GEOMETRY_REGION_RUN] -
+                       NALLOC_GEOMETRY_RUN_RECORD_BYTES &&
+         offset <= UINTPTR_MAX &&
+         nalloc_uintptr_add_checked(layout->bases[NALLOC_GEOMETRY_REGION_RUN],
+                                    (uintptr_t)offset, record);
+}
+
+static bool
+nalloc_geometry_primary_target_unit_count(const nalloc_geometry_layout *layout,
+                                          size_t *target_unit_count) {
+  if (layout == NULL || target_unit_count == NULL || layout->page_size == 0U) {
+    return false;
+  }
+  size_t count = 0U;
+  return nalloc_size_add_checked(
+             layout->usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE] /
+                 layout->page_size,
+             layout->usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] /
+                 layout->page_size,
+             &count) &&
+         nalloc_size_add_checked(
+             count,
+             layout->usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] /
+                 layout->page_size,
+             target_unit_count);
 }
 
 static bool nalloc_geometry_commit_target_is_supported(
@@ -193,6 +235,91 @@ bool nalloc_geometry_layout_commit_location_checked(
   return true;
 }
 
+bool nalloc_geometry_layout_run_commit_location_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id page,
+    nalloc_geometry_run_commit_location *location) {
+  if (layout == NULL || location == NULL ||
+      !nalloc_size_is_power_of_two(layout->page_size) ||
+      layout->bases[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] == 0U ||
+      layout->bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] == 0U ||
+      layout->bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] == 0U ||
+      layout->usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] <
+          NALLOC_METADATA_COMMIT_RECORD_BYTES ||
+      layout->usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE] <
+          NALLOC_METADATA_COMMIT_RECORD_BYTES ||
+      layout->usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] <
+          NALLOC_METADATA_COMMIT_RECORD_BYTES ||
+      !nalloc_geometry_layout_run_record_checked(layout, page,
+                                                 &location->record)) {
+    return false;
+  }
+
+  const uintptr_t target_offset_raw =
+      location->record - layout->bases[NALLOC_GEOMETRY_REGION_RUN];
+  if (target_offset_raw > SIZE_MAX) {
+    return false;
+  }
+  const size_t target_offset = (size_t)target_offset_raw;
+  const size_t target_unit = target_offset / layout->page_size;
+  size_t state_offset = 0U;
+  if (!nalloc_size_multiply_checked(
+          target_unit, NALLOC_METADATA_COMMIT_RECORD_BYTES, &state_offset) ||
+      state_offset >
+          layout->usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] -
+              NALLOC_METADATA_COMMIT_RECORD_BYTES) {
+    return false;
+  }
+  const size_t state_page_offset = state_offset & ~(layout->page_size - 1U);
+  const size_t state_page_index = state_page_offset / layout->page_size;
+  size_t primary_target_units = 0U;
+  size_t root_index = 0U;
+  size_t root_offset = 0U;
+  if (!nalloc_geometry_primary_target_unit_count(layout,
+                                                 &primary_target_units) ||
+      !nalloc_size_add_checked(primary_target_units, state_page_index,
+                               &root_index) ||
+      !nalloc_size_multiply_checked(
+          root_index, NALLOC_METADATA_COMMIT_RECORD_BYTES, &root_offset) ||
+      root_offset > layout->usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE] -
+                        NALLOC_METADATA_COMMIT_RECORD_BYTES) {
+    return false;
+  }
+  const size_t root_page_offset = root_offset & ~(layout->page_size - 1U);
+  const size_t root_page_index = root_page_offset / layout->page_size;
+  size_t top_offset = 0U;
+  if (!nalloc_size_multiply_checked(
+          root_page_index, NALLOC_METADATA_COMMIT_RECORD_BYTES, &top_offset) ||
+      top_offset > layout->usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] -
+                       NALLOC_METADATA_COMMIT_RECORD_BYTES) {
+    return false;
+  }
+  const size_t target_page_offset = target_offset & ~(layout->page_size - 1U);
+  if (target_page_offset > UINTPTR_MAX || state_page_offset > UINTPTR_MAX ||
+      state_offset > UINTPTR_MAX || root_page_offset > UINTPTR_MAX ||
+      root_offset > UINTPTR_MAX || top_offset > UINTPTR_MAX ||
+      !nalloc_uintptr_add_checked(layout->bases[NALLOC_GEOMETRY_REGION_RUN],
+                                  (uintptr_t)target_page_offset,
+                                  &location->target_page) ||
+      !nalloc_uintptr_add_checked(
+          layout->bases[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE],
+          (uintptr_t)state_page_offset, &location->state_page) ||
+      !nalloc_uintptr_add_checked(
+          layout->bases[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE],
+          (uintptr_t)state_offset, &location->state_record) ||
+      !nalloc_uintptr_add_checked(
+          layout->bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
+          (uintptr_t)root_page_offset, &location->root_page) ||
+      !nalloc_uintptr_add_checked(
+          layout->bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
+          (uintptr_t)root_offset, &location->root_record) ||
+      !nalloc_uintptr_add_checked(
+          layout->bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT],
+          (uintptr_t)top_offset, &location->top_record)) {
+    return false;
+  }
+  return true;
+}
+
 static bool nalloc_uintptr_to_size(uintptr_t value, size_t *result) {
   if (result == NULL ||
       (sizeof(size_t) < sizeof(uintptr_t) && value > (uintptr_t)SIZE_MAX)) {
@@ -250,6 +377,18 @@ static NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_region_sizes(
     usable_bytes[index] = aligned_bytes;
   }
 
+  const size_t run_target_unit_count =
+      usable_bytes[NALLOC_GEOMETRY_REGION_RUN] / page_size;
+  size_t run_commit_state_bytes = 0U;
+  if (!nalloc_size_multiply_checked(run_target_unit_count,
+                                    NALLOC_METADATA_COMMIT_RECORD_BYTES,
+                                    &run_commit_state_bytes) ||
+      !nalloc_size_align_up_checked(
+          run_commit_state_bytes, page_size,
+          &usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE])) {
+    return false;
+  }
+
   size_t target_unit_count = 0U;
   size_t commit_state_bytes = 0U;
   if (!nalloc_size_add_checked(
@@ -260,6 +399,10 @@ static NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_region_sizes(
                                usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] /
                                    page_size,
                                &target_unit_count) ||
+      !nalloc_size_add_checked(
+          target_unit_count,
+          usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] / page_size,
+          &target_unit_count) ||
       !nalloc_size_multiply_checked(target_unit_count,
                                     NALLOC_METADATA_COMMIT_RECORD_BYTES,
                                     &commit_state_bytes) ||

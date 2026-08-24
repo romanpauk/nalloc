@@ -5,7 +5,6 @@
 
 #include "nalloc/internal/abandoned_set.h"
 #include "nalloc/internal/owned_chunk_manifest.h"
-#include "nalloc/internal/returned_run.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -45,7 +44,6 @@ nalloc_owner_recovery_try_adopt(nalloc_abandoned_set *set,
                                 nalloc_owned_chunk_manifest *manifests,
                                 nalloc_owner_registry_record *records,
                                 uint16_t record_count,
-                                nalloc_returned_run_source returned_runs,
                                 const nalloc_geometry_layout *layout,
                                 uint8_t start_group, uint8_t group_budget,
                                 nalloc_page_arena *arena,

@@ -1,6 +1,8 @@
 #include "nalloc/internal/owner_recovery.h"
 
 #include "nalloc/internal/metadata_plane.h"
+#include "nalloc/internal/returned_run.h"
+#include "nalloc/internal/run_plane.h"
 
 static nalloc_owner_recovery_result
 nalloc_owner_recovery_registry_result(nalloc_owner_registry_result result) {
@@ -132,13 +134,11 @@ nalloc_owner_recovery_quarantine(nalloc_owner_registry_record *record,
 nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt(
     nalloc_abandoned_set *set, nalloc_owned_chunk_manifest *manifests,
     nalloc_owner_registry_record *records, uint16_t record_count,
-    nalloc_returned_run_source returned_runs,
     const nalloc_geometry_layout *layout, uint8_t start_group,
     uint8_t group_budget, nalloc_page_arena *arena,
     nalloc_owner_token *adopted_token) {
   if (set == NULL || manifests == NULL || records == NULL || layout == NULL ||
-      returned_runs.resolve == NULL || arena == NULL || adopted_token == NULL ||
-      record_count == 0U ||
+      arena == NULL || adopted_token == NULL || record_count == 0U ||
       record_count > NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX) {
     return NALLOC_OWNER_RECOVERY_INVALID;
   }
@@ -169,8 +169,11 @@ nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt(
     return nalloc_owner_recovery_quarantine(&records[slot], token);
   }
   const nalloc_returned_run_result reclaimed =
-      nalloc_returned_run_reclaim_chain(&candidate, layout, returned_runs,
-                                        first_run);
+      nalloc_returned_run_reclaim_chain(
+          &candidate, layout,
+          (nalloc_returned_run_source){nalloc_run_plane_resolve,
+                                       (void *)layout},
+          first_run);
   if (reclaimed.outcome != NALLOC_RETURNED_RUN_OK) {
     return nalloc_owner_recovery_quarantine(&records[slot], token);
   }
