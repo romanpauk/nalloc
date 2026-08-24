@@ -59,6 +59,13 @@ stage with an opposing mutation or hidden fallback in another.
 - The normal remote-free path should require one atomic bitmap operation and no
   payload access. Stronger ordering or additional shared writes require a
   correctness argument and benchmark evidence.
+- Production page acquisition, ownership transfer, and reclamation do not use
+  mutexes or spinlocks and never poll a transition owned by a paused thread.
+  Skip unavailable transitions and preserve system-wide progress. VM calls and
+  page faults may block in the OS and must be reported outside this guarantee.
+- The implemented locked page-pool shard and exact shared directory are
+  reference/oracle mechanisms only. Do not build production descriptor or
+  allocator policy on top of their lock.
 - State the memory-order argument for every new atomic operation. Do not default
   to sequential consistency.
 - Keep slow validation, refill, drain, VM, and reclamation paths out of line

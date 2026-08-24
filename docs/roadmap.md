@@ -9,9 +9,12 @@ remain. Phase 1 is complete: checked arithmetic, strong compact IDs, geometry
 profiles, and the allocator-agnostic dense shadow mapper plus the generated
 eight-byte descriptor encoding, production local/remote bitmap primitives, and
 generated C40 size-class/slab-shape mechanism were completed on 2026-08-24.
-Phase 2 VM, guarded geometry-bootstrap, within-chunk page/run work,
+Phase 2 VM, guarded geometry-bootstrap, within-chunk page/run work, an exact
 hierarchical directory, and a caller-selected transactional page-pool shard are
-implemented. No public allocation API or top-level node/NUMA pool is
+implemented. The directory and locked shard are retained reference mechanisms,
+not the production synchronization design. Phase 2 now continues with the
+lock-free chunk-claim plane and owner-local page arena before descriptor
+publication. No public allocation API or top-level node/NUMA pool is
 implemented.
 
 This turns [the architecture](architecture.md) into independently testable
@@ -33,6 +36,11 @@ is explicitly needed to settle a listed decision.
 8. Prefer compact IDs/bitmaps over pointers/linked structures.
 9. Run format, tidy, unit, appropriate sanitizer, and benchmark smoke gates.
 10. Update decisions and baselines with architectural changes.
+11. Production allocation, free, page acquisition, ownership transfer, and
+    reclamation never wait for another allocator thread to release a lock.
+    VM calls may block and are reported separately.
+12. A state owned by another thread is skipped, not polled. Stalled-thread
+    injection is required for every new shared lifecycle.
 
 ## 2. Phase 0: project and measurement foundation
 
@@ -155,8 +163,11 @@ are recorded in [implementation/page-bitmap.md](implementation/page-bitmap.md).
 The pointer-free 256-chunk hierarchical directory is recorded in
 [implementation/chunk-directory.md](implementation/chunk-directory.md). Its
 caller-selected transactional shard and VM integration are recorded in
-[implementation/page-pool.md](implementation/page-pool.md). External descriptor
-publication/retirement and top-level shard policy remain.
+[implementation/page-pool.md](implementation/page-pool.md). The locked shard
+demonstrated transaction and density behavior but is now a reference oracle:
+its TTAS lock violates the production progress contract. Atomic chunk claiming,
+owner-local page arenas, commit-unit publication, and external descriptor
+publication/retirement remain.
 
 ### Deliverables
 
@@ -167,7 +178,13 @@ publication/retirement and top-level shard policy remain.
 - Guarded geometry bootstrap and fallback profiles.
 - Chunk leaf/summary page bitmap.
 - Run search with prefix/suffix/longest metadata.
-- Hierarchical chunk directory and sharded node-pool API.
+- Reference hierarchical chunk directory and transactional locked shard.
+- Atomic per-node available-chunk leaves with optional advisory summaries.
+- Lock-free chunk lifecycle publication and runtime atomic-capability gate.
+- Owner-local page arena that allocates page runs from exclusively owned chunks.
+- Skip-don't-wait metadata commit-unit lifecycle and failed-claim rollback.
+- Idempotent same-range commit capability or quarantine of an uncertain
+  abandoned commit unit.
 - External run-head records and descriptor publication/retirement.
 - VM failure injection.
 
@@ -178,7 +195,11 @@ publication/retirement and top-level shard policy remain.
 - Split/coalesce/cross-word tests.
 - Decommit/recommit with descriptor retention.
 - Real lazy-allocation/guard smoke tests.
-- Page/run search, chunk open/close, VM refault, and pool scaling benchmarks.
+- Page/run search, chunk claim/return, VM refault, and pool scaling benchmarks.
+- Stalled-thread injection after claim, commit ownership, publication,
+  retirement, and abandonment transitions; unrelated threads must complete.
+- Claim-summary race tests including stale positive repair and a fallback that
+  prevents stale-negative starvation.
 
 ### Gates
 
@@ -186,6 +207,15 @@ publication/retirement and top-level shard policy remain.
 - Existing chunks fill before new ones open.
 - No pointer-linked lookup/allocation tree.
 - Memory lifecycle counters reconcile exactly.
+- No production mutex, spinlock, or seqlock-mediated exclusion.
+- All atomics required by the advertised configuration report lock-free.
+- Owner-local page allocation and return use no atomic operation.
+- A paused owner can strand only its bounded owned capacity; it cannot prevent
+  another thread from claiming other available chunks.
+- Metadata initialization or reclamation is never waited upon by another
+  allocator thread. OS calls remain outside the nonblocking guarantee.
+- Recovery never repeats an uncertain VM transition unless the backend contract
+  and platform/fake-backend tests establish that transition is idempotent.
 
 ## 6. Phase 3: single-thread small allocator
 
@@ -255,7 +285,9 @@ publication/retirement and top-level shard policy remain.
 
 ### Deliverables
 
-- Medium page-run and large geometry-extent allocation/free.
+- Medium owner-local page-run allocation/free.
+- Size-segregated fixed-geometry large-extent zones with one-bit atomic claim
+  per complete extent; no piecemeal multiword reservation.
 - Experimental regime thresholds.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking and in-place medium resize.
@@ -266,6 +298,8 @@ publication/retirement and top-level shard policy remain.
 - Overflow, zero-size, alignment and realloc conformance.
 - All descriptor transitions and mixed-regime content model stress.
 - Large alignment without headers.
+- Large-zone size/alignment boundaries, claim contention, exhaustion, and
+  internal/virtual-space fragmentation.
 - VM failure at each step.
 - Size/threshold sweeps, aligned/realloc, mixed realistic distributions,
   burst/idle/refault benchmarks.
@@ -329,8 +363,9 @@ publication/retirement and top-level shard policy remain.
 ### NUMA
 
 - Topology discovery, thread-node policy, node-local sourcing/retention, bounded
-  cross-node steal, and node telemetry.
-- Gate: local allocation needs no global pool lock and improves locality/scaling
+  cross-node fallback, and node telemetry.
+- Gate: local allocation preserves owner-local page mutation; cross-node
+  fallback uses the same lock-free claim protocol and improves locality/scaling
   without material single-node regression.
 
 ### Hardening
@@ -396,11 +431,17 @@ flags, allocator revision, affinity, page size, and THP state.
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
 7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, six guarded
    arithmetic windows, and G16/G4/G1 transactional fallback complete.
-8. **Page allocator:** chunk-local runs, compact directory, and caller-selected
-   VM-integrated shard are complete; next is external descriptor publication
-   and retirement, followed by top-level shard policy.
-9. **Local slab:** one class first, generated classes after assembly review.
-10. **Remote protocol:** standalone state machine before integration.
+8. **Page allocator reference:** chunk-local runs, compact exact directory, and
+   caller-selected VM-integrated locked shard are complete as a model, rollback
+   oracle, and contention baseline; they are not the production synchronization
+   path.
+9. **Lock-free chunk ownership:** next; atomic available-chunk claim plane,
+   lifecycle publication, commit-unit protocol, owner-local page arena, stalled
+   owner tests, and replacement benchmarks.
+10. **Descriptor publication:** publish/retire slab and run descriptors over an
+    owner-local logical reservation; failure returns it to the same owner.
+11. **Local slab:** one class first, generated classes after assembly review.
+12. **Remote protocol:** standalone state machine before integration.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.
@@ -418,9 +459,13 @@ GoogleTest/Benchmark and sanitizer processes independent during validation.
 | Small threshold | 32 KiB candidate | Phase 0A/5 |
 | Large threshold | 256 KiB and 1 MiB candidates | Phase 5 |
 | Extra partial hints | none | Phase 3/6 |
+| Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
+| Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |
 | Density thresholds | unset per-class policy | Phase 6 |
 | Remote drain | low/empty local bits | Phase 4 |
-| Live abandoned adoption | disabled | post-baseline only |
+| Live-owner stealing | disabled | invariant |
+| Abandoned-owner adoption | CAS by one adopter | Phase 4 |
+| Multi-chunk runs | fixed-size extent zones; helping only if justified | Phase 5 |
 | Discard mode/delay | adaptive retained cache | Phase 6 |
 | Fully inlined classes | measured subset | Phase 7 |
 | MPK | optional cold/hardened | Phase 8 |

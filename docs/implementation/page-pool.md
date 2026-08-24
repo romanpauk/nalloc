@@ -2,8 +2,29 @@
 
 Date: 2026-08-24
 
-Status: implemented caller-selected shard; no payload commit, descriptor
-publication, metadata trimming, or top-level shard policy
+Status: implemented reference mechanism; superseded as the production
+synchronization design by lock-free chunk ownership
+
+## Architectural disposition
+
+This file records implemented behavior and measurements; it is not the target
+production page-pool architecture. The TTAS shard lock can block all operations
+selecting that shard if its owner is paused, and first-open currently holds the
+lock across native VM calls. Sharding reduces the affected scope but does not
+provide lock-free progress.
+
+The replacement specified in
+[the architecture](../architecture.md#101-ownership-hierarchy) claims whole
+chunks through atomic available-chunk leaves and gives one page arena exclusive
+mutation ownership of each claimed chunk. The existing page bitmap remains the
+owner-local run mechanism. The exact directory and this wrapper remain useful
+as an independent density model, failure-rollback oracle, and contention
+baseline until replacement parity is established; they must not remain linked
+into the final production allocator merely for compatibility.
+
+The production progress claim excludes VM calls, which may block in the OS, but
+no other allocator thread waits for the caller making such a call. Threads skip
+initializing commit units and continue with other available chunks.
 
 ## Ownership and scope
 
@@ -20,7 +41,8 @@ make clear that many threads must not share one shard by default.
 The lock uses a test-and-test-and-set 32-bit atomic. Acquisition is acquire and
 release is a release store. Relaxed loads poll an already-owned lock. There is
 no sequentially consistent operation. Initialization rejects a platform where
-the word is not lock-free.
+the word is not lock-free. This says only that the atomic instruction itself has
+no hidden library lock; the TTAS algorithm is still lock-based.
 
 ## Fixed storage
 
@@ -160,8 +182,10 @@ Raw commands and results are in
 
 ## Next boundary
 
-The next mechanism is external descriptor publication and retirement over a
-reserved logical run. It must allow slab- and page-run-specific encodings,
-publish only after payload commitment succeeds, undo the logical reservation on
-failure, and clear routing before returning pages to this shard. Top-level
-shard/NUMA selection remains separate policy.
+Do not add descriptor publication or allocator policy on top of this locked
+wrapper. The next mechanism is the atomic available-chunk claim plane and
+owner-local page arena described in the architecture and roadmap. It must reuse
+the chunk bitmap under exclusive ownership, establish skip-don't-wait metadata
+commit states, and reproduce this reference's density and rollback properties.
+Descriptor publication follows only after that replacement passes its progress,
+contention, footprint, and failure gates.

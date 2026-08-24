@@ -2,7 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; no lock or VM publication layer
+Status: implemented reference mechanism; exact shared directory is not the
+production lock-free chunk-selection design
 
 ## Shard layout
 
@@ -18,10 +19,10 @@ and stores no pointer:
 | exact partial-run hierarchy | 255 internal 16-bit maxima | 510 |
 | base ID/count and alignment | compact fixed fields | 10 |
 
-This is 2.5 directory bytes per addressable chunk. The enclosing node pool will
-own many independently locked shards; the directory itself deliberately has no
-lock, allocator call, TLS, or global singleton. Its only stored address identity
-is a 32-bit first chunk ID.
+This is 2.5 directory bytes per addressable chunk. The implemented reference
+page pool owns it under one shard lock; the directory itself deliberately has
+no lock, allocator call, TLS, or global singleton. Its only stored address
+identity is a 32-bit first chunk ID.
 
 The reusable 40-byte hierarchical bitmap has four 64-bit leaves and an 8-bit
 nonempty-word summary. Finding the first set bit at or after an index uses the
@@ -45,10 +46,16 @@ is allowed only from `EMPTY`; it removes the bit before a later layer decommits
 the record. Canonical validation checks category disjointness and open records,
 but intentionally never reads a closed record.
 
-Directory mutation requires exclusive ownership by the enclosing shard. No
-atomic is paid inside the mechanism. A later node-pool API will provide the
-sharded synchronization and perform page-bitmap mutation plus directory refresh
-as one locked transaction.
+Directory mutation requires exclusive ownership by its caller. No atomic is
+paid inside the mechanism. The implemented page-pool wrapper provides that
+ownership as one locked transaction, making this directory a useful exact
+reference model but not the production concurrent selection mechanism.
+
+The production design instead atomically claims a whole chunk and mutates its
+page bitmap through one owner-local page arena. A per-node atomic claim plane
+uses advisory summaries and never maintains this directory's exact partial-run
+tree concurrently. Exact density selection remains local to chunks already
+owned by a thread.
 
 ## Exact density-biased search
 
@@ -100,8 +107,9 @@ WSL2 AArch64 release CPU medians are:
 
 The refresh benchmark includes canonical external-record validation, category
 movement, and the eight-ancestor max-tree update. Lookups run without a lock in
-the isolated mechanism benchmark; later pool benchmarks must include shard
-contention and cross-shard policy.
+the isolated mechanism benchmark. The locked reference-pool contention result
+is recorded separately; replacement benchmarks must measure atomic claim
+contention and independent owner-local arenas.
 
 The directory object is 2,402 bytes with GCC and 2,286 bytes with Clang. The
 generic hierarchical bitmap object is 716 and 676 bytes respectively. The
@@ -114,7 +122,8 @@ Raw commands and results are in
 
 ## Next boundary
 
-The caller-selected sharded transaction is now recorded in
-[page-pool.md](page-pool.md). The next mechanism is external descriptor
-publication and retirement over its reserved logical runs. Payload commitment
-and physical retention remain separate policy-visible steps.
+The caller-selected locked transaction is recorded in
+[page-pool.md](page-pool.md). Its next use is as an oracle for the owner-local
+chunk arena and atomic claim-plane replacement. External descriptor publication
+follows that replacement. Payload commitment and physical retention remain
+separate policy-visible steps.

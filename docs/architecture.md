@@ -45,12 +45,14 @@ does not move production mechanisms into C++.
 
 ## 2. Architectural thesis
 
-nalloc trades some generality and virtual-address space for four properties:
+nalloc trades some generality and virtual-address space for five properties:
 
 1. Payload-to-metadata lookup is arithmetic.
 2. No allocator state or pointer is stored in a payload page.
 3. A local fast-path cache line normally has one writer.
 4. Pages are assigned prospectively to keep live objects physically dense.
+5. Steady-state allocator synchronization does not wait for another allocator
+   thread to release a lock.
 
 Target small-allocation paths:
 
@@ -79,6 +81,41 @@ payload freelist accesses. Allocation and same-owner free perform no atomic
 operation. Remote free normally performs one atomic read-modify-write. These are
 budgets, not promises; generated assembly and counters are release gates.
 
+### 2.1 Progress contract
+
+The production allocator has no mutex or spinlock in its allocation,
+deallocation, page-acquisition, ownership-transfer, or reclamation mechanisms.
+On supported 64-bit targets, every atomic width used by those mechanisms must
+report lock-free operation. A target that cannot provide the required atomics
+may use a separately documented blocking fallback, but must not advertise the
+lock-free configuration.
+
+The guarantees are deliberately scoped:
+
+| Operation | Target progress |
+|---|---|
+| owner-local small allocation/free with an active slab | bounded, no atomic |
+| owner-local page allocation within an owned chunk | bounded, no atomic |
+| remote slab/run return | lock-free |
+| available-chunk claim/return | lock-free |
+| abandoned-owner adoption | lock-free |
+| VM reserve, commit, discard, decommit, and page faults | may block in the OS |
+
+Thus a public allocation served from already provisioned allocator memory uses
+lock-free allocator synchronization. A call that must enter the VM backend is
+not claimed to be nonblocking: portable operating-system APIs and page faults
+provide no such guarantee. Reclamation is never a prerequisite for another
+thread to use already available memory; if VM capacity or safely available
+chunks are exhausted, allocation fails instead of waiting for an owner.
+
+Lock-free means system-wide progress, not bounded per-thread completion. CAS
+retry is permitted when a competing operation succeeds. Polling a state owned
+by a paused thread is not permitted. A thread encountering an initializing or
+retiring unit skips it and searches elsewhere. A paused thread may temporarily
+strand its exclusively owned capacity, but cannot block use of other capacity.
+Debug snapshots are quiescent or explicitly weakly consistent and are not part
+of the allocation progress guarantee.
+
 ## 3. Non-negotiable invariants
 
 ### 3.1 Payload isolation
@@ -98,6 +135,10 @@ not touch payload for bookkeeping.
 - Remote writers modify only an explicitly shared remote bitmap line.
 - Remote writers never modify or read the owner-local hot line.
 - An owned slab's owner token does not change while it has live objects.
+- Page bitmaps and run summaries in an owned chunk have exactly one writer.
+- A live owner's chunk is never stolen merely because that owner is paused.
+- An available chunk is claimed by one successful atomic transition before its
+  page bitmap can be modified.
 - Live-slab migration is excluded from the baseline.
 
 ### 3.3 Allocation state
@@ -283,6 +324,13 @@ reserved shadows use anchor page ID arithmetic for:
 - optional debug state;
 - cold chunk/reclamation records.
 
+The per-node available-chunk claim plane is compact indexed metadata rather
+than a pointer-derived shadow. Its authoritative cost is one bit per chunk: one
+MiB across the complete G16 window. It is reserved/committed in bounded claim
+groups with a small always-accessible commit-state level, so a small process
+does not fault the full plane merely to initialize a node. Optional hierarchy
+bytes and native-page rounding are measured separately.
+
 Only pages corresponding to active, densely packed chunks will be committed.
 The implemented bootstrap reserves the five metadata categories as independent
 mappings with guards, allowing category-specific read-only protection and
@@ -323,8 +371,10 @@ Padding follows ownership boundaries, not every structure.
 ### 5.4 Cold global/page management
 
 Chunk summaries, run records, memory accounting, decay/pressure history, NUMA
-directories, thread registry, and abandoned slabs. Sharded locks are acceptable
-because these do not appear on the common small path.
+claim maps, thread registry, and abandoned slabs. Production mutable state uses
+single ownership or explicit lock-free publication even though it is cold. An
+exact diagnostic snapshot may require quiescence; it does not justify adding a
+lock to allocation or reclamation.
 
 ### 5.5 Guarding and MPK/PKU
 
@@ -615,22 +665,128 @@ the first line and the leaf/chunk summaries in the second. Single-page search
 uses two `ctz` operations. Run search uses word operations and cached prefix,
 suffix, and longest-free values. The implemented mechanism and measurements are
 recorded in [implementation/page-bitmap.md](implementation/page-bitmap.md).
-The implemented 256-chunk directory shards use hierarchical full/partial/empty
-bitmaps plus an exact partial-run max tree, as recorded in
-[implementation/chunk-directory.md](implementation/chunk-directory.md). No
-pointer tree is used. The 768-byte caller-selected page-pool shard adds an
-isolated lock and native-page commit tracking. It opens external chunk and
-descriptor metadata transactionally, then allocates/releases logical page runs
-without touching payload, as recorded in
-[implementation/page-pool.md](implementation/page-pool.md). Payload commitment,
-descriptor publication, and top-level shard/NUMA choice remain separate.
-Slabs and normal medium runs stay within a chunk; larger runs use a top-level
-contiguous-chunk bitmap or large subregion.
+The implemented exact 256-chunk directory and locked transactional page-pool
+shard remain useful measured reference mechanisms, as recorded in
+[implementation/chunk-directory.md](implementation/chunk-directory.md) and
+[implementation/page-pool.md](implementation/page-pool.md). They are not the
+production synchronization design because a paused shard-lock holder prevents
+progress and can hold the lock across a VM call.
+
+### 10.1 Ownership hierarchy
+
+Page allocation extends stable ownership from slabs to whole chunks:
 
 ```text
-thread TLS -> current NUMA node -> sharded node pool -> node chunks
-           -> OS commit/first touch
+thread TLS -> owner-local page arena -> exclusively owned chunks
+           -> current NUMA node -> atomic available-chunk claim plane
+                                -> OS commit/first touch when necessary
 ```
+
+An owned chunk supplies slabs for multiple size classes and medium runs; it is
+not dedicated to one class. Its existing 128-byte page bitmap is ordinary
+single-writer state. Cross-word run allocation therefore stays a compact local
+transaction rather than becoming a multiword atomic protocol. A thread fills
+partial owned chunks before claiming another and holds only a bounded number of
+candidate chunks. Empty chunks can be retained locally within a policy bound or
+returned to their node.
+
+### 10.2 Atomic chunk claim plane
+
+Each NUMA node exposes authoritative atomic leaf bits, one bit per chunk. A set
+bit means that the chunk may be claimed. Claim uses CAS to clear one selected
+bit; return uses release `fetch_or` after routing descriptors and owner state
+have been retired. For G16, the authoritative leaves cost one MiB of virtual
+storage for the entire 16-TiB payload window before optional summaries.
+
+Hierarchical nonempty summaries may accelerate selection but are hints, not
+allocation truth. A stale-positive hint only causes a failed leaf attempt. The
+implementation must repair summary races and provide a bounded leaf fallback
+so a stale-negative hint cannot prevent progress. Selection starts at a
+thread-hashed or round-robin word to avoid making the lowest leaf a contention
+point. A successful leaf transition, followed by the chunk lifecycle
+publication, is the sole ownership authority; there is no coherently mutable
+shared full/partial/empty tree.
+
+The existing chunk-record padding may hold a lock-free lifecycle word containing
+state, owner token, and generation. Its concrete packing is frozen only after
+the owner-token ceiling and required atomic width are measured. Conceptual
+states are:
+
+```text
+UNINITIALIZED -> OWNED -> RETIRING -> AVAILABLE
+                    \-> ABANDONED -> ADOPTING -> OWNED
+```
+
+No thread waits on `UNINITIALIZED`, `RETIRING`, or `ADOPTING`. It skips that
+chunk. Only a registry entry explicitly published `ABANDONED` may be adopted;
+a slow live owner is never stolen from. Thread teardown publishes its return
+queues and owned-chunk IDs before making abandonment visible.
+
+### 10.3 Metadata commitment and failure
+
+The atomic claim plane must be accessible before chunk records. It is committed
+at node-pool bootstrap in bounded pieces or through an independently accessible
+commit-unit state plane. Native metadata pages shared by several chunk records
+use states such as `UNCOMMITTED`, `COMMITTING`, `COMMITTED`, and `FAILED`. One
+claimer performs the VM operation. Other threads skip a `COMMITTING` unit; they
+never poll its initializer. An abandoned initializer is recoverable through its
+stable registry record only when the backend's same-range commit is documented
+and tested as idempotent. Otherwise the uncertain unit is quarantined until
+heap teardown; correctness takes priority over recovering its capacity.
+
+After claiming a chunk, one transaction commits required metadata, initializes
+the page bitmap, records the owner, and release-publishes `OWNED`. Failure clears
+unpublished state and restores the availability bit only after cleanup is safe.
+Metadata normally remains committed until heap teardown, avoiding a concurrent
+metadata-decommit protocol and keeping descriptor routing valid.
+
+### 10.4 Page and run returns
+
+Same-owner page returns update the owner-local bitmap directly. Remote slab
+frees use the isolated atomic bitmap described in Section 8. Medium allocations
+use their external run-head record as a compact-ID return node: a successful
+`LIVE -> RETURNED` CAS publishes the run ID to the immutable owner's external
+MPSC return head. The owner or an abandoned-owner adopter drains that head with
+an atomic exchange before changing the local page bitmap. No return metadata is
+stored in payload and no atomic transaction spans page-bitmap words.
+
+Large requests initially use size-segregated fixed-geometry extent zones. Each
+zone is an array of equal-size, naturally aligned extents, so one authoritative
+atomic bit claims the whole multi-chunk extent and the VM backend commits its
+payload afterward. A compact generated table maps requested size/alignment to a
+zone; the address identifies the zone on free, and external descriptors still
+provide ordinary arithmetic routing. Extent spacing, zone count, maximum
+supported request, and virtual-space division are Phase 5 measurements.
+
+This deliberately trades some large-allocation internal and virtual-space
+fragmentation for a single-word claim protocol. Lock-free arbitrary best-fit
+reservation across multiple chunk-bitmap words would require published helping
+descriptors and is deferred until measurements justify its metadata, proof, and
+code-size cost. Slabs and baseline medium runs never cross a chunk.
+
+### 10.5 Publication and memory order
+
+The authoritative chunk-leaf claim CAS uses acquire on success and relaxed on
+failure. Returning an initialized chunk first publishes its stable lifecycle
+and record state, then performs a release `fetch_or` on the authoritative leaf;
+the next successful claimer therefore observes all preceding record writes.
+Advisory summary repair may be relaxed because every candidate is validated by
+the authoritative leaf before use.
+
+Lifecycle transitions that publish an owner, abandonment, or adoption use
+release or acquire-release CAS as appropriate; observers use acquire before
+reading the state named by that transition. A commit-unit initializer claims
+`UNCOMMITTED -> COMMITTING` with acquire-release and release-publishes
+`COMMITTED` only after the VM call and initialization succeed. Other threads do
+not spin on `COMMITTING`. Failed initialization publishes `FAILED` or restores
+`UNCOMMITTED` only after rollback ownership is unambiguous.
+
+Remote run return release-publishes an initialized external next ID through its
+MPSC-head CAS. Owner drain uses acquire exchange before following IDs or
+changing the local page bitmap. The detailed thread-exit protocol must prove
+that a final remote publication is observed either by the old owner or by the
+single successful adopter. No design step may strengthen these operations to
+sequential consistency without correctness need and benchmark evidence.
 
 Version one may expose one node, but every API accepts a pool/node handle. There
 is no mandatory singleton page heap. Stable ownership and first-touch place
@@ -650,16 +806,20 @@ Contiguous page runs stay inside the payload window. Every page descriptor
 routes to a head page. An arithmetically addressed external head record stores
 reserved start/count, returned offset, usable size, alignment, commit/zero
 state, and node. Allocation uses hierarchical run bitmaps; logical free and
-physical discard are separate. In-place `realloc` can shrink/grow adjacent
-pages under the pool lock.
+physical discard are separate. Baseline runs remain within one owner-local
+chunk. In-place `realloc` can shrink or grow only when the owning page arena can
+reserve the adjacent range without shared synchronization; other cases move.
 
 ### Large
 
-Large allocations reserve a chunk-aligned extent in a dedicated portion of the
-same geometry and commit through the VM backend, preserving arithmetic lookup.
-Very large details live in the head record. Medium/large boundary candidates
-start at 256 KiB and 1 MiB but are benchmarked. Geometry exhaustion returns
-`ENOMEM`; an opaque outside-window map is not baseline.
+Large allocations claim one slot from a size-segregated extent zone in a
+dedicated portion of the same geometry and commit through the VM backend. Every
+slot is chunk-aligned and one atomic availability bit represents the complete
+extent; allocation never reserves a multiword run piecemeal. Very large details
+live in the external head record. Medium/large boundary candidates start at
+256 KiB and 1 MiB but are benchmarked, as are geometric zone spacings. Geometry
+or zone exhaustion returns `ENOMEM`; an opaque outside-window map is not
+baseline.
 
 ## 12. VM lifecycle
 
@@ -695,6 +855,13 @@ chunk/huge-page density. It does not immediately decommit every empty page.
 Metadata persists until lifecycle marks a chunk unused; descriptor pages can be
 discarded only when the described chunk is inactive.
 
+Logical retirement publishes reclaim work through a lock-free external queue
+and completes without waiting for a VM operation. A caller or maintenance
+thread may process that work, but a stopped reclaimer merely increases retained
+memory; it cannot prevent allocation from already available chunks. Allocation
+may perform its own VM call when no provisioned capacity remains, under the
+limited progress contract in Section 2.1.
+
 The initial [discard experiment](experiments/discard.md) requires telemetry to
 distinguish three physical states:
 
@@ -727,7 +894,9 @@ Stable mechanisms:
 - fixed/hierarchical bitmaps;
 - thread-owned slab primitive;
 - remote-return bitmap/drain;
-- stable-owner, empty-only transfer;
+- atomic chunk claim plane and lifecycle publication;
+- owner-local chunk page arena;
+- stable-owner return queue and abandoned-only adoption;
 - hierarchical page/run allocation;
 - generated size-class mapper interface;
 - zero-cost-when-disabled statistics primitives.
@@ -738,7 +907,7 @@ Replaceable policies:
 - active/partial slab count, drain threshold;
 - density thresholds/hysteresis and abandoned scan cadence;
 - empty retention/discard and huge-page preference;
-- NUMA placement/stealing;
+- NUMA placement and bounded cross-node fallback;
 - C++ specialization tiers;
 - hardened protection.
 
@@ -863,6 +1032,7 @@ Checked 2026-08-24 against jemalloc `dev`
 | Pointer lookup | Fixed-window arithmetic to 8-byte descriptor | `emap`/rtree for unsized free | Compile-time pages plus 2/3-level radix pagemap to Span |
 | Remote free | Direct one-atomic bitmap to stable owner | Freeing-thread tcache, later arena/bin batch flush | Current CPU/thread cache, later transfer/central batches |
 | Local atomics | None on ordinary alloc/free | Tcache thread-local | Per-CPU rseq avoids lock/atomic critical sequence; legacy is local |
+| Page-pool synchronization | Lock-free chunk claim; page bitmap is owner-local | Shared arena/extent synchronization outside tcache | Central/pageheap synchronization outside per-CPU front end |
 | Sharing | Owner-local and remote-shared lines separated | Local tcache; shared arena/bin refill/flush | Per-CPU metadata shared through rseq; central synchronization on batches |
 | Reclamation | Density policy plus retained cache | Dirty/muzzy decay, background purge, extent/HPA machinery | Legacy pageheap or hugepage-aware Temeraire |
 | Density | Object/page/RSS metrics; sparse slabs stop allocations | Mature size/slab/extent policies and decay | Span utilization and hugepage filler explicitly pack pages |
@@ -946,6 +1116,9 @@ GoogleTest suites cover mechanisms independently:
 - bitmap zero/full/partial/multiword cases;
 - exhaustive modeled remote-set/drain interleavings;
 - randomized atomic producer/drainer stress;
+- atomic chunk-claim races and stale-summary repair;
+- stalled-thread injection after every claim, commit, publish, retire, and
+  abandonment transition, with system-wide progress checks;
 - duplicate detection and owner exit races;
 - empty-only reuse and token non-aliasing;
 - page-run split/coalesce and summaries;
@@ -968,6 +1141,9 @@ size/invariant snapshots, not byte-exact tests.
 - defense against arbitrary instruction execution;
 - parity with every jemalloc/TCMalloc extension;
 - fixed claims that candidate classes/thresholds are optimal.
+- strict nonblocking guarantees for operating-system calls and page faults;
+- lock-free arbitrary multi-chunk contiguous-run allocation before measurements
+  justify a helping protocol.
 
 These exclusions make fast-path and code-footprint constraints credible.
 Features require measured benefit while preserving a simple baseline.

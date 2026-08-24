@@ -100,7 +100,8 @@ The guarded payload/metadata transaction is now complete and recorded in
 [geometry-bootstrap.md](geometry-bootstrap.md). The page/run bitmap and its
 hierarchical chunk directory are recorded in [page-bitmap.md](page-bitmap.md)
 and [chunk-directory.md](chunk-directory.md). Their transactional backend
-consumer is recorded in [page-pool.md](page-pool.md). The next boundary is
-external descriptor publication and retirement; logical allocation, payload
-commitment, retention, lazy discard, and decommit remain separate
-policy-visible states.
+consumer is recorded in [page-pool.md](page-pool.md), which is now a locked
+reference mechanism. The next boundary is the lock-free chunk-claim and
+owner-local page-arena replacement. External descriptor publication follows
+that replacement; logical allocation, payload commitment, retention, lazy
+discard, and decommit remain separate policy-visible states.

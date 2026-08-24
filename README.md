@@ -14,8 +14,10 @@ backends, transactional guarded G16/G4/G1 geometry bootstrap, and the
 independently modeled 512-page chunk bitmap/run-search mechanism, and its
 pointer-free hierarchical chunk directory. A caller-selected transactional
 page-pool shard now integrates those mechanisms with lazy external-metadata
-commit and rollback. No allocation API, descriptor publication transaction, or
-top-level node/NUMA pool exists yet.
+commit and rollback, but its lock makes it a reference/rollback oracle rather
+than the production synchronization design. The next package is an atomic
+available-chunk claim plane with owner-local page arenas. No allocation API,
+descriptor publication transaction, or top-level node/NUMA pool exists yet.
 
 Start with:
 

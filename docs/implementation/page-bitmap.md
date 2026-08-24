@@ -28,10 +28,12 @@ cache line 0: eight 64-bit free-page leaves
 cache line 1: word summaries and chunk run summaries
 ```
 
-Chunk mutation is page-pool slow-path work under exclusive ownership, so
+Chunk mutation is page-arena slow-path work under exclusive ownership, so
 touching both lines does not violate the local slab fast-path single-writer
-budget. The summary line is intended to feed a later hierarchical chunk
-directory without scanning leaves of unsuitable chunks.
+budget. The summary line supports owner-local run selection without scanning
+every leaf. The implemented exact hierarchical directory also consumes it as a
+reference mechanism, but the production concurrent claim plane does not mutate
+an exact shared run tree.
 
 ## Allocation and release
 
@@ -62,10 +64,10 @@ will be committed. The logical record cost remains 128 bytes per active
 512-page chunk before higher-directory state; physical commitment is rounded to
 native-page units.
 
-This was the dense-record checkpoint. The later transactional page pool
+This was the dense-record checkpoint. The later transactional reference pool
 page-aligns each 256-record group, increasing the G1/64-KiB sparse reservation
-to 8 MiB so independently locked shards do not share a commit unit. The record
-itself remains 128 bytes; see [page-pool.md](page-pool.md).
+to 8 MiB so independent ownership/commit groups do not share a commit unit. The
+record itself remains 128 bytes; see [page-pool.md](page-pool.md).
 
 ## Verification
 
@@ -98,8 +100,9 @@ Seven-repetition WSL2 AArch64 release CPU medians are:
 
 The recycle cases include both summary updates: allocation followed by checked
 release. The 512-single case is about 15 ns per page and does not include
-release. These are isolated locked-pool mechanism costs, not malloc fast-path
-latencies.
+release. These are isolated page-bitmap mechanism costs, not malloc fast-path
+latencies. They apply equally when the record is mutated by a locked reference
+pool or its intended owner-local page arena.
 
 The first optimized GCC implementation occupied 5,268 bytes because three
 fixed-bound aggregate loops were aggressively unrolled. Combining them into one

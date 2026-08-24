@@ -44,7 +44,7 @@ layout reserves 128 MiB of descriptors, 1 GiB each of local and remote state,
 512 MiB of run state, and 8 MiB of chunk state. The chunk record grew from the
 bootstrap checkpoint's provisional 64 bytes when the page bitmap was
 implemented. The later page-pool grouping adds native-page padding on 64-KiB
-systems so two shard locks cannot share a commit unit; see
+systems so independent chunk-ownership groups do not share a commit unit; see
 [page-pool.md](page-pool.md).
 
 ## Guards and alignment
@@ -144,5 +144,6 @@ Raw commands and measurements are in
 The independently modeled chunk bitmap/run mechanism is now recorded in
 [page-bitmap.md](page-bitmap.md), and its hierarchical selection layer is
 recorded in [chunk-directory.md](chunk-directory.md). The next Phase 2 boundary
-is now recorded in [page-pool.md](page-pool.md); descriptor publication and
-retirement follow it.
+is the lock-free chunk-claim and owner-local page-arena replacement for the
+locked reference recorded in [page-pool.md](page-pool.md). Descriptor
+publication and retirement follow that replacement.
