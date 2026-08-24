@@ -20,6 +20,7 @@ add_executable(
   page_bitmap_test.cpp
   page_arena_test.cpp
   page_pool_test.cpp
+  run_head_test.cpp
   bitmap_model_test.cpp
   discard_model_test.cpp
   reciprocal_model_test.cpp
@@ -36,6 +37,7 @@ target_link_libraries(
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
     nalloc_metadata_commit_fixture
+    nalloc_run_head_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model

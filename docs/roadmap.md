@@ -21,9 +21,10 @@ owner-local page arena now connect guarded metadata acquisition, `OWNED`
 publication, atomic-free local page/run operations, rollback/quarantine, and
 empty retirement. External slab/run descriptor spans now publish and retire
 over those logical reservations with failure rollback and descriptor-gated
-chunk retirement. Phase 2 continues with external run-head records and owner
-registry integration. No public allocation API or top-level node/NUMA pool is
-implemented.
+chunk retirement. The standalone 32-byte run-head lifecycle and external
+return link are now implemented; guarded mapping and registry-head publication
+remain. Phase 2 continues with owner-registry integration. No public allocation
+API or top-level node/NUMA pool is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -186,7 +187,9 @@ Top-level group selection and the owner-local arena are recorded in
 [implementation/page-arena.md](implementation/page-arena.md). External
 descriptor publication/retirement is recorded in
 [implementation/descriptor-publication.md](implementation/descriptor-publication.md).
-Run-head records and registry integration remain.
+Standalone run-head state is recorded in
+[implementation/run-head.md](implementation/run-head.md). Guarded run-shadow
+commitment and registry integration remain.
 
 ### Deliverables
 
@@ -206,7 +209,9 @@ Run-head records and registry integration remain.
   transaction.
 - Idempotent same-range commit capability or quarantine of an uncertain
   abandoned commit unit.
-- External descriptor publication/retirement; external run-head records remain.
+- External descriptor publication/retirement.
+- Standalone external run-head record; guarded commitment and registry queue
+  publication remain.
 - VM failure injection.
 
 ### Verification
@@ -469,8 +474,12 @@ flags, allocator revision, affinity, page size, and THP state.
     publish over an owner-local logical reservation, metadata failure returns
     it to the same owner, retirement clears descriptors before bitmap return,
     and chunk retirement checks descriptor absence.
-11. **Local slab:** one class first, generated classes after assembly review.
-12. **Remote protocol:** standalone state machine before integration.
+11. **Run head:** complete as a standalone 32-byte state mechanism with
+    immutable compact fields, nonwrapping owner generation, exact one-winner
+    return, and external next-page ID; guarded mapping and registry enqueue
+    remain.
+12. **Local slab:** one class first, generated classes after assembly review.
+13. **Remote protocol:** standalone state machine before integration.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

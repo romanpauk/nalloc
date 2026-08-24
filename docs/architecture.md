@@ -813,11 +813,27 @@ protocol and keeping arithmetic routing stable.
 
 Same-owner page returns update the owner-local bitmap directly. Remote slab
 frees use the isolated atomic bitmap described in Section 8. Medium allocations
-use their external run-head record as a compact-ID return node: a successful
-`LIVE -> RETURNED` CAS publishes the run ID to the immutable owner's external
-MPSC return head. The owner or an abandoned-owner adopter drains that head with
-an atomic exchange before changing the local page bitmap. No return metadata is
-stored in payload and no atomic transaction spans page-bitmap words.
+use their external run-head record as a compact-ID return node: one free claims
+`LIVE -> RETURNING`, completes the external link, publishes `RETURNED`, and then
+publishes the run ID to the immutable owner's external MPSC return head. The
+owner or an abandoned-owner adopter drains that head before changing the local
+page bitmap. No return metadata is stored in payload and no atomic transaction
+spans page-bitmap words.
+
+The standalone 32-byte run-head state mechanism is implemented. It stores one
+atomic owner/generation/state word, an external next page ID, compact immutable
+run shape/routing fields, and eight reserved bytes. Activation release-publishes
+those fields; one free wins `LIVE -> RETURNING`, then release-publishes its link
+as `RETURNED`. Registry-head publication and guarded run-shadow commitment are
+separate boundaries. See
+[implementation/run-head.md](implementation/run-head.md).
+
+The 32-byte stride would let adjacent run records share a cache line. The
+mechanism therefore requires medium runs to span at least two payload pages:
+nonoverlapping live heads are then at least 64 metadata bytes apart. One-page
+requests remain slab allocations, including with 64-KiB native pages. This
+constraint avoids doubling the complete run shadow while structurally
+preventing cross-owner live-head false sharing.
 
 The initial owner-local arena is an 80-byte compact-ID mechanism with eight
 `(chunk_id, generation)` entries. Local page/run allocation searches from a
@@ -902,12 +918,13 @@ experiment; a poor shape may route to medium even if a class exists.
 ### Medium
 
 Contiguous page runs stay inside the payload window. Every page descriptor
-routes to a head page. An arithmetically addressed external head record stores
-reserved start/count, returned offset, usable size, alignment, commit/zero
-state, and node. Allocation uses hierarchical run bitmaps; logical free and
-physical discard are separate. Baseline runs remain within one owner-local
-chunk. In-place `realloc` can shrink or grow only when the owning page arena can
-reserve the adjacent range without shared synchronization; other cases move.
+routes to a head page. The arithmetically addressed external record derives the
+run start from its own page ID and stores count, returned offset, usable size,
+alignment, commit/zero state, and node. Allocation uses hierarchical run
+bitmaps; logical free and physical discard are separate. Baseline runs remain
+within one owner-local chunk. In-place `realloc` can shrink or grow only when
+the owning page arena can reserve the adjacent range without shared
+synchronization; other cases move.
 
 ### Large
 

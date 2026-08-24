@@ -204,4 +204,5 @@ The top-level claim-group selector and exclusive owner-local page arena are
 implemented in [page-arena.md](page-arena.md). Bounded descriptor publication
 is implemented in [descriptor-publication.md](descriptor-publication.md).
 Registry integration must next make abandoned owned chunks recoverable without
-polling the old owner; external run-head records remain separate.
+polling the old owner. Standalone run-head state is implemented in
+[run-head.md](run-head.md); guarded run-shadow commitment remains separate.

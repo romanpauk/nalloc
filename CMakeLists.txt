@@ -122,6 +122,7 @@ add_library(
     include/nalloc/internal/page_bitmap.h
     include/nalloc/internal/page_arena.h
     include/nalloc/internal/page_pool.h
+    include/nalloc/internal/run_head.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
@@ -141,6 +142,7 @@ add_library(
     src/page_bitmap.c
     src/page_arena.c
     src/page_pool.c
+    src/run_head.c
     src/size_class.c
     src/vm.c
     src/vm_platform.c
@@ -217,6 +219,21 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
     nalloc_metadata_commit_fixture
     PRIVATE nalloc_project_options_c nalloc_core
   )
+
+  add_library(
+    nalloc_run_head_fixture
+    STATIC
+      test-support/run_head_records.c
+      test-support/run_head_records.h
+  )
+  target_include_directories(
+    nalloc_run_head_fixture
+    PUBLIC ${PROJECT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    nalloc_run_head_fixture
+    PRIVATE nalloc_project_options_c nalloc_core
+  )
 endif()
 
 add_executable(nalloc_environment_report tools/environment_report.c)
@@ -257,6 +274,9 @@ if(TARGET nalloc_chunk_lifecycle_fixture)
 endif()
 if(TARGET nalloc_metadata_commit_fixture)
   list(APPEND nalloc_quality_targets nalloc_metadata_commit_fixture)
+endif()
+if(TARGET nalloc_run_head_fixture)
+  list(APPEND nalloc_quality_targets nalloc_run_head_fixture)
 endif()
 
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS OR NALLOC_BUILD_EXPERIMENTS)

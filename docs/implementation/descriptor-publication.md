@@ -2,8 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; payload commitment and run-head state
-remain separate
+Status: implemented production mechanism; standalone run-head state exists,
+while guarded run-shadow and payload commitment remain separate
 
 ## Boundary
 
@@ -111,6 +111,8 @@ object sizes, and assembly notes are in
 
 ## Next boundary
 
-Implement the external run-head record and the owner registry/abandoned-chunk
-queue. The registry must preserve descriptor lifetime and owner-generation
-routing across thread exit without adding shared mutation to local slab paths.
+The standalone external run-head record is implemented in
+[run-head.md](run-head.md). Next implement the owner registry/abandoned-chunk
+queue and guarded run-shadow commitment. The registry must preserve descriptor
+lifetime and owner-generation routing across thread exit without adding shared
+mutation to local slab paths.

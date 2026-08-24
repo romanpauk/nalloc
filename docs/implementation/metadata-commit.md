@@ -177,5 +177,6 @@ The guarded mappings and fake-backend-tested VM transaction are complete and
 recorded in [metadata-plane.md](metadata-plane.md). Their top-level claim and
 owner-local integration is recorded in [page-arena.md](page-arena.md).
 Descriptor publication is implemented in
-[descriptor-publication.md](descriptor-publication.md). External run-head
-records and owner-registry recovery are the next acquisition boundary.
+[descriptor-publication.md](descriptor-publication.md), and standalone run-head
+state in [run-head.md](run-head.md). Guarded run-shadow commitment and
+owner-registry recovery are the next acquisition boundary.

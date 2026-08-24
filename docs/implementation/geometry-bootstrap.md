@@ -127,5 +127,6 @@ updated command and results are recorded with the metadata-plane checkpoint.
 The guarded planes and transaction are complete. Top-level claim-group
 selection and the exclusive owner-local page arena are recorded in
 [page-arena.md](page-arena.md). Descriptor publication and retirement are
-recorded in [descriptor-publication.md](descriptor-publication.md); run-head
-records and owner-registry recovery remain.
+recorded in [descriptor-publication.md](descriptor-publication.md). Standalone
+run-head state is recorded in [run-head.md](run-head.md); guarded run-shadow
+commitment and owner-registry recovery remain.

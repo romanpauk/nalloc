@@ -180,7 +180,8 @@ assembly notes are in
 
 ## Next boundary
 
-Add the owner registry and abandoned-chunk queue needed for thread-exit
-recovery, plus the separately addressed external run-head record. Neither step
-may introduce polling or shared mutation into local page paths. Payload
-commitment remains policy above the logical/descriptor transaction.
+The separately addressed external run-head state mechanism is recorded in
+[run-head.md](run-head.md). Add its guarded commitment plus the owner registry
+and abandoned-chunk queue needed for thread-exit recovery. Neither step may
+introduce polling or shared mutation into local page paths. Payload commitment
+remains policy above the logical/descriptor transaction.

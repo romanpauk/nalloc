@@ -123,6 +123,7 @@ owner-local page-arena boundary now has its first production claim leaf in
 [chunk-lifecycle.md](chunk-lifecycle.md), with commit-unit mapping in
 [metadata-plane.md](metadata-plane.md). Exclusive page-arena access is
 recorded in [page-arena.md](page-arena.md), and bounded slab/run publication is
-recorded in [descriptor-publication.md](descriptor-publication.md). Run-head
-state and the local slab mechanism remain; see
+recorded in [descriptor-publication.md](descriptor-publication.md). Standalone
+run-head state is recorded in [run-head.md](run-head.md); guarded mapping,
+registry publication, and the local slab mechanism remain. See
 [the roadmap](../roadmap.md#5-phase-2-vm-and-page-run-mechanisms).

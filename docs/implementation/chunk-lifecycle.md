@@ -2,9 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; guarded lifecycle/commit-state
-mapping and VM integration are complete, but no owner registry, owner-local
-page arena, or top-level selection policy
+Status: implemented production mechanism; guarded mapping, top-level selection,
+and owner-local page-arena integration are complete, but no owner registry
 
 ## Scope and representation
 

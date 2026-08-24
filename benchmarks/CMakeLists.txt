@@ -16,6 +16,7 @@ add_executable(
   production_page_bitmap_benchmark.cpp
   production_page_arena_benchmark.cpp
   production_page_pool_benchmark.cpp
+  production_run_head_benchmark.cpp
   reciprocal_benchmark.cpp
   production_size_class_benchmark.cpp
   production_vm_benchmark.cpp
@@ -30,6 +31,7 @@ target_link_libraries(
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
     nalloc_metadata_commit_fixture
+    nalloc_run_head_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model
