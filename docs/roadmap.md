@@ -2,11 +2,12 @@
 
 Status: proposed, 2026-08-24
 
-Implementation status: Phase 0 is complete. Phase 0A is in progress: fixed
-geometry, initial size-class/slab-shape, bitmap/remote-return, and reciprocal
-slot-index packages plus the Linux discard/refault package completed on
-2026-08-24. Cross-platform runtime probes remain. The allocator itself is not
-implemented.
+Implementation status: Phase 0 is complete. Phase 0A has initial fixed-geometry,
+size-class/slab-shape, bitmap/remote-return, reciprocal slot-index, and Linux
+discard/refault results; cross-platform runtime probes remain. Phase 1 is in
+progress: checked arithmetic, strong compact IDs, geometry profiles, and the
+allocator-agnostic dense shadow mapper were completed on 2026-08-24. No
+allocation API or payload-page management is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -102,6 +103,11 @@ class/shape table, control-record size, and initial small threshold.
 If G16 is unreliable, choose G4/G1; do not hide failure with a general mapping.
 
 ## 4. Phase 1: base and geometry mechanisms
+
+Progress: the first package implements the base/ID/geometry/shadow items below
+and records its tests, assembly, footprint, and timings in
+[implementation/geometry.md](implementation/geometry.md). Descriptor encoding,
+bitmaps, and the generated size-class mapper remain.
 
 ### Deliverables
 
@@ -361,9 +367,11 @@ flags, allocator revision, affinity, page size, and THP state.
 1. **CMake foundation:** Phase 0 only; no allocator behavior.
 2. **Geometry probe:** reservation experiment/report, no production VM.
 3. **Class generator:** candidate search/report, no runtime allocation.
-4. **IDs/geometry:** compact types and conversion tests/benchmarks.
+4. **IDs/geometry:** complete; compact types, checked arithmetic, fixed profiles,
+   generic shadow mapping, conversion tests, and benchmarks.
 5. **Bitmaps:** local/atomic/hierarchical leaf operations and model tests.
-6. **Descriptor:** encoding/shadow mapping and boundaries.
+6. **Descriptor:** 8-byte encoding and boundaries; generic shadow mapping is
+   already complete in package 4.
 7. **VM backend:** Phase 2 interface plus one platform implementation.
 8. **Page allocator:** independently model-tested page/run mechanism.
 9. **Local slab:** one class first, generated classes after assembly review.

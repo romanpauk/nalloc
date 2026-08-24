@@ -94,6 +94,22 @@ else()
   endif()
 endif()
 
+add_library(
+  nalloc_core
+  STATIC
+    include/nalloc/internal/base.h
+    include/nalloc/internal/geometry.h
+    include/nalloc/internal/id.h
+    include/nalloc/internal/shadow.h
+    src/geometry.c
+)
+add_library(nalloc::core ALIAS nalloc_core)
+target_include_directories(
+  nalloc_core
+  PUBLIC ${PROJECT_SOURCE_DIR}/include
+)
+target_link_libraries(nalloc_core PUBLIC nalloc_project_options_c)
+
 add_executable(nalloc_environment_report tools/environment_report.c)
 target_link_libraries(nalloc_environment_report PRIVATE nalloc_project_options_c)
 
@@ -116,9 +132,10 @@ add_custom_target(
 )
 
 nalloc_binary_analysis_init()
+nalloc_binary_analysis_enable(TARGET nalloc_core)
 nalloc_binary_analysis_enable(TARGET nalloc_environment_report)
 
-set(nalloc_quality_targets nalloc_environment_report)
+set(nalloc_quality_targets nalloc_core nalloc_environment_report)
 
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS OR NALLOC_BUILD_EXPERIMENTS)
   add_subdirectory(experiments)

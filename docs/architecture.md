@@ -11,9 +11,10 @@ acceptance gates are in [roadmap.md](roadmap.md).
 At initial design time the repository contained one commit and a two-line
 README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
-foundation plus isolated Phase 0A experiments. The current implementation
-boundary is tracked in [roadmap.md](roadmap.md); experiment code is evidence,
-not a production allocator API.
+foundation, isolated Phase 0A experiments, and the first Phase 1 production
+mechanisms. The current implementation boundary is tracked in
+[roadmap.md](roadmap.md); experiment code is evidence, not a production
+allocator API.
 
 The CMake conventions are based on `~/projects/latte/cmake`: target-scoped
 settings, CMake presets, CTest, and aggregate `format`, `check-format`,
@@ -144,9 +145,11 @@ dense descriptor:    512 * 8    = 4 KiB
 base overhead:       1 / 512    = 0.1953125%
 ```
 
-The primary 64-bit profile reserves at most `2^32` payload pages. At 4 KiB this
-is a 16 TiB payload window with natural `uint32_t page_id`; its descriptor
-window is 32 GiB. Both are reserved, not committed or touched eagerly.
+The primary 64-bit profile has a nominal limit of `2^32` payload pages. The
+all-ones page ID is reserved as an invalid sentinel, so the concrete G16/4-KiB
+geometry exposes `2^32 - 1` pages: 16 TiB minus 4 KiB, with a 32-GiB-minus-8-byte
+descriptor window. Both eventual VM windows are reserved, not committed or
+touched eagerly.
 
 Bases are selected at initialization and remain fixed, not hard-coded absolute
 addresses. Payload and metadata are separate mappings with guard regions around
@@ -165,21 +168,31 @@ Debug/foreign-pointer handling first bounds-checks the payload window.
 
 ### 4.2 Evaluation of 512 pages
 
-The useful relationship is one descriptor page per chunk, not 2 MiB itself.
-Keeping 512 pages preserves it with 16 KiB or 64 KiB OS pages, producing 8 MiB
-or 32 MiB chunks at the same 0.195% base overhead.
+A 512-page chunk always needs a 4-KiB block of descriptors. That block is one
+native metadata page only when the native page is 4 KiB. With 16-KiB pages, one
+native metadata page holds four chunk descriptor blocks; with 64-KiB pages, it
+holds sixteen. The descriptor cost is always eight bytes per native payload
+page, so its byte overhead falls as native pages grow:
+
+| Native page | Chunk bytes | Descriptor bytes/chunk | Descriptor overhead |
+|---:|---:|---:|---:|
+| 4 KiB | 2 MiB | 4 KiB | 0.1953125% |
+| 16 KiB | 8 MiB | 4 KiB | 0.0488281% |
+| 64 KiB | 32 MiB | 4 KiB | 0.0122070% |
 
 Benefits:
 
-- native-page descriptor commit/decommit;
+- native-page descriptor commit/decommit in groups of one, four, or sixteen
+  chunks for 4-, 16-, or 64-KiB pages;
 - common 2 MiB huge-page alignment on 4 KiB systems;
 - eight 64-bit page bitmap words plus a summary;
 - a 9-bit chunk-local slab anchor;
-- dense allocation amortizes one descriptor page per chunk.
+- dense allocation amortizes committed descriptor pages across nearby chunks.
 
 Costs:
 
-- one active page in a sparse chunk commits a whole descriptor page;
+- one active page commits a native descriptor page, which covers one chunk on
+  4-KiB systems and may cover several neighboring chunks on larger-page systems;
 - a contiguous 16 TiB reservation may conflict with address layouts;
 - 64 KiB-page systems get 32 MiB policy units;
 - sanitizers and other shadow-memory users may collide.
@@ -188,12 +201,11 @@ The page allocator therefore fills active chunks before opening new ones.
 
 ### 4.3 Profiles and fallbacks
 
-Initial profiles are `G16` (16 TiB at 4 KiB), `G4` (4 TiB), and `G1` (1 TiB).
+Initial profiles target `G16` (16 TiB), `G4` (4 TiB), and `G1` (1 TiB).
 All retain 32-bit IDs and descriptor arithmetic; bounds/top-level bitmap sizes
 differ. Initialization tries the largest policy-selected compatible profile.
-The profile names describe 4 KiB systems. With larger pages, policy may reduce
-the valid page-ID count to preserve a practical byte reservation while the ID
-type and 512-page chunk geometry remain unchanged.
+With larger pages, the valid page-ID count falls to preserve the profile's byte
+target while the ID type and 512-page chunk geometry remain unchanged.
 
 A later segmented profile may use a small fixed number of equal aligned windows
 and one predictable range-selection branch, but no hash/tree on the small path.
@@ -307,14 +319,17 @@ and [pkeys(7)](https://man7.org/linux/man-pages/man7/pkeys.7.html).
 typedef struct { uint32_t value; } nalloc_page_id;
 typedef struct { uint32_t value; } nalloc_chunk_id;
 typedef struct { uint32_t value; } nalloc_owner_token;
-typedef uint16_t nalloc_slot_id;
-typedef uint8_t  nalloc_class_id;
+typedef struct { uint16_t value; } nalloc_slot_id;
+typedef struct { uint8_t value; } nalloc_class_id;
 ```
 
 Conversions are centralized, inline, and debug-checked. Invalid sentinels are
-explicit and IDs are never silently interchangeable. `2^32 * 4 KiB = 16 TiB`;
-larger OS pages cover more. Chunk-local page indices need 9 bits. Slabs initially
-cap at 256 slots.
+explicit and IDs are never silently interchangeable. A 32-bit page ID can
+represent a nominal 16-TiB 4-KiB-page heap; reserving all ones as invalid makes
+the largest concrete window one page smaller. Larger native pages increase the
+type's theoretical coverage, while the initial profiles deliberately preserve
+fixed byte targets. Chunk-local page indices need 9 bits. Slabs initially cap
+at 256 slots.
 
 Address representations and byte offsets use `uintptr_t`, not `intptr_t`.
 Signed integer overflow is undefined and therefore does not make address
@@ -782,7 +797,7 @@ Checked 2026-08-24 against jemalloc `dev`
 | Reclamation | Density policy plus retained cache | Dirty/muzzy decay, background purge, extent/HPA machinery | Legacy pageheap or hugepage-aware Temeraire |
 | Density | Object/page/RSS metrics; sparse slabs stop allocations | Mature size/slab/extent policies and decay | Span utilization and hugepage filler explicitly pack pages |
 | NUMA | Node pools in initial API shape | Arenas reduce contention; not the same stable-owner routing | Per-CPU frontend; not the same stable-thread slab model |
-| Metadata footprint | 0.195% dense base plus sparse per-slab/run shadows; target is measured resident bytes | Mature compact extent/slab metadata plus configurable tcache/arena overhead | Span/pagemap plus configurable per-CPU/thread pointer-cache capacity |
+| Metadata footprint | 8 descriptor bytes/native payload page (0.195% at 4 KiB) plus sparse per-slab/run shadows; target is measured resident bytes | Mature compact extent/slab metadata plus configurable tcache/arena overhead | Span/pagemap plus configurable per-CPU/thread pointer-cache capacity |
 | Code footprint | Explicit hot `.text` and specialization budgets; small feature baseline | Broad mature feature/configuration surface | Broad highly optimized rseq, sampling, transfer, and hugepage machinery |
 | Scope | Deliberately constrained, compact IDs/shadows | Broad configuration, hooks, profiling, stats, platforms | Sophisticated rseq, sampling, caches, hugepage backend |
 | Cold free | No bookkeeping payload access | External tcache/bitmap; optional junk fill touches | External frontend, but central freelist may write free object by representation |

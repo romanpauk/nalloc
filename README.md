@@ -4,8 +4,10 @@ Nano Allocator is a planned high-performance C/C++ allocator built around
 fixed virtual-address geometry, out-of-band metadata, thread-owned slabs, and
 metadata-only remote frees.
 
-Implementation has started with the Phase 0 foundation and isolated Phase 0A
-architecture experiments. No allocator behavior has been implemented yet.
+Implementation has started with the Phase 0 foundation, isolated Phase 0A
+architecture experiments, and the first Phase 1 production mechanisms:
+checked arithmetic, compact IDs, fixed geometry, and an allocator-agnostic
+shadow mapper. No allocation API or payload-page management exists yet.
 
 Start with:
 
@@ -41,6 +43,8 @@ build/experiment/experiments/nalloc_discard_probe --bytes-mib=32 --iterations=3
 Recorded experiment reports live under [docs/experiments](docs/experiments/).
 The current packages cover geometry, size classes/slab shapes, bitmap remote
 returns, reciprocal slot indexing, and OS page discard/refault behavior.
+Production mechanism notes live under
+[docs/implementation](docs/implementation/).
 
 The design is a benchmarkable hypothesis, not a performance claim. In
 particular, it must demonstrate that its deliberately constrained geometry and

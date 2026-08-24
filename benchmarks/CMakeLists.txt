@@ -1,5 +1,6 @@
 add_executable(
   nalloc_benchmarks
+  core_geometry_benchmark.cpp
   foundation_benchmark.cpp
   bitmap_benchmark.cpp
   discard_benchmark.cpp
@@ -12,6 +13,7 @@ target_link_libraries(
   nalloc_benchmarks
   PRIVATE
     nalloc_project_options_cxx
+    nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model
     nalloc_reciprocal_experiment_model

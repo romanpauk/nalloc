@@ -2,8 +2,11 @@ include(GoogleTest)
 
 add_executable(
   nalloc_tests
+  base_test.cpp
   foundation_test.cpp
+  core_geometry_test.cpp
   geometry_arithmetic_test.cpp
+  id_test.cpp
   bitmap_model_test.cpp
   discard_model_test.cpp
   reciprocal_model_test.cpp
@@ -14,6 +17,7 @@ target_link_libraries(
   nalloc_tests
   PRIVATE
     nalloc_project_options_cxx
+    nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model
     nalloc_reciprocal_experiment_model
