@@ -8,9 +8,11 @@ slot-index, and Linux discard/refault results; cross-platform runtime probes
 remain. Phase 1 is complete: checked arithmetic, strong compact IDs, geometry
 profiles, and the allocator-agnostic dense shadow mapper plus the generated
 eight-byte descriptor encoding, production local/remote bitmap primitives, and
-generated C40 size-class/slab-shape mechanism were completed on 2026-08-24. No
-allocation API or allocator page pool is implemented. Phase 2 VM, guarded
-geometry-bootstrap, and within-chunk page/run work is in progress.
+generated C40 size-class/slab-shape mechanism were completed on 2026-08-24.
+Phase 2 VM, guarded geometry-bootstrap, within-chunk page/run work,
+hierarchical directory, and a caller-selected transactional page-pool shard are
+implemented. No public allocation API or top-level node/NUMA pool is
+implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -151,8 +153,10 @@ recorded in [implementation/vm.md](implementation/vm.md) and
 The independently modeled chunk leaf/summary bitmap and within-chunk run search
 are recorded in [implementation/page-bitmap.md](implementation/page-bitmap.md).
 The pointer-free 256-chunk hierarchical directory is recorded in
-[implementation/chunk-directory.md](implementation/chunk-directory.md). The
-sharded node pool and VM integration remain.
+[implementation/chunk-directory.md](implementation/chunk-directory.md). Its
+caller-selected transactional shard and VM integration are recorded in
+[implementation/page-pool.md](implementation/page-pool.md). External descriptor
+publication/retirement and top-level shard policy remain.
 
 ### Deliverables
 
@@ -392,8 +396,9 @@ flags, allocator revision, affinity, page size, and THP state.
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
 7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, six guarded
    arithmetic windows, and G16/G4/G1 transactional fallback complete.
-8. **Page allocator:** chunk-local runs and the compact hierarchical directory
-   are complete; next is the sharded node-pool VM/descriptor transaction.
+8. **Page allocator:** chunk-local runs, compact directory, and caller-selected
+   VM-integrated shard are complete; next is external descriptor publication
+   and retirement, followed by top-level shard policy.
 9. **Local slab:** one class first, generated classes after assembly review.
 10. **Remote protocol:** standalone state machine before integration.
 

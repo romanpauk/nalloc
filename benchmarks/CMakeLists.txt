@@ -10,6 +10,7 @@ add_executable(
   geometry_benchmark.cpp
   production_geometry_bootstrap_benchmark.cpp
   production_page_bitmap_benchmark.cpp
+  production_page_pool_benchmark.cpp
   reciprocal_benchmark.cpp
   production_size_class_benchmark.cpp
   production_vm_benchmark.cpp

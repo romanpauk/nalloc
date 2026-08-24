@@ -27,6 +27,7 @@ typedef uint8_t nalloc_geometry_region_kind;
 #define NALLOC_GEOMETRY_REMOTE_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_RUN_RECORD_BYTES ((size_t)UINT32_C(32))
 #define NALLOC_GEOMETRY_CHUNK_RECORD_BYTES NALLOC_CHUNK_PAGE_BITMAP_BYTES
+#define NALLOC_GEOMETRY_CHUNK_RECORD_GROUP UINT32_C(256)
 
 typedef struct {
   nalloc_geometry geometry;
@@ -40,6 +41,10 @@ const char *
 nalloc_geometry_region_name(nalloc_geometry_region_kind region_kind);
 bool nalloc_geometry_layout_has_reservations(
     const nalloc_geometry_layout *layout);
+bool nalloc_geometry_chunk_shard_stride(size_t page_size, size_t *stride);
+bool nalloc_geometry_layout_chunk_record_checked(
+    const nalloc_geometry_layout *layout, nalloc_chunk_id chunk,
+    uintptr_t *record);
 
 /*
  * Tries preferred_profile and each smaller profile in numeric order. Every

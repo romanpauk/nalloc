@@ -99,7 +99,8 @@ Raw commands and results are in
 The guarded payload/metadata transaction is now complete and recorded in
 [geometry-bootstrap.md](geometry-bootstrap.md). The page/run bitmap and its
 hierarchical chunk directory are recorded in [page-bitmap.md](page-bitmap.md)
-and [chunk-directory.md](chunk-directory.md). Their next backend consumer is the
-sharded node-pool transaction. It should commit metadata only for opened chunks
-and keep logical allocation, retention, lazy discard, and decommit as separate
+and [chunk-directory.md](chunk-directory.md). Their transactional backend
+consumer is recorded in [page-pool.md](page-pool.md). The next boundary is
+external descriptor publication and retirement; logical allocation, payload
+commitment, retention, lazy discard, and decommit remain separate
 policy-visible states.

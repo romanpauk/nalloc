@@ -38,6 +38,46 @@ bool nalloc_geometry_layout_has_reservations(
   return false;
 }
 
+bool nalloc_geometry_chunk_shard_stride(size_t page_size, size_t *stride) {
+  size_t record_bytes = 0U;
+  return nalloc_size_multiply_checked(NALLOC_GEOMETRY_CHUNK_RECORD_GROUP,
+                                      NALLOC_GEOMETRY_CHUNK_RECORD_BYTES,
+                                      &record_bytes) &&
+         nalloc_size_align_up_checked(record_bytes, page_size, stride);
+}
+
+bool nalloc_geometry_layout_chunk_record_checked(
+    const nalloc_geometry_layout *layout, nalloc_chunk_id chunk,
+    uintptr_t *record) {
+  if (layout == NULL || record == NULL || !nalloc_chunk_id_is_valid(chunk) ||
+      chunk.value >= layout->geometry.chunk_count || layout->page_size == 0U) {
+    return false;
+  }
+  size_t shard_stride = 0U;
+  size_t shard_offset = 0U;
+  size_t local_offset = 0U;
+  size_t offset = 0U;
+  const size_t shard =
+      (size_t)(chunk.value / NALLOC_GEOMETRY_CHUNK_RECORD_GROUP);
+  const size_t local =
+      (size_t)(chunk.value % NALLOC_GEOMETRY_CHUNK_RECORD_GROUP);
+  if (layout->usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] <
+          NALLOC_GEOMETRY_CHUNK_RECORD_BYTES ||
+      !nalloc_geometry_chunk_shard_stride(layout->page_size, &shard_stride) ||
+      !nalloc_size_multiply_checked(shard, shard_stride, &shard_offset) ||
+      !nalloc_size_multiply_checked(local, NALLOC_GEOMETRY_CHUNK_RECORD_BYTES,
+                                    &local_offset) ||
+      !nalloc_size_add_checked(shard_offset, local_offset, &offset) ||
+      offset > layout->usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] -
+                   NALLOC_GEOMETRY_CHUNK_RECORD_BYTES ||
+      offset > UINTPTR_MAX ||
+      !nalloc_uintptr_add_checked(layout->bases[NALLOC_GEOMETRY_REGION_CHUNK],
+                                  (uintptr_t)offset, record)) {
+    return false;
+  }
+  return true;
+}
+
 static bool nalloc_uintptr_to_size(uintptr_t value, size_t *result) {
   if (result == NULL ||
       (sizeof(size_t) < sizeof(uintptr_t) && value > (uintptr_t)SIZE_MAX)) {
@@ -65,9 +105,20 @@ static NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_region_sizes(
           &usable_bytes[NALLOC_GEOMETRY_REGION_REMOTE]) ||
       !nalloc_size_multiply_checked(
           (size_t)dimensions.page_count, NALLOC_GEOMETRY_RUN_RECORD_BYTES,
-          &usable_bytes[NALLOC_GEOMETRY_REGION_RUN]) ||
-      !nalloc_size_multiply_checked(
-          (size_t)dimensions.chunk_count, NALLOC_GEOMETRY_CHUNK_RECORD_BYTES,
+          &usable_bytes[NALLOC_GEOMETRY_REGION_RUN])) {
+    return false;
+  }
+  size_t chunk_shard_stride = 0U;
+  size_t chunk_shard_count = 0U;
+  if (!nalloc_geometry_chunk_shard_stride(page_size, &chunk_shard_stride) ||
+      !nalloc_size_add_checked((size_t)dimensions.chunk_count,
+                               (size_t)NALLOC_GEOMETRY_CHUNK_RECORD_GROUP - 1U,
+                               &chunk_shard_count)) {
+    return false;
+  }
+  chunk_shard_count /= NALLOC_GEOMETRY_CHUNK_RECORD_GROUP;
+  if (!nalloc_size_multiply_checked(
+          chunk_shard_count, chunk_shard_stride,
           &usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK])) {
     return false;
   }

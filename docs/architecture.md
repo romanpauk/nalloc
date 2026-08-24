@@ -296,7 +296,8 @@ page record reserves 1 GiB. Including the 32 GiB dense descriptor window, the
 baseline virtual metadata budget is about 673 GiB beside a 16 TiB payload
 window. These are sparse reservations. Bootstrap validation confirms that it
 makes no commit calls and falls back to smaller profiles on mapping failure;
-page-pool work must still measure committed and resident behavior as shadows are
+the implemented page-pool snapshot now reconciles committed metadata units, but
+workload-level resident behavior remains to be measured as shadows are
 populated. Smaller profiles scale them down proportionally.
 
 ## 5. Metadata categories and protection
@@ -617,7 +618,12 @@ recorded in [implementation/page-bitmap.md](implementation/page-bitmap.md).
 The implemented 256-chunk directory shards use hierarchical full/partial/empty
 bitmaps plus an exact partial-run max tree, as recorded in
 [implementation/chunk-directory.md](implementation/chunk-directory.md). No
-pointer tree is used. Chunk mutations are slow-path sharded/locked work.
+pointer tree is used. The 768-byte caller-selected page-pool shard adds an
+isolated lock and native-page commit tracking. It opens external chunk and
+descriptor metadata transactionally, then allocates/releases logical page runs
+without touching payload, as recorded in
+[implementation/page-pool.md](implementation/page-pool.md). Payload commitment,
+descriptor publication, and top-level shard/NUMA choice remain separate.
 Slabs and normal medium runs stay within a chunk; larger runs use a top-level
 contiguous-chunk bitmap or large subregion.
 

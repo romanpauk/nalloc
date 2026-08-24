@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "nalloc/internal/bits.h"
+
 static bool
 nalloc_chunk_directory_local_index(const nalloc_chunk_directory *directory,
                                    nalloc_chunk_id chunk,
@@ -169,6 +171,34 @@ bool nalloc_chunk_directory_close_empty(nalloc_chunk_directory *directory,
   return nalloc_hierarchical_bitmap_clear(
       nalloc_chunk_directory_category_bitmap(directory, NALLOC_CHUNK_EMPTY),
       local);
+}
+
+bool nalloc_chunk_directory_find_closed(const nalloc_chunk_directory *directory,
+                                        nalloc_chunk_id *chunk) {
+  if (directory == NULL || chunk == NULL || directory->chunk_count == 0U ||
+      directory->chunk_count > NALLOC_CHUNK_DIRECTORY_CAPACITY) {
+    return false;
+  }
+  for (uint8_t word = 0U; word < NALLOC_HIERARCHICAL_BITMAP_WORDS; ++word) {
+    const uint16_t first = (uint16_t)((uint16_t)word * UINT16_C(64));
+    const uint16_t remaining = first < directory->chunk_count
+                                   ? (uint16_t)(directory->chunk_count - first)
+                                   : 0U;
+    const uint64_t valid = nalloc_u64_low_bits((unsigned int)remaining);
+    uint64_t open = 0U;
+    for (uint8_t category = 0U;
+         category < NALLOC_CHUNK_DIRECTORY_CATEGORY_COUNT; ++category) {
+      open |= directory->categories[category].words[word];
+    }
+    const uint64_t closed = valid & ~open;
+    if (closed != 0U) {
+      const uint16_t local =
+          (uint16_t)(first + nalloc_u64_trailing_zeroes(closed));
+      *chunk = nalloc_chunk_id_make(directory->first_chunk.value + local);
+      return true;
+    }
+  }
+  return false;
 }
 
 static bool

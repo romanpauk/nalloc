@@ -187,7 +187,7 @@ TEST(GeometryBootstrap, ScalesShadowsWithNativePageSize) {
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN],
             std::size_t{512U} * 1024U * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK],
-            std::size_t{4U} * 1024U * 1024U);
+            std::size_t{8U} * 1024U * 1024U);
   EXPECT_EQ(layout.bases[NALLOC_GEOMETRY_REGION_PAYLOAD] %
                 (fake.page_size * NALLOC_CHUNK_PAGES),
             0U);

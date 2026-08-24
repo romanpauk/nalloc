@@ -59,6 +59,9 @@ nalloc_chunk_directory_update(nalloc_chunk_directory *directory,
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_directory_close_empty(nalloc_chunk_directory *directory,
                                    nalloc_chunk_id chunk);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_chunk_directory_find_closed(const nalloc_chunk_directory *directory,
+                                   nalloc_chunk_id *chunk);
 
 /* Exact first fit: partial chunks precede empty chunks. */
 NALLOC_NOINLINE NALLOC_COLD bool

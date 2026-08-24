@@ -12,8 +12,10 @@ bitmap primitives, plus the generated C40 size-class/slab-shape mapper. Phase 2
 now includes the injected VM interface, Linux/Windows reserve/commit lifecycle
 backends, transactional guarded G16/G4/G1 geometry bootstrap, and the
 independently modeled 512-page chunk bitmap/run-search mechanism, and its
-pointer-free hierarchical chunk directory. No allocation API or node page pool
-exists yet.
+pointer-free hierarchical chunk directory. A caller-selected transactional
+page-pool shard now integrates those mechanisms with lazy external-metadata
+commit and rollback. No allocation API, descriptor publication transaction, or
+top-level node/NUMA pool exists yet.
 
 Start with:
 

@@ -19,11 +19,10 @@ reservation handle; no absolute address is compiled into the allocator.
 | page-run head/control | payload page | 32 |
 | chunk page/control record | 512-page chunk | 128 |
 
-The record strides are fixed geometry constants. Later packages may use only a
-prefix of a record, but changing a stride is a geometry/profile change rather
-than a silent structure-size dependency. Address lookup is a scaled add from a
-region base and page or chunk ID. The bootstrap creates no table, tree, hash,
-or payload header.
+The record sizes are fixed geometry constants. Page-indexed records use a
+scaled add. Chunk records are grouped in sets of 256, with each 32-KiB record
+block rounded to a native-page boundary before local `chunk_id & 255`
+indexing. The bootstrap creates no table, tree, hash, or payload header.
 
 With 4-KiB native pages, G16 exposes `UINT32_MAX` payload pages and reserves
 these usable extents:
@@ -42,9 +41,11 @@ committed or resident memory. G4 and G1 scale page-indexed regions with their
 page counts. Sizes are rounded up to the native page size, which matters for
 the final partial G16 chunk and on larger-page systems. A tested 64-KiB/G1
 layout reserves 128 MiB of descriptors, 1 GiB each of local and remote state,
-512 MiB of run state, and 4 MiB of chunk state. The chunk stride was increased
-from the bootstrap checkpoint's provisional 64 bytes when the page bitmap was
-implemented; see [page-bitmap.md](page-bitmap.md).
+512 MiB of run state, and 8 MiB of chunk state. The chunk record grew from the
+bootstrap checkpoint's provisional 64 bytes when the page bitmap was
+implemented. The later page-pool grouping adds native-page padding on 64-KiB
+systems so two shard locks cannot share a commit unit; see
+[page-pool.md](page-pool.md).
 
 ## Guards and alignment
 
@@ -143,4 +144,5 @@ Raw commands and measurements are in
 The independently modeled chunk bitmap/run mechanism is now recorded in
 [page-bitmap.md](page-bitmap.md), and its hierarchical selection layer is
 recorded in [chunk-directory.md](chunk-directory.md). The next Phase 2 boundary
-is the sharded node-pool/VM transaction.
+is now recorded in [page-pool.md](page-pool.md); descriptor publication and
+retirement follow it.

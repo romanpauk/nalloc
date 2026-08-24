@@ -58,8 +58,14 @@ Changing the chunk stride from 64 to 128 bytes grows the G16 chunk shadow from
 512 MiB to 1 GiB of sparse virtual address space. The complete G16 metadata
 reservation becomes about 673 GiB beside the payload window. G1 with 64-KiB
 native pages reserves 4 MiB for chunk records. Only records for opened chunks
-will be committed, so the physical metadata cost remains 128 bytes per active
-512-page chunk before higher-directory state.
+will be committed. The logical record cost remains 128 bytes per active
+512-page chunk before higher-directory state; physical commitment is rounded to
+native-page units.
+
+This was the dense-record checkpoint. The later transactional page pool
+page-aligns each 256-record group, increasing the G1/64-KiB sparse reservation
+to 8 MiB so independently locked shards do not share a commit unit. The record
+itself remains 128 bytes; see [page-pool.md](page-pool.md).
 
 ## Verification
 

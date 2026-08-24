@@ -114,8 +114,7 @@ Raw commands and results are in
 
 ## Next boundary
 
-The next package is the sharded node-pool transaction: reconstruct chunk-record
-addresses from geometry, commit the record/descriptor pages for a newly opened
-chunk, initialize and publish the chunk, allocate/release under the shard lock,
-and roll back every injected VM failure. Payload commitment and physical
-retention remain separate policy-visible steps.
+The caller-selected sharded transaction is now recorded in
+[page-pool.md](page-pool.md). The next mechanism is external descriptor
+publication and retirement over its reserved logical runs. Payload commitment
+and physical retention remain separate policy-visible steps.

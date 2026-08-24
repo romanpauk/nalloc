@@ -91,6 +91,34 @@ TEST(ChunkDirectory, UsesCompactAlignedPointerFreeShard) {
   EXPECT_EQ(sizeof(directory) * 2U / NALLOC_CHUNK_DIRECTORY_CAPACITY, 5U);
 }
 
+TEST(ChunkDirectory, FindsClosedChunksWithoutReadingTheirRecords) {
+  constexpr std::uint32_t first_chunk = 768U;
+  std::array<nalloc_chunk_page_bitmap, 65> records{};
+  nalloc_chunk_directory directory{};
+  ASSERT_TRUE(nalloc_chunk_directory_initialize(
+      &directory, nalloc_chunk_id_make(first_chunk), 65U));
+
+  nalloc_chunk_id found = nalloc_chunk_id_invalid();
+  ASSERT_TRUE(nalloc_chunk_directory_find_closed(&directory, &found));
+  EXPECT_EQ(found.value, first_chunk);
+
+  make_record(records[0], 512U, 0U);
+  ASSERT_TRUE(nalloc_chunk_directory_update(&directory, records.data(),
+                                            nalloc_chunk_id_make(first_chunk)));
+  for (std::uint16_t local = 1U; local < 64U; ++local) {
+    make_record(records[local], 512U, 512U);
+    ASSERT_TRUE(nalloc_chunk_directory_update(
+        &directory, records.data(), nalloc_chunk_id_make(first_chunk + local)));
+  }
+  ASSERT_TRUE(nalloc_chunk_directory_find_closed(&directory, &found));
+  EXPECT_EQ(found.value, first_chunk + 64U);
+
+  make_record(records[64], 137U, 137U);
+  ASSERT_TRUE(nalloc_chunk_directory_update(
+      &directory, records.data(), nalloc_chunk_id_make(first_chunk + 64U)));
+  EXPECT_FALSE(nalloc_chunk_directory_find_closed(&directory, &found));
+}
+
 TEST(ChunkDirectory, PrefersExactPartialRunsBeforeEmptyChunks) {
   constexpr std::uint16_t chunk_count = 6U;
   constexpr std::uint32_t first_chunk = 1000U;
