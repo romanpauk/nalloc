@@ -121,6 +121,7 @@ add_library(
     include/nalloc/internal/metadata_plane.h
     include/nalloc/internal/metadata_transaction.h
     include/nalloc/internal/owner_registry.h
+    include/nalloc/internal/owned_chunk_manifest.h
     include/nalloc/internal/page_bitmap.h
     include/nalloc/internal/page_arena.h
     include/nalloc/internal/page_pool.h
@@ -143,6 +144,7 @@ add_library(
     src/metadata_plane.c
     src/metadata_transaction.c
     src/owner_registry.c
+    src/owned_chunk_manifest.c
     src/page_bitmap.c
     src/page_arena.c
     src/page_pool.c
@@ -231,6 +233,8 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
       test-support/abandoned_sets.h
       test-support/owner_registry_records.c
       test-support/owner_registry_records.h
+      test-support/owned_chunk_manifests.c
+      test-support/owned_chunk_manifests.h
   )
   target_include_directories(
     nalloc_owner_registry_fixture

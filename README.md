@@ -24,8 +24,9 @@ hierarchy, and failure-atomic VM transaction now connect that protocol to the VM
 backend. Bounded global chunk selection, owner-local page arenas, external
 descriptor publication, run-head state, the owner registry/returned-run queue,
 and node-local abandoned-domain discovery are also implemented. Owned-chunk
-manifest adoption and guarded run-shadow commitment are next. No allocation API
-or top-level node/NUMA pool exists yet.
+manifest publication/restoration is now implemented as one cache-line record
+per domain. Complete recovery orchestration and guarded run-shadow commitment
+are next. No allocation API or top-level node/NUMA pool exists yet.
 
 Start with:
 

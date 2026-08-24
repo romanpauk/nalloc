@@ -166,8 +166,9 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 
 ## Next boundary
 
-The global [abandoned-domain set](abandoned-set.md) now begins one registry
-adoption without an intrusive token link. Publish the abandoned domain's compact
-owned-chunk manifest next, then connect registry adoption to chunk-lifecycle
-adoption. Guarded lazy commitment of the run-head shadow and the complete
-descriptor/run/page retirement transaction follow as separate slices.
+The global [abandoned-domain set](abandoned-set.md) begins one registry adoption
+without an intrusive token link, and the
+[owned-chunk manifest](owned-chunk-manifest.md) now preserves its private arena.
+Connect those pieces into one recovery transaction next. Guarded lazy
+commitment of the manifest/run-head shadows and the complete descriptor/run/page
+retirement transaction follow as separate slices.

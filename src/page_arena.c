@@ -484,10 +484,15 @@ nalloc_page_arena_result nalloc_page_arena_retire_empty(
   return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_OK, NALLOC_VM_OK);
 }
 
-bool nalloc_page_arena_is_canonical(const nalloc_page_arena *arena,
-                                    const nalloc_geometry_layout *layout) {
+bool nalloc_page_arena_structure_is_canonical(
+    const nalloc_page_arena *arena, const nalloc_geometry_layout *layout) {
   if (!nalloc_page_arena_context_is_valid(arena, layout)) {
     return false;
+  }
+  for (size_t index = 0U; index < sizeof(arena->padding); ++index) {
+    if (arena->padding[index] != 0U) {
+      return false;
+    }
   }
   for (uint8_t entry = 0U; entry < arena->chunk_count; ++entry) {
     if (!nalloc_chunk_id_is_valid(arena->entries[entry].chunk) ||
@@ -503,6 +508,23 @@ bool nalloc_page_arena_is_canonical(const nalloc_page_arena *arena,
         return false;
       }
     }
+  }
+  for (uint8_t entry = arena->chunk_count;
+       entry < NALLOC_PAGE_ARENA_CHUNK_CAPACITY; ++entry) {
+    if (nalloc_chunk_id_is_valid(arena->entries[entry].chunk) ||
+        arena->entries[entry].generation != 0U) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool nalloc_page_arena_is_canonical(const nalloc_page_arena *arena,
+                                    const nalloc_geometry_layout *layout) {
+  if (!nalloc_page_arena_structure_is_canonical(arena, layout)) {
+    return false;
+  }
+  for (uint8_t entry = 0U; entry < arena->chunk_count; ++entry) {
     if (!nalloc_chunk_page_bitmap_is_canonical(
             nalloc_page_arena_bitmap(layout, arena->entries[entry].chunk))) {
       return false;
@@ -523,13 +545,6 @@ bool nalloc_page_arena_is_canonical(const nalloc_page_arena *arena,
         snapshot.state != NALLOC_CHUNK_LIFECYCLE_OWNED ||
         !nalloc_owner_token_equal(snapshot.owner, arena->owner) ||
         snapshot.generation != arena->entries[entry].generation) {
-      return false;
-    }
-  }
-  for (uint8_t entry = arena->chunk_count;
-       entry < NALLOC_PAGE_ARENA_CHUNK_CAPACITY; ++entry) {
-    if (nalloc_chunk_id_is_valid(arena->entries[entry].chunk) ||
-        arena->entries[entry].generation != 0U) {
       return false;
     }
   }

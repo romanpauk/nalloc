@@ -180,8 +180,8 @@ assembly notes are in
 
 ## Next boundary
 
-The separately addressed external run-head state mechanism is recorded in
-[run-head.md](run-head.md). Add its guarded commitment plus the owner registry
-and abandoned-chunk queue needed for thread-exit recovery. Neither step may
-introduce polling or shared mutation into local page paths. Payload commitment
-remains policy above the logical/descriptor transaction.
+The owner registry, returned-run queue, abandoned-domain set, and compact
+[owned-chunk manifest](owned-chunk-manifest.md) are now standalone mechanisms.
+Connect them into a failure-atomic thread-exit/recovery transaction without
+introducing polling or shared mutation into local page paths. Guarded manifest
+and run-head commitment and payload commitment remain separate boundaries.

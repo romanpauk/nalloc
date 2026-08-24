@@ -118,6 +118,10 @@ nalloc_page_arena_retire_empty(nalloc_page_arena *arena, uint8_t entry_index,
                                const nalloc_geometry_layout *layout);
 
 NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_page_arena_structure_is_canonical(const nalloc_page_arena *arena,
+                                         const nalloc_geometry_layout *layout);
+
+NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_page_arena_is_canonical(const nalloc_page_arena *arena,
                                const nalloc_geometry_layout *layout);
 

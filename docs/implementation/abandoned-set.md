@@ -3,9 +3,10 @@
 Status: implemented standalone mechanism, 2026-08-24
 
 This slice makes an abandoned owner registry entry discoverable without a
-global lock or intrusive linked queue. It begins exactly one registry adoption
-but does not yet publish an owner's compact chunk manifest, transfer chunk
-lifecycles, rebuild an owner-local page arena, or reap returned slabs/runs.
+global lock or intrusive linked queue. It begins exactly one registry adoption.
+The compact manifest is now recorded in
+[owned-chunk-manifest.md](owned-chunk-manifest.md), but complete arena recovery
+and returned slab/run draining are not yet integrated.
 
 ## Why a level-triggered bitmap
 
@@ -143,7 +144,7 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 
 ## Next boundary
 
-Publish a compact immutable manifest of each domain's owned chunk IDs before
-registry abandonment. The successful adopter must then transfer each matching
-chunk lifecycle, reconstruct a private page arena, drain returned runs, and
-either publish the registry `ACTIVE` or restore the exact abandoned transaction.
+Combine manifest publication, registry abandonment, set signaling, acquire
+restoration under the stable domain token, exact external-state validation,
+return draining, rollback signaling, and registry reactivation into one bounded
+recovery transaction.

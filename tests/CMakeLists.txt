@@ -18,6 +18,7 @@ add_executable(
   id_test.cpp
   metadata_commit_test.cpp
   metadata_transaction_test.cpp
+  owned_chunk_manifest_test.cpp
   page_bitmap_test.cpp
   page_arena_test.cpp
   page_pool_test.cpp

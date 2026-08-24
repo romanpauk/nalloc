@@ -3,7 +3,7 @@
 Date: 2026-08-24
 
 Status: implemented production mechanism; guarded mapping, top-level selection,
-and owner-local page-arena integration are complete, but no owner registry
+owner-local page-arena integration, and the owner registry are complete
 
 ## Scope and representation
 
@@ -170,6 +170,10 @@ The standalone state mechanism is recorded in
 [metadata-commit.md](metadata-commit.md), and its guarded plane/VM integration
 in [metadata-plane.md](metadata-plane.md). The bounded owner-local page arena
 over exclusively `OWNED` chunks is recorded in
-[page-arena.md](page-arena.md). Registry allocation, thread-exit queue
-publication, and complete abandonment recovery must be added before production
-adoption is enabled by policy.
+[page-arena.md](page-arena.md). The
+[owned-chunk manifest](owned-chunk-manifest.md) now restores a quiesced arena
+under the same stable domain token, so baseline thread-exit recovery need not
+rewrite these per-chunk stamps. Complete registry/set/manifest orchestration
+must still be added before production adoption is enabled by policy. The chunk-
+level adoption states remain available for a future explicit cross-domain
+transfer.

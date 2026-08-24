@@ -763,7 +763,7 @@ Every transition is one bounded CAS against an exact owner-generation stamp.
 No thread waits on `INITIALIZING`, `RETIRING`, or `ADOPTING`; it skips that
 chunk. Only a registry entry explicitly published `ABANDONED` may be adopted,
 and exactly one adopter can win. A slow live owner is never stolen from. Thread
-teardown publishes its return queues and owned-chunk IDs before making
+teardown publishes its return queues and owned-chunk manifest before making
 abandonment visible. Generation never wraps: exhaustion quarantines the chunk.
 The mechanism and measurements are recorded in
 [implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
@@ -783,8 +783,25 @@ loads, while a summary would add shared publication traffic to this cold path.
 One owner signal is a release bitmap OR. Exactly one adopter still wins the
 registry's acquire-release `ABANDONED -> ADOPTING` transition. A paused adopter
 after that CAS can strand its domain but cannot prevent adoption of another
-domain. Publishing owned-chunk manifests and transferring their lifecycle
-records remain the next transaction boundary.
+domain.
+
+The implemented owned-chunk manifest is one ordinary 64-byte cache line per
+registry slot. Eight packed words preserve the arena's chunk IDs, exact
+lifecycle generations, and descriptor-observed mask; zero tail entries encode
+the count. The owner writes the immutable record before release-publishing
+registry `ABANDONED`, and the sole acquire adopter restores a private arena.
+See
+[implementation/owned-chunk-manifest.md](implementation/owned-chunk-manifest.md).
+
+The token denotes a stable domain rather than a particular executing thread.
+Baseline recovery therefore restores the arena under the same token and leaves
+its exact chunk lifecycle stamps `OWNED`; the registry CAS transfers permission
+to mutate the domain. This avoids rewriting live descriptors and redirecting
+remote frees. The per-chunk `ABANDONED`/`ADOPTING` transitions remain available
+for a future explicit cross-domain transfer protocol, not the baseline thread-
+exit path. Combining manifest publication, discovery, exact external-state
+validation, return draining, rollback signaling, and registry reactivation is
+the next transaction boundary.
 
 ### 10.3 Metadata commitment and failure
 
@@ -1044,7 +1061,8 @@ Stable mechanisms:
 - remote-return bitmap/drain;
 - atomic chunk claim plane and lifecycle publication;
 - owner-local chunk page arena;
-- stable-owner versioned return queue and level-triggered abandoned set;
+- stable-owner versioned return queue, level-triggered abandoned set, and
+  immutable owned-chunk manifest;
 - hierarchical page/run allocation;
 - generated size-class mapper interface;
 - zero-cost-when-disabled statistics primitives.
