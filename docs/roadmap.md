@@ -21,9 +21,10 @@ owner-local page arena now connect guarded metadata acquisition, `OWNED`
 publication, atomic-free local page/run operations, rollback/quarantine, and
 empty retirement. External slab/run descriptor spans now publish and retire
 over those logical reservations with failure rollback and descriptor-gated
-chunk retirement. The standalone 32-byte run-head lifecycle and external
-return link are now implemented; guarded mapping and registry-head publication
-remain. Phase 2 continues with owner-registry integration. No public allocation
+chunk retirement. The standalone 32-byte run-head lifecycle, cache-line-isolated
+owner registry, publication leases, and versioned returned-run head are now
+implemented. Guarded run-shadow mapping and global abandoned-domain publication
+remain. Phase 2 continues with abandonment integration. No public allocation
 API or top-level node/NUMA pool is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
@@ -188,8 +189,11 @@ Top-level group selection and the owner-local arena are recorded in
 descriptor publication/retirement is recorded in
 [implementation/descriptor-publication.md](implementation/descriptor-publication.md).
 Standalone run-head state is recorded in
-[implementation/run-head.md](implementation/run-head.md). Guarded run-shadow
-commitment and registry integration remain.
+[implementation/run-head.md](implementation/run-head.md). The cache-line
+isolated owner registry, stable compact tokens, publication leases, and
+versioned returned-run MPSC head are recorded in
+[implementation/owner-registry.md](implementation/owner-registry.md). Global
+abandoned-domain publication and guarded run-shadow commitment remain.
 
 ### Deliverables
 
@@ -210,8 +214,8 @@ commitment and registry integration remain.
 - Idempotent same-range commit capability or quarantine of an uncertain
   abandoned commit unit.
 - External descriptor publication/retirement.
-- Standalone external run-head record; guarded commitment and registry queue
-  publication remain.
+- Standalone external run-head record and owner-registry returned-run queue;
+  guarded commitment and global abandoned-domain publication remain.
 - VM failure injection.
 
 ### Verification

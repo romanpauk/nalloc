@@ -259,6 +259,7 @@ nalloc_run_head_quarantine(nalloc_run_head_record *record,
                            nalloc_run_head_state expected_state) {
   if (expected_state != NALLOC_RUN_HEAD_INITIALIZING &&
       expected_state != NALLOC_RUN_HEAD_RETURNING &&
+      expected_state != NALLOC_RUN_HEAD_RETURNED &&
       expected_state != NALLOC_RUN_HEAD_RETIRING) {
     return NALLOC_RUN_HEAD_INVALID;
   }
@@ -324,6 +325,17 @@ bool nalloc_run_head_returned_next_read(const nalloc_run_head_record *record,
     return false;
   }
   *next_returned = record->next_returned;
+  return true;
+}
+
+bool nalloc_run_head_returned_next_update(nalloc_run_head_record *record,
+                                          nalloc_run_head_stamp stamp,
+                                          nalloc_page_id next_returned) {
+  if (!nalloc_run_head_snapshot_matches(record, stamp,
+                                        NALLOC_RUN_HEAD_RETURNED)) {
+    return false;
+  }
+  record->next_returned = next_returned;
   return true;
 }
 

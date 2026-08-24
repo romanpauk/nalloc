@@ -142,6 +142,12 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_run_head_returned_next_read(const nalloc_run_head_record *record,
                                    nalloc_run_head_stamp stamp,
                                    nalloc_page_id *next_returned);
+/* The exclusive return publisher may repair its link after a registry-head CAS
+ * miss, before its record ID has been published. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_run_head_returned_next_update(nalloc_run_head_record *record,
+                                     nalloc_run_head_stamp stamp,
+                                     nalloc_page_id next_returned);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_run_head_is_canonical(const nalloc_run_head_record *record);
 

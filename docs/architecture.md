@@ -824,9 +824,23 @@ The standalone 32-byte run-head state mechanism is implemented. It stores one
 atomic owner/generation/state word, an external next page ID, compact immutable
 run shape/routing fields, and eight reserved bytes. Activation release-publishes
 those fields; one free wins `LIVE -> RETURNING`, then release-publishes its link
-as `RETURNED`. Registry-head publication and guarded run-shadow commitment are
-separate boundaries. See
-[implementation/run-head.md](implementation/run-head.md).
+as `RETURNED`. The implemented owner registry completes registry-head
+publication with a cache-line-isolated 64-byte shared record, a stable
+12-bit-slot/20-bit-generation owner token, a 20-bit active-publisher count, and
+a versioned compact-ID MPSC head. See
+[implementation/run-head.md](implementation/run-head.md) and
+[implementation/owner-registry.md](implementation/owner-registry.md). Guarded
+run-shadow commitment remains a separate boundary.
+
+Remote run publication acquires a registry lease, wins and release-publishes
+the external run record, release-CASes the page ID into the tagged head, then
+releases its lease. The owner or sole adopter acquire-detaches a complete stack.
+The lease pins only final token reuse: abandonment and adoption preserve its
+count and continue without waiting. Final close rejects new leases and fails
+immediately until existing publishers and the queue are empty. A stopped
+publisher can strand only cleanup of its one closing domain, not unrelated
+allocation or adoption. This is a lock-free medium slow path; the small remote
+free remains one bitmap `fetch_or` with no registry lease.
 
 The 32-byte stride would let adjacent run records share a cache line. The
 mechanism therefore requires medium runs to span at least two payload pages:
@@ -897,7 +911,7 @@ descriptor records require no allocator atomic operation and remain immutable
 until retirement.
 
 Remote run return release-publishes an initialized external next ID through its
-MPSC-head CAS. Owner drain uses acquire exchange before following IDs or
+versioned MPSC-head CAS. Owner drain uses acquire CAS before following IDs or
 changing the local page bitmap. The detailed thread-exit protocol must prove
 that a final remote publication is observed either by the old owner or by the
 single successful adopter. No design step may strengthen these operations to
@@ -1012,7 +1026,7 @@ Stable mechanisms:
 - remote-return bitmap/drain;
 - atomic chunk claim plane and lifecycle publication;
 - owner-local chunk page arena;
-- stable-owner return queue and abandoned-only adoption;
+- stable-owner versioned return queue and abandoned-only adoption;
 - hierarchical page/run allocation;
 - generated size-class mapper interface;
 - zero-cost-when-disabled statistics primitives.

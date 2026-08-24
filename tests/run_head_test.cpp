@@ -253,6 +253,25 @@ TEST(RunHead, QuarantinesOnlyAnExactUncertainTransition) {
             NALLOC_RUN_HEAD_INVALID);
 }
 
+TEST(RunHead, ExclusivePublisherRepairsThenQuarantinesReturnedLink) {
+  nalloc_run_head_record *const record = reset(9U);
+  nalloc_run_head_stamp stamp{};
+  ASSERT_EQ(nalloc_run_head_activate(record, nalloc_owner_token_make(91U),
+                                     fields(), &stamp),
+            NALLOC_RUN_HEAD_OK);
+  ASSERT_EQ(nalloc_run_head_begin_return(record, stamp), NALLOC_RUN_HEAD_OK);
+  ASSERT_EQ(
+      nalloc_run_head_publish_returned(record, stamp, nalloc_page_id_make(1U)),
+      NALLOC_RUN_HEAD_OK);
+  ASSERT_TRUE(nalloc_run_head_returned_next_update(record, stamp,
+                                                   nalloc_page_id_make(2U)));
+  nalloc_page_id next{};
+  ASSERT_TRUE(nalloc_run_head_returned_next_read(record, stamp, &next));
+  EXPECT_EQ(next.value, 2U);
+  ASSERT_EQ(nalloc_run_head_quarantine(record, stamp, NALLOC_RUN_HEAD_RETURNED),
+            NALLOC_RUN_HEAD_OK);
+}
+
 TEST(RunHead, RejectsInvalidCorruptAndStaleOperationsWithoutOutputs) {
   constexpr std::uint32_t index = 7U;
   nalloc_run_head_record *const record = reset(index);

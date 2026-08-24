@@ -119,6 +119,7 @@ add_library(
     include/nalloc/internal/metadata_commit.h
     include/nalloc/internal/metadata_plane.h
     include/nalloc/internal/metadata_transaction.h
+    include/nalloc/internal/owner_registry.h
     include/nalloc/internal/page_bitmap.h
     include/nalloc/internal/page_arena.h
     include/nalloc/internal/page_pool.h
@@ -139,6 +140,7 @@ add_library(
     src/metadata_commit.c
     src/metadata_plane.c
     src/metadata_transaction.c
+    src/owner_registry.c
     src/page_bitmap.c
     src/page_arena.c
     src/page_pool.c
@@ -221,6 +223,21 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   )
 
   add_library(
+    nalloc_owner_registry_fixture
+    STATIC
+      test-support/owner_registry_records.c
+      test-support/owner_registry_records.h
+  )
+  target_include_directories(
+    nalloc_owner_registry_fixture
+    PUBLIC ${PROJECT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    nalloc_owner_registry_fixture
+    PRIVATE nalloc_project_options_c nalloc_core
+  )
+
+  add_library(
     nalloc_run_head_fixture
     STATIC
       test-support/run_head_records.c
@@ -277,6 +294,9 @@ if(TARGET nalloc_metadata_commit_fixture)
 endif()
 if(TARGET nalloc_run_head_fixture)
   list(APPEND nalloc_quality_targets nalloc_run_head_fixture)
+endif()
+if(TARGET nalloc_owner_registry_fixture)
+  list(APPEND nalloc_quality_targets nalloc_owner_registry_fixture)
 endif()
 
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS OR NALLOC_BUILD_EXPERIMENTS)

@@ -2,16 +2,17 @@
 
 Date: 2026-08-24
 
-Status: standalone production state mechanism implemented; guarded run-shadow
-commitment, registry queue publication, and page-arena integration remain
+Status: standalone production state mechanism and owner-registry publication
+implemented; guarded run-shadow commitment and page-arena integration remain
 
 ## Boundary
 
 This package provides the independently testable 32-byte external record for a
 medium allocation. The record is addressed by its head page ID and never lives
 in, points into, or accesses payload. This slice does not commit the 128-GiB G16
-run shadow, publish an owner-registry queue, commit payload, or change the
-owner-local page arena.
+run shadow, publish an owner-registry queue by itself, commit payload, or change
+the owner-local page arena. The separate owner-registry mechanism now performs
+that publication.
 
 One transaction activates an already initialized record only after page and
 descriptor reservation. It claims the record, writes every immutable field,
@@ -63,14 +64,14 @@ UNINITIALIZED -> INITIALIZING -> LIVE -> RETIRING -> AVAILABLE
                                   v
                               RETURNING -> RETURNED -> RETIRING
 
-INITIALIZING / RETURNING / RETIRING -> QUARANTINED
+INITIALIZING / RETURNING / RETURNED / RETIRING -> QUARANTINED
 ```
 
 Activation accepts only `UNINITIALIZED` or `AVAILABLE`, advances a 29-bit
 generation without wrapping, and uses two CAS operations around ordinary field
 writes. The owner uses `LIVE -> RETIRING` for local return. A remote free uses
 `LIVE -> RETURNING`, writes the external next ID, and release-publishes
-`RETURNED`; the future registry then publishes this record ID. After an acquire
+`RETURNED`; the owner registry then publishes this record ID. After an acquire
 queue drain, the owner or adopter uses `RETURNED -> RETIRING`.
 
 Descriptor clearing, owner-local bitmap return, and payload retention/discard
@@ -79,11 +80,12 @@ occur while `RETIRING`. Only afterward does `finish_retire` release-publish
 Generation exhaustion quarantines rather than wraps. Unexpected uncertainty in
 an exclusively claimed transition can likewise quarantine the exact stamp.
 
-All operations are bounded and allocation-free. There is no lock, retry loop,
-VM call, payload access, tree, hash, stored address, or sequentially consistent
-operation. This state machine is lock-free on the measured AArch64 platform;
-the future MPSC publication may use a lock-free CAS retry without changing this
-record contract.
+All standalone run-head operations are bounded and allocation-free. There is no
+lock, retry loop, VM call, payload access, tree, hash, stored address, or
+sequentially consistent operation. This state machine is lock-free on the
+measured AArch64 platform. The MPSC publication is now implemented with a
+lock-free CAS retry without changing this record contract; see
+[owner-registry.md](owner-registry.md).
 
 ## Memory order
 
@@ -98,11 +100,12 @@ record contract.
   quarantine use release CAS.
 - Snapshots and guarded field/link reads use acquire loads.
 
-There is necessarily a bounded in-flight interval between `RETURNED` and future
-registry-head publication. The registry close/thread-exit protocol must prevent
-adoption until all publishers that entered against the live owner record have
-either published or withdrawn. It must not poll an individual returning
-thread.
+There is necessarily a bounded in-flight interval between `RETURNED` and
+registry-head publication. A registry publication lease pins final token reuse
+until every publisher that entered against the stable owner token has either
+published or quarantined its run. Abandonment/adoption proceeds without waiting
+for that interval; close fails immediately while it remains. See
+[owner-registry.md](owner-registry.md).
 
 ## Verification and measured cost
 
@@ -129,8 +132,8 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 
 The local lifetime contains four lifecycle CAS operations. The remote lifetime
 contains five and writes an external next ID; it deliberately excludes the
-future registry-head CAS. These are record-mechanism costs, not medium
-allocation latency or allocator throughput.
+separately measured registry-head CAS. These are record-mechanism costs, not
+medium allocation latency or allocator throughput.
 
 The adjacent-record benchmark deliberately assigns impossible overlapping head
 IDs to otherwise valid records. The roughly sixfold two-thread penalty is the
@@ -151,7 +154,7 @@ notes are in
 
 ## Next boundary
 
-Design the cache-line-isolated owner registry record and its lock-free returned
-run head, active-publisher close handshake, and abandoned-chunk queue. Only then
-integrate guarded run-record commitment and the complete descriptor/run/page
-retirement transaction.
+The owner registry and returned-run head are complete. Publish abandoned owner
+domains globally, connect their adoption to chunk lifecycles, then integrate
+guarded run-record commitment and the complete descriptor/run/page retirement
+transaction.

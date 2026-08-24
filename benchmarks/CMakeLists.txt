@@ -12,6 +12,7 @@ add_executable(
   geometry_benchmark.cpp
   production_metadata_commit_benchmark.cpp
   production_metadata_plane_benchmark.cpp
+  production_owner_registry_benchmark.cpp
   production_geometry_bootstrap_benchmark.cpp
   production_page_bitmap_benchmark.cpp
   production_page_arena_benchmark.cpp
@@ -31,6 +32,7 @@ target_link_libraries(
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
     nalloc_metadata_commit_fixture
+    nalloc_owner_registry_fixture
     nalloc_run_head_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
