@@ -1,0 +1,384 @@
+# nalloc implementation roadmap
+
+Status: proposed, 2026-08-24
+
+This turns [the architecture](architecture.md) into independently testable
+increments. A phase completes only when its artifacts and gates are met. Later
+agents should not implement across phase boundaries unless a small experiment
+is explicitly needed to settle a listed decision.
+
+## 1. Rules for every phase
+
+1. Never place allocator state/pointers in payload, including freed slots.
+2. Add mechanism tests and primitive benchmarks with the mechanism.
+3. Keep slow paths out of line; inspect hot assembly before accepting an
+   abstraction.
+4. Put policy constants in generated/configuration data, not scattered literals.
+5. Keep C mechanisms allocation-free and independent of public malloc.
+6. Do not add an atomic, counter, or cache-line write to a local fast path
+   without benchmark evidence and an architecture update.
+7. Measure resident metadata and `.text`, not only throughput.
+8. Prefer compact IDs/bitmaps over pointers/linked structures.
+9. Run format, tidy, unit, appropriate sanitizer, and benchmark smoke gates.
+10. Update decisions and baselines with architectural changes.
+
+## 2. Phase 0: project and measurement foundation
+
+### Deliverables
+
+- CMake 3.24+ project with C17/C++17, extensions disabled.
+- Adapted `~/projects/latte/cmake` format, tidy, sanitizer, and target-scoped
+  quality modules.
+- Presets: `dev`, `sanitize`, `tsan`, `benchmark`, `tidy`.
+- Latte's LLVM/two-space/80-column `.clang-format` initially.
+- C and C++ clang-tidy setup with documented low-level exceptions.
+- Pinned GoogleTest and Google Benchmark through `FetchContent`, with
+  system-package/offline options.
+- Empty-but-running unit and benchmark executables registered with CTest/CMake.
+- Environment recording for compiler, CPU, OS, page size, and flags.
+- Binary section-size report and assembly generation targets.
+
+### Build boundaries
+
+- `nalloc_project_options_c`: warnings, visibility, C17, no extensions.
+- `nalloc_project_options_cxx`: C++17, no RTTI/exceptions for owned mechanisms.
+- `nalloc_cxx_throw_options`: exceptions enabled only for throwing new adapter.
+- `nalloc_test_support`: GoogleTest helpers, production-independent.
+- `nalloc_benchmark_support`: Google Benchmark/report helpers, production-
+  independent.
+
+Never impose `-fno-exceptions`/`-fno-rtti` globally on consumers. Adapt Latte's
+tidy module to set both `C_CLANG_TIDY` and `CXX_CLANG_TIDY`.
+
+### Gates
+
+- Every preset configures cleanly.
+- dev build/CTest, `format`, and `check` work without source globbing.
+- Disabling tests/benchmarks avoids fetching their dependencies.
+- A build test proves exception adapter options are isolated from the core.
+
+## 3. Phase 0A: architecture assumption probes
+
+Small standalone experiments, not allocator implementation:
+
+1. Reserve aligned 16 TiB, 4 TiB, and 1 TiB payload plus proposed shadows on
+   Linux/Windows; do not touch them.
+2. Measure initialization, VMA/region count, sanitizer/ASLR collisions, and
+   fallback handling.
+3. Compile/benchmark arithmetic shadow lookup and ID conversions on
+   Clang/GCC/MSVC; inspect instructions.
+4. Generate 40/44/48 class candidates; compare waste, slab tail, mapping cycles,
+   branches, table bytes, and `.text`.
+5. Search shapes under 256 slots, one chunk, and candidate 128 KiB maximum;
+   report resident metadata by workload distribution.
+6. Benchmark one-to-four-word local bitmaps and remote atomics, including many
+   producers on one word.
+7. Validate reciprocal slot division and exact-boundary checks.
+8. Probe `MADV_FREE`, `MADV_DONTNEED`, Windows reset/decommit, THP, and refault
+   behavior without embedding policy.
+
+Write `docs/experiments/geometry.md` and `size-classes.md`, with machine-readable
+results retained as artifacts. Freeze only initial profile order, descriptor
+layout, class/shape table, control-record size, and initial small threshold.
+
+### Gates
+
+- Target Linux supports one practical fixed geometry without eager RSS/commit.
+- Descriptor lookup has no data-dependent tree/hash access.
+- Mapper is bounded/tested for every size through its limit.
+- Selected records meet a recorded metadata-per-live-MiB budget.
+
+If G16 is unreliable, choose G4/G1; do not hide failure with a general mapping.
+
+## 4. Phase 1: base and geometry mechanisms
+
+### Deliverables
+
+- Fixed types, checked arithmetic, bit/alignment helpers, attributes, cache/page
+  constants.
+- Strong page/chunk/owner IDs and sentinels.
+- Geometry profiles and address/page/chunk conversions.
+- Allocator-agnostic dense mapper parameterized by bases, shift, descriptor
+  size, and bounds.
+- Generated 8-byte descriptor encoding and assertions.
+- C11 atomic/non-atomic bitmap operations.
+- Generated size-class table and mapper.
+
+### Tests and Google Benchmarks
+
+- Exhaustive boundary encoding/geometry and random property tests.
+- Every size/alignment boundary and table invariant.
+- Every valid bitmap word count/mask.
+- Shadow dependency chains, ID conversion, mapper alternatives, local bitmap,
+  remote set/drain.
+
+### Gates
+
+- No libc allocation in production mechanisms.
+- `sizeof(page_descriptor) == 8` and masks are verified.
+- Hot helpers have reviewed compact Clang/GCC assembly.
+- Benchmark and `.text` reference summaries are recorded.
+
+## 5. Phase 2: VM and page-run mechanisms
+
+### Deliverables
+
+- Injected platform-neutral VM interface.
+- POSIX/Linux reserve/commit/discard/protect backend.
+- Windows backend or compile-complete stub if Linux is first; calls do not leak
+  upward.
+- Guarded geometry bootstrap and fallback profiles.
+- Chunk leaf/summary page bitmap.
+- Run search with prefix/suffix/longest metadata.
+- Hierarchical chunk directory and sharded node-pool API.
+- External run-head records and descriptor publication/retirement.
+- VM failure injection.
+
+### Verification
+
+- Fake-backend state machine and rollback tests.
+- Random page/run operations against independent bit-vector model.
+- Split/coalesce/cross-word tests.
+- Decommit/recommit with descriptor retention.
+- Real lazy-allocation/guard smoke tests.
+- Page/run search, chunk open/close, VM refault, and pool scaling benchmarks.
+
+### Gates
+
+- Geometry reservation does not materially grow RSS.
+- Existing chunks fill before new ones open.
+- No pointer-linked lookup/allocation tree.
+- Memory lifecycle counters reconcile exactly.
+
+## 6. Phase 3: single-thread small allocator
+
+### Deliverables
+
+- Generated slab-shape table and direct owner-local shadow.
+- Thread state with owner token and one active page ID/class.
+- Slab create/publish, local allocate/free, empty reuse.
+- Owner-local dense/full/sparse/empty mechanism categories.
+- Small-only prefixed `nalloc_malloc/free`; other regimes fail clearly.
+- Cold/noinline slow paths.
+
+### Verification
+
+- Every class fills/exhausts/frees/reuses in permutations.
+- Alignment, slot arithmetic, routing, tail-mask tests.
+- Random single-thread model stress.
+- Density mechanism tests without freezing thresholds.
+- Fixed/random small benchmarks, class boundaries, exhaustion/selection,
+  metadata RSS, hot `.text`, and assembly.
+
+### Gates
+
+- Active allocation/local free contain no atomic, lock, global write, or payload
+  bookkeeping access.
+- TLS stays near the documented 160-byte active array plus bounded state.
+- No per-object pointer cache.
+- Fast-path code fits the Phase 0A budget.
+
+## 7. Phase 4: remote free and thread lifecycle
+
+### Deliverables
+
+- Cache-line-isolated atomic remote shadow.
+- One-release-fetch-or remote free and acquire-exchange drain.
+- Multiword masks and debug overlap checks.
+- Immutable owner routing.
+- Thread registration/teardown, abandoned set/reaper.
+- Stable-owner/empty-only transfer primitive.
+- Optional debug duplicate diagnostics without release cost.
+
+### Correctness before optimization
+
+- Reference one-slab state machine.
+- Exhaustive one/two-slot set/drain schedules.
+- Owner-exit model concurrent with remote frees.
+- Written C memory-model happens-before argument.
+
+### Stress/benchmarks
+
+- 1:N/N:1 producer-consumer, ring handoff, fan-in/out.
+- Owner exit with in-flight remote traffic.
+- One-hot-word contention versus distributed slots.
+- Local allocation while peers remote-free the slab.
+- HITM/invalidations on local versus remote lines.
+- Cold-payload free/residency test.
+
+### Gates
+
+- No return is lost/reused twice under model/stress.
+- Remote free normally has one atomic RMW and no payload access.
+- Remote activity does not read/write owner-local hot state.
+- Concurrent remote traffic stays within a recorded local-throughput budget.
+- Final remote free eventually enables abandoned slab reclamation.
+
+## 8. Phase 5: complete regimes and C semantics
+
+### Deliverables
+
+- Medium page-run and large geometry-extent allocation/free.
+- Experimental regime thresholds.
+- `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
+- External fresh-zero tracking and in-place medium resize.
+- Prefixed usable-size/statistics test APIs.
+
+### Verification
+
+- Overflow, zero-size, alignment and realloc conformance.
+- All descriptor transitions and mixed-regime content model stress.
+- Large alignment without headers.
+- VM failure at each step.
+- Size/threshold sweeps, aligned/realloc, mixed realistic distributions,
+  burst/idle/refault benchmarks.
+
+### Gates
+
+- No API needs an allocation prefix/suffix header.
+- Every valid free maps arithmetically.
+- Thresholds have comparison data.
+
+## 9. Phase 6: density and reclamation policy
+
+### Deliverables
+
+- Replaceable dense/sparse hysteresis and bounded densest-partial selection.
+- Node-local retained empty page/chunk cache.
+- Threshold/epoch reclamation with Linux/Windows policy adapters.
+- Manual purge/pressure hooks.
+- Reserved/committed/retained/resident-estimated payload/metadata telemetry.
+- THP/chunk policy hook.
+
+### Workloads and gates
+
+- Sparse immortal survivors, bimodal lifetime, phase changes.
+- Decommit/immediate reuse loops, dense-vs-spread equal-live-byte cases.
+- Pressure/purge/reuse and huge-page hole cases.
+- Report object/page/RSS fragmentation with absolute values.
+- Improve target sparse-survivor RSS/page density within a recorded throughput
+  budget.
+- Avoid pathological discard/refault loops and bound metadata RSS under churn.
+
+## 10. Phase 7: interposition and C++
+
+### Deliverables
+
+- Optional C symbol interposition and allocation-free bootstrap.
+- Full scalar/array, sized, aligned, and nothrow new/delete matrix.
+- Isolated exception-enabled new-handler/throwing adapter.
+- Fixed/class/typed helpers and optional `nalloc::allocator<T>`.
+- Measured hot-class inline list; all others share code.
+- LTO/static/shared TLS evaluation.
+
+### Verification
+
+- C/C++ ABI executables and every new/delete pairing.
+- Constructor-failure cleanup, new-handler retry, nothrow, sized validation.
+- Loader, initialization, teardown, and fork scenarios.
+- Multi-TU/ODR/visibility tests.
+- Ordinary `new T`, typed helper, C API, LTO/linkage benchmarks and assembly.
+
+### Gates
+
+- No per-type machinery.
+- Only a measured subset of classes fully inline.
+- Throwing semantics work while core remains no-exception/no-RTTI.
+- C++ speedup justifies binary growth.
+
+## 11. Phase 8: NUMA and optional hardening
+
+### NUMA
+
+- Topology discovery, thread-node policy, node-local sourcing/retention, bounded
+  cross-node steal, and node telemetry.
+- Gate: local allocation needs no global pool lock and improves locality/scaling
+  without material single-node regression.
+
+### Hardening
+
+- Mapping guards, immutable-table read-only state, optional debug guards.
+- Linux MPK probe, cold-metadata mode, optional allocator-domain mode, and
+  signal/thread initialization.
+- Gate: publish cycles/op and `.text`; no mode defaults without an acceptable
+  budget, and no normal mode wraps malloc/free with `mprotect()`.
+
+## 12. Phase 9: portability and release candidate
+
+### Deliverables
+
+- Production Linux x86-64 and Windows x64 backends.
+- AArch64 port as hardware permits and non-4-KiB testing.
+- Smaller/segmented geometry fallback.
+- Stable headers, install/export config, version/license/documentation.
+- Pinned reproducible competitor builds and full limitations report.
+
+### Release gates
+
+- Every invariant has a named test/review check.
+- Long randomized multithread stress passes.
+- C/C++ conformance/interposition suites pass.
+- Report covers throughput, scaling, remote free, faults, RSS, fragmentation,
+  metadata, counters, and `.text`.
+- Claims are limited to measured configurations.
+- System allocator, current jemalloc, and current Google TCMalloc run as
+  identical child-process workloads.
+
+## 13. Benchmark organization from day one
+
+```text
+benchmarks/primitives/     mechanism Google Benchmarks
+benchmarks/api/            fixed/random API throughput/latency
+benchmarks/threading/      local/remote/producer-consumer/scaling
+benchmarks/fragmentation/  lifetime and sparse-survivor workloads
+benchmarks/vm/             commit/discard/refault/RSS/faults
+benchmarks/cxx/            fixed new/delete and assembly probes
+benchmarks/compare/        child-process allocator matrix/report driver
+```
+
+Google Benchmark handles in-process primitives. The comparison driver uses
+separate executables so interposition cannot corrupt the harness. Platform tools
+(`perf` initially) collect counters around child workloads.
+
+Every performance change reports repeated-run median/variability, cycles/time
+and ops/s, memory metrics where relevant, hot/template `.text` delta, compiler,
+flags, allocator revision, affinity, page size, and THP state.
+
+## 14. Bounded packages for subsequent agents
+
+1. **CMake foundation:** Phase 0 only; no allocator behavior.
+2. **Geometry probe:** reservation experiment/report, no production VM.
+3. **Class generator:** candidate search/report, no runtime allocation.
+4. **IDs/geometry:** compact types and conversion tests/benchmarks.
+5. **Bitmaps:** local/atomic/hierarchical leaf operations and model tests.
+6. **Descriptor:** encoding/shadow mapping and boundaries.
+7. **VM backend:** Phase 2 interface plus one platform implementation.
+8. **Page allocator:** independently model-tested page/run mechanism.
+9. **Local slab:** one class first, generated classes after assembly review.
+10. **Remote protocol:** standalone state machine before integration.
+
+No package introduces public malloc interposition before Phase 7. This keeps
+GoogleTest/Benchmark and sanitizer processes independent during validation.
+
+## 15. Open decisions
+
+| Decision | Candidate | Resolve |
+|---|---|---|
+| Payload reservation | G16 then G4/G1 | Phase 0A |
+| Pages/chunk | 512 | Phase 0A |
+| Dense descriptor | tagged 8 bytes | Phase 0A/1 |
+| Classes | 40 plus 44/48 competitors | Phase 0A |
+| Slots/slab | at most 256 | Phase 0A |
+| Max slab | 128 KiB | Phase 0A |
+| Small threshold | 32 KiB candidate | Phase 0A/5 |
+| Large threshold | 256 KiB and 1 MiB candidates | Phase 5 |
+| Extra partial hints | none | Phase 3/6 |
+| Density thresholds | unset per-class policy | Phase 6 |
+| Remote drain | low/empty local bits | Phase 4 |
+| Live abandoned adoption | disabled | post-baseline only |
+| Discard mode/delay | adaptive retained cache | Phase 6 |
+| Fully inlined classes | measured subset | Phase 7 |
+| MPK | optional cold/hardened | Phase 8 |
+
+An open policy decision is not permission for general-purpose machinery. Build
+the simplest mechanism that permits the named experiment.

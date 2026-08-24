@@ -1,0 +1,827 @@
+# nalloc architecture
+
+Status: proposed baseline, 2026-08-24
+
+This document defines the architecture to implement. It makes concrete initial
+choices while treating tuning decisions as hypotheses. Incremental delivery and
+acceptance gates are in [roadmap.md](roadmap.md).
+
+## 1. Repository findings and project constraints
+
+At design time the repository contains one initial commit and a two-line README.
+There is no code, build system, style, platform layer, test suite, benchmark, or
+earlier architecture to preserve. The conventions here are new decisions.
+
+The CMake conventions are based on `~/projects/latte/cmake`: target-scoped
+settings, CMake presets, CTest, and aggregate `format`, `check-format`,
+`check-tidy`, and `check` targets. The Latte modules must be adapted, not copied
+blindly. nalloc needs both `C_CLANG_TIDY` and `CXX_CLANG_TIDY`, and its throwing
+C++ allocation adapter cannot inherit application-wide `-fno-exceptions`.
+
+### 1.1 Language boundary
+
+Allocator mechanisms and policy are C17. The core uses only nonallocating C
+runtime facilities plus isolated platform APIs and never calls libc allocation.
+C keeps atomics, layout, ABI, and code generation visible and directly satisfies
+the portable C core requirement.
+
+The C++17 layer is first-class but narrow:
+
+- no RTTI, STL containers, iostreams, or hidden allocation in allocator code;
+- no exceptions in normal mechanisms;
+- exception support only in the translation unit implementing throwing global
+  `operator new` and `operator new[]`;
+- templates specialize by size class, never arbitrary user type;
+- GoogleTest and Google Benchmark may use full C++ in test-only code.
+
+GoogleTest and Google Benchmark are present from the first buildable commit and
+pinned to reviewed versions. C mechanisms are tested through C++ fixtures. This
+does not move production mechanisms into C++.
+
+## 2. Architectural thesis
+
+nalloc trades some generality and virtual-address space for four properties:
+
+1. Payload-to-metadata lookup is arithmetic.
+2. No allocator state or pointer is stored in a payload page.
+3. A local fast-path cache line normally has one writer.
+4. Pages are assigned prospectively to keep live objects physically dense.
+
+Target small-allocation paths:
+
+```text
+malloc, active slab has space
+  size -> class
+  TLS active page ID
+  owner-local bitmap word
+  ctz and clear
+  base + slot * stride
+
+same-owner free
+  pointer -> dense page descriptor
+  descriptor -> slab anchor and owner
+  slot arithmetic
+  set owner-local bitmap bit
+
+remote free
+  pointer -> dense page descriptor
+  descriptor -> slab anchor and slot
+  atomic fetch_or on remote bitmap word
+```
+
+These paths contain no locks, OS calls, trees, hash tables, payload headers, or
+payload freelist accesses. Allocation and same-owner free perform no atomic
+operation. Remote free normally performs one atomic read-modify-write. These are
+budgets, not promises; generated assembly and counters are release gates.
+
+## 3. Non-negotiable invariants
+
+### 3.1 Payload isolation
+
+No allocator metadata or allocator pointer is stored in any page made available
+as user payload, including free objects. A freed slot is never a freelist node,
+next pointer, encoded pointer, or bitmap host.
+
+Payload is accessed only for user-visible semantics such as `calloc` zeroing,
+`realloc` copying, or explicitly enabled debug filling. Normal `free(p)` does
+not touch payload for bookkeeping.
+
+### 3.2 Ownership and sharing
+
+- Mutable local slab state has exactly one owner thread.
+- Local malloc/free writes only that owner's TLS and owner-local slab lines.
+- Remote writers modify only an explicitly shared remote bitmap line.
+- Remote writers never modify or read the owner-local hot line.
+- An owned slab's owner token does not change while it has live objects.
+- Live-slab migration is excluded from the baseline.
+
+### 3.3 Allocation state
+
+- Every slab slot is exactly one of locally available, remotely returned but not
+  drained, or live.
+- A valid bit cannot be locally available and remotely returned simultaneously;
+  debug drains assert this.
+- A remote bit cannot be lost if remote free races with drain.
+- A slab is empty only after all valid local bits are set and all remote words
+  have been drained and observed empty.
+- Descriptors remain valid until the last legitimate free and remote return.
+
+### 3.4 Geometry and lifecycle
+
+- Pointer-to-descriptor mapping is deterministic arithmetic within a heap
+  window.
+- Every non-head page identifies its allocation/slab anchor.
+- Decommitting payload never removes external management information.
+- Logical free, retained, committed, and resident memory are distinct states
+  and statistics.
+
+Release builds may treat invalid pointers and double frees as language-level
+undefined behavior. Debug/hardened builds check bounds, alignment, kind, class,
+owner, generation, and bitmaps on cold/error paths.
+
+## 4. Virtual-address geometry
+
+### 4.1 Baseline
+
+Let `P = 1 << page_shift` be the runtime OS page size. A geometry chunk contains
+512 OS pages:
+
+```text
+chunk_pages       = 512
+chunk_shift       = page_shift + 9
+chunk_bytes       = 512 * P
+descriptor_bytes  = 8
+```
+
+For 4 KiB pages, a chunk is 2 MiB and its descriptors occupy one 4 KiB page:
+
+```text
+payload chunk:       512 * 4096 = 2 MiB
+dense descriptor:    512 * 8    = 4 KiB
+base overhead:       1 / 512    = 0.1953125%
+```
+
+The primary 64-bit profile reserves at most `2^32` payload pages. At 4 KiB this
+is a 16 TiB payload window with natural `uint32_t page_id`; its descriptor
+window is 32 GiB. Both are reserved, not committed or touched eagerly.
+
+Bases are selected at initialization and remain fixed, not hard-coded absolute
+addresses. Payload and metadata are separate mappings with guard regions around
+metadata categories.
+
+```c
+x        = (uintptr_t)p - user_base;
+page_id  = (uint32_t)(x >> page_shift);
+chunk_id = page_id >> 9;
+in_chunk = page_id & 511u;
+desc     = meta_base + ((size_t)page_id * 8u);
+```
+
+The valid-pointer path needs a base subtraction, shifts/masks, and scaled add.
+Debug/foreign-pointer handling first bounds-checks the payload window.
+
+### 4.2 Evaluation of 512 pages
+
+The useful relationship is one descriptor page per chunk, not 2 MiB itself.
+Keeping 512 pages preserves it with 16 KiB or 64 KiB OS pages, producing 8 MiB
+or 32 MiB chunks at the same 0.195% base overhead.
+
+Benefits:
+
+- native-page descriptor commit/decommit;
+- common 2 MiB huge-page alignment on 4 KiB systems;
+- eight 64-bit page bitmap words plus a summary;
+- a 9-bit chunk-local slab anchor;
+- dense allocation amortizes one descriptor page per chunk.
+
+Costs:
+
+- one active page in a sparse chunk commits a whole descriptor page;
+- a contiguous 16 TiB reservation may conflict with address layouts;
+- 64 KiB-page systems get 32 MiB policy units;
+- sanitizers and other shadow-memory users may collide.
+
+The page allocator therefore fills active chunks before opening new ones.
+
+### 4.3 Profiles and fallbacks
+
+Initial profiles are `G16` (16 TiB at 4 KiB), `G4` (4 TiB), and `G1` (1 TiB).
+All retain 32-bit IDs and descriptor arithmetic; bounds/top-level bitmap sizes
+differ. Initialization tries the largest policy-selected compatible profile.
+The profile names describe 4 KiB systems. With larger pages, policy may reduce
+the valid page-ID count to preserve a practical byte reservation while the ID
+type and 512-page chunk geometry remain unchanged.
+
+A later segmented profile may use a small fixed number of equal aligned windows
+and one predictable range-selection branch, but no hash/tree on the small path.
+A 32-bit port uses small segmented arenas and is not the initial performance
+target. Initial performance platforms are 64-bit Linux and Windows; macOS and
+AArch64 are later ports. Source must not assume x86 or 4 KiB pages.
+
+### 4.4 Eight-byte descriptor
+
+Every payload page has an eight-byte descriptor. It is initialized before a
+pointer is published and not modified while legitimate frees may refer to the
+allocation. Ordinary non-atomic loads are therefore valid; slow lifecycle code
+owns writes.
+
+The tagged layouts are:
+
+```text
+SLAB
+  kind              4 bits
+  class_id           6 bits (up to 64 classes)
+  anchor_in_chunk    9 bits
+  owner_token       32 bits
+  flags/shape       13 bits
+
+PAGE_RUN / LARGE
+  kind              4 bits
+  anchor_page_id    32 bits
+  inline run/flags  28 bits
+```
+
+Exact ordering is generated and statically tested. Slabs never cross chunk
+boundaries. Run descriptors use a full head page ID; large/aligned run details
+live in an external head record. Initial kinds are `UNUSED`, `SLAB`,
+`PAGE_RUN`, `LARGE`, and `INTERNAL_GUARD`. Descriptors route and classify; they
+are not hot occupancy counters.
+
+### 4.5 Additional shadows
+
+The dense descriptor is not forced to contain all state. Sparse, separately
+reserved shadows use anchor page ID arithmetic for:
+
+- owner-local slab control;
+- shared remote-return control;
+- page-run head records;
+- optional debug state;
+- cold chunk/reclamation records.
+
+Only pages corresponding to active, densely packed chunks are committed.
+Separate mappings allow category-specific guards, read-only protection, and
+optional protection keys.
+
+For the full `2^32`-page profile, each direct 64-byte slab-record shadow reserves
+256 GiB, so owner-local plus remote shadows reserve 512 GiB. A proposed 32-byte
+run-head shadow reserves another 128 GiB, and 64 bytes per chunk for cold chunk
+state reserves 512 MiB. Including the 32 GiB dense descriptor window, the
+baseline virtual metadata budget is about 672.5 GiB beside a 16 TiB payload
+window. These are sparse reservations; Phase 0A must validate both address-space
+availability and actual committed/RSS behavior. Smaller profiles scale them
+down proportionally.
+
+## 5. Metadata categories and protection
+
+### 5.1 Immutable/read-mostly
+
+Geometry after initialization, class/shape tables, reciprocal multipliers,
+dense descriptors during their lifetime, and CPU dispatch. Truly immutable
+tables become read-only.
+
+### 5.2 Thread-owned mutable
+
+TLS active slab IDs, owner/node token, local bitmap/summary, owner density
+lists, and a bounded local empty-page cache. These lines have one writer;
+unrelated threads' hot state is not packed together.
+
+### 5.3 Explicitly shared/atomic
+
+Remote bitmaps, abandoned notification/state, node-pool publication, and cold
+pressure/epoch signals. Shared records are isolated from owner-local lines.
+Padding follows ownership boundaries, not every structure.
+
+### 5.4 Cold global/page management
+
+Chunk summaries, run records, memory accounting, decay/pressure history, NUMA
+directories, thread registry, and abandoned slabs. Sharded locks are acceptable
+because these do not appear on the common small path.
+
+### 5.5 Guarding and MPK/PKU
+
+Portable protection is structural: disjoint mappings, inaccessible guard
+regions, debug bounds checks, read-only immutable tables, and metadata addresses
+never offered as payload. Normal malloc/free never toggles `mprotect()`.
+
+Linux/x86 protection keys are a later hardened mode. Pkeys tag mappings once;
+thread-local PKRU changes permissions without page-table edits. Keys are scarce,
+context-sensitive, have signal caveats, and `WRPKRU` is unprivileged. Thus:
+
+- MPK is defense-in-depth against accidental writes, not arbitrary code;
+- one key per metadata category may work; one per thread does not;
+- two permission changes per allocation are benchmarked and not default;
+- a lower-cost mode may protect only cold metadata, opening it on slow paths;
+- normal hot local/remote bitmaps remain writable;
+- signals/new threads must establish intended rights.
+
+Primary references: Linux kernel
+[Memory Protection Keys](https://docs.kernel.org/core-api/protection-keys.html)
+and [pkeys(7)](https://man7.org/linux/man-pages/man7/pkeys.7.html).
+
+## 6. Compact identity types
+
+```c
+typedef struct { uint32_t value; } nalloc_page_id;
+typedef struct { uint32_t value; } nalloc_chunk_id;
+typedef struct { uint32_t value; } nalloc_owner_token;
+typedef uint16_t nalloc_slot_id;
+typedef uint8_t  nalloc_class_id;
+```
+
+Conversions are centralized, inline, and debug-checked. Invalid sentinels are
+explicit and IDs are never silently interchangeable. `2^32 * 4 KiB = 16 TiB`;
+larger OS pages cover more. Chunk-local page indices need 9 bits. Slabs initially
+cap at 256 slots.
+
+Owner tokens are monotonically issued and never reused while a slab can refer
+to them. Wrap enters a safe slow/failure mode; it never aliases a live token.
+
+## 7. Size classes and slab shapes
+
+### 7.1 Candidate table
+
+The baseline candidate has 40 classes, 16-byte minimum alignment, and four
+classes per doubling above 128:
+
+```text
+16, 32, 48, 64, 80, 96, 112, 128,
+160, 192, 224, 256,
+320, 384, 448, 512,
+640, 768, 896, 1024,
+1280, 1536, 1792, 2048,
+2560, 3072, 3584, 4096,
+5120, 6144, 7168, 8192,
+10240, 12288, 14336, 16384,
+20480, 24576, 28672, 32768
+```
+
+This is not a frozen ABI. Its worst discontinuity approaches 25% rounding,
+which requires workload evidence. Generated 44/48-class candidates with tighter
+spacing compete on:
+
+```text
+requested-to-class waste + slab tail waste + resident control bytes
++ mapper latency/code + generated C++ text + alignment inflation
+```
+
+The checked-in generated table includes class size, alignment, slab pages, slot
+count, final-word mask, reciprocal, and specialization tier. Generation is
+offline and deterministically verified by CMake.
+
+### 7.2 Mapping
+
+- Through 128: tiny lookup indexed by rounded 16-byte quantum.
+- Above: `clz`/bit-width plus a small subgroup table or multiply/shift.
+- Constant C++ sizes: constexpr selection disappears at compile time.
+- No long branch chain or large request-indexed table.
+
+Alternatives are judged on latency, branches, table/text bytes, and x86-64 plus
+AArch64 assembly.
+
+### 7.3 Shape
+
+A slab is a payload-page run containing only user objects. It never crosses a
+512-page chunk, has at most 256 slots, is page-aligned, jointly limits tail waste
+and stranded pages, and initially caps at 128 KiB. Offline search chooses
+`slab_pages`/`slot_count` per class. Whether objects may cross pages is a search
+input because it trades tail waste against fault/TLB behavior.
+
+Normal malloc alignment is at least `alignof(max_align_t)`. Over-alignment up to
+a page may choose a compatible shape; wasteful/larger alignment uses a page run.
+External descriptors/run records retain free information, never a prefix.
+
+## 8. Slab mechanism
+
+### 8.1 Metadata layout
+
+Each anchor has independently addressed records:
+
+```text
+owner-local record (owner-only line)
+  local_free[4]          non-atomic availability bits
+  nonempty_word_mask     owner summary
+  density/list state     owner-only IDs/flags
+
+remote record (isolated shared line)
+  atomic remote_free[4]  returned, not drained
+  atomic lifecycle       OWNED/ABANDONED notification
+```
+
+Unused words disappear from specialized operations, though baseline direct
+records have a fixed maximum layout. Smaller local records may be tested;
+remote records remain per-slab isolated to avoid unrelated writer contention.
+
+Worst case is 128 metadata bytes per slab plus dense descriptors. A one-page
+16-byte slab has 256 slots and needs 64 actual local+remote bitmap bytes: two
+state bits/slot cost 1.5625%, or 3.125% with both dedicated lines. Larger slabs
+amortize line cost. Physical metadata overhead is benchmarked.
+
+No `used` atomic/counter changes each operation. Slow paths calculate exact
+occupancy from valid local bits and acquired remote snapshots.
+
+### 8.2 Local allocation
+
+TLS has one 32-bit active anchor per class (160 bytes for 40 classes), owner
+token, and NUMA pool ID. A second partial-hint array requires benchmark evidence;
+there is no default object-pointer cache.
+
+```c
+word_index = ctz(local->nonempty_word_mask);
+bits = local->local_free[word_index];
+slot = word_index * 64 + ctz(bits);
+local->local_free[word_index] = bits & (bits - 1);
+if (new_word == 0) clear summary bit;
+return slab_base + slot * class_size;
+```
+
+A current-word hint may remove one `ctz` if measured. Low/empty availability
+calls an out-of-line drain/select/acquire slow path.
+
+### 8.3 Local free
+
+Descriptor supplies class, immutable owner, and chunk-local anchor. If owner
+equals TLS, generated reciprocal/constant arithmetic finds the slot and sets
+the local bit. No atomic or payload access occurs. Debug validates object-start
+alignment and that the bit was clear.
+
+### 8.4 Remote free and drain
+
+Different owner:
+
+```c
+old = atomic_fetch_or_explicit(&remote_free[word], bit,
+                               memory_order_release);
+```
+
+Owner drain:
+
+```c
+remote = atomic_exchange_explicit(&remote_free[word], 0,
+                                  memory_order_acquire);
+assert((local_free[word] & remote) == 0);  /* debug */
+local_free[word] |= remote;
+```
+
+Release/acquire orders reuse after remote free. Sequential consistency is not
+needed. A pre-exchange OR is consumed; a post-exchange OR remains pending and
+unavailable until the next drain. No return is lost.
+
+Many writers to one word can contend. Four words distribute tiny-slot traffic,
+but adversarial hot-object sharing remains a required benchmark. Per-node
+shards/combining are later policies only if evidence warrants them.
+
+### 8.5 Lifecycle
+
+```text
+OWNED -> ABANDONED -> EMPTY -> OWNED (new lifetime)
+OWNED -------------> EMPTY -> OWNED (new lifetime)
+```
+
+Remote pending is bitmap state, not redundant lifecycle state. Full/dense/sparse
+are owner-local policy categories.
+
+At thread exit the owner stops allocation, drains, publishes nonempty slabs to
+the node abandoned set, then release-marks them abandoned. Remote frees continue
+to permanent remote records. A node reaper drains until empty, then returns
+pages.
+
+An abandoned live slab is not adopted for allocation. Empty reuse begins a new
+lifetime after no legitimate old free can exist; descriptors/owner are
+republished and state reset. Live adoption is a future experimental protocol,
+not baseline complexity. Stable ownership also tends to place different
+threads' objects on different cache lines, reducing application false sharing.
+
+## 9. Density and fragmentation policy
+
+Mechanism exposes occupancy; owner policy classifies:
+
+```text
+full          no local availability after drain
+dense partial above configurable occupancy threshold
+sparse        below threshold; allocation disabled
+empty         all valid bits local, remote empty
+```
+
+Allocation chooses the densest partial with capacity, then opens an empty slab.
+A newly sparse slab is retired from allocation so live objects can die naturally:
+
+```text
+new allocations -> dense active slabs
+sparse old slabs -> no new allocations -> eventually empty -> reclaim/cache
+```
+
+Hysteresis prevents category thrashing. Thresholds may vary by class/lifetime
+and memory pressure. Nonmoving policy cannot repair one immortal survivor;
+metrics must expose that honestly.
+
+```text
+object fragmentation = sum(usable bytes) / sum(requested live bytes)
+page fragmentation   = committed payload pages / ceil(live usable bytes / P)
+RSS fragmentation    = allocator-attributed RSS / live requested bytes
+metadata density     = resident metadata bytes / live requested MiB
+```
+
+Reports separate payload RSS, metadata RSS, retained dirty, unbacked reserved,
+absolute values, and high-water marks.
+
+## 10. Page/chunk allocation and NUMA
+
+A chunk has eight 64-bit free-page leaves plus summary. Single-page search uses
+two `ctz` operations. Run search uses word operations and cached prefix, suffix,
+and longest-free values. Node pools maintain hierarchical chunk-category
+bitmaps, not pointer trees. Chunk mutations are slow-path sharded/locked work.
+Slabs and normal medium runs stay within a chunk; larger runs use a top-level
+contiguous-chunk bitmap or large subregion.
+
+```text
+thread TLS -> current NUMA node -> sharded node pool -> node chunks
+           -> OS commit/first touch
+```
+
+Version one may expose one node, but every API accepts a pool/node handle. There
+is no mandatory singleton page heap. Stable ownership and first-touch place
+payload naturally; optional `mbind`/Windows hooks remain backend operations.
+Remote free never touches/migrates payload.
+
+## 11. Allocation regimes
+
+### Small
+
+Candidate requests through 32 KiB use generated slabs. The threshold is a build
+experiment; a poor shape may route to medium even if a class exists.
+
+### Medium
+
+Contiguous page runs stay inside the payload window. Every page descriptor
+routes to a head page. An arithmetically addressed external head record stores
+reserved start/count, returned offset, usable size, alignment, commit/zero
+state, and node. Allocation uses hierarchical run bitmaps; logical free and
+physical discard are separate. In-place `realloc` can shrink/grow adjacent
+pages under the pool lock.
+
+### Large
+
+Large allocations reserve a chunk-aligned extent in a dedicated portion of the
+same geometry and commit through the VM backend, preserving arithmetic lookup.
+Very large details live in the head record. Medium/large boundary candidates
+start at 256 KiB and 1 MiB but are benchmarked. Geometry exhaustion returns
+`ENOMEM`; an opaque outside-window map is not baseline.
+
+## 12. VM lifecycle
+
+The C backend exposes page/huge-page query, aligned reserve, commit, discard,
+release, protect/guard, optional NUMA bind/query, and pressure hooks.
+
+Linux candidate: anonymous `mmap(PROT_NONE)` reservation, accessibility for
+commit, and policy-selected `MADV_FREE` or `MADV_DONTNEED`. The latter discards
+anonymous contents and later access zero-faults. See
+[madvise(2)](https://man7.org/linux/man-pages/man2/madvise.2.html).
+
+Windows separates `MEM_RESERVE`, `MEM_COMMIT`, and `MEM_DECOMMIT`; `MEM_RESET`
+is a lazy-discard candidate. See Microsoft
+[VirtualAlloc](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc)
+and [Freeing Virtual Memory](https://learn.microsoft.com/en-us/windows/win32/memory/freeing-virtual-memory).
+
+Empty pages enter node-local retained caches. Reclamation considers retained
+thresholds, age, reuse/refault rate, manual purge, memory pressure, and 2 MiB
+chunk/huge-page density. It does not immediately decommit every empty page.
+Metadata persists until lifecycle marks a chunk unused; descriptor pages can be
+discarded only when the described chunk is inactive.
+
+THP may be advised for dense 2 MiB chunks. Reclaiming 4 KiB holes can split a
+huge page, so huge-page benefit is policy input. Explicit huge pages are later
+specialized large-allocation work.
+
+## 13. Mechanism versus policy
+
+Stable mechanisms:
+
+- VM backend;
+- geometry and compact IDs;
+- allocator-agnostic shadow mapper;
+- fixed/hierarchical bitmaps;
+- thread-owned slab primitive;
+- remote-return bitmap/drain;
+- stable-owner, empty-only transfer;
+- hierarchical page/run allocation;
+- generated size-class mapper interface;
+- zero-cost-when-disabled statistics primitives.
+
+Replaceable policies:
+
+- geometry profile, class/shape table, allocation thresholds;
+- active/partial slab count, drain threshold;
+- density thresholds/hysteresis and abandoned scan cadence;
+- empty retention/discard and huge-page preference;
+- NUMA placement/stealing;
+- C++ specialization tiers;
+- hardened protection.
+
+Policy calls mechanism. Mechanism does not call a global policy singleton.
+Compact configuration tables let benchmarks link variants without source edits.
+
+## 14. APIs
+
+### 14.1 C
+
+Prefixed symbols come first:
+
+```c
+void *nalloc_malloc(size_t size);
+void *nalloc_calloc(size_t count, size_t size);
+void *nalloc_realloc(void *pointer, size_t size);
+void  nalloc_free(void *pointer);
+void *nalloc_aligned_alloc(size_t alignment, size_t size);
+int   nalloc_posix_memalign(void **out, size_t alignment, size_t size);
+```
+
+Optional interposition exports platform names only after bootstrap, recursion,
+fork, TLS teardown, and loader tests pass.
+
+```c
+void *nalloc_allocate_runtime(size_t size, size_t alignment, unsigned flags);
+void  nalloc_deallocate_runtime(void *pointer);
+void  nalloc_deallocate_known_class(void *pointer,
+                                    nalloc_class_id class_id);
+```
+
+Lower layers expose class/slab/page operations only to policy and never call
+public allocation. `calloc` checks multiplication; fresh-zero state may avoid
+clearing. `realloc` uses descriptor-derived usable size, never a header.
+
+### 14.2 C++
+
+The compiled adapter provides scalar/array, sized, aligned, sized-aligned, and
+nothrow new/delete variants. Throwing new implements new-handler behavior and
+throws `std::bad_alloc` only from its exception-enabled translation unit; the C
+core returns null.
+
+```cpp
+template<std::size_t Size, std::size_t Alignment>
+void* allocate_fixed();
+
+template<class T> T* allocate_object();
+template<class T> void deallocate_object(T*) noexcept;
+```
+
+Typed allocation returns raw storage; construction stays separate. An optional
+`nalloc::allocator<T>` supports allocator-aware libraries.
+
+Specialization tiers:
+
+1. Measured hottest classes inline TLS/bitmap/address logic.
+2. Other small classes constexpr-select then call one shared class function.
+3. Medium/large/aligned/init and all slow paths are out of line/noinline.
+
+There are at most class specializations, never per-`T`. Global replaceable
+operators remain ABI boundaries; ordinary `new T` constant propagation depends
+on optimization/LTO, while explicit helpers guarantee compile-time selection.
+Sized delete skips runtime size-to-class mapping, but still performs arithmetic
+descriptor lookup to recover slab anchor and owner routing. Speed and `.text`
+are both gates.
+
+## 15. Source and build architecture
+
+```text
+include/nalloc/nalloc.h          public C API
+include/nalloc/nalloc.hpp        narrow C++ API
+src/base/                        bits, atomics, IDs, attributes
+src/geometry/                    address and shadow mapping
+src/vm/                          platform-neutral VM contract
+src/platform/posix/              mmap/madvise backend
+src/platform/windows/            VirtualAlloc backend
+src/page/                        chunks and run bitmaps
+src/slab/                        local/remote mechanisms
+src/policy/                      size, density, reclaim, NUMA
+src/runtime/                     regime dispatch and C API
+src/cxx/                         new/delete adapter
+src/interpose/                   optional interposition
+generated/                       checked-in class tables
+tests/                           GoogleTest suites
+benchmarks/                      Google Benchmark/workloads
+tools/                           generators/report tools
+cmake/                           adapted Latte helpers
+```
+
+CMake 3.24+, Ninja presets, CTest, and targets such as `nalloc_geometry`,
+`nalloc_vm`, `nalloc_bitmap`, `nalloc_page`, `nalloc_slab`, `nalloc_core`,
+`nalloc_cxx`, and optional `nalloc_interpose` are planned. Namespaced aliases
+serve consumers. Small libraries/object targets let primitive tests run without
+initializing/interposing the allocator.
+
+Core uses `c_std_17`, no extensions, hidden internals, target warnings. Public
+C++ requires C++17. Normal C++ allocator targets disable RTTI/exceptions; the
+throwing adapter alone enables exceptions. Consumer flags are not modified.
+
+Presets from the beginning: `dev` (GoogleTest), `sanitize` (ASan+UBSan component
+tests), `tsan` (protocol tests), `benchmark` (Google Benchmark/comparisons), and
+`tidy` (dependency-aware C/C++ tidy). Sanitizers test mechanisms with system
+allocation; full interposition has dedicated processes to avoid conflicts.
+
+GoogleTest/Benchmark are pinned with `FetchContent` and support system/offline
+packages. They fetch only when enabled. The adapted Latte formatter covers C and
+C++; tidy sets both language properties. Formatting initially uses Latte's
+LLVM-derived two-space, 80-column style.
+
+## 16. Comparison with current jemalloc and TCMalloc
+
+Checked 2026-08-24 against jemalloc `dev`
+`e36a0fa5bc1e1090362505ac4af4408466ba5163` and Google TCMalloc `master`
+`1951a624018424a44a41c566377d4af700a4dab7`.
+
+| Topic | nalloc | jemalloc | Google TCMalloc |
+|---|---|---|---|
+| Small organization | Stable thread-owned class slab/local bitmap | Arena bins/slabs plus thread caches | Size classes, default per-CPU front end, transfer/central caches and spans |
+| Fast cache | One active slab ID/class; no object-pointer array | Per-thread cache-bin pointer stacks | Per-CPU pointer arrays via rseq; legacy per-thread freelists |
+| Free state | External local plus isolated atomic remote bitmap | External slab bitmap in `slab_data_t`/`edata_t` | Span bitmap for bounded counts; otherwise compressed indices in free objects |
+| Payload metadata | Forbidden, including freed slots | Slab/extent data and tcache stacks external; normal free need not create payload nodes | Some central Span freelists write free-object storage; front end is external |
+| Pointer lookup | Fixed-window arithmetic to 8-byte descriptor | `emap`/rtree for unsized free | Compile-time pages plus 2/3-level radix pagemap to Span |
+| Remote free | Direct one-atomic bitmap to stable owner | Freeing-thread tcache, later arena/bin batch flush | Current CPU/thread cache, later transfer/central batches |
+| Local atomics | None on ordinary alloc/free | Tcache thread-local | Per-CPU rseq avoids lock/atomic critical sequence; legacy is local |
+| Sharing | Owner-local and remote-shared lines separated | Local tcache; shared arena/bin refill/flush | Per-CPU metadata shared through rseq; central synchronization on batches |
+| Reclamation | Density policy plus retained cache | Dirty/muzzy decay, background purge, extent/HPA machinery | Legacy pageheap or hugepage-aware Temeraire |
+| Density | Object/page/RSS metrics; sparse slabs stop allocations | Mature size/slab/extent policies and decay | Span utilization and hugepage filler explicitly pack pages |
+| NUMA | Node pools in initial API shape | Arenas reduce contention; not the same stable-owner routing | Per-CPU frontend; not the same stable-thread slab model |
+| Metadata footprint | 0.195% dense base plus sparse per-slab/run shadows; target is measured resident bytes | Mature compact extent/slab metadata plus configurable tcache/arena overhead | Span/pagemap plus configurable per-CPU/thread pointer-cache capacity |
+| Code footprint | Explicit hot `.text` and specialization budgets; small feature baseline | Broad mature feature/configuration surface | Broad highly optimized rseq, sampling, transfer, and hugepage machinery |
+| Scope | Deliberately constrained, compact IDs/shadows | Broad configuration, hooks, profiling, stats, platforms | Sophisticated rseq, sampling, caches, hugepage backend |
+| Cold free | No bookkeeping payload access | External tcache/bitmap; optional junk fill touches | External frontend, but central freelist may write free object by representation |
+
+jemalloc's unsized fast free obtains context through `emap`, while sized free
+can construct context directly in common cases. Cache bins are external pointer
+stacks and slab allocation uses external extent data. Primary sources:
+[jemalloc.c](https://github.com/jemalloc/jemalloc/blob/dev/src/jemalloc.c),
+[cache_bin.h](https://github.com/jemalloc/jemalloc/blob/dev/include/jemalloc/internal/cache_bin.h),
+[slab_data.h](https://github.com/jemalloc/jemalloc/blob/dev/include/jemalloc/internal/slab_data.h),
+and the [jemalloc manual](https://jemalloc.net/jemalloc.3.html).
+
+TCMalloc's documented default is per-CPU caching via restartable sequences;
+pointers batch through transfer/central caches and its pagemap is radix-based.
+Its hugepage backend explicitly packs used pages, a strong precedent for
+physical density. Primary sources: TCMalloc
+[design](https://google.github.io/tcmalloc/design.html),
+[Span source](https://github.com/google/tcmalloc/blob/master/tcmalloc/span.cc),
+and [Temeraire](https://google.github.io/tcmalloc/temeraire.html).
+
+No individual mechanism is claimed as novel. Classes, slabs, bitmaps, compact
+indices, shadows, ownership, remote aggregation, hierarchical bitmaps, decay,
+and hugepage packing have precedent. The experiment is their combination under
+strict constraints: arithmetic shadows, no allocator state in payload, stable
+live ownership, separate owner/remote lines, pointer-free TLS, and explicit
+RSS/code budgets.
+
+> Hypothesis: this constrained combination may approach TCMalloc-class small
+> allocation performance with less resident metadata/code and a denser physical
+> working set.
+
+It remains false until benchmark gates demonstrate it.
+
+## 17. Observability and benchmark contract
+
+Disabled instrumentation adds no hot writes. Snapshot APIs report reserved,
+committed, resident-estimated, retained, decommitted, live requested/usable,
+payload/metadata, density categories, remote pending, faults, and per-node data.
+
+Comparisons run as separate identical seeded processes against system malloc,
+current jemalloc, current Google TCMalloc where available, and nalloc policies.
+
+Workloads include single/multithread scaling; same-owner/all-remote;
+producer-consumer, fan-in/out; random/realistic sizes; short/mixed/long lifetime;
+burst/idle/refault; sparse survivors; medium/large/aligned/realloc; and NUMA
+local/cross-node patterns.
+
+Metrics include throughput, cycles/op and latency tails; minor/major faults;
+RSS/PSS, committed and retained; object/page/RSS fragmentation; resident
+metadata/live MiB; cache, branch, TLB, LLC and HITM counters; atomic contention;
+`.text`/hot symbols; and C++ fixed-path assembly.
+
+Primitive Google Benchmarks exist before full malloc:
+
+```text
+shadow lookup; ID/address conversion; size mapping; local bitmaps;
+remote fetch_or; remote drain; hierarchical page/run search;
+descriptor decode; reciprocal slot arithmetic
+```
+
+A cold-free test evicts/discards a still-valid anonymous payload page, frees the
+object, and measures residency/faults while accounting for competitor debug
+filling. Harness control data is preallocated; warmup/measurement are separated;
+interposed allocators run in child executables. Seeds, affinity, kernel, CPU,
+page/THP state, allocator revisions, and compiler flags are recorded.
+
+## 18. Correctness strategy
+
+GoogleTest suites cover mechanisms independently:
+
+- geometry boundaries and multiple page sizes;
+- every descriptor kind/encoding;
+- every request/alignment class boundary;
+- shapes, masks, reciprocals, exact slot starts;
+- bitmap zero/full/partial/multiword cases;
+- exhaustive modeled remote-set/drain interleavings;
+- randomized atomic producer/drainer stress;
+- duplicate detection and owner exit races;
+- empty-only reuse and token non-aliasing;
+- page-run split/coalesce and summaries;
+- decommit/recommit with external metadata intact;
+- VM error injection/rollback;
+- API overflow, alignment, realloc, and new-handler semantics.
+
+Stress tests use an independent shadow model, randomized transfers/lifetimes,
+and verify unique live addresses/content. TSan and ASan/UBSan test components
+without nalloc interposition. Full interposition uses dedicated debug and
+unsanitized processes. A small exhaustive scheduler/model is required for
+remote bitmap and abandonment before optimization. Disassembly checks are
+size/invariant snapshots, not byte-exact tests.
+
+## 19. Initial non-goals
+
+- moving objects or live slab migration;
+- production allocation stack profiling;
+- arbitrary user arenas or unbounded heap windows;
+- defense against arbitrary instruction execution;
+- parity with every jemalloc/TCMalloc extension;
+- fixed claims that candidate classes/thresholds are optimal.
+
+These exclusions make fast-path and code-footprint constraints credible.
+Features require measured benefit while preserving a simple baseline.
