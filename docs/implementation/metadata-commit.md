@@ -179,4 +179,6 @@ owner-local integration is recorded in [page-arena.md](page-arena.md).
 Descriptor publication is implemented in
 [descriptor-publication.md](descriptor-publication.md), and standalone run-head
 state in [run-head.md](run-head.md). Guarded run-shadow commitment and
-owner-registry recovery are the next acquisition boundary.
+its arithmetic resolver are the next acquisition boundary; owner recovery is
+recorded in [owner-recovery.md](owner-recovery.md) and
+[returned-run.md](returned-run.md).

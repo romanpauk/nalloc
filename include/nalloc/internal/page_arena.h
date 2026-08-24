@@ -98,6 +98,13 @@ nalloc_page_arena_release_described_run_checked(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);
 
+/* Read-only returned-run preflight. The span must be an allocated page-run,
+ * not a slab, in one of this exact owner's described chunks. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_page_arena_described_page_run_is_canonical(
+    const nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count);
+
 /* Refill claims one chunk and publishes its lifecycle only after its external
  * page bitmap is committed and initialized. It never polls another owner. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result

@@ -116,6 +116,6 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 
 ## Next boundary
 
-Integrate detached returned-run validation and bitmap return with the recovery
-transaction. Guarded allocation/mapping of the manifest and run-head planes
-remains a separate VM slice.
+Detached returned-run validation and bitmap return are integrated in
+[returned-run.md](returned-run.md). Guarded allocation/mapping of the manifest
+and run-head planes remains a separate VM slice.

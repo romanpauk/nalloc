@@ -53,17 +53,24 @@ nalloc_owner_recovery_metadata_is_ready(const nalloc_page_arena *arena,
 
 static bool nalloc_owner_recovery_transition_until_stable(
     nalloc_owner_registry_record *record, nalloc_owner_token token,
-    nalloc_owner_registry_state expected_state, bool publish_active) {
+    nalloc_owner_registry_state desired_state) {
   for (;;) {
-    const nalloc_owner_registry_result result =
-        publish_active ? nalloc_owner_registry_publish_adopted(record, token)
-                       : nalloc_owner_registry_restore_abandoned(record, token);
+    nalloc_owner_registry_result result = NALLOC_OWNER_REGISTRY_INVALID;
+    if (desired_state == NALLOC_OWNER_REGISTRY_ACTIVE) {
+      result = nalloc_owner_registry_publish_adopted(record, token);
+    } else if (desired_state == NALLOC_OWNER_REGISTRY_ABANDONED) {
+      result = nalloc_owner_registry_restore_abandoned(record, token);
+    } else if (desired_state == NALLOC_OWNER_REGISTRY_QUARANTINED) {
+      result = nalloc_owner_registry_quarantine_adopting(record, token);
+    } else {
+      return false;
+    }
     if (result == NALLOC_OWNER_REGISTRY_OK) {
       return true;
     }
     nalloc_owner_registry_snapshot snapshot;
     if (!nalloc_owner_registry_snapshot_read(record, &snapshot) ||
-        snapshot.state != expected_state ||
+        snapshot.state != NALLOC_OWNER_REGISTRY_ADOPTING ||
         !nalloc_owner_token_equal(snapshot.token, token)) {
       return false;
     }
@@ -104,7 +111,7 @@ static nalloc_owner_recovery_result nalloc_owner_recovery_reject(
     uint16_t record_count, nalloc_owner_registry_record *record,
     nalloc_owner_token token) {
   if (!nalloc_owner_recovery_transition_until_stable(
-          record, token, NALLOC_OWNER_REGISTRY_ADOPTING, false)) {
+          record, token, NALLOC_OWNER_REGISTRY_ABANDONED)) {
     return NALLOC_OWNER_RECOVERY_STRANDED;
   }
   return nalloc_abandoned_set_publish(set, records, record_count, token) ==
@@ -113,14 +120,25 @@ static nalloc_owner_recovery_result nalloc_owner_recovery_reject(
              : NALLOC_OWNER_RECOVERY_UNSIGNALED;
 }
 
+static nalloc_owner_recovery_result
+nalloc_owner_recovery_quarantine(nalloc_owner_registry_record *record,
+                                 nalloc_owner_token token) {
+  return nalloc_owner_recovery_transition_until_stable(
+             record, token, NALLOC_OWNER_REGISTRY_QUARANTINED)
+             ? NALLOC_OWNER_RECOVERY_QUARANTINED
+             : NALLOC_OWNER_RECOVERY_STRANDED;
+}
+
 nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt(
     nalloc_abandoned_set *set, nalloc_owned_chunk_manifest *manifests,
     nalloc_owner_registry_record *records, uint16_t record_count,
+    nalloc_returned_run_source returned_runs,
     const nalloc_geometry_layout *layout, uint8_t start_group,
     uint8_t group_budget, nalloc_page_arena *arena,
     nalloc_owner_token *adopted_token) {
   if (set == NULL || manifests == NULL || records == NULL || layout == NULL ||
-      arena == NULL || adopted_token == NULL || record_count == 0U ||
+      returned_runs.resolve == NULL || arena == NULL || adopted_token == NULL ||
+      record_count == 0U ||
       record_count > NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX) {
     return NALLOC_OWNER_RECOVERY_INVALID;
   }
@@ -145,8 +163,19 @@ nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt(
     return nalloc_owner_recovery_reject(set, records, record_count,
                                         &records[slot], token);
   }
+  nalloc_page_id first_run = nalloc_page_id_invalid();
+  if (nalloc_owner_registry_take_returned_runs(
+          &records[slot], token, &first_run) != NALLOC_OWNER_REGISTRY_OK) {
+    return nalloc_owner_recovery_quarantine(&records[slot], token);
+  }
+  const nalloc_returned_run_result reclaimed =
+      nalloc_returned_run_reclaim_chain(&candidate, layout, returned_runs,
+                                        first_run);
+  if (reclaimed.outcome != NALLOC_RETURNED_RUN_OK) {
+    return nalloc_owner_recovery_quarantine(&records[slot], token);
+  }
   if (!nalloc_owner_recovery_transition_until_stable(
-          &records[slot], token, NALLOC_OWNER_REGISTRY_ADOPTING, true)) {
+          &records[slot], token, NALLOC_OWNER_REGISTRY_ACTIVE)) {
     return NALLOC_OWNER_RECOVERY_STRANDED;
   }
   *arena = candidate;

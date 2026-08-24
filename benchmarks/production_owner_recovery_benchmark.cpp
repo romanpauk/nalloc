@@ -15,6 +15,10 @@ constexpr std::uint32_t recovery_group_count = 4U;
 constexpr std::uint16_t recovery_record_count = 4U;
 constexpr std::uint16_t recovery_slot = 2U;
 
+bool no_returned_run(void *, nalloc_page_id, nalloc_run_head_record **) {
+  return false;
+}
+
 bool reset_recovery_claim_plane() {
   for (std::uint32_t group = 0U; group < recovery_group_count; ++group) {
     if (!nalloc_test_chunk_claim_group_reset(
@@ -97,7 +101,8 @@ BENCHMARK_DEFINE_F(OwnerRecoveryFixture, stable_domain_handoff)
                   nalloc_test_abandoned_set(0U),
                   nalloc_test_owned_chunk_manifest(0U),
                   nalloc_test_owner_registry_record(0U), recovery_record_count,
-                  &layout_, 0U, 1U, &restored, &adopted)
+                  {no_returned_run, nullptr}, &layout_, 0U, 1U, &restored,
+                  &adopted)
             : NALLOC_OWNER_RECOVERY_INVALID;
     benchmark::DoNotOptimize(recovered);
     benchmark::DoNotOptimize(restored);

@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define NALLOC_TEST_RUN_HEAD_RECORD_COUNT UINT32_C(512)
+#define NALLOC_TEST_RUN_HEAD_RECORD_COUNT UINT32_C(4096)
 
 bool nalloc_test_run_head_record_reset(uint32_t record_index);
 bool nalloc_test_run_head_record_range_reset(uint32_t first_record,

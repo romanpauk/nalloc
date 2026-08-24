@@ -129,4 +129,5 @@ selection and the exclusive owner-local page arena are recorded in
 [page-arena.md](page-arena.md). Descriptor publication and retirement are
 recorded in [descriptor-publication.md](descriptor-publication.md). Standalone
 run-head state is recorded in [run-head.md](run-head.md); guarded run-shadow
-commitment and owner-registry recovery remain.
+commitment remains, while owner-registry recovery is recorded in
+[owner-recovery.md](owner-recovery.md) and [returned-run.md](returned-run.md).

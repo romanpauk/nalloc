@@ -99,6 +99,12 @@ nalloc_owner_registry_publish_adopted(nalloc_owner_registry_record *record,
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_registry_result
 nalloc_owner_registry_restore_abandoned(nalloc_owner_registry_record *record,
                                         nalloc_owner_token token);
+/* A sole adopter that cannot preserve detached cleanup ownership terminally
+ * quarantines the exact domain. Existing publisher leases may still release;
+ * new leases are rejected. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_owner_registry_result
+nalloc_owner_registry_quarantine_adopting(nalloc_owner_registry_record *record,
+                                          nalloc_owner_token token);
 
 /* Publication leases pin final token reuse, not abandonment/adoption. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_registry_result

@@ -2,8 +2,8 @@
 
 Date: 2026-08-24
 
-Status: standalone production state mechanism and owner-registry publication
-implemented; guarded run-shadow commitment and page-arena integration remain
+Status: production state, registry publication, and page-arena retirement
+integration implemented; guarded run-shadow commitment remains
 
 ## Boundary
 
@@ -154,7 +154,7 @@ notes are in
 
 ## Next boundary
 
-The owner registry and returned-run head are complete. Publish abandoned owner
-domains globally, connect their adoption to chunk lifecycles, then integrate
-guarded run-record commitment and the complete descriptor/run/page retirement
-transaction.
+The complete descriptor/run/page retirement transaction is implemented in
+[returned-run.md](returned-run.md) and integrated with stable-domain recovery.
+Choose guarded run-record commitment geometry and provide its arithmetic
+resolver next.

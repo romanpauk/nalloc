@@ -74,9 +74,10 @@ static bool nalloc_owner_registry_snapshot_is_canonical(
   case NALLOC_OWNER_REGISTRY_CLOSING:
     return nalloc_owner_token_is_valid(snapshot.token);
   case NALLOC_OWNER_REGISTRY_AVAILABLE:
-  case NALLOC_OWNER_REGISTRY_QUARANTINED:
     return nalloc_owner_token_is_valid(snapshot.token) &&
            snapshot.publisher_count == 0U;
+  case NALLOC_OWNER_REGISTRY_QUARANTINED:
+    return nalloc_owner_token_is_valid(snapshot.token);
   default:
     return false;
   }
@@ -295,6 +296,14 @@ nalloc_owner_registry_restore_abandoned(nalloc_owner_registry_record *record,
 }
 
 nalloc_owner_registry_result
+nalloc_owner_registry_quarantine_adopting(nalloc_owner_registry_record *record,
+                                          nalloc_owner_token token) {
+  return nalloc_owner_registry_transition(
+      record, token, NALLOC_OWNER_REGISTRY_ADOPTING,
+      NALLOC_OWNER_REGISTRY_QUARANTINED, memory_order_release);
+}
+
+nalloc_owner_registry_result
 nalloc_owner_registry_publisher_acquire(nalloc_owner_registry_record *record,
                                         nalloc_owner_token token) {
   if (record == NULL) {
@@ -341,7 +350,8 @@ nalloc_owner_registry_publisher_release(nalloc_owner_registry_record *record,
         (snapshot.state != NALLOC_OWNER_REGISTRY_ACTIVE &&
          snapshot.state != NALLOC_OWNER_REGISTRY_ABANDONED &&
          snapshot.state != NALLOC_OWNER_REGISTRY_ADOPTING &&
-         snapshot.state != NALLOC_OWNER_REGISTRY_CLOSING) ||
+         snapshot.state != NALLOC_OWNER_REGISTRY_CLOSING &&
+         snapshot.state != NALLOC_OWNER_REGISTRY_QUARANTINED) ||
         snapshot.publisher_count == 0U) {
       return nalloc_owner_registry_snapshot_is_canonical(snapshot)
                  ? NALLOC_OWNER_REGISTRY_STATE_MISMATCH
@@ -539,8 +549,7 @@ bool nalloc_owner_registry_is_canonical(
     return true;
   }
   if ((snapshot.state == NALLOC_OWNER_REGISTRY_UNINITIALIZED ||
-       snapshot.state == NALLOC_OWNER_REGISTRY_AVAILABLE ||
-       snapshot.state == NALLOC_OWNER_REGISTRY_QUARANTINED) &&
+       snapshot.state == NALLOC_OWNER_REGISTRY_AVAILABLE) &&
       nalloc_page_id_is_valid(nalloc_owner_registry_queue_head(queue))) {
     return false;
   }

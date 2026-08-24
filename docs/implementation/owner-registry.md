@@ -8,7 +8,8 @@ remote return for medium page runs by connecting the external
 [run-head record](run-head.md) to a versioned MPSC head. It does not allocate
 the registry plane, commit the guarded run shadow, or mutate an owner-local page
 arena. Abandoned-domain publication is now a separate level-triggered bitmap;
-see [abandoned-set.md](abandoned-set.md).
+see [abandoned-set.md](abandoned-set.md). Stable-domain recovery now consumes
+one detached chain through [returned-run.md](returned-run.md).
 
 ## Representation and limits
 
@@ -52,7 +53,9 @@ UNINITIALIZED -> INITIALIZING -> ACTIVE -> CLOSING -> AVAILABLE
                                    |
                                    v
                                ABANDONED -> ADOPTING -> ACTIVE
-                                      \------<------/
+                                      \------<------/   |
+                                                        v
+                                                   QUARANTINED
 
 generation exhaustion -> QUARANTINED
 ```
@@ -64,6 +67,13 @@ through adoption; live descriptors therefore need no rewrite. Each lifecycle
 operation is one exact CAS and returns immediately on interference. Policy may
 retry or select other work, but the mechanism never waits for a state owned by
 another thread.
+
+An adopter that cannot preserve ownership of an acquire-detached cleanup chain
+terminally transitions the exact domain from `ADOPTING` to `QUARANTINED`.
+New publication leases reject that state. A lease acquired before quarantine
+may still publish external cleanup state and release its count, so quarantined
+records deliberately retain both their returned head and any nonzero in-flight
+publisher count.
 
 Final token reuse has a stronger precondition. The caller must independently
 prove that no live descriptor can begin a new publication, then transition
@@ -171,5 +181,7 @@ without an intrusive token link, and the
 [owned-chunk manifest](owned-chunk-manifest.md) preserves its private arena.
 [Stable-domain owner recovery](owner-recovery.md) now connects those pieces to
 committed-metadata preflight, exact validation, rejection rollback, and
-reactivation. Returned-run reconciliation and guarded lazy commitment of the
-manifest/run-head shadows follow as separate slices.
+reactivation. [Returned-run reconciliation](returned-run.md) now consumes one
+detached chain and adds terminal exact-domain quarantine when cleanup ownership
+cannot be preserved. Guarded lazy commitment of the manifest/run-head shadows
+follows.

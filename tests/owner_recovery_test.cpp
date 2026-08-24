@@ -9,6 +9,7 @@
 #include "test-support/chunk_claim_groups.h"
 #include "test-support/owned_chunk_manifests.h"
 #include "test-support/owner_registry_records.h"
+#include "test-support/run_head_records.h"
 
 namespace {
 
@@ -24,6 +25,19 @@ bool reset_claim_plane() {
     }
   }
   return nalloc_test_chunk_claim_directory_reset(0U, group_count);
+}
+
+bool no_returned_run(void *, nalloc_page_id, nalloc_run_head_record **) {
+  return false;
+}
+
+bool resolve_test_run(void *, nalloc_page_id page,
+                      nalloc_run_head_record **record) {
+  if (record == nullptr) {
+    return false;
+  }
+  *record = nalloc_test_run_head_record(page.value);
+  return *record != nullptr;
 }
 
 nalloc_owner_registry_state registry_state(std::uint16_t slot) {
@@ -93,10 +107,48 @@ protected:
 
   nalloc_owner_recovery_result adopt(nalloc_page_arena *arena,
                                      nalloc_owner_token *token) {
+    return adopt_with_source(arena, token, {no_returned_run, nullptr});
+  }
+
+  nalloc_owner_recovery_result
+  adopt_with_source(nalloc_page_arena *arena, nalloc_owner_token *token,
+                    nalloc_returned_run_source source) {
     return nalloc_owner_recovery_try_adopt(
         nalloc_test_abandoned_set(0U), nalloc_test_owned_chunk_manifest(0U),
-        nalloc_test_owner_registry_record(0U), record_count, &layout_, 0U, 1U,
-        arena, token);
+        nalloc_test_owner_registry_record(0U), record_count, source, &layout_,
+        0U, 1U, arena, token);
+  }
+
+  nalloc_page_id publish_medium_return(nalloc_page_arena *arena,
+                                       nalloc_owner_token owner) {
+    nalloc_page_id page = nalloc_page_id_invalid();
+    EXPECT_TRUE(nalloc_page_arena_allocate_run(
+        arena, &layout_, 0U, NALLOC_RUN_HEAD_MIN_PAGES, &page));
+    nalloc_page_descriptor descriptor{};
+    EXPECT_TRUE(nalloc_page_descriptor_make_page_run(
+        {page, NALLOC_RUN_HEAD_MIN_PAGES, 0U}, &descriptor));
+    EXPECT_EQ(nalloc_page_arena_publish_reserved_run(
+                  arena, &layout_, backend_, page, NALLOC_RUN_HEAD_MIN_PAGES,
+                  descriptor)
+                  .outcome,
+              NALLOC_PAGE_ARENA_OK);
+    EXPECT_TRUE(nalloc_test_run_head_record_reset(page.value));
+    nalloc_run_head_stamp stamp{};
+    const std::size_t span = layout_.page_size * NALLOC_RUN_HEAD_MIN_PAGES;
+    EXPECT_LE(span, UINT32_MAX);
+    EXPECT_EQ(
+        nalloc_run_head_activate(
+            nalloc_test_run_head_record(page.value), owner,
+            {static_cast<std::uint32_t>(span), NALLOC_RUN_HEAD_MIN_PAGES, 0U,
+             0U, static_cast<std::uint8_t>(layout_.geometry.page_shift),
+             NALLOC_RUN_HEAD_FLAG_COMMITTED},
+            &stamp),
+        NALLOC_RUN_HEAD_OK);
+    EXPECT_EQ(nalloc_owner_registry_return_run(
+                  nalloc_test_owner_registry_record(0U), owner, page,
+                  nalloc_test_run_head_record(page.value), stamp),
+              NALLOC_OWNER_REGISTRY_OK);
+    return page;
   }
 
   const nalloc_vm_backend *backend_{};
@@ -228,6 +280,74 @@ TEST_F(OwnerRecoveryPlatform, PausedRemotePublisherDoesNotBlockAdoption) {
 }
 
 TEST_F(OwnerRecoveryPlatform,
+       AdoptionReconcilesDetachedReturnedRunBeforeReactivation) {
+  require_layout();
+  nalloc_page_arena original{};
+  const nalloc_owner_token owner = activate(0U, &original);
+  static_cast<void>(acquire(&original, 0U));
+  const nalloc_page_id returned = publish_medium_return(&original, owner);
+  ASSERT_EQ(abandon(&original, owner), NALLOC_OWNER_RECOVERY_OK);
+
+  nalloc_page_arena restored{};
+  nalloc_owner_token adopted{};
+  ASSERT_EQ(adopt_with_source(&restored, &adopted, {resolve_test_run, nullptr}),
+            NALLOC_OWNER_RECOVERY_OK);
+  EXPECT_EQ(registry_state(0U), NALLOC_OWNER_REGISTRY_ACTIVE);
+  nalloc_run_head_snapshot snapshot{};
+  ASSERT_TRUE(nalloc_run_head_snapshot_read(
+      nalloc_test_run_head_record(returned.value), &snapshot));
+  EXPECT_EQ(snapshot.state, NALLOC_RUN_HEAD_AVAILABLE);
+  nalloc_page_id reused = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(
+      &restored, &layout_, 0U, NALLOC_RUN_HEAD_MIN_PAGES, &reused));
+  EXPECT_EQ(reused.value, returned.value);
+}
+
+TEST_F(OwnerRecoveryPlatform,
+       CorruptDetachedChainQuarantinesOnlyExactDomainAndReleasesOldLease) {
+  require_layout();
+  nalloc_page_arena original{};
+  const nalloc_owner_token owner = activate(0U, &original);
+  static_cast<void>(acquire(&original, 0U));
+  const nalloc_page_id returned = publish_medium_return(&original, owner);
+  nalloc_run_head_record *const record =
+      nalloc_test_run_head_record(returned.value);
+  nalloc_run_head_snapshot run{};
+  ASSERT_TRUE(nalloc_run_head_snapshot_read(record, &run));
+  ASSERT_TRUE(nalloc_run_head_returned_next_update(
+      record, {run.owner, run.generation},
+      nalloc_page_id_make(layout_.geometry.page_count)));
+  ASSERT_EQ(abandon(&original, owner), NALLOC_OWNER_RECOVERY_OK);
+  ASSERT_EQ(nalloc_owner_registry_publisher_acquire(
+                nalloc_test_owner_registry_record(0U), owner),
+            NALLOC_OWNER_REGISTRY_OK);
+
+  nalloc_page_arena output{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &output, nalloc_owner_token_make(UINT32_C(888))));
+  nalloc_owner_token adopted = nalloc_owner_token_make(UINT32_C(889));
+  EXPECT_EQ(adopt_with_source(&output, &adopted, {resolve_test_run, nullptr}),
+            NALLOC_OWNER_RECOVERY_QUARANTINED);
+  EXPECT_EQ(output.owner.value, 888U);
+  EXPECT_EQ(adopted.value, 889U);
+  EXPECT_EQ(registry_state(0U), NALLOC_OWNER_REGISTRY_QUARANTINED);
+  EXPECT_TRUE(nalloc_owner_registry_is_canonical(
+      nalloc_test_owner_registry_record(0U)));
+  EXPECT_EQ(nalloc_owner_registry_publisher_acquire(
+                nalloc_test_owner_registry_record(0U), owner),
+            NALLOC_OWNER_REGISTRY_STATE_MISMATCH);
+  ASSERT_EQ(nalloc_owner_registry_publisher_release(
+                nalloc_test_owner_registry_record(0U), owner),
+            NALLOC_OWNER_REGISTRY_OK);
+  nalloc_owner_registry_snapshot registry{};
+  ASSERT_TRUE(nalloc_owner_registry_snapshot_read(
+      nalloc_test_owner_registry_record(0U), &registry));
+  EXPECT_EQ(registry.publisher_count, 0U);
+  EXPECT_TRUE(nalloc_owner_registry_is_canonical(
+      nalloc_test_owner_registry_record(0U)));
+}
+
+TEST_F(OwnerRecoveryPlatform,
        GenerationMismatchRollsBackAndRepublishesAbandonedDomain) {
   require_layout();
   nalloc_page_arena original{};
@@ -282,7 +402,8 @@ TEST_F(OwnerRecoveryPlatform, EmptyAndInvalidRequestsPreserveOutputs) {
                                           nalloc_owner_token_invalid()),
             NALLOC_OWNER_RECOVERY_INVALID);
   EXPECT_EQ(nalloc_owner_recovery_try_adopt(nullptr, nullptr, nullptr, 0U,
-                                            nullptr, 0U, 0U, nullptr, nullptr),
+                                            {nullptr, nullptr}, nullptr, 0U, 0U,
+                                            nullptr, nullptr),
             NALLOC_OWNER_RECOVERY_INVALID);
 }
 

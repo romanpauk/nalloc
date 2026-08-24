@@ -214,4 +214,5 @@ is implemented in [descriptor-publication.md](descriptor-publication.md).
 Stable-domain registry recovery now uses the read-only commitment preflight and
 is recorded in [owner-recovery.md](owner-recovery.md). Standalone run-head state
 is implemented in [run-head.md](run-head.md); guarded run-shadow commitment and
-returned-run drain integration remain separate.
+its arithmetic resolver remain separate. Returned-run drain integration is
+implemented in [returned-run.md](returned-run.md).

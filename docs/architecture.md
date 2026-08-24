@@ -806,8 +806,9 @@ See [implementation/owner-recovery.md](implementation/owner-recovery.md).
 The per-chunk `ABANDONED`/`ADOPTING` transitions remain available for a future
 explicit cross-domain transfer protocol, not the baseline thread-exit path.
 Restored bitmaps still reserve remotely returned runs, so reactivation does not
-make their pages allocatable. Detaching, validating, and returning that chain
-to the local page bitmap is the next recovery extension.
+make their pages allocatable. The recovery transaction now detaches, validates,
+and returns one chain to the local page bitmap before reactivation; concurrent
+later publications remain queued for the active owner.
 
 ### 10.3 Metadata commitment and failure
 
@@ -870,8 +871,17 @@ publication with a cache-line-isolated 64-byte shared record, a stable
 12-bit-slot/20-bit-generation owner token, a 20-bit active-publisher count, and
 a versioned compact-ID MPSC head. See
 [implementation/run-head.md](implementation/run-head.md) and
-[implementation/owner-registry.md](implementation/owner-registry.md). Guarded
-run-shadow commitment remains a separate boundary.
+[implementation/owner-registry.md](implementation/owner-registry.md).
+
+The implemented returned-run reclaimer acquire-consumes one detached chain
+through an injected external-record resolver. It performs a complete bounded
+validation pass before mutation, then claims each exact `RETURNED` stamp,
+clears its page-run descriptor span, returns ordinary owner-local bitmap bits,
+and publishes `AVAILABLE`. The resolver separates this lifecycle from the
+still-open guarded run-shadow commitment geometry. At most 2,048 two-page runs
+can fit in one eight-chunk domain. A longer chain or cycle is corrupt rather
+than an unbounded traversal. See
+[implementation/returned-run.md](implementation/returned-run.md).
 
 Remote run publication acquires a registry lease, wins and release-publishes
 the external run record, release-CASes the page ID into the tagged head, then
@@ -882,6 +892,14 @@ immediately until existing publishers and the queue are empty. A stopped
 publisher can strand only cleanup of its one closing domain, not unrelated
 allocation or adoption. This is a lock-free medium slow path; the small remote
 free remains one bitmap `fetch_or` with no registry lease.
+
+Recovery detaches one acquire-observed chain while registry state is
+`ADOPTING`. Returns published after that CAS remain on the new head for the
+reactivated owner. Before detachment, recovery rejection can restore
+`ABANDONED`; after detachment, malformed cleanup ownership terminally
+quarantines only the exact domain. Existing publisher leases may release from
+that state, but new leases reject it. The terminal record and any later
+in-flight publication remain external and retained for diagnosis.
 
 The 32-byte stride would let adjacent run records share a cache line. The
 mechanism therefore requires medium runs to span at least two payload pages:
@@ -1069,7 +1087,8 @@ Stable mechanisms:
 - owner-local chunk page arena;
 - stable-owner versioned return queue, level-triggered abandoned set, and
   immutable owned-chunk manifest;
-- stable-domain abandonment, validated recovery, and rejection rollback;
+- stable-domain abandonment, validated recovery, returned-run reconciliation,
+  rejection rollback, and exact-domain quarantine;
 - hierarchical page/run allocation;
 - generated size-class mapper interface;
 - zero-cost-when-disabled statistics primitives.

@@ -2,9 +2,9 @@
 
 Date: 2026-08-24
 
-Status: implemented through chunk ownership, local page runs, and external
-descriptor publication; registry recovery, NUMA placement, and payload VM
-policy remain
+Status: implemented through chunk ownership, local page runs, external
+descriptor publication, and returned-run retirement; NUMA placement and
+payload VM policy remain
 
 ## Boundary and ownership
 
@@ -181,7 +181,7 @@ assembly notes are in
 ## Next boundary
 
 The owner registry, returned-run queue, abandoned-domain set, and compact
-[owned-chunk manifest](owned-chunk-manifest.md) are now standalone mechanisms.
-Connect them into a failure-atomic thread-exit/recovery transaction without
-introducing polling or shared mutation into local page paths. Guarded manifest
-and run-head commitment and payload commitment remain separate boundaries.
+[owned-chunk manifest](owned-chunk-manifest.md) are integrated by stable-domain
+recovery. [Returned-run reconciliation](returned-run.md) now uses the arena's
+read-only page-run preflight and descriptor-before-bitmap retirement. Guarded
+manifest/run-head commitment and payload commitment remain separate boundaries.

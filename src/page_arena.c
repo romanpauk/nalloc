@@ -131,7 +131,7 @@ bool nalloc_page_arena_release_run_checked(nalloc_page_arena *arena,
 }
 
 static bool nalloc_page_arena_find_run(
-    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    const nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count, uint8_t *entry_index,
     nalloc_chunk_page_id *local_page, nalloc_chunk_page_bitmap **bitmap) {
   if (!nalloc_page_arena_context_is_valid(arena, layout) ||
@@ -236,6 +236,33 @@ bool nalloc_page_arena_release_described_run_checked(
   (void)nalloc_descriptor_span_publish_checked(layout, first_page, page_count,
                                                expected);
   return false;
+}
+
+bool nalloc_page_arena_described_page_run_is_canonical(
+    const nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count) {
+  uint8_t entry = 0U;
+  nalloc_chunk_page_id local = nalloc_chunk_page_id_invalid();
+  nalloc_chunk_page_bitmap *bitmap = NULL;
+  if (!nalloc_page_arena_find_run(arena, layout, first_page, page_count, &entry,
+                                  &local, &bitmap) ||
+      (arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U ||
+      !nalloc_chunk_page_bitmap_run_is_allocated(bitmap, local, page_count)) {
+    return false;
+  }
+  uintptr_t descriptor_address = 0U;
+  if (!nalloc_geometry_descriptor_checked(&layout->geometry, first_page,
+                                          &descriptor_address)) {
+    return false;
+  }
+  // The described-entry bit and caller's arena validation prove accessibility.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor descriptor =
+      *(const nalloc_page_descriptor *)descriptor_address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  return nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_PAGE_RUN &&
+         nalloc_descriptor_span_is_valid(layout, first_page, page_count,
+                                         descriptor);
 }
 
 // Callback signatures are fixed by nalloc_metadata_initializer_fn.

@@ -133,4 +133,6 @@ guarded lifecycle/commit-state transaction is recorded in
 [metadata-plane.md](metadata-plane.md). The bounded top-level selector and arena
 transaction are recorded in [page-arena.md](page-arena.md). Claim bits return
 only after lifecycle rollback or retirement is safe. Node placement,
-claim-plane VM commitment, and registry recovery remain above these mechanisms.
+claim-plane VM commitment remains above these mechanisms. Registry recovery is
+recorded in [owner-recovery.md](owner-recovery.md) and
+[returned-run.md](returned-run.md).
