@@ -9,8 +9,8 @@ remain. Phase 1 is complete: checked arithmetic, strong compact IDs, geometry
 profiles, and the allocator-agnostic dense shadow mapper plus the generated
 eight-byte descriptor encoding, production local/remote bitmap primitives, and
 generated C40 size-class/slab-shape mechanism were completed on 2026-08-24. No
-allocation API or allocator page pool is implemented. Phase 2 VM and guarded
-geometry-bootstrap work is in progress.
+allocation API or allocator page pool is implemented. Phase 2 VM, guarded
+geometry-bootstrap, and within-chunk page/run work is in progress.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -148,7 +148,9 @@ Progress: the injected VM contract, Linux/Windows lifecycle backends, and
 transactional six-region guarded geometry bootstrap are implemented and
 recorded in [implementation/vm.md](implementation/vm.md) and
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
-Page/run mechanisms remain.
+The independently modeled chunk leaf/summary bitmap and within-chunk run search
+are recorded in [implementation/page-bitmap.md](implementation/page-bitmap.md).
+The hierarchical chunk directory, node pool, and VM integration remain.
 
 ### Deliverables
 
@@ -382,13 +384,14 @@ flags, allocator revision, affinity, page size, and THP state.
    no runtime allocation.
 4. **IDs/geometry:** complete; compact types, checked arithmetic, fixed profiles,
    generic shadow mapping, conversion tests, and benchmarks.
-5. **Bitmaps:** complete local/atomic slab operations and model tests;
-   hierarchical page bitmap work begins in Phase 2.
+5. **Bitmaps:** complete local/atomic slab operations plus the 512-page chunk
+   leaf/summary and within-chunk first-fit run mechanism.
 6. **Descriptor:** complete; generated 8-byte encoding, canonical constructors,
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
 7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, six guarded
    arithmetic windows, and G16/G4/G1 transactional fallback complete.
-8. **Page allocator:** independently model-tested page/run mechanism.
+8. **Page allocator:** next package is the hierarchical chunk directory,
+   sharded node pool, and transactional VM/descriptor integration.
 9. **Local slab:** one class first, generated classes after assembly review.
 10. **Remote protocol:** standalone state machine before integration.
 

@@ -10,6 +10,7 @@ add_executable(
   core_geometry_test.cpp
   geometry_arithmetic_test.cpp
   id_test.cpp
+  page_bitmap_test.cpp
   bitmap_model_test.cpp
   discard_model_test.cpp
   reciprocal_model_test.cpp

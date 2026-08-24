@@ -17,7 +17,7 @@ reservation handle; no absolute address is compiled into the allocator.
 | owner-local slab control | payload page | 64 |
 | shared remote-return control | payload page | 64 |
 | page-run head/control | payload page | 32 |
-| cold chunk control | 512-page chunk | 64 |
+| chunk page/control record | 512-page chunk | 128 |
 
 The record strides are fixed geometry constants. Later packages may use only a
 prefix of a record, but changing a stride is a geometry/profile change rather
@@ -35,14 +35,16 @@ these usable extents:
 | owner-local | 256 GiB |
 | remote | 256 GiB |
 | run | 128 GiB |
-| chunk | 512 MiB |
+| chunk | 1 GiB |
 
-The metadata total is about 672.5 GiB of virtual address space. It is not
+The metadata total is about 673 GiB of virtual address space. It is not
 committed or resident memory. G4 and G1 scale page-indexed regions with their
 page counts. Sizes are rounded up to the native page size, which matters for
 the final partial G16 chunk and on larger-page systems. A tested 64-KiB/G1
 layout reserves 128 MiB of descriptors, 1 GiB each of local and remote state,
-512 MiB of run state, and 2 MiB of chunk state.
+512 MiB of run state, and 4 MiB of chunk state. The chunk stride was increased
+from the bootstrap checkpoint's provisional 64 bytes when the page bitmap was
+implemented; see [page-bitmap.md](page-bitmap.md).
 
 ## Guards and alignment
 
@@ -98,7 +100,8 @@ rollback release failure followed by successful cleanup. A platform smoke test
 reserves and releases G1 with the real backend and skips when the process address
 space cannot host it.
 
-The complete development suite contains 81 tests. The package also passes
+At this package checkpoint the complete development suite contained 81 tests.
+The package also passed
 ASan+UBSan, TSan, the experiment sanitizer build, dependency-aware clang-tidy,
 clang-format, a dependency-free minimal build, and MinGW Windows x64
 cross-compilation.
@@ -127,16 +130,16 @@ because the operation count is fixed and no pages are committed or touched.
 Cold/noinline transaction helpers bound compiler expansion. The bootstrap
 object is 1,698 bytes with GCC and 1,882 bytes with Clang. Refactoring profile
 dimension calculation added 176 and 160 bytes respectively to the geometry
-object. The complete production core is 8,688 bytes with GCC and 9,183 bytes
-with Clang as reported by `size`. This is a code-footprint baseline to defend,
-not evidence that the eventual allocator is small enough.
+object. At this package checkpoint the complete production core was 8,688 bytes
+with GCC and 9,183 bytes with Clang as reported by `size`. This is a historical
+code-footprint baseline; later mechanism totals are recorded in their own
+implementation notes.
 
 Raw commands and measurements are in
 [`benchmark-results/2026-08-24-production-geometry-bootstrap-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-production-geometry-bootstrap-wsl2-aarch64.txt).
 
 ## Next boundary
 
-The next Phase 2 mechanism is the independently model-tested hierarchical
-chunk page bitmap and page-run search. It may commit its external records only
-for opened chunks and must preserve these bootstrap reservations and arithmetic
-indices without introducing pointer-linked free structures.
+The independently modeled chunk bitmap/run mechanism is now recorded in
+[page-bitmap.md](page-bitmap.md). The next Phase 2 boundary is its hierarchical
+chunk directory and node-pool/VM integration.

@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nalloc/internal/geometry.h"
+#include "nalloc/internal/page_bitmap.h"
 #include "nalloc/internal/vm.h"
 
 #ifdef __cplusplus
@@ -25,7 +26,7 @@ typedef uint8_t nalloc_geometry_region_kind;
 #define NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_REMOTE_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_RUN_RECORD_BYTES ((size_t)UINT32_C(32))
-#define NALLOC_GEOMETRY_CHUNK_RECORD_BYTES ((size_t)UINT32_C(64))
+#define NALLOC_GEOMETRY_CHUNK_RECORD_BYTES NALLOC_CHUNK_PAGE_BITMAP_BYTES
 
 typedef struct {
   nalloc_geometry geometry;

@@ -39,6 +39,25 @@ static inline unsigned int nalloc_u64_population_count(uint64_t value) {
 #endif
 }
 
+/* The leading-zero helper requires a nonzero input. */
+static inline unsigned int nalloc_u64_leading_zeroes(uint64_t value) {
+#if defined(__GNUC__) || defined(__clang__)
+  return (unsigned int)__builtin_clzll(value);
+#elif defined(_MSC_VER) && (defined(_M_X64) || defined(_M_ARM64))
+  unsigned long result = 0U;
+  (void)_BitScanReverse64(&result, value);
+  return 63U - (unsigned int)result;
+#else
+  unsigned int result = 0U;
+  uint64_t bit = UINT64_C(1) << 63U;
+  while ((value & bit) == 0U) {
+    bit >>= 1U;
+    ++result;
+  }
+  return result;
+#endif
+}
+
 static inline uint64_t nalloc_u64_low_bits(unsigned int bit_count) {
   return bit_count >= 64U ? UINT64_MAX
                           : (UINT64_C(1) << bit_count) - UINT64_C(1);

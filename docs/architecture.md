@@ -288,11 +288,12 @@ The implemented bootstrap reserves the five metadata categories as independent
 mappings with guards, allowing category-specific read-only protection and
 optional protection keys.
 
-For the full `2^32`-page profile, each direct 64-byte slab-record shadow reserves
-256 GiB, so owner-local plus remote shadows reserve 512 GiB. A proposed 32-byte
-run-head shadow reserves another 128 GiB, and 64 bytes per chunk for cold chunk
-state reserves 512 MiB. Including the 32 GiB dense descriptor window, the
-baseline virtual metadata budget is about 672.5 GiB beside a 16 TiB payload
+For the G16/4-KiB profile, each direct 64-byte slab-record shadow reserves
+almost 256 GiB, so owner-local plus remote shadows reserve almost 512 GiB. A
+proposed 32-byte
+run-head shadow reserves another 128 GiB, and the implemented 128-byte chunk
+page record reserves 1 GiB. Including the 32 GiB dense descriptor window, the
+baseline virtual metadata budget is about 673 GiB beside a 16 TiB payload
 window. These are sparse reservations. Bootstrap validation confirms that it
 makes no commit calls and falls back to smaller profiles on mapping failure;
 page-pool work must still measure committed and resident behavior as shadows are
@@ -608,10 +609,13 @@ eagerly discarded, unbacked reserved, absolute values, and high-water marks.
 
 ## 10. Page/chunk allocation and NUMA
 
-A chunk has eight 64-bit free-page leaves plus summary. Single-page search uses
-two `ctz` operations. Run search uses word operations and cached prefix, suffix,
-and longest-free values. Node pools maintain hierarchical chunk-category
-bitmaps, not pointer trees. Chunk mutations are slow-path sharded/locked work.
+A chunk has a 128-byte, two-cache-line record: eight 64-bit free-page leaves in
+the first line and the leaf/chunk summaries in the second. Single-page search
+uses two `ctz` operations. Run search uses word operations and cached prefix,
+suffix, and longest-free values. The implemented mechanism and measurements are
+recorded in [implementation/page-bitmap.md](implementation/page-bitmap.md).
+Node pools will maintain hierarchical chunk-category bitmaps, not pointer
+trees. Chunk mutations are slow-path sharded/locked work.
 Slabs and normal medium runs stay within a chunk; larger runs use a top-level
 contiguous-chunk bitmap or large subregion.
 
