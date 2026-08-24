@@ -16,10 +16,10 @@ pointer-free hierarchical chunk directory. A caller-selected transactional
 page-pool shard now integrates those mechanisms with lazy external-metadata
 commit and rollback, but its lock makes it a reference/rollback oracle rather
 than the production synchronization design. Its replacement now has a
-one-cache-line lock-free claim primitive for each 256-chunk group. Chunk
-lifecycle/owner publication and owner-local page arenas are next. No allocation
-API, descriptor publication transaction, or top-level node/NUMA pool exists
-yet.
+one-cache-line lock-free claim primitive for each 256-chunk group and a dense
+eight-byte lock-free lifecycle/owner-generation word for each chunk. Lazy
+commit-unit mapping and owner-local page arenas are next. No allocation API,
+descriptor publication transaction, or top-level node/NUMA pool exists yet.
 
 Start with:
 

@@ -2,8 +2,9 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; no chunk lifecycle, VM commitment,
-owner-local page arena, top-level group selection, or NUMA policy
+Status: implemented production mechanism; lifecycle word implemented
+separately; no VM commitment, owner-local page arena, top-level group selection,
+or NUMA policy
 
 ## Scope and ownership
 
@@ -127,9 +128,8 @@ Raw commands and results are in
 
 ## Next boundary
 
-The next package adds an external per-chunk lifecycle/owner-generation word and
-the transition from a claimed bit to a published exclusively owned chunk. It
-must leave an initializing chunk skippable, associate recovery with a stable
-owner record, and return the availability bit only after failed initialization
-or retirement is safe. VM commitment and the owner-local page arena follow that
-lifecycle mechanism.
+The external per-chunk lifecycle/owner-generation word and claimed-to-owned
+transition are now recorded in [chunk-lifecycle.md](chunk-lifecycle.md). The
+next package maps that plane, establishes skip-don't-wait metadata commit units,
+and connects exclusively owned chunks to the owner-local page arena. Claim bits
+return only after lifecycle rollback or retirement is safe.

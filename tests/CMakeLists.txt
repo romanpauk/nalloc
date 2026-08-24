@@ -5,6 +5,7 @@ add_executable(
   base_test.cpp
   bitmap_test.cpp
   chunk_claim_test.cpp
+  chunk_lifecycle_test.cpp
   chunk_directory_test.cpp
   descriptor_test.cpp
   foundation_test.cpp
@@ -28,6 +29,7 @@ target_link_libraries(
     nalloc_project_options_cxx
     nalloc_bitmap_record_fixture
     nalloc_chunk_claim_fixture
+    nalloc_chunk_lifecycle_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model

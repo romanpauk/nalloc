@@ -125,7 +125,8 @@ Raw commands and results are in
 The caller-selected locked transaction is recorded in
 [page-pool.md](page-pool.md). Its next use is as an oracle for the owner-local
 chunk arena and atomic claim-plane replacement. The claim-plane leaf mechanism
-is recorded in [chunk-claim.md](chunk-claim.md); lifecycle publication and the
-page arena remain. External descriptor publication follows that replacement.
-Payload commitment and physical retention remain separate policy-visible
-steps.
+is recorded in [chunk-claim.md](chunk-claim.md), and lifecycle publication is
+recorded in [chunk-lifecycle.md](chunk-lifecycle.md). Lifecycle-plane mapping,
+commit units, and the page arena remain. External descriptor publication
+follows that replacement. Payload commitment and physical retention remain
+separate policy-visible steps.

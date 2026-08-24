@@ -185,10 +185,10 @@ Raw commands and results are in
 Do not add descriptor publication or allocator policy on top of this locked
 wrapper. The production replacement is the atomic available-chunk claim plane
 and owner-local page arena described in the architecture and roadmap. Its
-256-chunk leaf group is implemented in [chunk-claim.md](chunk-claim.md). Next,
-lifecycle/owner publication must connect a successful claim to exclusive
-chunk-bitmap ownership, followed by
-skip-don't-wait metadata commit state and the page arena. The replacement must
-reproduce this reference's density and rollback properties. Descriptor
-publication follows only after it passes its progress, contention, footprint,
-and failure gates.
+256-chunk leaf group is implemented in [chunk-claim.md](chunk-claim.md), and its
+per-chunk lifecycle/owner word is implemented in
+[chunk-lifecycle.md](chunk-lifecycle.md). Next, independently guarded lifecycle
+mapping and skip-don't-wait metadata commit state must connect `OWNED` chunks to
+the page arena. The replacement must reproduce this reference's density and
+rollback properties. Descriptor publication follows only after it passes its
+progress, contention, footprint, and failure gates.

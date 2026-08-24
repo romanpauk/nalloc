@@ -5,6 +5,7 @@ add_executable(
   foundation_benchmark.cpp
   bitmap_benchmark.cpp
   production_chunk_claim_benchmark.cpp
+  production_chunk_lifecycle_benchmark.cpp
   production_chunk_directory_benchmark.cpp
   production_bitmap_benchmark.cpp
   discard_benchmark.cpp
@@ -24,6 +25,7 @@ target_link_libraries(
     nalloc_project_options_cxx
     nalloc_bitmap_record_fixture
     nalloc_chunk_claim_fixture
+    nalloc_chunk_lifecycle_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model

@@ -144,8 +144,9 @@ Raw commands and measurements are in
 The independently modeled chunk bitmap/run mechanism is now recorded in
 [page-bitmap.md](page-bitmap.md), and its hierarchical selection layer is
 recorded in [chunk-directory.md](chunk-directory.md). The first production
-lock-free chunk-claim leaf is recorded in [chunk-claim.md](chunk-claim.md). The
-next Phase 2 boundary connects that claim to lifecycle/owner publication and
-exclusive owner-local page-arena access, replacing the locked reference in
-[page-pool.md](page-pool.md). Descriptor publication and retirement follow that
-replacement.
+lock-free chunk-claim leaf is recorded in [chunk-claim.md](chunk-claim.md), and
+its lifecycle/owner word is recorded in
+[chunk-lifecycle.md](chunk-lifecycle.md). The next Phase 2 boundary adds the
+independently guarded lifecycle/commit mappings and exclusive owner-local page
+arena, replacing the locked reference in [page-pool.md](page-pool.md).
+Descriptor publication and retirement follow that replacement.

@@ -107,6 +107,7 @@ add_library(
     include/nalloc/internal/bitmap.h
     include/nalloc/internal/bits.h
     include/nalloc/internal/chunk_claim.h
+    include/nalloc/internal/chunk_lifecycle.h
     include/nalloc/internal/chunk_directory.h
     include/nalloc/internal/descriptor.h
     include/nalloc/internal/geometry.h
@@ -120,6 +121,7 @@ add_library(
     include/nalloc/internal/vm.h
     src/bitmap.c
     src/chunk_claim.c
+    src/chunk_lifecycle.c
     src/chunk_directory.c
     src/descriptor.c
     src/geometry.c
@@ -173,6 +175,21 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
     nalloc_chunk_claim_fixture
     PRIVATE nalloc_project_options_c nalloc_core
   )
+
+  add_library(
+    nalloc_chunk_lifecycle_fixture
+    STATIC
+      test-support/chunk_lifecycle_records.c
+      test-support/chunk_lifecycle_records.h
+  )
+  target_include_directories(
+    nalloc_chunk_lifecycle_fixture
+    PUBLIC ${PROJECT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    nalloc_chunk_lifecycle_fixture
+    PRIVATE nalloc_project_options_c nalloc_core
+  )
 endif()
 
 add_executable(nalloc_environment_report tools/environment_report.c)
@@ -207,6 +224,9 @@ if(TARGET nalloc_bitmap_record_fixture)
 endif()
 if(TARGET nalloc_chunk_claim_fixture)
   list(APPEND nalloc_quality_targets nalloc_chunk_claim_fixture)
+endif()
+if(TARGET nalloc_chunk_lifecycle_fixture)
+  list(APPEND nalloc_quality_targets nalloc_chunk_lifecycle_fixture)
 endif()
 
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS OR NALLOC_BUILD_EXPERIMENTS)

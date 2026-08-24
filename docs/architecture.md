@@ -331,10 +331,20 @@ groups with a small always-accessible commit-state level, so a small process
 does not fault the full plane merely to initialize a node. Optional hierarchy
 bytes and native-page rounding are measured separately.
 
+The chunk lifecycle plane is a separate arithmetic shadow with one atomic
+eight-byte owner-generation word per chunk. It reserves 64 MiB across G16. A
+4-KiB lifecycle page covers 512 chunks, or 1 GiB of 4-KiB-page payload. Keeping
+this explicitly shared state outside the owner-local page bitmap prevents
+lifecycle inspection from invalidating its summary line. The word and its
+tradeoffs are recorded in
+[implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
+
 Only pages corresponding to active, densely packed chunks will be committed.
-The implemented bootstrap reserves the five metadata categories as independent
-mappings with guards, allowing category-specific read-only protection and
-optional protection keys.
+The implemented bootstrap currently reserves five metadata categories as
+independent mappings with guards, allowing category-specific read-only
+protection and optional protection keys. Lifecycle-plane and claim/commit-plane
+integration adds independently guarded mappings in the production page-pool
+bootstrap rather than changing the owner-local chunk-record stride.
 
 For the G16/4-KiB profile, each direct 64-byte slab-record shadow reserves
 almost 256 GiB, so owner-local plus remote shadows reserve almost 512 GiB. A
@@ -342,11 +352,12 @@ proposed 32-byte
 run-head shadow reserves another 128 GiB, and the implemented 128-byte chunk
 page record reserves 1 GiB. Including the 32 GiB dense descriptor window, the
 baseline virtual metadata budget is about 673 GiB beside a 16 TiB payload
-window. These are sparse reservations. Bootstrap validation confirms that it
-makes no commit calls and falls back to smaller profiles on mapping failure;
-the implemented page-pool snapshot now reconciles committed metadata units, but
-workload-level resident behavior remains to be measured as shadows are
-populated. Smaller profiles scale them down proportionally.
+window. The lifecycle and materialized claim planes add 64 MiB and 2 MiB. These
+are sparse reservations. Bootstrap validation confirms that it makes no commit
+calls and falls back to smaller profiles on mapping failure; the implemented
+page-pool snapshot now reconciles committed metadata units, but workload-level
+resident behavior remains to be measured as shadows are populated. Smaller
+profiles scale them down proportionally.
 
 ## 5. Metadata categories and protection
 
@@ -703,8 +714,10 @@ The implemented leaf-level mechanism groups 256 aligned chunk IDs in one
 and compact immutable geometry. It costs 0.25 bytes per governed chunk, or
 2 MiB if every G16 group is materialized, including alignment and summaries.
 Its protocol and measurements are recorded in
-[implementation/chunk-claim.md](implementation/chunk-claim.md). Per-node group
-storage, top-level selection, lifecycle words, and commitment remain separate.
+[implementation/chunk-claim.md](implementation/chunk-claim.md). The lifecycle
+word is recorded separately in
+[implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
+Per-node mapping, top-level selection, and commitment remain separate.
 
 Hierarchical nonempty summaries may accelerate selection but are hints, not
 allocation truth. A stale-positive hint only causes a failed leaf attempt. The
@@ -715,32 +728,38 @@ point. A successful leaf transition, followed by the chunk lifecycle
 publication, is the sole ownership authority; there is no coherently mutable
 shared full/partial/empty tree.
 
-The existing chunk-record padding may hold a lock-free lifecycle word containing
-state, owner token, and generation. Its concrete packing is frozen only after
-the owner-token ceiling and required atomic width are measured. Conceptual
-states are:
+The implemented lifecycle plane uses one dense lock-free 64-bit word per chunk:
+three state bits, a non-wrapping 29-bit generation, and the complete 32-bit
+owner token. The separate plane keeps shared lifecycle traffic off the
+owner-local chunk page-bitmap record. Its states are:
 
 ```text
-UNINITIALIZED -> OWNED -> RETIRING -> AVAILABLE
-                    \-> ABANDONED -> ADOPTING -> OWNED
+UNINITIALIZED -> INITIALIZING -> OWNED -> RETIRING -> AVAILABLE
+                              \-> ABANDONED -> ADOPTING -> OWNED
+uncertain transition or generation exhaustion -> QUARANTINED
 ```
 
-No thread waits on `UNINITIALIZED`, `RETIRING`, or `ADOPTING`. It skips that
-chunk. Only a registry entry explicitly published `ABANDONED` may be adopted;
-a slow live owner is never stolen from. Thread teardown publishes its return
-queues and owned-chunk IDs before making abandonment visible.
+Every transition is one bounded CAS against an exact owner-generation stamp.
+No thread waits on `INITIALIZING`, `RETIRING`, or `ADOPTING`; it skips that
+chunk. Only a registry entry explicitly published `ABANDONED` may be adopted,
+and exactly one adopter can win. A slow live owner is never stolen from. Thread
+teardown publishes its return queues and owned-chunk IDs before making
+abandonment visible. Generation never wraps: exhaustion quarantines the chunk.
+The mechanism and measurements are recorded in
+[implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
 
 ### 10.3 Metadata commitment and failure
 
-The atomic claim plane must be accessible before chunk records. It is committed
-at node-pool bootstrap in bounded pieces or through an independently accessible
-commit-unit state plane. Native metadata pages shared by several chunk records
-use states such as `UNCOMMITTED`, `COMMITTING`, `COMMITTED`, and `FAILED`. One
-claimer performs the VM operation. Other threads skip a `COMMITTING` unit; they
-never poll its initializer. An abandoned initializer is recoverable through its
-stable registry record only when the backend's same-range commit is documented
-and tested as idempotent. Otherwise the uncertain unit is quarantined until
-heap teardown; correctness takes priority over recovering its capacity.
+The atomic claim and lifecycle planes must be accessible before owner-local
+chunk page records. They are committed at node-pool bootstrap in bounded pieces
+or through an independently accessible commit-unit state plane. Native metadata
+pages shared by several chunk records use states such as `UNCOMMITTED`,
+`COMMITTING`, `COMMITTED`, and `FAILED`. One claimer performs the VM operation.
+Other threads skip a `COMMITTING` unit; they never poll its initializer. An
+abandoned initializer is recoverable through its stable registry record only
+when the backend's same-range commit is documented and tested as idempotent.
+Otherwise the uncertain unit is quarantined until heap teardown; correctness
+takes priority over recovering its capacity.
 
 After claiming a chunk, one transaction commits required metadata, initializes
 the page bitmap, records the owner, and release-publishes `OWNED`. Failure clears
