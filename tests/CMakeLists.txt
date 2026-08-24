@@ -5,6 +5,7 @@ add_executable(
   base_test.cpp
   bitmap_test.cpp
   chunk_claim_test.cpp
+  chunk_claim_directory_test.cpp
   chunk_lifecycle_test.cpp
   chunk_directory_test.cpp
   descriptor_test.cpp
@@ -16,6 +17,7 @@ add_executable(
   metadata_commit_test.cpp
   metadata_transaction_test.cpp
   page_bitmap_test.cpp
+  page_arena_test.cpp
   page_pool_test.cpp
   bitmap_model_test.cpp
   discard_model_test.cpp

@@ -16,9 +16,12 @@ not the production synchronization design. The 256-chunk atomic claim group and
 eight-byte per-chunk lifecycle/owner-generation word, standalone eight-byte
 skip-don't-wait metadata commit-unit lifecycle, guarded lifecycle and
 two-level commit-state mappings, and failure-atomic VM transaction are
-implemented. Phase 2 continues with top-level group selection and the
-owner-local page arena before descriptor publication. No public allocation API
-or top-level node/NUMA pool is implemented.
+implemented. The bounded top-level advisory claim directory and eight-chunk
+owner-local page arena now connect guarded metadata acquisition, `OWNED`
+publication, atomic-free local page/run operations, rollback/quarantine, and
+empty retirement. Phase 2 continues with registry integration and external
+descriptor publication/retirement. No public allocation API or top-level
+node/NUMA pool is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -177,8 +180,9 @@ The independently reusable skip-don't-wait commit-unit lifecycle is recorded in
 [implementation/metadata-commit.md](implementation/metadata-commit.md). Its
 two-level lazy commit hierarchy and VM transaction are recorded in
 [implementation/metadata-plane.md](implementation/metadata-plane.md).
-Top-level group selection, owner-local page arenas, registry integration, and
-external descriptor publication/retirement remain.
+Top-level group selection and the owner-local arena are recorded in
+[implementation/page-arena.md](implementation/page-arena.md). Registry
+integration and external descriptor publication/retirement remain.
 
 ### Deliverables
 
@@ -452,10 +456,11 @@ flags, allocator revision, affinity, page size, and THP state.
 9. **Lock-free chunk ownership:** in progress; the 64-byte atomic 256-chunk
    claim group, eight-byte lifecycle/owner-generation word, and eight-byte
    metadata commit-unit lifecycle plus its guarded arithmetic planes and VM
-   transaction are complete, including contention, stale-summary,
-   stale-generation, one-adopter, stalled-initializer, publication, rollback,
-   and quarantine evidence. Next are top-level group selection, the owner-local
-   page arena, registry integration, and full stalled-owner recovery tests.
+   transaction are complete. The 4,224-byte top-level advisory directory and
+   80-byte/eight-chunk owner-local page arena add bounded selection, guarded
+   acquisition, atomic-free local page runs, empty retirement, stale-summary
+   repair, and skip-don't-wait independent-page progress. Next are registry
+   integration and full stalled-owner recovery tests.
 10. **Descriptor publication:** publish/retire slab and run descriptors over an
     owner-local logical reservation; failure returns it to the same owner.
 11. **Local slab:** one class first, generated classes after assembly review.

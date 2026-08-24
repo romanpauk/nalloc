@@ -192,6 +192,20 @@ bool nalloc_chunk_claim_group_release_checked(nalloc_chunk_claim_group *group,
   return (previous & bit) == 0U;
 }
 
+bool nalloc_chunk_claim_group_has_available(
+    const nalloc_chunk_claim_group *group) {
+  if (!nalloc_chunk_claim_group_context_is_valid(group)) {
+    return false;
+  }
+  for (uint8_t word = 0U; word < group->word_count; ++word) {
+    if (atomic_load_explicit(&group->available_words[word],
+                             memory_order_acquire) != 0U) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool nalloc_chunk_claim_group_snapshot_read(
     const nalloc_chunk_claim_group *group,
     nalloc_chunk_claim_snapshot *snapshot) {

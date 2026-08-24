@@ -169,7 +169,8 @@ Raw commands and results are in
 
 The standalone state mechanism is recorded in
 [metadata-commit.md](metadata-commit.md), and its guarded plane/VM integration
-in [metadata-plane.md](metadata-plane.md). Next build a bounded owner-local page
-arena over exclusively `OWNED` chunks. Registry allocation, thread-exit queue
+in [metadata-plane.md](metadata-plane.md). The bounded owner-local page arena
+over exclusively `OWNED` chunks is recorded in
+[page-arena.md](page-arena.md). Registry allocation, thread-exit queue
 publication, and complete abandonment recovery must be added before production
 adoption is enabled by policy.

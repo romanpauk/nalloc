@@ -75,6 +75,11 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_claim_group_release_checked(nalloc_chunk_claim_group *group,
                                          nalloc_chunk_id chunk);
 
+/* Advisory parent structures use this acquire snapshot only while repairing a
+ * cleared hint. False is authoritative only for the observed instant. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_chunk_claim_group_has_available(const nalloc_chunk_claim_group *group);
+
 /* Snapshot/canonical inspection requires external quiescence. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_claim_group_snapshot_read(const nalloc_chunk_claim_group *group,

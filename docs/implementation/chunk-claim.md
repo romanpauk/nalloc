@@ -2,9 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; lifecycle word and guarded metadata
-commit are implemented separately; no owner-local page arena, top-level group
-selection, or NUMA policy
+Status: implemented production leaf mechanism; top-level advisory selection and
+the owner-local page arena are implemented separately; no NUMA placement policy
 
 ## Scope and ownership
 
@@ -131,6 +130,7 @@ Raw commands and results are in
 The external per-chunk lifecycle/owner-generation word and claimed-to-owned
 transition are recorded in [chunk-lifecycle.md](chunk-lifecycle.md). The
 guarded lifecycle/commit-state transaction is recorded in
-[metadata-plane.md](metadata-plane.md). The next package connects exclusively
-owned chunks to the owner-local page arena. Claim bits return only after
-lifecycle rollback or retirement is safe.
+[metadata-plane.md](metadata-plane.md). The bounded top-level selector and arena
+transaction are recorded in [page-arena.md](page-arena.md). Claim bits return
+only after lifecycle rollback or retirement is safe. Node placement,
+claim-plane VM commitment, and registry recovery remain above these mechanisms.

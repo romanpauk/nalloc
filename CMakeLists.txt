@@ -107,6 +107,7 @@ add_library(
     include/nalloc/internal/bitmap.h
     include/nalloc/internal/bits.h
     include/nalloc/internal/chunk_claim.h
+    include/nalloc/internal/chunk_claim_directory.h
     include/nalloc/internal/chunk_lifecycle.h
     include/nalloc/internal/chunk_directory.h
     include/nalloc/internal/descriptor.h
@@ -118,12 +119,14 @@ add_library(
     include/nalloc/internal/metadata_plane.h
     include/nalloc/internal/metadata_transaction.h
     include/nalloc/internal/page_bitmap.h
+    include/nalloc/internal/page_arena.h
     include/nalloc/internal/page_pool.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
     src/bitmap.c
     src/chunk_claim.c
+    src/chunk_claim_directory.c
     src/chunk_lifecycle.c
     src/chunk_directory.c
     src/descriptor.c
@@ -134,6 +137,7 @@ add_library(
     src/metadata_plane.c
     src/metadata_transaction.c
     src/page_bitmap.c
+    src/page_arena.c
     src/page_pool.c
     src/size_class.c
     src/vm.c

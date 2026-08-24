@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 #include "nalloc/internal/chunk_claim.h"
+#include "nalloc/internal/chunk_claim_directory.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,8 +18,19 @@ bool nalloc_test_chunk_claim_group_reset(uint32_t group_index,
                                          nalloc_chunk_id first_chunk,
                                          uint16_t chunk_count);
 nalloc_chunk_claim_group *nalloc_test_chunk_claim_group(uint32_t group_index);
+nalloc_chunk_claim_group *nalloc_test_chunk_claim_groups(void);
 size_t nalloc_test_chunk_claim_group_size(void);
 size_t nalloc_test_chunk_claim_group_alignment(void);
+
+bool nalloc_test_chunk_claim_directory_reset(uint32_t first_group,
+                                             uint32_t group_count);
+nalloc_chunk_claim_directory *nalloc_test_chunk_claim_directory(void);
+size_t nalloc_test_chunk_claim_directory_size(void);
+size_t nalloc_test_chunk_claim_directory_alignment(void);
+
+/* Quiescent hook models a parent summary with a stale negative bit. */
+bool nalloc_test_chunk_claim_directory_clear_word_summary(uint16_t word);
+bool nalloc_test_chunk_claim_directory_clear_all_hints(void);
 
 /* Quiescent test hooks model a releaser paused between its leaf and summary
  * operations. They are not linked into production consumers. */

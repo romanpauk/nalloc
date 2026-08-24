@@ -120,6 +120,7 @@ generated size-class and slab-shape mechanism is also complete and recorded in
 owner-local page-arena boundary now has its first production claim leaf in
 [chunk-claim.md](chunk-claim.md) and its lifecycle/owner word in
 [chunk-lifecycle.md](chunk-lifecycle.md), with commit-unit mapping in
-[metadata-plane.md](metadata-plane.md). Exclusive page-arena access still
-precedes descriptor publication and retirement; see
+[metadata-plane.md](metadata-plane.md). Exclusive page-arena access is now
+recorded in [page-arena.md](page-arena.md); descriptor publication and
+retirement remain next; see
 [the roadmap](../roadmap.md#5-phase-2-vm-and-page-run-mechanisms).

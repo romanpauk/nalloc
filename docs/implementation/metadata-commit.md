@@ -2,8 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production state mechanism; guarded two-level mapping and
-VM transaction integration are complete, owner-local page arena remains
+Status: implemented production state mechanism; guarded two-level mapping, VM
+transaction, and owner-local page-arena integration are complete
 
 ## Scope and representation
 
@@ -168,6 +168,6 @@ Raw commands and results are in
 ## Next boundary
 
 The guarded mappings and fake-backend-tested VM transaction are complete and
-recorded in [metadata-plane.md](metadata-plane.md). Next, top-level claim-group
-selection and an exclusive owner-local page arena connect `OWNED` chunks to the
-existing page bitmap.
+recorded in [metadata-plane.md](metadata-plane.md). Their top-level claim and
+owner-local integration is recorded in [page-arena.md](page-arena.md).
+Descriptor publication is the next acquisition boundary.

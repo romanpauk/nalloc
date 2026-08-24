@@ -3,7 +3,7 @@
 Date: 2026-08-24
 
 Status: implemented production mechanism for chunk-lifecycle and chunk-page
-records; claim-plane selection and owner-local page arena remain
+records; integrated by the owner-local page arena
 
 ## Boundary and invariant
 
@@ -191,8 +191,8 @@ environment, bootstrap update, and sizes are in
 
 ## Next boundary
 
-Implement top-level claim-group selection and the exclusive owner-local page
-arena. The acquisition transaction will claim a chunk, ensure its lifecycle and
-chunk-record pages through this package, initialize the page bitmap, publish
-`OWNED`, and restore/quarantine the exact claim on failure. Ordinary page
-allocation and return inside that owned chunk must then use no atomic operation.
+The top-level claim-group selector and exclusive owner-local page arena are
+implemented in [page-arena.md](page-arena.md). Next, descriptor publication must
+extend its acquisition/retirement transaction without exposing a partially
+routable page. Registry integration must then make abandoned owned chunks
+recoverable without polling the old owner.

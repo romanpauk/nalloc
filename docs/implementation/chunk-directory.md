@@ -128,6 +128,7 @@ chunk arena and atomic claim-plane replacement. The claim-plane leaf mechanism
 is recorded in [chunk-claim.md](chunk-claim.md), and lifecycle publication is
 recorded in [chunk-lifecycle.md](chunk-lifecycle.md). Guarded lifecycle and
 commit-unit mapping is recorded in [metadata-plane.md](metadata-plane.md); the
-page arena remains. External descriptor publication follows that replacement.
-Payload commitment and physical retention remain
-separate policy-visible steps.
+production owner-local replacement is recorded in
+[page-arena.md](page-arena.md). External descriptor publication follows that
+replacement. Payload commitment and physical retention remain separate
+policy-visible steps.

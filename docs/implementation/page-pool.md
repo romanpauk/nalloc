@@ -188,8 +188,9 @@ and owner-local page arena described in the architecture and roadmap. Its
 256-chunk leaf group is implemented in [chunk-claim.md](chunk-claim.md), and its
 per-chunk lifecycle/owner word is implemented in
 [chunk-lifecycle.md](chunk-lifecycle.md), and guarded metadata commitment is
-implemented in [metadata-plane.md](metadata-plane.md). Next, the owner-local
-page arena must connect `OWNED` chunks to page allocation. The replacement must
-reproduce this
-reference's density and rollback properties. Descriptor publication follows
-only after it passes its progress, contention, footprint, and failure gates.
+implemented in [metadata-plane.md](metadata-plane.md). The production
+owner-local replacement is recorded in [page-arena.md](page-arena.md). It
+reproduces exclusive page-run mutation and reverse-order rollback; density
+selection remains replaceable policy above its caller-selected starting entry.
+Descriptor publication follows only after the replacement passes its progress,
+contention, footprint, and failure gates.

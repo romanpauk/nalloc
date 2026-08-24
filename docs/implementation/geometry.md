@@ -111,4 +111,4 @@ additional address index and contains no mutable occupancy state.
 The geometry is now consumed by the transactional nine-region bootstrap in
 [geometry-bootstrap.md](geometry-bootstrap.md), including the two-level lazy
 metadata mapper in [metadata-plane.md](metadata-plane.md). The owner-local page
-arena is the next mechanism boundary.
+arena using those mappings is recorded in [page-arena.md](page-arena.md).

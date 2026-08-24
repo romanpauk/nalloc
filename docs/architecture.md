@@ -727,16 +727,26 @@ Its protocol and measurements are recorded in
 [implementation/chunk-claim.md](implementation/chunk-claim.md). The lifecycle
 word is recorded separately in
 [implementation/chunk-lifecycle.md](implementation/chunk-lifecycle.md).
-Per-node mapping, top-level selection, and commitment remain separate.
+The implemented top-level directory adds one advisory bit per claim group and
+one advisory bit per 64 group words. It is 4,224 bytes for the G16 ceiling of
+32,768 groups and stores no group pointers. A caller supplies the contiguous
+group plane, a starting group, and a bounded attempt budget. Its protocol and
+the owner-local arena are recorded in
+[implementation/page-arena.md](implementation/page-arena.md). Per-node mapping
+and claim-plane commitment remain separate.
 
-Hierarchical nonempty summaries may accelerate selection but are hints, not
-allocation truth. A stale-positive hint only causes a failed leaf attempt. The
-implementation must repair summary races and provide a bounded leaf fallback
-so a stale-negative hint cannot prevent progress. Selection starts at a
-thread-hashed or round-robin word to avoid making the lowest leaf a contention
-point. A successful leaf transition, followed by the chunk lifecycle
-publication, is the sole ownership authority; there is no coherently mutable
-shared full/partial/empty tree.
+Hierarchical nonempty summaries accelerate selection but are hints, not
+allocation truth. A stale-positive hint only causes a failed group attempt.
+The directory clears a failed group hint, acquire-rechecks the authoritative
+group leaves, and restores a racing return. It similarly repairs its parent
+word hint. A complete bounded scan of the 512 group-hint words bypasses a stale
+parent negative; a return paused between its authoritative group release and
+directory publication may cause only a transient no-result return. Selection
+starts at a caller-provided thread-hashed or round-robin group to avoid making
+the lowest leaf a contention point. One call attempts at most eight
+authoritative groups; policy retries or tries another node. A successful leaf
+transition, followed by lifecycle publication, is the sole ownership
+authority; there is no coherently mutable shared full/partial/empty tree.
 
 The implemented lifecycle plane uses one dense lock-free 64-bit word per chunk:
 three state bits, a non-wrapping 29-bit generation, and the complete 32-bit
@@ -788,11 +798,16 @@ initializer failure, one rollback decommit. Failed/uncertain VM operations
 quarantine precisely that unit. Commit state remains accessible until heap
 teardown; governed metadata is not decommitted in the initial policy.
 
-After claiming a chunk, one transaction commits required metadata, initializes
-the page bitmap, records the owner, and release-publishes `OWNED`. Failure clears
-unpublished state and restores the availability bit only after cleanup is safe.
-Metadata normally remains committed until heap teardown, avoiding a concurrent
-metadata-decommit protocol and keeping descriptor routing valid.
+After claiming a chunk, the implemented arena transaction commits the dense
+lifecycle page, advances the exact record to `INITIALIZING`, commits the chunk
+record page, initializes only the claimed chunk's 128-byte page bitmap, and
+release-publishes `OWNED`. Other records sharing the native chunk-record page
+remain logically inaccessible until their own lifecycle transaction initializes
+them. Retryable or skipped work aborts lifecycle state before restoring the
+availability bit. Uncertain VM or corrupt publication leaves the exact claim
+cleared and quarantines lifecycle state when accessible. Metadata normally
+remains committed until heap teardown, avoiding a concurrent metadata-decommit
+protocol and keeping arithmetic routing stable.
 
 ### 10.4 Page and run returns
 
@@ -803,6 +818,16 @@ use their external run-head record as a compact-ID return node: a successful
 MPSC return head. The owner or an abandoned-owner adopter drains that head with
 an atomic exchange before changing the local page bitmap. No return metadata is
 stored in payload and no atomic transaction spans page-bitmap words.
+
+The initial owner-local arena is an 80-byte compact-ID mechanism with eight
+`(chunk_id, generation)` entries. Local page/run allocation searches from a
+caller-selected entry and mutates only the chosen ordinary page bitmap; return
+derives the chunk ID arithmetically and searches the bounded eight entries.
+Both operations use no atomic, lock, VM call, global mutation, or payload
+access. Empty retirement removes the local entry before publishing lifecycle
+`AVAILABLE` and finally release-returning the authoritative claim bit. The
+eight-chunk bound is an initial replaceable policy ceiling, not a claim that
+eight is optimal.
 
 Large requests initially use size-segregated fixed-geometry extent zones. Each
 zone is an array of equal-size, naturally aligned extents, so one authoritative

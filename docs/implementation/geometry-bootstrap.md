@@ -118,7 +118,7 @@ updated command and results are recorded with the metadata-plane checkpoint.
 
 ## Next boundary
 
-The guarded planes and transaction are complete. The next Phase 2 boundary is
-top-level claim-group selection plus an exclusive owner-local page arena that
-connects `OWNED` chunks to the existing page bitmap without shared mutation.
-Descriptor publication and retirement follow that replacement.
+The guarded planes and transaction are complete. Top-level claim-group
+selection and the exclusive owner-local page arena are recorded in
+[page-arena.md](page-arena.md). Descriptor publication and retirement follow
+that integration.
