@@ -58,3 +58,31 @@ nalloc_metadata_transaction_result nalloc_metadata_page_ensure(
       state_record, owner, backend, location.target_page, layout->page_size,
       initializer, initializer_context);
 }
+
+bool nalloc_metadata_page_is_ready(const nalloc_geometry_layout *layout,
+                                   nalloc_geometry_region_kind target_region,
+                                   uintptr_t target_address) {
+  nalloc_geometry_commit_location location;
+  if (!nalloc_geometry_layout_commit_location_checked(
+          layout, target_region, target_address, &location)) {
+    return false;
+  }
+  // Bootstrap keeps root records accessible until heap teardown.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_metadata_commit_record *const root_record =
+      (const nalloc_metadata_commit_record *)location.root_record;
+  // NOLINTEND(performance-no-int-to-ptr)
+  nalloc_metadata_commit_snapshot root;
+  if (!nalloc_metadata_commit_snapshot_read(root_record, &root) ||
+      root.state != NALLOC_METADATA_COMMITTED) {
+    return false;
+  }
+  // Root COMMITTED acquire-publishes the state page.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_metadata_commit_record *const state_record =
+      (const nalloc_metadata_commit_record *)location.state_record;
+  // NOLINTEND(performance-no-int-to-ptr)
+  nalloc_metadata_commit_snapshot state;
+  return nalloc_metadata_commit_snapshot_read(state_record, &state) &&
+         state.state == NALLOC_METADATA_COMMITTED;
+}

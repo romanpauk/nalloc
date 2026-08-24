@@ -22,6 +22,14 @@ nalloc_metadata_page_ensure(const nalloc_geometry_layout *layout,
                             nalloc_metadata_initializer_fn initializer,
                             void *initializer_context);
 
+/* Non-mutating recovery preflight. It reads the always-accessible root first
+ * and never dereferences a state or target page unless its parent publication
+ * proves that page accessible. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_metadata_page_is_ready(const nalloc_geometry_layout *layout,
+                              nalloc_geometry_region_kind target_region,
+                              uintptr_t target_address);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

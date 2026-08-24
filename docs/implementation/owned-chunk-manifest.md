@@ -1,12 +1,13 @@
 # Owned-chunk manifest
 
-Status: implemented standalone mechanism, 2026-08-24
+Status: implemented and integrated by stable-domain recovery, 2026-08-24
 
 This slice serializes one quiesced owner-local page arena into immutable,
-out-of-band state that a sole registry adopter can restore. It does not yet
-combine manifest publication, abandoned-set signaling, returned-run draining,
-full external-state validation, and registry reactivation into one recovery
-transaction.
+out-of-band state that a sole registry adopter can restore. Manifest
+publication, abandoned-set discovery, root-first metadata readiness checks,
+full external-state validation, rollback signaling, and registry reactivation
+are now integrated by [owner-recovery.md](owner-recovery.md). Returned-run
+draining remains separate.
 
 ## Stable-domain recovery
 
@@ -68,11 +69,10 @@ reader retry. A failed registry abandonment exposes no readable manifest; a
 later attempt overwrites all words. Republish of a shorter owner lifetime
 clears stale trailing entries.
 
-The complete recovery transaction must validate the restored arena against
-the external page bitmaps, descriptor pages, and exact `OWNED` lifecycle
-stamps before publishing registry `ACTIVE`. On validation failure it restores
-the registry to `ABANDONED` and republishes the level bit. That orchestration is
-the next slice.
+The recovery transaction validates the restored arena against the external
+page bitmaps, descriptor pages, and exact `OWNED` lifecycle stamps before
+publishing registry `ACTIVE`. On validation failure it restores the registry to
+`ABANDONED` and republishes the level bit.
 
 ## Complexity and fast-path boundary
 
@@ -116,8 +116,6 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 
 ## Next boundary
 
-Add one failure-atomic owner recovery transaction around manifest publication,
-registry abandonment, abandoned-set signaling, acquire restoration, exact
-external-state validation, return draining, rollback signaling, and registry
-reactivation. Guarded allocation/mapping of the manifest and run-head planes
+Integrate detached returned-run validation and bitmap return with the recovery
+transaction. Guarded allocation/mapping of the manifest and run-head planes
 remains a separate VM slice.

@@ -168,7 +168,8 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 
 The global [abandoned-domain set](abandoned-set.md) begins one registry adoption
 without an intrusive token link, and the
-[owned-chunk manifest](owned-chunk-manifest.md) now preserves its private arena.
-Connect those pieces into one recovery transaction next. Guarded lazy
-commitment of the manifest/run-head shadows and the complete descriptor/run/page
-retirement transaction follow as separate slices.
+[owned-chunk manifest](owned-chunk-manifest.md) preserves its private arena.
+[Stable-domain owner recovery](owner-recovery.md) now connects those pieces to
+committed-metadata preflight, exact validation, rejection rollback, and
+reactivation. Returned-run reconciliation and guarded lazy commitment of the
+manifest/run-head shadows follow as separate slices.

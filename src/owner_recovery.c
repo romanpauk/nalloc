@@ -1,0 +1,155 @@
+#include "nalloc/internal/owner_recovery.h"
+
+#include "nalloc/internal/metadata_plane.h"
+
+static nalloc_owner_recovery_result
+nalloc_owner_recovery_registry_result(nalloc_owner_registry_result result) {
+  return result == NALLOC_OWNER_REGISTRY_INVALID
+             ? NALLOC_OWNER_RECOVERY_INVALID
+             : NALLOC_OWNER_RECOVERY_STATE_MISMATCH;
+}
+
+static bool nalloc_owner_recovery_token_slot(nalloc_owner_token token,
+                                             uint16_t record_count,
+                                             uint16_t *slot) {
+  uint32_t generation = 0U;
+  return slot != NULL &&
+         nalloc_owner_registry_token_decode(token, slot, &generation) &&
+         *slot < record_count;
+}
+
+static bool
+nalloc_owner_recovery_metadata_is_ready(const nalloc_page_arena *arena,
+                                        const nalloc_geometry_layout *layout) {
+  for (uint8_t index = 0U; index < arena->chunk_count; ++index) {
+    const nalloc_chunk_id chunk = arena->entries[index].chunk;
+    uintptr_t lifecycle_address = 0U;
+    uintptr_t chunk_address = 0U;
+    if (!nalloc_geometry_layout_lifecycle_record_checked(layout, chunk,
+                                                         &lifecycle_address) ||
+        !nalloc_geometry_layout_chunk_record_checked(layout, chunk,
+                                                     &chunk_address) ||
+        !nalloc_metadata_page_is_ready(layout, NALLOC_GEOMETRY_REGION_LIFECYCLE,
+                                       lifecycle_address) ||
+        !nalloc_metadata_page_is_ready(layout, NALLOC_GEOMETRY_REGION_CHUNK,
+                                       chunk_address)) {
+      return false;
+    }
+    if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << index)) != 0U) {
+      nalloc_page_id first_page = nalloc_page_id_invalid();
+      uintptr_t descriptor_address = 0U;
+      if (!nalloc_geometry_chunk_first_page_checked(&layout->geometry, chunk,
+                                                    &first_page) ||
+          !nalloc_geometry_descriptor_checked(&layout->geometry, first_page,
+                                              &descriptor_address) ||
+          !nalloc_metadata_page_is_ready(
+              layout, NALLOC_GEOMETRY_REGION_DESCRIPTOR, descriptor_address)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static bool nalloc_owner_recovery_transition_until_stable(
+    nalloc_owner_registry_record *record, nalloc_owner_token token,
+    nalloc_owner_registry_state expected_state, bool publish_active) {
+  for (;;) {
+    const nalloc_owner_registry_result result =
+        publish_active ? nalloc_owner_registry_publish_adopted(record, token)
+                       : nalloc_owner_registry_restore_abandoned(record, token);
+    if (result == NALLOC_OWNER_REGISTRY_OK) {
+      return true;
+    }
+    nalloc_owner_registry_snapshot snapshot;
+    if (!nalloc_owner_registry_snapshot_read(record, &snapshot) ||
+        snapshot.state != expected_state ||
+        !nalloc_owner_token_equal(snapshot.token, token)) {
+      return false;
+    }
+    /* A retry means a remote publication lease changed the shared count.
+     * Continuous interference is system progress; no stopped thread owns the
+     * next CAS. */
+  }
+}
+
+nalloc_owner_recovery_result nalloc_owner_recovery_abandon(
+    nalloc_abandoned_set *set, nalloc_owned_chunk_manifest *manifests,
+    nalloc_owner_registry_record *records, uint16_t record_count,
+    const nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_owner_token token) {
+  uint16_t slot = 0U;
+  if (set == NULL || manifests == NULL || records == NULL || arena == NULL ||
+      layout == NULL || record_count == 0U ||
+      record_count > NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX ||
+      !nalloc_owner_recovery_token_slot(token, record_count, &slot) ||
+      !nalloc_owner_token_equal(arena->owner, token) ||
+      !nalloc_page_arena_is_canonical(arena, layout) ||
+      !nalloc_owned_chunk_manifest_publish(&manifests[slot], arena, layout)) {
+    return NALLOC_OWNER_RECOVERY_INVALID;
+  }
+  const nalloc_owner_registry_result abandoned =
+      nalloc_owner_registry_abandon(&records[slot], token);
+  if (abandoned != NALLOC_OWNER_REGISTRY_OK) {
+    return nalloc_owner_recovery_registry_result(abandoned);
+  }
+  return nalloc_abandoned_set_publish(set, records, record_count, token) ==
+                 NALLOC_ABANDONED_SET_OK
+             ? NALLOC_OWNER_RECOVERY_OK
+             : NALLOC_OWNER_RECOVERY_UNSIGNALED;
+}
+
+static nalloc_owner_recovery_result nalloc_owner_recovery_reject(
+    nalloc_abandoned_set *set, nalloc_owner_registry_record *records,
+    uint16_t record_count, nalloc_owner_registry_record *record,
+    nalloc_owner_token token) {
+  if (!nalloc_owner_recovery_transition_until_stable(
+          record, token, NALLOC_OWNER_REGISTRY_ADOPTING, false)) {
+    return NALLOC_OWNER_RECOVERY_STRANDED;
+  }
+  return nalloc_abandoned_set_publish(set, records, record_count, token) ==
+                 NALLOC_ABANDONED_SET_OK
+             ? NALLOC_OWNER_RECOVERY_REJECTED
+             : NALLOC_OWNER_RECOVERY_UNSIGNALED;
+}
+
+nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt(
+    nalloc_abandoned_set *set, nalloc_owned_chunk_manifest *manifests,
+    nalloc_owner_registry_record *records, uint16_t record_count,
+    const nalloc_geometry_layout *layout, uint8_t start_group,
+    uint8_t group_budget, nalloc_page_arena *arena,
+    nalloc_owner_token *adopted_token) {
+  if (set == NULL || manifests == NULL || records == NULL || layout == NULL ||
+      arena == NULL || adopted_token == NULL || record_count == 0U ||
+      record_count > NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX) {
+    return NALLOC_OWNER_RECOVERY_INVALID;
+  }
+  nalloc_owner_token token = nalloc_owner_token_invalid();
+  const nalloc_abandoned_set_result selected = nalloc_abandoned_set_try_adopt(
+      set, records, record_count, start_group, group_budget, &token);
+  if (selected == NALLOC_ABANDONED_SET_NONE) {
+    return NALLOC_OWNER_RECOVERY_NONE;
+  }
+  if (selected != NALLOC_ABANDONED_SET_OK) {
+    return NALLOC_OWNER_RECOVERY_INVALID;
+  }
+  uint16_t slot = 0U;
+  if (!nalloc_owner_recovery_token_slot(token, record_count, &slot)) {
+    return NALLOC_OWNER_RECOVERY_STRANDED;
+  }
+  nalloc_page_arena candidate;
+  if (!nalloc_owned_chunk_manifest_restore(&manifests[slot], token, layout,
+                                           &candidate) ||
+      !nalloc_owner_recovery_metadata_is_ready(&candidate, layout) ||
+      !nalloc_page_arena_is_canonical(&candidate, layout)) {
+    return nalloc_owner_recovery_reject(set, records, record_count,
+                                        &records[slot], token);
+  }
+  if (!nalloc_owner_recovery_transition_until_stable(
+          &records[slot], token, NALLOC_OWNER_REGISTRY_ADOPTING, true)) {
+    return NALLOC_OWNER_RECOVERY_STRANDED;
+  }
+  *arena = candidate;
+  *adopted_token = token;
+  return NALLOC_OWNER_RECOVERY_OK;
+}

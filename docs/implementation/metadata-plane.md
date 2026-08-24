@@ -121,6 +121,14 @@ the root returns `READY`. The root's release publication and the observer's
 acquire load make state-record initialization visible. It then executes the
 target transaction.
 
+Cold owner recovery uses the non-mutating companion
+`nalloc_metadata_page_is_ready`. It performs the same checked mapping, reads
+the always-accessible root first, and forms/dereferences the state record only
+after observing root `COMMITTED`. It returns true only for target state
+`COMMITTED`; it never commits, repairs, or touches the target page. This lets a
+restored manifest reject forged or stale references before exact arena
+validation dereferences guarded lifecycle, chunk, or descriptor metadata.
+
 Commit claims use the state mechanism's acquire-release CAS. Publication and
 rollback transitions use release CAS; `READY` observations use acquire loads.
 No operation is sequentially consistent. A caller observing `COMMITTING` or
@@ -203,6 +211,7 @@ recorded in [descriptor-publication.md](descriptor-publication.md).
 The top-level claim-group selector and exclusive owner-local page arena are
 implemented in [page-arena.md](page-arena.md). Bounded descriptor publication
 is implemented in [descriptor-publication.md](descriptor-publication.md).
-Registry integration must next make abandoned owned chunks recoverable without
-polling the old owner. Standalone run-head state is implemented in
-[run-head.md](run-head.md); guarded run-shadow commitment remains separate.
+Stable-domain registry recovery now uses the read-only commitment preflight and
+is recorded in [owner-recovery.md](owner-recovery.md). Standalone run-head state
+is implemented in [run-head.md](run-head.md); guarded run-shadow commitment and
+returned-run drain integration remain separate.

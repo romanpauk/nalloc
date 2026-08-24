@@ -24,9 +24,12 @@ over those logical reservations with failure rollback and descriptor-gated
 chunk retirement. The standalone 32-byte run-head lifecycle, cache-line-isolated
 owner registry, publication leases, versioned returned-run head, 4,096-bit
 node-local abandoned-domain set, and cache-line owned-chunk manifest are now
-implemented. Guarded run-shadow mapping and complete stable-domain recovery
-orchestration remain. Phase 2 continues with abandonment integration. No public
-allocation API or top-level node/NUMA pool is implemented.
+implemented. The stable-domain transaction now integrates quiescent manifest
+publication, abandoned discovery, root-first committed-metadata preflight,
+exact arena validation, rollback signaling, and registry reactivation. Returned-
+run drain integration and guarded manifest/run-shadow mapping remain. Phase 2
+continues with abandoned-domain return reconciliation. No public allocation API
+or top-level node/NUMA pool is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -198,7 +201,9 @@ level-triggered abandoned-domain discovery is recorded in
 [implementation/abandoned-set.md](implementation/abandoned-set.md). Compact
 arena serialization is recorded in
 [implementation/owned-chunk-manifest.md](implementation/owned-chunk-manifest.md).
-Complete recovery orchestration and guarded run-shadow commitment remain.
+Stable-domain handoff and rejection rollback are recorded in
+[implementation/owner-recovery.md](implementation/owner-recovery.md). Returned-
+run drain integration and guarded manifest/run-shadow commitment remain.
 
 ### Deliverables
 
@@ -220,8 +225,9 @@ Complete recovery orchestration and guarded run-shadow commitment remain.
   abandoned commit unit.
 - External descriptor publication/retirement.
 - Standalone external run-head record, owner-registry returned-run queue,
-  node-local abandoned-domain set, and compact owned-chunk manifest; guarded
-  commitment and complete recovery orchestration remain.
+  node-local abandoned-domain set, compact owned-chunk manifest, and stable-
+  domain recovery transaction; returned-run drain integration and guarded
+  commitment remain.
 - VM failure injection.
 
 ### Verification
@@ -480,7 +486,9 @@ flags, allocator revision, affinity, page size, and THP state.
    acquisition, atomic-free local page runs, empty retirement, stale-summary
    repair, and skip-don't-wait independent-page progress. Owner registration,
    bounded abandoned-domain discovery, and compact arena serialization are
-   complete; the failure-atomic stable-domain recovery transaction is next.
+   complete. Stable-domain recovery now restores the exact arena only after
+   committed-metadata preflight and external-state validation, with rejection
+   rollback; returned-run reconciliation is next.
 10. **Descriptor publication:** complete; bounded slab/run descriptor spans
     publish over an owner-local logical reservation, metadata failure returns
     it to the same owner, retirement clears descriptors before bitmap return,
@@ -491,9 +499,10 @@ flags, allocator revision, affinity, page size, and THP state.
     mapping remains.
 12. **Local slab:** one class first, generated classes after assembly review.
 13. **Abandoned ownership:** registry state, bounded node-local discovery, and
-    the compact immutable owned-chunk manifest are complete. Connect them to
-    arena validation, return draining, rollback signaling, and stable-domain
-    reactivation without rewriting live descriptor ownership.
+    the compact immutable owned-chunk manifest are complete and connected to
+    exact arena validation, rollback signaling, and stable-domain reactivation
+    without rewriting live descriptor ownership. Connect detached returned-run
+    validation and page-bitmap return next.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

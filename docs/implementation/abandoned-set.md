@@ -144,7 +144,7 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 
 ## Next boundary
 
-Combine manifest publication, registry abandonment, set signaling, acquire
-restoration under the stable domain token, exact external-state validation,
-return draining, rollback signaling, and registry reactivation into one bounded
-recovery transaction.
+The stable-domain transaction in [owner-recovery.md](owner-recovery.md) now
+combines manifest publication, registry abandonment, set signaling, acquire
+restoration, exact external-state validation, rollback signaling, and registry
+reactivation. Integrate returned-run draining next.

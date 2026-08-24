@@ -121,6 +121,7 @@ add_library(
     include/nalloc/internal/metadata_plane.h
     include/nalloc/internal/metadata_transaction.h
     include/nalloc/internal/owner_registry.h
+    include/nalloc/internal/owner_recovery.h
     include/nalloc/internal/owned_chunk_manifest.h
     include/nalloc/internal/page_bitmap.h
     include/nalloc/internal/page_arena.h
@@ -144,6 +145,7 @@ add_library(
     src/metadata_plane.c
     src/metadata_transaction.c
     src/owner_registry.c
+    src/owner_recovery.c
     src/owned_chunk_manifest.c
     src/page_bitmap.c
     src/page_arena.c

@@ -23,10 +23,12 @@ and quarantine states. A guarded lifecycle plane, two-level lazy commit-state
 hierarchy, and failure-atomic VM transaction now connect that protocol to the VM
 backend. Bounded global chunk selection, owner-local page arenas, external
 descriptor publication, run-head state, the owner registry/returned-run queue,
-and node-local abandoned-domain discovery are also implemented. Owned-chunk
-manifest publication/restoration is now implemented as one cache-line record
-per domain. Complete recovery orchestration and guarded run-shadow commitment
-are next. No allocation API or top-level node/NUMA pool exists yet.
+and node-local abandoned-domain discovery are also implemented. A cold
+stable-domain recovery transaction now joins the one-cache-line owned-chunk
+manifest to guarded external-state validation, rollback signaling, and registry
+reactivation without rewriting live ownership. Returned-run drain integration
+and guarded manifest/run-shadow commitment are next. No allocation API or
+top-level node/NUMA pool exists yet.
 
 Start with:
 

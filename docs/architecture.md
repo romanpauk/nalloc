@@ -794,14 +794,20 @@ See
 [implementation/owned-chunk-manifest.md](implementation/owned-chunk-manifest.md).
 
 The token denotes a stable domain rather than a particular executing thread.
-Baseline recovery therefore restores the arena under the same token and leaves
-its exact chunk lifecycle stamps `OWNED`; the registry CAS transfers permission
-to mutate the domain. This avoids rewriting live descriptors and redirecting
-remote frees. The per-chunk `ABANDONED`/`ADOPTING` transitions remain available
-for a future explicit cross-domain transfer protocol, not the baseline thread-
-exit path. Combining manifest publication, discovery, exact external-state
-validation, return draining, rollback signaling, and registry reactivation is
-the next transaction boundary.
+The implemented cold recovery transaction therefore restores the arena under
+the same token and leaves its exact chunk lifecycle stamps `OWNED`; the registry
+CAS transfers permission to mutate the domain. This avoids rewriting live
+descriptors and redirecting remote frees. Before dereferencing any recovered
+metadata, an arithmetic root-first preflight proves the corresponding state and
+target pages committed. Exact external validation precedes registry
+reactivation; rejection restores `ABANDONED` and republishes the level signal.
+See [implementation/owner-recovery.md](implementation/owner-recovery.md).
+
+The per-chunk `ABANDONED`/`ADOPTING` transitions remain available for a future
+explicit cross-domain transfer protocol, not the baseline thread-exit path.
+Restored bitmaps still reserve remotely returned runs, so reactivation does not
+make their pages allocatable. Detaching, validating, and returning that chain
+to the local page bitmap is the next recovery extension.
 
 ### 10.3 Metadata commitment and failure
 
@@ -1063,6 +1069,7 @@ Stable mechanisms:
 - owner-local chunk page arena;
 - stable-owner versioned return queue, level-triggered abandoned set, and
   immutable owned-chunk manifest;
+- stable-domain abandonment, validated recovery, and rejection rollback;
 - hierarchical page/run allocation;
 - generated size-class mapper interface;
 - zero-cost-when-disabled statistics primitives.
