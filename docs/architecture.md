@@ -639,16 +639,26 @@ start at 256 KiB and 1 MiB but are benchmarked. Geometry exhaustion returns
 
 ## 12. VM lifecycle
 
-The C backend exposes page/huge-page query, aligned reserve, commit, discard,
-release, protect/guard, optional NUMA bind/query, and pressure hooks.
+The injected C backend exposes page/huge-page query, aligned reserve, commit,
+lazy discard, decommit, release, protect/guard, and later optional NUMA and
+pressure hooks. The implemented contract and measurements are recorded in
+[implementation/vm.md](implementation/vm.md). Regions are `uintptr_t` base plus
+`size_t` length; conversion to pointers is confined to platform-call edges.
 
-Linux candidate: anonymous `mmap(PROT_NONE)` reservation, accessibility for
-commit, and policy-selected `MADV_FREE` or `MADV_DONTNEED`. The latter discards
-anonymous contents and later access zero-faults. See
+Reservation is inaccessible and does not eagerly commit payload pages. Commit
+makes a range read/write but leaves physical allocation demand-faulted. Lazy
+discard keeps the range committed and accessible with contents allowed to
+survive; decommit makes it inaccessible and guarantees fresh zeroes after
+recommit. Retention is no operation. This keeps lifecycle state unambiguous to
+the external page policy.
+
+The Linux backend uses anonymous `mmap(PROT_NONE)` reservation, `mprotect` for
+commit, `MADV_FREE` for lazy discard, and `MADV_DONTNEED` for decommit. The
+latter discards anonymous contents and later access zero-faults. See
 [madvise(2)](https://man7.org/linux/man-pages/man2/madvise.2.html).
 
-Windows separates `MEM_RESERVE`, `MEM_COMMIT`, and `MEM_DECOMMIT`; `MEM_RESET`
-is a lazy-discard candidate. See Microsoft
+The Windows backend uses `MEM_RESERVE`, `MEM_COMMIT`, `MEM_DECOMMIT`, and
+`MEM_RESET` for lazy discard. See Microsoft
 [VirtualAlloc](https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualalloc)
 and [Freeing Virtual Memory](https://learn.microsoft.com/en-us/windows/win32/memory/freeing-virtual-memory).
 

@@ -14,6 +14,7 @@ add_executable(
   reciprocal_model_test.cpp
   size_class_test.cpp
   size_class_model_test.cpp
+  vm_test.cpp
 )
 target_include_directories(nalloc_tests PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(

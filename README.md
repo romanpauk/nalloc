@@ -8,8 +8,10 @@ Implementation has started with the Phase 0 foundation, isolated Phase 0A
 architecture experiments, and the complete Phase 1 production mechanisms:
 checked arithmetic, compact IDs, fixed geometry, and an allocator-agnostic
 shadow mapper, the generated eight-byte page descriptor, and owner-local/remote
-bitmap primitives, plus the generated C40 size-class/slab-shape mapper. No
-allocation API or payload-page management exists yet.
+bitmap primitives, plus the generated C40 size-class/slab-shape mapper. Phase 2
+has started with the injected VM interface and Linux/Windows reserve/commit
+lifecycle backends. No allocation API, geometry bootstrap, or page pool exists
+yet.
 
 Start with:
 

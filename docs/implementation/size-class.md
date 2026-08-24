@@ -98,7 +98,8 @@ Raw commands and results are in
 
 ## Next boundary
 
-Phase 1 is complete. Phase 2 should implement the injected VM interface,
-guarded geometry reservation, hierarchical page/run bitmaps, and descriptor
-publication/retirement. It should consume this class mechanism without adding
-slab ownership or allocation policy to it.
+Phase 1 is complete. The injected VM interface is now implemented in
+[vm.md](vm.md). The next Phase 2 boundary is guarded geometry reservation,
+followed by hierarchical page/run bitmaps and descriptor
+publication/retirement. Those mechanisms should consume this class package
+without adding slab ownership policy to it.

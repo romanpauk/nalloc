@@ -2,7 +2,7 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; no allocator or VM backend
+Status: implemented production mechanism; no allocator or geometry bootstrap
 
 ## Scope
 

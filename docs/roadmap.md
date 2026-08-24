@@ -7,10 +7,10 @@ fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
 slot-index, and Linux discard/refault results; cross-platform runtime probes
 remain. Phase 1 is complete: checked arithmetic, strong compact IDs, geometry
 profiles, and the allocator-agnostic dense shadow mapper plus the generated
-eight-byte descriptor
-encoding, production local/remote bitmap primitives, and generated C40
-size-class/slab-shape mechanism were completed on 2026-08-24. No allocation API
-or payload-page management is implemented.
+eight-byte descriptor encoding, production local/remote bitmap primitives, and
+generated C40 size-class/slab-shape mechanism were completed on 2026-08-24. No
+allocation API or allocator page pool is implemented. Phase 2 VM backend work
+is in progress.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -143,6 +143,10 @@ Phase 1 is complete.
 - Benchmark and `.text` reference summaries are recorded.
 
 ## 5. Phase 2: VM and page-run mechanisms
+
+Progress: the injected VM contract and Linux/Windows lifecycle backends are
+implemented and recorded in [implementation/vm.md](implementation/vm.md).
+Guarded geometry bootstrap and page/run mechanisms remain.
 
 ### Deliverables
 
@@ -380,7 +384,8 @@ flags, allocator revision, affinity, page size, and THP state.
    hierarchical page bitmap work begins in Phase 2.
 6. **Descriptor:** complete; generated 8-byte encoding, canonical constructors,
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
-7. **VM backend:** Phase 2 interface plus one platform implementation.
+7. **VM backend:** injected interface plus Linux/Windows lifecycle complete;
+   guarded geometry bootstrap remains.
 8. **Page allocator:** independently model-tested page/run mechanism.
 9. **Local slab:** one class first, generated classes after assembly review.
 10. **Remote protocol:** standalone state machine before integration.

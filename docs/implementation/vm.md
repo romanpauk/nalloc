@@ -1,0 +1,102 @@
+# Phase 2 injected VM backend
+
+Date: 2026-08-24
+
+Status: implemented production mechanism; no geometry bootstrap or page pool
+
+## Contract
+
+The VM package is an allocation-free C17 slow-path mechanism. Allocator code
+receives a `nalloc_vm_backend` function table rather than calling platform APIs
+directly. The table carries an opaque context for deterministic fakes and later
+embedding; the default Linux/Windows backend is stateless. No VM call belongs
+on the ordinary allocation or free path.
+
+Regions use `uintptr_t base` plus `size_t bytes`. Integer addresses preserve the
+core's checked unsigned arithmetic; conversion to an OS pointer occurs only at
+the platform-call edge. `intptr_t` is not used because signed overflow is
+undefined. All ranges are half-open and checked for zero and address overflow
+before dispatch.
+
+The lifecycle is:
+
+```text
+reserve   inaccessible address space, no eager payload commitment
+commit    read/write access; physical pages remain demand-faulted
+discard   committed/accessible but lazily reclaimable; contents may survive
+decommit  inaccessible and eagerly discarded; recommit reads fresh zeroes
+protect   committed range -> none, read-only, or read/write
+release   remove the complete reservation and clear its region handle
+```
+
+`retain` is intentionally no operation rather than a VM call. This keeps the
+three physical states distinct: retained, lazy-reclaimable, and decommitted.
+The mechanism exposes explicit status values for invalid input, unsupported
+operations, address-space exhaustion, and other system errors. Policy decides
+whether and when to discard or decommit.
+
+## Platform implementations
+
+Linux/POSIX reservation creates a larger `PROT_NONE` anonymous mapping, aligns
+with checked `uintptr_t` arithmetic, and unmaps prefix/suffix slack. Linux adds
+`MAP_NORESERVE` when available. Commit and protection use `mprotect`; this is a
+page-pool slow path and never toggles metadata protection around malloc/free.
+Linux lazy discard is `MADV_FREE`. Decommit first changes access to `PROT_NONE`,
+then applies `MADV_DONTNEED`; advice failure restores read/write access.
+
+Windows uses `MEM_RESERVE`, `MEM_COMMIT`, `MEM_RESET`, `MEM_DECOMMIT`,
+`VirtualProtect`, and `MEM_RELEASE`. Aligned reservation uses a bounded
+release/re-reserve retry because retaining an oversized reservation would
+require hidden mapping state. A later Windows runtime gate may replace this
+with `VirtualAlloc2` placeholders, without changing the injected interface.
+
+The query reports native page size, Windows reservation granularity, lazy
+discard support, and huge-page information. Linux obtains the transparent
+huge-page PMD size from sysfs with a fixed stack buffer and no allocation;
+Windows uses `GetLargePageMinimum`. A zero huge-page size means unavailable,
+not 2 MiB by assumption. NUMA hooks are a later extension.
+
+## Verification
+
+The injected fake models four pages and rejects invalid transitions. Tests
+cover wrapper validation without backend calls, complete-table validation,
+commit/decommit/discard/protection transitions, injected operation failure,
+and release-handle rollback. The real backend test reserves an aligned guarded
+range, commits only its interior, writes it, exercises read-only/no-access
+protection, lazily discards when supported, decommits/recommits, verifies fresh
+zeroes, and releases the reservation.
+
+All 74 project tests pass in the development build. The VM tests pass under
+ASan+UBSan and TSan. clang-format, dependency-aware clang-tidy, a
+dependency-free build, and MinGW Windows x64 cross-compilation pass.
+
+## Benchmark and footprint
+
+Seven-repetition WSL2 AArch64 release medians are:
+
+| Operation | GCC 16.2 binary | Clang 22.1 binary |
+|---|---:|---:|
+| aligned 2-MiB reserve + release | 1.87 us | 3.32 us |
+| one-page commit + decommit | 640 ns | 680 ns |
+| one-page read-only/read-write round trip | 461 ns | 503 ns |
+| one-page lazy discard | 197 ns | 206 ns |
+
+These are OS mechanism costs, not compiler or allocator throughput claims.
+Aligned reserve timing is especially sensitive to virtual-address layout and
+whether one or two slack mappings must be removed. The results reinforce that
+VM work must be batched and kept out of allocator fast paths.
+
+The generic dispatch/validation object is 1,128 bytes with GCC and 1,416 bytes
+with Clang. The Linux platform object is 1,511 and 1,691 bytes respectively,
+including its 64-byte immutable function table. The complete production core
+is 6,814 bytes with GCC and 7,141 bytes with Clang as reported by `size`.
+
+Raw commands and results are in
+[`benchmark-results/2026-08-24-production-vm-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-production-vm-wsl2-aarch64.txt).
+
+## Next boundary
+
+The next Phase 2 package should bootstrap guarded payload/metadata windows from
+this backend, trying G16 then explicit G4/G1 fallbacks with full rollback. It
+must keep reservations separate, publish no descriptors until every required
+window exists, and measure reserved-window RSS before page allocation begins.

@@ -111,10 +111,13 @@ add_library(
     include/nalloc/internal/id.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/size_class.h
+    include/nalloc/internal/vm.h
     src/bitmap.c
     src/descriptor.c
     src/geometry.c
     src/size_class.c
+    src/vm.c
+    src/vm_platform.c
 )
 add_library(nalloc::core ALIAS nalloc_core)
 target_include_directories(
@@ -124,6 +127,9 @@ target_include_directories(
     ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(nalloc_core PUBLIC nalloc_project_options_c)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_compile_definitions(nalloc_core PRIVATE _DEFAULT_SOURCE)
+endif()
 
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   add_library(
