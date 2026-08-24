@@ -120,10 +120,19 @@ nalloc_binary_analysis_enable(TARGET nalloc_environment_report)
 
 set(nalloc_quality_targets nalloc_environment_report)
 
-if(NALLOC_BUILD_EXPERIMENTS)
+if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS OR NALLOC_BUILD_EXPERIMENTS)
   add_subdirectory(experiments)
-  list(APPEND nalloc_quality_targets nalloc_geometry_probe)
+  list(APPEND nalloc_quality_targets nalloc_size_class_experiment_model)
+endif()
+
+if(NALLOC_BUILD_EXPERIMENTS)
+  list(APPEND
+    nalloc_quality_targets
+    nalloc_geometry_probe
+    nalloc_size_class_probe
+  )
   nalloc_binary_analysis_enable(TARGET nalloc_geometry_probe)
+  nalloc_binary_analysis_enable(TARGET nalloc_size_class_probe)
 endif()
 
 if(BUILD_TESTING)

@@ -4,8 +4,8 @@ Nano Allocator is a planned high-performance C/C++ allocator built around
 fixed virtual-address geometry, out-of-band metadata, thread-owned slabs, and
 metadata-only remote frees.
 
-Implementation has started with the Phase 0 build and measurement foundation.
-No allocator behavior has been implemented yet.
+Implementation has started with the Phase 0 foundation and isolated Phase 0A
+architecture experiments. No allocator behavior has been implemented yet.
 
 Start with:
 
@@ -32,6 +32,7 @@ Architecture probes use the `experiment` preset. For example:
 cmake --preset experiment
 cmake --build --preset experiment
 build/experiment/experiments/nalloc_geometry_probe --profile=g16
+build/experiment/experiments/nalloc_size_class_probe
 ```
 
 Recorded experiment reports live under [docs/experiments](docs/experiments/).

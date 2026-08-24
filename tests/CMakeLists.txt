@@ -4,12 +4,14 @@ add_executable(
   nalloc_tests
   foundation_test.cpp
   geometry_arithmetic_test.cpp
+  size_class_model_test.cpp
 )
 target_include_directories(nalloc_tests PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(
   nalloc_tests
   PRIVATE
     nalloc_project_options_cxx
+    nalloc_size_class_experiment_model
     GTest::gtest_main
 )
 gtest_discover_tests(nalloc_tests)

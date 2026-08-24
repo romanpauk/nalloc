@@ -111,7 +111,11 @@
     {
       "name": "experiment-sanitize",
       "configurePreset": "experiment-sanitize",
-      "targets": ["nalloc_geometry_probe", "nalloc_tests"]
+      "targets": [
+        "nalloc_geometry_probe",
+        "nalloc_size_class_probe",
+        "nalloc_tests"
+      ]
     },
     {
       "name": "benchmark",
@@ -123,6 +127,7 @@
       "configurePreset": "experiment",
       "targets": [
         "nalloc_geometry_probe",
+        "nalloc_size_class_probe",
         "nalloc_tests",
         "nalloc_benchmarks",
         "environment-report"

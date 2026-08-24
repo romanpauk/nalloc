@@ -347,22 +347,29 @@ classes per doubling above 128:
 ```
 
 This is not a frozen ABI. Its worst discontinuity approaches 25% rounding,
-which requires workload evidence. Generated 44/48-class candidates with tighter
-spacing compete on:
+which requires workload evidence. The initial
+[size-class experiment](experiments/size-classes.md) found that its C44
+construction barely improves aggregate synthetic waste, while C48 reduces it
+by about 1.4 percentage points at the cost of eight more per-thread active IDs
+and larger average slabs. C40 remains the provisional baseline and C48 remains
+the active challenger. They compete on:
 
 ```text
 requested-to-class waste + slab tail waste + resident control bytes
 + mapper latency/code + generated C++ text + alignment inflation
 ```
 
-The checked-in generated table includes class size, alignment, slab pages, slot
-count, final-word mask, reciprocal, and specialization tier. Generation is
-offline and deterministically verified by CMake.
+The eventual checked-in generated table will include class size, alignment,
+slab pages, slot count, final-word mask, reciprocal, and specialization tier.
+Generation is offline and deterministically verified by CMake.
 
 ### 7.2 Mapping
 
-- Through 128: tiny lookup indexed by rounded 16-byte quantum.
-- Above: `clz`/bit-width plus a small subgroup table or multiply/shift.
+- Through 128: direct rounded 16-byte-quantum arithmetic.
+- Above: C40 supports a compact `clz`/shift arithmetic path; general generated
+  tables use `clz` plus three or four boundary comparisons.
+- A full 2-KiB quantum map remains a benchmark competitor because it was fastest
+  while hot, but is not the default without cache-pressure evidence.
 - Constant C++ sizes: constexpr selection disappears at compile time.
 - No long branch chain or large request-indexed table.
 
