@@ -464,9 +464,14 @@ Release/acquire orders reuse after remote free. Sequential consistency is not
 needed. A pre-exchange OR is consumed; a post-exchange OR remains pending and
 unavailable until the next drain. No return is lost.
 
-Many writers to one word can contend. Four words distribute tiny-slot traffic,
-but adversarial hot-object sharing remains a required benchmark. Per-node
-shards/combining are later policies only if evidence warrants them.
+Many writers to one word can contend. Four words distribute atomic modification
+order but, when packed into the baseline remote line, do not distribute
+cache-line ownership. The initial [bitmap experiment](experiments/bitmaps.md)
+confirmed that packed one- and four-word layouts scale similarly under
+adversarial single-slab contention. Giving each word a separate line scales
+through four producers on the measured machine but expands remote state from 64
+to 256 bytes. Packed remote state remains the baseline; sharding/combining are
+later policies only if realistic workloads justify them.
 
 ### 8.5 Lifecycle
 

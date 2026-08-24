@@ -3,9 +3,9 @@
 Status: proposed, 2026-08-24
 
 Implementation status: Phase 0 is complete. Phase 0A is in progress: fixed
-geometry and the initial size-class/slab-shape packages completed on 2026-08-24,
-while bitmap, reciprocal, discard, and cross-platform probes remain. The
-allocator itself is not implemented.
+geometry, initial size-class/slab-shape, and bitmap/remote-return packages
+completed on 2026-08-24, while reciprocal, discard, and cross-platform probes
+remain. The allocator itself is not implemented.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later

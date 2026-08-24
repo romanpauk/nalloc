@@ -4,6 +4,21 @@ add_library(
     size_classes/size_class_model.c
     size_classes/size_class_model.h
 )
+
+add_library(
+  nalloc_bitmap_experiment_model
+  STATIC
+    bitmaps/bitmap_model.c
+    bitmaps/bitmap_model.h
+)
+target_include_directories(
+  nalloc_bitmap_experiment_model
+  PUBLIC ${PROJECT_SOURCE_DIR}
+)
+target_link_libraries(
+  nalloc_bitmap_experiment_model
+  PUBLIC nalloc_project_options_c
+)
 target_include_directories(
   nalloc_size_class_experiment_model
   PUBLIC ${PROJECT_SOURCE_DIR}
@@ -14,6 +29,15 @@ target_link_libraries(
 )
 
 if(NALLOC_BUILD_EXPERIMENTS)
+  add_executable(
+    nalloc_bitmap_probe
+    bitmaps/bitmap_probe.c
+  )
+  target_link_libraries(
+    nalloc_bitmap_probe
+    PRIVATE nalloc_bitmap_experiment_model
+  )
+
   add_executable(
     nalloc_geometry_probe
     geometry/geometry_arithmetic.h

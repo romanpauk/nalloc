@@ -113,6 +113,7 @@
       "configurePreset": "experiment-sanitize",
       "targets": [
         "nalloc_geometry_probe",
+        "nalloc_bitmap_probe",
         "nalloc_size_class_probe",
         "nalloc_tests"
       ]
@@ -127,6 +128,7 @@
       "configurePreset": "experiment",
       "targets": [
         "nalloc_geometry_probe",
+        "nalloc_bitmap_probe",
         "nalloc_size_class_probe",
         "nalloc_tests",
         "nalloc_benchmarks",

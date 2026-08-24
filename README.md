@@ -33,6 +33,7 @@ cmake --preset experiment
 cmake --build --preset experiment
 build/experiment/experiments/nalloc_geometry_probe --profile=g16
 build/experiment/experiments/nalloc_size_class_probe
+build/experiment/experiments/nalloc_bitmap_probe
 ```
 
 Recorded experiment reports live under [docs/experiments](docs/experiments/).
