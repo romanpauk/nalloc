@@ -4,6 +4,7 @@ add_executable(
   descriptor_benchmark.cpp
   foundation_benchmark.cpp
   bitmap_benchmark.cpp
+  production_chunk_directory_benchmark.cpp
   production_bitmap_benchmark.cpp
   discard_benchmark.cpp
   geometry_benchmark.cpp

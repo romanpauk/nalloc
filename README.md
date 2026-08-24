@@ -11,8 +11,9 @@ shadow mapper, the generated eight-byte page descriptor, and owner-local/remote
 bitmap primitives, plus the generated C40 size-class/slab-shape mapper. Phase 2
 now includes the injected VM interface, Linux/Windows reserve/commit lifecycle
 backends, transactional guarded G16/G4/G1 geometry bootstrap, and the
-independently modeled 512-page chunk bitmap/run-search mechanism. No allocation
-API or node page pool exists yet.
+independently modeled 512-page chunk bitmap/run-search mechanism, and its
+pointer-free hierarchical chunk directory. No allocation API or node page pool
+exists yet.
 
 Start with:
 

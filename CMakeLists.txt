@@ -106,18 +106,22 @@ add_library(
     include/nalloc/internal/base.h
     include/nalloc/internal/bitmap.h
     include/nalloc/internal/bits.h
+    include/nalloc/internal/chunk_directory.h
     include/nalloc/internal/descriptor.h
     include/nalloc/internal/geometry.h
     include/nalloc/internal/geometry_bootstrap.h
+    include/nalloc/internal/hierarchical_bitmap.h
     include/nalloc/internal/id.h
     include/nalloc/internal/page_bitmap.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
     src/bitmap.c
+    src/chunk_directory.c
     src/descriptor.c
     src/geometry.c
     src/geometry_bootstrap.c
+    src/hierarchical_bitmap.c
     src/page_bitmap.c
     src/size_class.c
     src/vm.c

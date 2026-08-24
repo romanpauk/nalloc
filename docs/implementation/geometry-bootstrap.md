@@ -141,5 +141,6 @@ Raw commands and measurements are in
 ## Next boundary
 
 The independently modeled chunk bitmap/run mechanism is now recorded in
-[page-bitmap.md](page-bitmap.md). The next Phase 2 boundary is its hierarchical
-chunk directory and node-pool/VM integration.
+[page-bitmap.md](page-bitmap.md), and its hierarchical selection layer is
+recorded in [chunk-directory.md](chunk-directory.md). The next Phase 2 boundary
+is the sharded node-pool/VM transaction.

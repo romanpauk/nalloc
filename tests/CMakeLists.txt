@@ -4,6 +4,7 @@ add_executable(
   nalloc_tests
   base_test.cpp
   bitmap_test.cpp
+  chunk_directory_test.cpp
   descriptor_test.cpp
   foundation_test.cpp
   geometry_bootstrap_test.cpp

@@ -150,7 +150,9 @@ recorded in [implementation/vm.md](implementation/vm.md) and
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
 The independently modeled chunk leaf/summary bitmap and within-chunk run search
 are recorded in [implementation/page-bitmap.md](implementation/page-bitmap.md).
-The hierarchical chunk directory, node pool, and VM integration remain.
+The pointer-free 256-chunk hierarchical directory is recorded in
+[implementation/chunk-directory.md](implementation/chunk-directory.md). The
+sharded node pool and VM integration remain.
 
 ### Deliverables
 
@@ -390,8 +392,8 @@ flags, allocator revision, affinity, page size, and THP state.
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
 7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, six guarded
    arithmetic windows, and G16/G4/G1 transactional fallback complete.
-8. **Page allocator:** next package is the hierarchical chunk directory,
-   sharded node pool, and transactional VM/descriptor integration.
+8. **Page allocator:** chunk-local runs and the compact hierarchical directory
+   are complete; next is the sharded node-pool VM/descriptor transaction.
 9. **Local slab:** one class first, generated classes after assembly review.
 10. **Remote protocol:** standalone state machine before integration.
 

@@ -69,7 +69,8 @@ invalid release, corrupt summaries, and 20,000 deterministic randomized
 operations against an independent 512-element boolean first-fit model. The
 model also recomputes exact availability and longest runs after every operation.
 
-The complete development suite contains 88 tests. ASan+UBSan, TSan, the
+At this package checkpoint the complete development suite contained 88 tests.
+ASan+UBSan, TSan, the
 experiment sanitizer build, dependency-aware clang-tidy, clang-format, a
 dependency-free minimal build, and MinGW Windows x64 cross-compilation pass.
 
@@ -98,16 +99,14 @@ The first optimized GCC implementation occupied 5,268 bytes because three
 fixed-bound aggregate loops were aggressively unrolled. Combining them into one
 pass and marking this slow-path boundary cold/noinline reduced the production
 object to 2,484 bytes with GCC and 2,448 bytes with Clang without a measured
-steady-state regression. The complete production core is now 11,172 and 11,631
-bytes respectively.
+steady-state regression. At this package checkpoint the complete production
+core was 11,172 and 11,631 bytes respectively.
 
 Raw commands and results are in
 [`benchmark-results/2026-08-24-production-page-bitmap-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-production-page-bitmap-wsl2-aarch64.txt).
 
 ## Next boundary
 
-The next package should build a pointer-free hierarchical chunk directory and
-sharded node-pool API over `free_longest` and chunk occupancy categories. It
-must prefer already-open chunks, commit the external bitmap/descriptor pages
-transactionally, retain enough metadata across payload decommit, and keep VM
-failure rollback independently injectable.
+The pointer-free directory over `free_longest` is now recorded in
+[chunk-directory.md](chunk-directory.md). The next package is its sharded
+node-pool/VM transaction.

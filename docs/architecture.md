@@ -614,8 +614,10 @@ the first line and the leaf/chunk summaries in the second. Single-page search
 uses two `ctz` operations. Run search uses word operations and cached prefix,
 suffix, and longest-free values. The implemented mechanism and measurements are
 recorded in [implementation/page-bitmap.md](implementation/page-bitmap.md).
-Node pools will maintain hierarchical chunk-category bitmaps, not pointer
-trees. Chunk mutations are slow-path sharded/locked work.
+The implemented 256-chunk directory shards use hierarchical full/partial/empty
+bitmaps plus an exact partial-run max tree, as recorded in
+[implementation/chunk-directory.md](implementation/chunk-directory.md). No
+pointer tree is used. Chunk mutations are slow-path sharded/locked work.
 Slabs and normal medium runs stay within a chunk; larger runs use a top-level
 contiguous-chunk bitmap or large subregion.
 
