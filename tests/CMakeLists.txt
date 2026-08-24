@@ -26,6 +26,7 @@ add_executable(
   page_pool_test.cpp
   owner_registry_test.cpp
   registry_plane_test.cpp
+  registry_slot_pool_test.cpp
   run_head_test.cpp
   run_plane_test.cpp
   returned_run_test.cpp

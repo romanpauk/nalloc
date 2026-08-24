@@ -76,6 +76,14 @@ complete call performs two linear passes over one 4,095-record dimension; it is
 not a nested search over independently growing collections. Policy normally
 uses a small budget and advances its own group cursor.
 
+The range-aware entry points map a contiguous global registry range onto local
+record and signal indices. Tokens retain their global 12-bit slot; checked
+subtraction occurs only after proving the token lies within
+`[first_slot, first_slot + record_count)`. This permits disjoint future node
+ranges while preserving the same 512-byte set. The original APIs remain
+zero-based wrappers. Slot selection is recorded in
+[registry-slot-pool.md](registry-slot-pool.md).
+
 ## Progress and failure boundaries
 
 - No operation waits for a particular owner, publisher, or adopter.
@@ -105,11 +113,12 @@ remote-run publication do not access this plane.
 
 ## Verification and measured cost
 
-Eleven focused GoogleTests cover exact maximum layout and runtime lock freedom;
+Twelve focused GoogleTests cover exact maximum layout and runtime lock freedom;
 idempotent publication; signaled adoption; missing and cleared signal recovery;
 bounded and circular group search; the final partial group; stale bits across
-owner-generation reuse; sixteen-way adopter and duplicate-publisher races; and
-invalid/corrupt state. The complete 204-test development, ASan+UBSan, and TSan
+owner-generation reuse; a nonzero global slot range; sixteen-way adopter and
+duplicate-publisher races; and invalid/corrupt state. The complete 248-test
+development, ASan+UBSan, and TSan
 suites pass, along with dependency-aware clang-tidy, clang-format, the
 dependency-free Release build, and MinGW Windows x64 cross-compilation.
 

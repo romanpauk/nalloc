@@ -34,8 +34,9 @@ additional eagerly committed root page. The owned-chunk manifests now also use
 lazy guarded arithmetic placement, and production recovery no longer accepts
 fixture manifest storage. The explicitly shared owner registry now has a
 separate lazily committed guarded plane with arithmetic slot and token routing.
-No allocation API, production registry-slot allocator, or top-level node/NUMA
-pool exists yet.
+A compact lock-free bitmap now allocates contiguous global registry-slot ranges,
+and abandoned discovery maps node-local bits over nonzero ranges. No allocation
+API or guarded top-level node/NUMA bootstrap exists yet.
 
 Start with:
 

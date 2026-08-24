@@ -70,8 +70,9 @@ the later runtime has already resolved the stable owner token.
 This slice is a reusable guarded-plane mechanism, not a node policy. The
 fixture-backed abandoned-set scan currently accepts a contiguous accessible
 record array. Pointing it at the virtual maximum plane would be unsafe because
-unprepared pages remain inaccessible. The production node bootstrap must first
-establish slot allocation and either:
+unprepared pages remain inaccessible. The production node bootstrap must
+acquire an immutable slot range from the implemented slot-pool mechanism,
+prepare every registry page covering that range, and then establish either:
 
 - an accessible committed-prefix invariant for bounded direct scans; or
 - a resolver-aware discovery scan that never dereferences an unready page.
@@ -79,6 +80,11 @@ establish slot allocation and either:
 Only that next slice should place registry preparation, abandoned discovery,
 claim roots, and NUMA-node identity behind one lifetime. This avoids hiding a
 committed-page assumption inside the generic registry mechanism.
+
+The lock-free range allocation and nonzero-range discovery prerequisite is now
+implemented in [registry-slot-pool.md](registry-slot-pool.md). The guarded node
+bootstrap still must prepare every page in its assigned range before publishing
+direct scanning.
 
 ## Footprint and measurements
 
@@ -125,7 +131,7 @@ Raw commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-Implement the production node bootstrap and explicit registry slot allocator.
-It must connect guarded registry preparation to abandoned-set discovery without
-scanning inaccessible metadata, and it must keep NUMA placement policy outside
-these geometry and lifecycle mechanisms.
+Implement the production node bootstrap. It must connect guarded registry range
+preparation to abandoned-set discovery without scanning inaccessible metadata,
+and it must keep NUMA placement policy outside these geometry and lifecycle
+mechanisms.

@@ -252,6 +252,47 @@ TEST(AbandonedSet, FindsFinalPartialGroupAtProductionCeiling) {
   EXPECT_TRUE(nalloc_abandoned_set_is_canonical(set, count));
 }
 
+TEST(AbandonedSet, MapsNodeLocalBitsOverANonzeroGlobalSlotRange) {
+  constexpr std::uint16_t first_slot = 128U;
+  constexpr std::uint16_t count = 64U;
+  constexpr std::uint16_t local_slot = 2U;
+  constexpr std::uint16_t global_slot = first_slot + local_slot;
+  nalloc_abandoned_set *const set = reset_set(0U);
+  ASSERT_TRUE(nalloc_test_owner_registry_record_range_reset(0U, count));
+  nalloc_owner_registry_record *const records =
+      nalloc_test_owner_registry_record(0U);
+  nalloc_owner_registry_record *const local_record =
+      nalloc_test_owner_registry_record(local_slot);
+  nalloc_owner_token token{};
+  ASSERT_EQ(nalloc_owner_registry_activate(local_record, global_slot, &token),
+            NALLOC_OWNER_REGISTRY_OK);
+  ASSERT_EQ(nalloc_owner_registry_abandon(local_record, token),
+            NALLOC_OWNER_REGISTRY_OK);
+  ASSERT_EQ(nalloc_abandoned_set_publish_range(set, records, first_slot, count,
+                                               token),
+            NALLOC_ABANDONED_SET_OK);
+  EXPECT_EQ(pending(set, count), 1U);
+
+  nalloc_owner_token adopting = nalloc_owner_token_invalid();
+  ASSERT_EQ(nalloc_abandoned_set_try_adopt_range(set, records, first_slot,
+                                                 count, 0U, 1U, &adopting),
+            NALLOC_ABANDONED_SET_OK);
+  EXPECT_EQ(adopting.value, token.value);
+  EXPECT_EQ(state_of(local_slot), NALLOC_OWNER_REGISTRY_ADOPTING);
+
+  nalloc_owner_registry_record *const outside_record =
+      nalloc_test_owner_registry_record(3U);
+  nalloc_owner_token outside{};
+  ASSERT_EQ(
+      nalloc_owner_registry_activate(outside_record, first_slot - 1U, &outside),
+      NALLOC_OWNER_REGISTRY_OK);
+  ASSERT_EQ(nalloc_owner_registry_abandon(outside_record, outside),
+            NALLOC_OWNER_REGISTRY_OK);
+  EXPECT_EQ(nalloc_abandoned_set_publish_range(set, records, first_slot, count,
+                                               outside),
+            NALLOC_ABANDONED_SET_INVALID);
+}
+
 TEST(AbandonedSet, CircularSearchWrapsToTheFirstGroup) {
   nalloc_abandoned_set *const set = reset_set(0U);
   reset_records();

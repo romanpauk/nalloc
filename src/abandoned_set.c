@@ -22,9 +22,11 @@ static uint64_t nalloc_abandoned_set_group_valid(uint16_t record_count,
 
 static bool nalloc_abandoned_set_dimensions_are_valid(
     const nalloc_abandoned_set *set,
-    const nalloc_owner_registry_record *records, uint16_t record_count) {
+    const nalloc_owner_registry_record *records, uint16_t first_slot,
+    uint16_t record_count) {
   return set != NULL && records != NULL && record_count != 0U &&
-         record_count <= NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX;
+         first_slot < NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX &&
+         record_count <= NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX - first_slot;
 }
 
 static void nalloc_abandoned_set_signal_slot(nalloc_abandoned_set *set,
@@ -70,25 +72,34 @@ nalloc_abandoned_set_result
 nalloc_abandoned_set_publish(nalloc_abandoned_set *set,
                              nalloc_owner_registry_record *records,
                              uint16_t record_count, nalloc_owner_token token) {
-  if (!nalloc_abandoned_set_dimensions_are_valid(set, records, record_count)) {
+  return nalloc_abandoned_set_publish_range(set, records, 0U, record_count,
+                                            token);
+}
+
+nalloc_abandoned_set_result nalloc_abandoned_set_publish_range(
+    nalloc_abandoned_set *set, nalloc_owner_registry_record *records,
+    uint16_t first_slot, uint16_t record_count, nalloc_owner_token token) {
+  if (!nalloc_abandoned_set_dimensions_are_valid(set, records, first_slot,
+                                                 record_count)) {
     return NALLOC_ABANDONED_SET_INVALID;
   }
   uint16_t slot = 0U;
   uint32_t generation = 0U;
   if (!nalloc_owner_registry_token_decode(token, &slot, &generation) ||
-      slot >= record_count) {
+      slot < first_slot || slot - first_slot >= record_count) {
     return NALLOC_ABANDONED_SET_INVALID;
   }
   (void)generation;
+  const uint16_t local_slot = (uint16_t)(slot - first_slot);
   nalloc_owner_registry_snapshot snapshot;
-  if (!nalloc_owner_registry_snapshot_read(&records[slot], &snapshot)) {
+  if (!nalloc_owner_registry_snapshot_read(&records[local_slot], &snapshot)) {
     return NALLOC_ABANDONED_SET_INVALID;
   }
   if (snapshot.state != NALLOC_OWNER_REGISTRY_ABANDONED ||
       !nalloc_owner_token_equal(snapshot.token, token)) {
     return NALLOC_ABANDONED_SET_STATE_MISMATCH;
   }
-  nalloc_abandoned_set_signal_slot(set, slot);
+  nalloc_abandoned_set_signal_slot(set, local_slot);
   return NALLOC_ABANDONED_SET_OK;
 }
 
@@ -153,7 +164,17 @@ nalloc_abandoned_set_result nalloc_abandoned_set_try_adopt(
     nalloc_abandoned_set *set, nalloc_owner_registry_record *records,
     uint16_t record_count, uint8_t start_group, uint8_t group_budget,
     nalloc_owner_token *adopting_token) {
-  if (!nalloc_abandoned_set_dimensions_are_valid(set, records, record_count) ||
+  return nalloc_abandoned_set_try_adopt_range(set, records, 0U, record_count,
+                                              start_group, group_budget,
+                                              adopting_token);
+}
+
+nalloc_abandoned_set_result nalloc_abandoned_set_try_adopt_range(
+    nalloc_abandoned_set *set, nalloc_owner_registry_record *records,
+    uint16_t first_slot, uint16_t record_count, uint8_t start_group,
+    uint8_t group_budget, nalloc_owner_token *adopting_token) {
+  if (!nalloc_abandoned_set_dimensions_are_valid(set, records, first_slot,
+                                                 record_count) ||
       adopting_token == NULL) {
     return NALLOC_ABANDONED_SET_INVALID;
   }

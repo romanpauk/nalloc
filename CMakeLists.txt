@@ -128,6 +128,7 @@ add_library(
     include/nalloc/internal/page_arena.h
     include/nalloc/internal/page_pool.h
     include/nalloc/internal/registry_plane.h
+    include/nalloc/internal/registry_slot_pool.h
     include/nalloc/internal/run_head.h
     include/nalloc/internal/run_plane.h
     include/nalloc/internal/returned_run.h
@@ -156,6 +157,7 @@ add_library(
     src/page_arena.c
     src/page_pool.c
     src/registry_plane.c
+    src/registry_slot_pool.c
     src/run_head.c
     src/run_plane.c
     src/returned_run.c
@@ -245,6 +247,8 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
       test-support/owner_registry_records.h
       test-support/owned_chunk_manifests.c
       test-support/owned_chunk_manifests.h
+      test-support/registry_slot_pools.c
+      test-support/registry_slot_pools.h
   )
   target_include_directories(
     nalloc_owner_registry_fixture

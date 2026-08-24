@@ -33,8 +33,9 @@ native-page run-shadow commitment and its production arithmetic resolver are
 now implemented without increasing the eagerly committed root. Guarded
 owned-chunk manifest commitment and production recovery resolution are also
 implemented. The owner registry now has a separate guarded lazy plane with
-arithmetic slot/token routing; production slot allocation and safe abandoned
-discovery over prepared pages remain part of the node bootstrap. No public
+arithmetic slot/token routing; production slot allocation and nonzero-range
+abandoned discovery now have a compact lock-free mechanism. Guarded node
+ownership and preparation of accessible registry pages remain. No public
 allocation API or top-level node/NUMA pool is implemented.
 
 This turns [the architecture](architecture.md) into independently testable
@@ -217,6 +218,9 @@ manifest commitment and production recovery resolution are recorded in
 [implementation/manifest-plane.md](implementation/manifest-plane.md).
 Two-level guarded owner-registry commitment and arithmetic token routing are
 recorded in [implementation/registry-plane.md](implementation/registry-plane.md).
+The lock-free registry range bitmap and nonzero-range abandoned discovery are
+recorded in
+[implementation/registry-slot-pool.md](implementation/registry-slot-pool.md).
 
 ### Deliverables
 
@@ -519,8 +523,9 @@ flags, allocator revision, affinity, page size, and THP state.
     without rewriting live descriptor ownership. Detached returned-run
     validation, descriptor retirement, page-bitmap return, and terminal domain
     quarantine are complete. Guarded run-record and manifest mapping are
-    complete. Guarded registry placement is also complete; production node
-    slot allocation and inaccessible-page-safe abandoned discovery remain.
+    complete. Guarded registry placement, lock-free range allocation, and
+    nonzero-range abandoned discovery are also complete; the production node
+    bootstrap must prepare its range before publishing direct scanning.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

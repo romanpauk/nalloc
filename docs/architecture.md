@@ -793,6 +793,15 @@ continue when a publisher is paused before signaling or a candidate clearer is
 paused before the adoption CAS. See
 [implementation/abandoned-set.md](implementation/abandoned-set.md).
 
+The implemented registry-slot pool adds 512 bytes of authoritative atomic
+leaves and one 64-byte immutable geometry line per contiguous global slot
+range. Acquisition uses at most one CAS per visited word and skips interference;
+final close returns a slot with one release `fetch_or`. Range-aware abandoned
+discovery indexes bits and records locally while tokens retain global slots,
+allowing later NUMA nodes to receive disjoint ranges without widening the
+32-bit token. See
+[implementation/registry-slot-pool.md](implementation/registry-slot-pool.md).
+
 The set has no global summary word: a complete hint scan is bounded by 64 atomic
 loads, while a summary would add shared publication traffic to this cold path.
 One owner signal is a release bitmap OR. Exactly one adopter still wins the
@@ -1104,6 +1113,7 @@ Stable mechanisms:
 - stable-owner versioned return queue, level-triggered abandoned set, and
   immutable owned-chunk manifest;
 - guarded arithmetic owner-registry placement and compact-token routing;
+- lock-free registry range allocation and range-aware abandoned discovery;
 - stable-domain abandonment, validated recovery, returned-run reconciliation,
   rejection rollback, and exact-domain quarantine;
 - hierarchical page/run allocation;
