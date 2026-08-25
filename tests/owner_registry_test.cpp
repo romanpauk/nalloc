@@ -334,6 +334,42 @@ TEST(OwnerRegistry, PublisherCountExhaustionDoesNotClaimTheRun) {
             NALLOC_RUN_HEAD_OK);
 }
 
+TEST(OwnerRegistry, ActiveOwnerCanQuarantineDetachedCleanupFailure) {
+  constexpr std::uint16_t index = 11U;
+  nalloc_owner_registry_record *const owner = reset_owner(index);
+  nalloc_owner_token token{};
+  ASSERT_EQ(nalloc_owner_registry_activate(owner, index, &token),
+            NALLOC_OWNER_REGISTRY_OK);
+  EXPECT_EQ(nalloc_owner_registry_quarantine_active(owner, token),
+            NALLOC_OWNER_REGISTRY_OK);
+  EXPECT_EQ(owner_snapshot(owner).state, NALLOC_OWNER_REGISTRY_QUARANTINED);
+  EXPECT_EQ(nalloc_owner_registry_publisher_acquire(owner, token),
+            NALLOC_OWNER_REGISTRY_STATE_MISMATCH);
+  EXPECT_EQ(nalloc_owner_registry_quarantine_active(owner, token),
+            NALLOC_OWNER_REGISTRY_STATE_MISMATCH);
+}
+
+TEST(OwnerRegistry, ActiveQuarantinePreservesPausedPublisherLease) {
+  constexpr std::uint16_t index = 12U;
+  nalloc_owner_registry_record *const owner = reset_owner(index);
+  nalloc_owner_token token{};
+  ASSERT_EQ(nalloc_owner_registry_activate(owner, index, &token),
+            NALLOC_OWNER_REGISTRY_OK);
+  ASSERT_EQ(nalloc_owner_registry_publisher_acquire(owner, token),
+            NALLOC_OWNER_REGISTRY_OK);
+
+  EXPECT_EQ(nalloc_owner_registry_quarantine_active(owner, token),
+            NALLOC_OWNER_REGISTRY_OK);
+  const nalloc_owner_registry_snapshot quarantined = owner_snapshot(owner);
+  EXPECT_EQ(quarantined.state, NALLOC_OWNER_REGISTRY_QUARANTINED);
+  EXPECT_EQ(quarantined.publisher_count, 1U);
+  EXPECT_EQ(nalloc_owner_registry_publisher_acquire(owner, token),
+            NALLOC_OWNER_REGISTRY_STATE_MISMATCH);
+  EXPECT_EQ(nalloc_owner_registry_publisher_release(owner, token),
+            NALLOC_OWNER_REGISTRY_OK);
+  EXPECT_EQ(owner_snapshot(owner).publisher_count, 0U);
+}
+
 TEST(OwnerRegistry, FinalQueueVersionRemainsDrainableAndThenRejectsReturns) {
   constexpr std::uint16_t index = 9U;
   nalloc_owner_registry_record *const owner = reset_owner(index);

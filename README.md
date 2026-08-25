@@ -57,7 +57,13 @@ remote return. Protected-page tests and an optimized discard/residency probe
 now show that remote free, owner drain, and abandoned-slab reaping do not touch
 or re-resident cold payload pages. Phase 4 is complete; cache-to-cache counters
 remain a portability measurement for hardware that exposes them. Phase 5's
-medium allocation path is next. No public allocation API exists yet.
+first explicit-context medium path now handles native-page-aligned runs of 2
+through 512 pages. It composes the owner arena, guarded run shadow, descriptor
+span, owner registry, and returned-run reclaimer without adding thread state or
+payload metadata. Local and remote free remain metadata-only, including with
+protected payload pages. Retained commitment/fresh-zero state, abandoned-owner
+medium integration, regime thresholds, large extents, and the public allocation
+API remain later Phase 5 work. No public allocation API exists yet.
 
 Start with:
 

@@ -151,4 +151,4 @@ The external drain and empty proof are now connected to abandoned-domain
 reclamation in [abandoned-slab.md](abandoned-slab.md). Protected-page and
 discard/residency evidence is recorded in
 [cold-payload.md](cold-payload.md). Phase 5 medium allocation/free integration
-is next.
+is now recorded in [medium-runtime.md](medium-runtime.md).

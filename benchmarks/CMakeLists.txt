@@ -13,6 +13,7 @@ add_executable(
   discard_benchmark.cpp
   geometry_benchmark.cpp
   production_manifest_plane_benchmark.cpp
+  production_medium_runtime_benchmark.cpp
   production_metadata_commit_benchmark.cpp
   production_metadata_plane_benchmark.cpp
   production_node_pool_benchmark.cpp

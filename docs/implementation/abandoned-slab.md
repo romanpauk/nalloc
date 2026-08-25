@@ -111,6 +111,7 @@ Raw commands and variability are in
 
 Cold-payload residency/page-fault behavior is now measured in
 [cold-payload.md](cold-payload.md). The current host exposes no suitable
-cache-to-cache counter, which remains a portability rerun. Begin Phase 5 with
-the already external run-head mechanism as the basis for the normal medium
-allocation/free path.
+cache-to-cache counter, which remains a portability rerun. Phase 5's first
+explicit-context run-head integration is now complete in
+[medium-runtime.md](medium-runtime.md); medium-aware abandoned reaping is its
+next ownership-lifecycle boundary.

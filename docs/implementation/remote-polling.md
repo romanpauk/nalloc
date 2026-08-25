@@ -93,4 +93,6 @@ Raw commands and variability are in
 External drain/empty classification is connected to stable-domain abandonment
 and empty-only reclamation in [abandoned-slab.md](abandoned-slab.md).
 [cold-payload.md](cold-payload.md) completes the available Phase 4 platform
-evidence. Phase 5 medium allocation/free integration is next.
+evidence. The first explicit-context Phase 5 checkpoint is now recorded in
+[medium-runtime.md](medium-runtime.md); external commitment state and
+medium-aware abandoned reaping remain.

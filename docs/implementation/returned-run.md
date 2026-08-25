@@ -1,6 +1,7 @@
 # Returned medium-run reconciliation
 
-Status: implemented and integrated with stable-domain recovery, 2026-08-24
+Status: implemented and integrated with stable-domain recovery and the normal
+explicit-context medium lifecycle, 2026-08-25
 
 This slice turns an acquire-detached owner-registry run chain into exact
 descriptor retirement and owner-local page-bitmap returns. It uses only
@@ -98,6 +99,13 @@ it. Such a publisher may leave more external returned metadata attached to the
 quarantined record; that state remains deliberately retained rather than
 silently reused. No unrelated owner or node-global structure is blocked.
 
+The Phase 5 medium runtime applies the equivalent boundary while the original
+owner is still `ACTIVE`. It validates the arena before detaching. Once detached,
+every non-successful reclaimer outcome terminally quarantines that exact active
+domain; an invalid result is no longer allowed to escape as a recoverable
+owner state. The active quarantine CAS preserves outstanding leases and retries
+publisher-count interference without waiting for publishers to release.
+
 ## Verification and measured cost
 
 Nine focused reclaimer tests cover a complete chain, empty no-resolution path,
@@ -142,4 +150,6 @@ Raw commands, variability, footprint, and assembly notes are in
 The selected three-level native-page geometry and production resolver are
 recorded in [run-plane.md](run-plane.md). With production resolution, the
 current 64-run medians are 85.0/86.5 ns per run for GCC/Clang. Guarded manifest
-placement is the next stable-domain recovery boundary.
+placement and stable-domain recovery are complete. The reclaimer is now
+composed by [medium-runtime.md](medium-runtime.md); external payload commitment
+state is the next medium VM-lifecycle boundary.

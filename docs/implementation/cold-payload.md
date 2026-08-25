@@ -80,6 +80,7 @@ Raw environment, commands, observations, and PMU diagnostics are in
 
 ## Next boundary
 
-Phase 4 is complete. Phase 5 should integrate the already external run-head,
-descriptor-span, returned-run, and owner-domain mechanisms into the normal
-medium contiguous-page allocation/free path without changing the small paths.
+Phase 4 is complete. The first Phase 5 composition of the external run-head,
+descriptor span, returned-run, and owner-domain mechanisms is now complete in
+[medium-runtime.md](medium-runtime.md) without changing the small paths.
+Retained commitment state is its next VM-lifecycle boundary.

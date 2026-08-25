@@ -1,6 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 medium-path integration next, 2026-08-25
+Status: Phase 4 complete; first Phase 5 medium-runtime checkpoint implemented,
+2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -13,7 +14,8 @@ README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
 foundation, isolated Phase 0A experiments, the complete Phase 1 and Phase 2
 production mechanisms, the Phase 3 explicit-context small-runtime engine, and
-the complete Phase 4 remote-free/thread-lifecycle mechanisms.
+the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the first
+Phase 5 explicit-context medium-run engine.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1059,6 +1061,41 @@ the complete span before returning page-bitmap bits. One byte in the unchanged
 80-byte arena records which of its eight entries has observed a descriptor
 page, so empty chunk retirement refuses availability until every descriptor in
 that chunk is `UNUSED`.
+
+The first Phase 5 integration composes those mechanisms into an allocation-
+free `nalloc_medium_runtime`. A caller supplies the existing stable owner
+domain and selection hints; the read-only runtime adds no per-owner state.
+Supported requests round to 2 through 512 native pages and stay inside one
+chunk. Allocation reserves owner-local bitmap bits, prepares the external run
+record, commits payload, activates the run lifetime, and publishes the external
+descriptor last. Same-owner free validates the exact base through descriptor
+and run-head metadata before directly retiring the span. Cross-owner free
+publishes only the external run head and registry stack; owner drain restores
+the local page bits. Neither free path reads or writes payload pages.
+
+The current allocation transaction calls payload commit for every run
+lifetime. Logical free intentionally does not decommit. This is correct for
+the reserve/commit backends but does not yet distinguish retained committed
+pages from fresh-zero pages; external commitment/fresh-zero state is the next
+VM-lifecycle policy boundary. Native-page alignment is the only supported
+alignment at this checkpoint. Public small/medium thresholds, over-aligned
+routing, C allocation semantics, and multi-chunk extents remain above this
+mechanism.
+
+Owner drain first validates the private arena, then acquire-detaches the
+registry stack. Any failure after detachment terminally changes the exact
+registry domain from `ACTIVE` to `QUARANTINED`, preserving cleanup ownership
+and rejecting new publication leases. The transition retries only when the
+shared publisher count changes; every failed CAS is system progress, and it
+does not wait for existing publishers to release. Their counts are preserved
+in the quarantined word and may later release. Abandoned-domain adoption
+already reclaims returned medium runs, but the Phase 4 empty-only slab reaper
+does not yet reconcile live medium descriptors during thread teardown; that
+composition is required before the normal-signature allocator can expose the
+medium path.
+
+See [implementation/medium-runtime.md](implementation/medium-runtime.md) for
+the transaction, failure boundaries, benchmark scope, and remaining work.
 
 Large requests initially use size-segregated fixed-geometry extent zones. Each
 zone is an array of equal-size, naturally aligned extents, so one authoritative

@@ -18,6 +18,7 @@ add_executable(
   geometry_arithmetic_test.cpp
   id_test.cpp
   manifest_plane_test.cpp
+  medium_runtime_test.cpp
   metadata_commit_test.cpp
   metadata_transaction_test.cpp
   node_pool_test.cpp

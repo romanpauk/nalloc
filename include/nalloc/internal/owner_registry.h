@@ -105,6 +105,13 @@ nalloc_owner_registry_restore_abandoned(nalloc_owner_registry_record *record,
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_registry_result
 nalloc_owner_registry_quarantine_adopting(nalloc_owner_registry_record *record,
                                           nalloc_owner_token token);
+/* An active owner that detached an unrecoverable returned-run chain retains
+ * exact cleanup ownership but prevents new publications and lifetime reuse.
+ * Publisher-count interference is retried lock-free; existing leases are
+ * preserved and may release after the terminal transition. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_owner_registry_result
+nalloc_owner_registry_quarantine_active(nalloc_owner_registry_record *record,
+                                        nalloc_owner_token token);
 
 /* Publication leases pin final token reuse, not abandonment/adoption. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_registry_result

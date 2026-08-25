@@ -76,6 +76,16 @@ may still publish external cleanup state and release its count, so quarantined
 records deliberately retain both their returned head and any nonzero in-flight
 publisher count.
 
+An active owner drain has the same post-detachment obligation. Its
+`ACTIVE -> QUARANTINED` transition retries a CAS only when the shared publisher
+count changes. It does not wait for that count to become zero: the successful
+word preserves every outstanding lease, rejects new leases, and lets existing
+publishers release from the terminal state. Continuous interference can starve
+one caller but is system progress, so the operation is lock-free rather than
+wait-free. This specialized retry is necessary because returning from a
+one-shot failed CAS after detaching a malformed chain would lose terminal
+cleanup ownership.
+
 Final token reuse has a stronger precondition. The caller must independently
 prove that no live descriptor can begin a new publication, then transition
 `ACTIVE` or `ABANDONED` to `CLOSING`. Closing rejects new leases. Existing
@@ -192,5 +202,7 @@ nonzero-range discovery are complete in
 [registry-slot-pool.md](registry-slot-pool.md). The production
 [node pool](node-pool.md) now prepares those registry pages before publishing
 direct scans. [Production owner-domain registration](owner-domain.md) now
-activates and finally closes these records without fixture storage. The next
-integration boundary is the Phase 3 single-thread slab path.
+activates and finally closes these records without fixture storage. The
+registry is now also composed by the Phase 5
+[explicit-context medium runtime](medium-runtime.md). Its active-owner drain
+uses terminal quarantine for every post-detachment reconciliation failure.

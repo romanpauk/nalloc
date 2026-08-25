@@ -304,6 +304,35 @@ nalloc_owner_registry_quarantine_adopting(nalloc_owner_registry_record *record,
 }
 
 nalloc_owner_registry_result
+nalloc_owner_registry_quarantine_active(nalloc_owner_registry_record *record,
+                                        nalloc_owner_token token) {
+  if (record == NULL) {
+    return NALLOC_OWNER_REGISTRY_INVALID;
+  }
+  uint64_t current =
+      atomic_load_explicit(&record->control, memory_order_acquire);
+  for (;;) {
+    const nalloc_owner_registry_snapshot snapshot =
+        nalloc_owner_registry_control_unpack(current);
+    if (!nalloc_owner_registry_matches_token(snapshot, token) ||
+        snapshot.state != NALLOC_OWNER_REGISTRY_ACTIVE) {
+      return nalloc_owner_registry_snapshot_is_canonical(snapshot)
+                 ? NALLOC_OWNER_REGISTRY_STATE_MISMATCH
+                 : NALLOC_OWNER_REGISTRY_INVALID;
+    }
+    const uint64_t desired = (current & ~NALLOC_OWNER_REGISTRY_STATE_MASK) |
+                             (uint64_t)NALLOC_OWNER_REGISTRY_QUARANTINED;
+    if (atomic_compare_exchange_weak_explicit(&record->control, &current,
+                                              desired, memory_order_release,
+                                              memory_order_relaxed)) {
+      return NALLOC_OWNER_REGISTRY_OK;
+    }
+    /* Publisher-count interference is system progress. Quarantine preserves
+     * the current count and never waits for an existing lease to release. */
+  }
+}
+
+nalloc_owner_registry_result
 nalloc_owner_registry_publisher_acquire(nalloc_owner_registry_record *record,
                                         nalloc_owner_token token) {
   if (record == NULL) {

@@ -1,6 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 4 complete; Phase 5 medium-path integration next, 2026-08-25
+Status: Phase 4 complete; Phase 5 in progress with explicit-context medium
+allocation/free, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -62,8 +63,16 @@ retain resumable close state around paused publishers. Protected-page tests and
 ten optimized discard/residency runs now prove that remote return, owner drain,
 and reaping do not access or re-resident cold C39 payload pages. The current
 WSL2 AArch64 PMU exposes no HITM/cache-to-cache event; that counter remains a
-portability rerun on capable hardware rather than a proxy measurement. Phase 5
-medium-path integration is next.
+portability rerun on capable hardware rather than a proxy measurement. The
+first Phase 5 checkpoint now composes owner-local page-run reservation, guarded
+run-head preparation, payload commitment, descriptor-last publication, exact
+local retirement, registry remote return, and bounded owner drain in an
+explicit-context medium engine. It supports native-page-aligned 2..512-page
+runs within one chunk and shares the existing stable domain with the small
+engine without adding thread state. Protected-payload, VM failure, corruption,
+remote-return, and full-chunk reuse tests cover the boundary. External
+commit/fresh-zero tracking, medium-aware abandoned-owner reaping, regime and
+alignment policy, large extents, realloc/calloc, and public C semantics remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -398,7 +407,9 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 
 ### Deliverables
 
-- Medium owner-local page-run allocation/free.
+- Medium owner-local page-run allocation/free. The explicit-context,
+  native-page-aligned 2..512-page checkpoint is implemented; retained commit
+  state, abandoned-owner composition, and public dispatch remain.
 - Size-segregated fixed-geometry large-extent zones with one-bit atomic claim
   per complete extent; no piecemeal multiword reservation.
 - Experimental regime thresholds.
@@ -422,6 +433,19 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 - No API needs an allocation prefix/suffix header.
 - Every valid free maps arithmetically.
 - Thresholds have comparison data.
+
+### Current checkpoint
+
+The implemented medium mechanism is deliberately narrower than Phase 5's
+complete regime. It proves descriptor-last allocation, exact arithmetic free,
+metadata-only remote publication and drain, full-chunk reuse, and terminal
+cleanup ownership after a corrupt detached chain. Its optimized benchmark
+includes an OS commit call on every allocation lifetime, so the recorded
+roughly 0.3-microsecond local lifecycle is a VM-policy baseline rather than a
+target steady-state allocator result. The next checkpoint must add external
+payload commit/fresh-zero state so retained reuse can skip redundant VM work,
+then connect medium descriptors to abandoned-domain reaping before selecting
+public regime thresholds.
 
 ## 9. Phase 6: density and reclamation policy
 
