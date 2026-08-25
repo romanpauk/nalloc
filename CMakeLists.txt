@@ -135,6 +135,8 @@ add_library(
     include/nalloc/internal/run_plane.h
     include/nalloc/internal/returned_run.h
     include/nalloc/internal/shadow.h
+    include/nalloc/internal/slab.h
+    include/nalloc/internal/slab_plane.h
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
     src/abandoned_set.c
@@ -165,6 +167,8 @@ add_library(
     src/run_head.c
     src/run_plane.c
     src/returned_run.c
+    src/slab.c
+    src/slab_plane.c
     src/size_class.c
     src/vm.c
     src/vm_platform.c

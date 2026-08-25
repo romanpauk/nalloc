@@ -23,8 +23,9 @@ existing commit root (eager)
 At G16/4 KiB, the 128-GiB virtual run plane contains 33,554,432 native pages.
 Its state plane is therefore 256 MiB. The 65,536 state pages require 512 KiB of
 appended run-root records in the existing commit-state plane. Those additional
-128 pages require only 1,024 more bytes of top records; the existing root still
-rounds to 136 KiB, so bootstrap commits no additional root page. All sizes are
+128 pages required only 1,024 more bytes of top records; at this checkpoint the
+root still rounded to 136 KiB, so run support committed no additional root
+page. The later slab plane raises the current root to 140 KiB. All sizes are
 virtual reservations except the root.
 
 One newly selected run path commits at most three 4-KiB metadata pages: its

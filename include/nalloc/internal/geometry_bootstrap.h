@@ -28,8 +28,9 @@ typedef uint8_t nalloc_geometry_region_kind;
 #define NALLOC_GEOMETRY_REGION_REGISTRY UINT8_C(8)
 #define NALLOC_GEOMETRY_REGION_COMMIT_STATE UINT8_C(9)
 #define NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE UINT8_C(10)
-#define NALLOC_GEOMETRY_REGION_COMMIT_ROOT UINT8_C(11)
-#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(12)
+#define NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE UINT8_C(11)
+#define NALLOC_GEOMETRY_REGION_COMMIT_ROOT UINT8_C(12)
+#define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(13)
 
 #define NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_REMOTE_RECORD_BYTES ((size_t)UINT32_C(64))
@@ -64,7 +65,12 @@ typedef struct {
   uintptr_t root_page;
   uintptr_t root_record;
   uintptr_t top_record;
-} nalloc_geometry_run_commit_location;
+} nalloc_geometry_deep_commit_location;
+
+typedef nalloc_geometry_deep_commit_location
+    nalloc_geometry_run_commit_location;
+typedef nalloc_geometry_deep_commit_location
+    nalloc_geometry_slab_commit_location;
 
 const char *
 nalloc_geometry_region_name(nalloc_geometry_region_kind region_kind);
@@ -90,10 +96,19 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_geometry_layout_run_record_checked(const nalloc_geometry_layout *layout,
                                           nalloc_page_id page,
                                           uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_slab_record_checked(
+    const nalloc_geometry_layout *layout,
+    nalloc_geometry_region_kind record_region, nalloc_page_id page,
+    uintptr_t *record);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_geometry_layout_run_commit_location_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id page,
     nalloc_geometry_run_commit_location *location);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_geometry_layout_slab_commit_location_checked(
+    const nalloc_geometry_layout *layout,
+    nalloc_geometry_region_kind record_region, nalloc_page_id page,
+    nalloc_geometry_slab_commit_location *location);
 
 /*
  * Tries preferred_profile and each smaller profile in numeric order. Every

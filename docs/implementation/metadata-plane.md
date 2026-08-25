@@ -51,8 +51,10 @@ target_page = align_down(target, page_size);
 The lifecycle bias is zero. The chunk-record bias follows all lifecycle pages;
 the descriptor bias follows all lifecycle and chunk-record pages; the manifest
 bias follows all three; and the registry bias follows the manifest. Run-root
-records follow the primary target records in
-the same state plane and govern pages in a separate run commit-state region.
+records follow the primary target records in the same state plane and govern
+pages in a separate run commit-state region. Slab-root records follow them and
+govern pages in the separate slab commit-state region used by local and remote
+control shadows.
 Bases, extents, multiply/add, and final record bounds are checked before any
 integer-to-pointer conversion. There is no table, tree, hash, stored pointer,
 or payload access.
@@ -69,16 +71,19 @@ At G16/4 KiB:
 | registry target pages | 64 / 256 KiB |
 | primary target records | 8,667,264 / 66.1260 MiB |
 | appended run-root records | 65,536 / 512 KiB |
-| page-rounded commit state | 68,228 KiB |
-| commit-state pages | 17,057 |
-| live root records | 17,057 / 136,456 bytes |
-| page-rounded root | 136 KiB |
+| appended slab-root records | 262,144 / 2 MiB |
+| page-rounded commit state | 70,276 KiB |
+| commit-state pages | 17,569 |
+| live root records | 17,569 / 140,552 bytes |
+| page-rounded root | 140 KiB |
 | run target pages | 33,554,432 |
 | run commit-state records | 33,554,432 / 256 MiB |
+| local + remote target pages | 134,217,728 |
+| slab commit-state records | 134,217,728 / 1 GiB |
 
 The 64-MiB lifecycle reservation is eight bytes per 2-MiB payload chunk, about
 0.000381%. Commit state adds eight bytes per governed metadata page. Only the
-136-KiB root is eagerly committed. At G1/64 KiB, lifecycle has four target pages
+140-KiB root is eagerly committed. At G1/64 KiB, lifecycle has four target pages
 and the chunk plane has 128; state and root each round to one 64-KiB native
 page. Native-page rounding, not a hidden 4-KiB assumption, controls all three
 levels.

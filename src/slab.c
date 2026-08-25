@@ -1,0 +1,261 @@
+#include "nalloc/internal/slab.h"
+
+#include "nalloc/internal/metadata_plane.h"
+
+static nalloc_slab_result
+nalloc_slab_result_make(nalloc_slab_outcome outcome,
+                        nalloc_vm_status operation_status) {
+  return (nalloc_slab_result){outcome, operation_status};
+}
+
+static nalloc_slab_result
+nalloc_slab_metadata_result(nalloc_metadata_transaction_result result) {
+  switch (result.outcome) {
+  case NALLOC_METADATA_TRANSACTION_SKIPPED:
+    return nalloc_slab_result_make(NALLOC_SLAB_SKIPPED,
+                                   result.operation_status);
+  case NALLOC_METADATA_TRANSACTION_RETRYABLE:
+    return nalloc_slab_result_make(NALLOC_SLAB_RETRYABLE,
+                                   result.operation_status);
+  case NALLOC_METADATA_TRANSACTION_QUARANTINED:
+    return nalloc_slab_result_make(NALLOC_SLAB_QUARANTINED,
+                                   result.operation_status);
+  default:
+    return nalloc_slab_result_make(NALLOC_SLAB_INVALID,
+                                   result.operation_status);
+  }
+}
+
+static nalloc_slab_result
+nalloc_slab_arena_result(nalloc_page_arena_result result) {
+  switch (result.outcome) {
+  case NALLOC_PAGE_ARENA_OK:
+    return nalloc_slab_result_make(NALLOC_SLAB_OK, result.operation_status);
+  case NALLOC_PAGE_ARENA_SKIPPED:
+    return nalloc_slab_result_make(NALLOC_SLAB_SKIPPED,
+                                   result.operation_status);
+  case NALLOC_PAGE_ARENA_RETRYABLE:
+    return nalloc_slab_result_make(NALLOC_SLAB_RETRYABLE,
+                                   result.operation_status);
+  case NALLOC_PAGE_ARENA_QUARANTINED:
+  default:
+    return nalloc_slab_result_make(NALLOC_SLAB_QUARANTINED,
+                                   result.operation_status);
+  }
+}
+
+static bool
+nalloc_slab_page_geometry_is_supported(const nalloc_geometry_layout *layout) {
+  return layout != NULL && layout->page_size == NALLOC_SIZE_CLASS_PAGE_BYTES &&
+         layout->geometry.page_shift == NALLOC_SIZE_CLASS_PAGE_SHIFT;
+}
+
+static nalloc_slab_result nalloc_slab_abort_reserved(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id anchor, uint16_t page_count, nalloc_slab_result failure) {
+  return nalloc_page_arena_release_run_checked(arena, layout, anchor,
+                                               page_count)
+             ? failure
+             : nalloc_slab_result_make(NALLOC_SLAB_QUARANTINED,
+                                       failure.operation_status);
+}
+
+nalloc_slab_result nalloc_slab_create(nalloc_page_arena *arena,
+                                      const nalloc_geometry_layout *layout,
+                                      const nalloc_vm_backend *backend,
+                                      nalloc_class_id size_class,
+                                      uint8_t start_entry,
+                                      nalloc_page_id *anchor) {
+  const nalloc_size_class_record *const size_record =
+      nalloc_size_class_record_checked(size_class);
+  if (arena == NULL || !nalloc_slab_page_geometry_is_supported(layout) ||
+      !nalloc_vm_backend_is_complete(backend) || anchor == NULL ||
+      size_record == NULL ||
+      !nalloc_page_arena_structure_is_canonical(arena, layout) ||
+      (arena->chunk_count != 0U && start_entry >= arena->chunk_count)) {
+    return nalloc_slab_result_make(NALLOC_SLAB_INVALID,
+                                   NALLOC_VM_INVALID_ARGUMENT);
+  }
+  if (arena->chunk_count == 0U) {
+    return nalloc_slab_result_make(NALLOC_SLAB_NO_CAPACITY, NALLOC_VM_OK);
+  }
+
+  const uint16_t page_count = size_record->slab_pages;
+  nalloc_page_id reserved = nalloc_page_id_invalid();
+  if (!nalloc_page_arena_allocate_run(arena, layout, start_entry, page_count,
+                                      &reserved)) {
+    return nalloc_slab_result_make(NALLOC_SLAB_NO_CAPACITY, NALLOC_VM_OK);
+  }
+  nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
+  if (!nalloc_page_descriptor_make_slab(
+          (nalloc_slab_descriptor_fields){
+              .owner = arena->owner,
+              .anchor = nalloc_geometry_page_in_chunk_unchecked(reserved),
+              .size_class = size_class,
+              .shape_id = nalloc_size_class_shape_id(size_class),
+              .flags = 0U,
+          },
+          &descriptor)) {
+    return nalloc_slab_abort_reserved(
+        arena, layout, reserved, page_count,
+        nalloc_slab_result_make(NALLOC_SLAB_INVALID,
+                                NALLOC_VM_INVALID_ARGUMENT));
+  }
+
+  nalloc_slab_plane_records records;
+  const nalloc_metadata_transaction_result prepared = nalloc_slab_plane_prepare(
+      layout, reserved, arena->owner, backend, &records);
+  if (prepared.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return nalloc_slab_abort_reserved(arena, layout, reserved, page_count,
+                                      nalloc_slab_metadata_result(prepared));
+  }
+  if (!nalloc_local_bitmap_initialize(
+          records.local, nalloc_size_class_slot_count(size_record), true)) {
+    return nalloc_slab_abort_reserved(
+        arena, layout, reserved, page_count,
+        nalloc_slab_result_make(NALLOC_SLAB_QUARANTINED, NALLOC_VM_OK));
+  }
+  nalloc_remote_bitmap_initialize(records.remote);
+
+  const uintptr_t payload =
+      nalloc_geometry_page_address_unchecked(&layout->geometry, reserved);
+  const nalloc_vm_status committed = nalloc_vm_commit(
+      backend, payload, (size_t)page_count * layout->page_size);
+  if (committed != NALLOC_VM_OK) {
+    return nalloc_slab_abort_reserved(
+        arena, layout, reserved, page_count,
+        nalloc_slab_result_make(NALLOC_SLAB_FAILED, committed));
+  }
+
+  const nalloc_page_arena_result published =
+      nalloc_page_arena_publish_reserved_run(arena, layout, backend, reserved,
+                                             page_count, descriptor);
+  const nalloc_slab_result result = nalloc_slab_arena_result(published);
+  if (result.outcome == NALLOC_SLAB_OK) {
+    *anchor = reserved;
+  }
+  return result;
+}
+
+static bool nalloc_slab_descriptor_matches(nalloc_page_descriptor descriptor,
+                                           nalloc_owner_token owner,
+                                           nalloc_class_id size_class,
+                                           nalloc_page_id anchor) {
+  return nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_SLAB &&
+         nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
+                                  owner) &&
+         nalloc_page_descriptor_slab_class(descriptor).value ==
+             size_class.value &&
+         nalloc_page_descriptor_slab_anchor(descriptor).value ==
+             nalloc_geometry_page_in_chunk_unchecked(anchor).value &&
+         nalloc_page_descriptor_slab_shape(descriptor) ==
+             nalloc_size_class_shape_id(size_class) &&
+         nalloc_page_descriptor_slab_flags(descriptor) == 0U;
+}
+
+static bool nalloc_slab_descriptor_read(const nalloc_geometry_layout *layout,
+                                        nalloc_page_id page,
+                                        nalloc_page_descriptor *descriptor) {
+  uintptr_t address = 0U;
+  if (layout == NULL || descriptor == NULL ||
+      !nalloc_geometry_descriptor_checked(&layout->geometry, page, &address) ||
+      !nalloc_metadata_page_is_ready(layout, NALLOC_GEOMETRY_REGION_DESCRIPTOR,
+                                     address)) {
+    return false;
+  }
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  *descriptor = *(const nalloc_page_descriptor *)address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  return true;
+}
+
+bool nalloc_slab_allocate_local_checked(const nalloc_geometry_layout *layout,
+                                        nalloc_owner_token owner,
+                                        nalloc_class_id size_class,
+                                        nalloc_page_id anchor,
+                                        uintptr_t *address) {
+  const nalloc_size_class_record *const size_record =
+      nalloc_size_class_record_checked(size_class);
+  nalloc_page_descriptor descriptor;
+  nalloc_slab_plane_records records;
+  if (address == NULL || size_record == NULL ||
+      !nalloc_slab_page_geometry_is_supported(layout) ||
+      !nalloc_slab_descriptor_read(layout, anchor, &descriptor) ||
+      !nalloc_slab_descriptor_matches(descriptor, owner, size_class, anchor) ||
+      !nalloc_slab_plane_resolve(layout, anchor, &records) ||
+      !nalloc_local_bitmap_is_canonical(records.local) ||
+      records.local->slot_count != nalloc_size_class_slot_count(size_record)) {
+    return false;
+  }
+  uintptr_t candidate = 0U;
+  if (!nalloc_slab_allocate_local_unchecked(layout, size_class, anchor,
+                                            &candidate)) {
+    return false;
+  }
+  *address = candidate;
+  return true;
+}
+
+bool nalloc_slab_return_local_checked(const nalloc_geometry_layout *layout,
+                                      nalloc_owner_token owner,
+                                      uintptr_t address) {
+  nalloc_page_id page = nalloc_page_id_invalid();
+  nalloc_page_descriptor descriptor;
+  if (!nalloc_slab_page_geometry_is_supported(layout) ||
+      !nalloc_geometry_page_id_checked(&layout->geometry, address, &page) ||
+      !nalloc_slab_descriptor_read(layout, page, &descriptor) ||
+      nalloc_page_descriptor_kind(descriptor) != NALLOC_PAGE_KIND_SLAB ||
+      !nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
+                                owner)) {
+    return false;
+  }
+  const nalloc_class_id size_class =
+      nalloc_page_descriptor_slab_class(descriptor);
+  const nalloc_chunk_page_id local_anchor =
+      nalloc_page_descriptor_slab_anchor(descriptor);
+  nalloc_page_id anchor = nalloc_page_id_invalid();
+  nalloc_slot_id slot = nalloc_slot_id_invalid();
+  nalloc_slab_plane_records records;
+  if (nalloc_size_class_record_checked(size_class) == NULL ||
+      nalloc_page_descriptor_slab_shape(descriptor) !=
+          nalloc_size_class_shape_id(size_class) ||
+      nalloc_page_descriptor_slab_flags(descriptor) != 0U ||
+      !nalloc_geometry_page_id_in_same_chunk_checked(&layout->geometry, page,
+                                                     local_anchor, &anchor) ||
+      !nalloc_size_class_slot_checked(
+          size_class,
+          nalloc_geometry_page_address_unchecked(&layout->geometry, anchor),
+          address, &slot) ||
+      !nalloc_slab_plane_resolve(layout, anchor, &records) ||
+      !nalloc_local_bitmap_is_canonical(records.local)) {
+    return false;
+  }
+  return nalloc_local_bitmap_return_checked(records.local, slot);
+}
+
+bool nalloc_slab_retire_empty(nalloc_page_arena *arena,
+                              const nalloc_geometry_layout *layout,
+                              nalloc_class_id size_class,
+                              nalloc_page_id anchor) {
+  const nalloc_size_class_record *const size_record =
+      nalloc_size_class_record_checked(size_class);
+  nalloc_page_descriptor descriptor;
+  nalloc_slab_plane_records records;
+  if (arena == NULL || size_record == NULL ||
+      !nalloc_slab_page_geometry_is_supported(layout) ||
+      !nalloc_page_arena_structure_is_canonical(arena, layout) ||
+      !nalloc_slab_descriptor_read(layout, anchor, &descriptor) ||
+      !nalloc_slab_descriptor_matches(descriptor, arena->owner, size_class,
+                                      anchor) ||
+      !nalloc_slab_plane_resolve(layout, anchor, &records) ||
+      !nalloc_local_bitmap_is_canonical(records.local) ||
+      records.local->slot_count != nalloc_size_class_slot_count(size_record) ||
+      nalloc_local_bitmap_available(records.local) !=
+          records.local->slot_count ||
+      nalloc_remote_bitmap_pending(records.remote, records.local->word_count) !=
+          0U) {
+    return false;
+  }
+  return nalloc_page_arena_release_described_run_checked(
+      arena, layout, anchor, size_record->slab_pages);
+}

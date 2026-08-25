@@ -35,6 +35,17 @@ nalloc_metadata_page_is_ready(const nalloc_geometry_layout *layout,
                               nalloc_geometry_region_kind target_region,
                               uintptr_t target_address);
 
+/* Reusable three-level variant for very large dense shadows. Geometry first
+ * maps the target through a separately reserved secondary state plane. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_metadata_transaction_result
+nalloc_metadata_deep_page_ensure(
+    const nalloc_geometry_layout *layout,
+    const nalloc_geometry_deep_commit_location *location,
+    nalloc_owner_token owner, const nalloc_vm_backend *backend,
+    nalloc_metadata_initializer_fn initializer, void *initializer_context);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_metadata_deep_page_is_ready(
+    const nalloc_geometry_deep_commit_location *location);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

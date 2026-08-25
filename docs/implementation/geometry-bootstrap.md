@@ -7,7 +7,7 @@ committed eagerly
 
 ## Layout
 
-The bootstrap reserves twelve independent inaccessible virtual-memory regions
+The bootstrap reserves thirteen independent inaccessible virtual-memory regions
 through the injected backend. Every usable address is derived from a
 reservation handle; no absolute address is compiled into the allocator.
 
@@ -24,6 +24,7 @@ reservation handle; no absolute address is compiled into the allocator.
 | owner registry | owner-registry slot | 64 |
 | metadata commit state | governed native metadata page | 8 |
 | run commit state | native run-record page | 8 |
+| slab commit state | native local/remote-record page | 8 |
 | metadata commit root | commit-state native page | 8 |
 
 Page-indexed records use scaled adds. Chunk records are grouped in sets of 256;
@@ -45,20 +46,22 @@ At G16 with 4-KiB native pages, `UINT32_MAX` payload pages produce:
 | lifecycle | 64 MiB |
 | manifest | 256 KiB |
 | registry | 256 KiB |
-| commit state | 68,228 KiB |
+| commit state | 70,276 KiB |
 | run commit state | 256 MiB |
-| commit root | 136 KiB |
+| slab commit state | 1 GiB |
+| commit root | 140 KiB |
 
 The large values are virtual reservations, not committed or resident memory.
-Only the 136-KiB root is committed and initialized during bootstrap. The
+Only the 140-KiB root is committed and initialized during bootstrap. The
 run plane uses a third lazy level: its 256-MiB state region is governed by 512
-KiB of records appended to the ordinary commit-state plane. The 1,024
-additional top-record bytes fit the existing 136-KiB rounded root, so run
-support adds no eager commit. G4 and G1 scale with page count. A tested
-64-KiB/G1 layout uses 128 MiB of descriptors, 1 GiB each of local and remote
-state, 512 MiB of run records, 8 MiB of chunk state, 256 KiB of lifecycle
-state, 256 KiB each of manifests and registry records, and one 64-KiB native
-page each for primary commit state, run commit state, and root.
+KiB of records appended to the ordinary commit-state plane. Local and remote
+slab shadows use a 1-GiB state region whose pages add 2 MiB to the ordinary
+commit-state plane and one 4-KiB page to its root. G4 and G1 scale with page
+count. A tested 64-KiB/G1 layout uses 128 MiB of descriptors, 1 GiB each of
+local and remote state, 512 MiB of run records, 8 MiB of chunk state, 256 KiB
+of lifecycle state, 256 KiB each of manifests and registry records, and one 64-KiB native
+page each for primary commit state, run commit state, and root, plus a 256-KiB
+slab commit-state reservation.
 
 ## Guards and publication
 
@@ -68,17 +71,17 @@ the usable base stays chunk-aligned. Guards belong to the reservation handle
 but not the usable extent.
 
 Bootstrap commits only the root, initializes each of its eight-byte atomic
-records, and publishes the layout only after all twelve reservations, geometry
-validation, root commit, and root initialization succeed. Every other usable
-page remains inaccessible until its lifecycle transaction commits it. Metadata
-and payload remain separately guardable/protectable; no `mprotect` toggling is
+records, and publishes the layout only after all thirteen reservations,
+geometry validation, root commit, and root initialization succeed. Every other
+usable page remains inaccessible until its lifecycle transaction commits it.
+Metadata and payload remain separately guardable/protectable; no `mprotect` toggling is
 introduced on malloc/free paths.
 
 The publication sequence is:
 
 ```text
 empty layout
-  -> reserve twelve inaccessible guarded regions privately
+  -> reserve thirteen inaccessible guarded regions privately
   -> validate arithmetic geometry
   -> commit and initialize bounded commit root
   -> publish complete layout
@@ -102,8 +105,8 @@ whole private reservation is the cleanup authority.
 
 The synthetic-VM tests freeze G16/4-KiB and G1/64-KiB sizes, every guard and
 alignment, exact first/last lifecycle, manifest, registry, primary-commit, and
-run-commit mappings,
-and the single eager root commit. They inject root-commit failure, cleanup-
+run-commit, and slab-commit mappings, and the single eager root commit. They
+inject root-commit failure, cleanup-
 release failure, every partial reservation failure, fallback, and total profile
 exhaustion. A real-backend smoke test bootstraps and releases G1.
 
@@ -118,17 +121,15 @@ Seven-repetition optimized WSL2 AArch64 medians for bootstrap plus release are:
 
 | Profile | GCC 16.2 CPU | Clang 22.1 CPU |
 |---|---:|---:|
-| G16 | 47.4 us | 50.2 us |
-| G1 | 28.9 us | 29.0 us |
+| G16 | 49.0 us | 54.4 us |
+| G1 | 29.4 us | 32.0 us |
 
-This is one-time initialization dominated by twelve reserve/release pairs plus
-one root commit and initialization, not an allocation-path result. G16 still
-initializes 136 KiB: the run hierarchy consumes existing page-rounding
-slack rather than adding eager RSS. A fresh G1 platform smoke run showed no
+Bootstrap remains one-time work: thirteen reserve/release pairs plus one root
+commit and initialization. G16 initializes 140 KiB. A fresh G1 platform smoke run showed no
 maximum-RSS increase over the empty GoogleTest process on this host. The
-current geometry-bootstrap object is 4,176 bytes with GCC and 4,408 bytes with
+current geometry-bootstrap object is 4,772 bytes with GCC and 5,002 bytes with
 Clang. Current commands and variability are in
-[`benchmark-results/2026-08-25-registry-plane-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-registry-plane-wsl2-aarch64.txt).
+[`benchmark-results/2026-08-25-slab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-slab-wsl2-aarch64.txt).
 
 ## Next boundary
 

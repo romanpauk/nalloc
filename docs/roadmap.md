@@ -2,7 +2,8 @@
 
 Status: proposed, 2026-08-24
 
-Implementation status: Phases 0, 1, and 2 are complete. Phase 0A has initial
+Implementation status: Phases 0, 1, and 2 are complete; Phase 3 is in progress.
+Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
 slot-index, and Linux discard/refault results; cross-platform runtime probes
 remain. Phase 1 is complete: checked arithmetic, strong compact IDs, geometry
@@ -36,10 +37,11 @@ implemented. The owner registry now has a separate guarded lazy plane with
 arithmetic slot/token routing; production slot allocation and nonzero-range
 abandoned discovery now have a compact lock-free mechanism. Guarded node
 ownership and preparation of accessible registry pages are now connected by a
-guarded production node pool with failure cleanup. No public allocation API or
-small-allocation path is implemented. Production owner-domain registration and
-nonblocking final slot reuse now remove the last fixture boundary before Phase
-3.
+guarded production node pool with failure cleanup. Production owner-domain
+registration and nonblocking final slot reuse remove the last fixture boundary
+before Phase 3. Phase 3 now has guarded local/remote slab-record mapping and an
+owner-local slab lifecycle for every generated C40 class; active-slab policy,
+density categories, and the prefixed small API remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -179,7 +181,7 @@ Phase 1 is complete.
 ## 5. Phase 2: VM and page-run mechanisms
 
 Progress: the injected VM contract, Linux/Windows lifecycle backends, and
-transactional twelve-region guarded geometry bootstrap are implemented and
+transactional thirteen-region guarded geometry bootstrap are implemented and
 recorded in [implementation/vm.md](implementation/vm.md) and
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
 The independently modeled chunk leaf/summary bitmap and within-chunk run search
@@ -495,9 +497,9 @@ flags, allocator revision, affinity, page size, and THP state.
    leaf/summary and within-chunk first-fit run mechanism.
 6. **Descriptor:** complete; generated 8-byte encoding, canonical constructors,
    inline routing extraction, strong chunk-local page ID, tests, and benchmarks.
-7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, twelve guarded
+7. **VM/bootstrap:** injected interface, Linux/Windows lifecycle, thirteen guarded
    arithmetic windows, bounded eager commit root, G16/G4/G1 transactional
-   fallback, two-level primary metadata commitment, and three-level run-record
+   fallback, two-level primary metadata commitment, and three-level run/slab
    commitment complete.
 8. **Page allocator reference:** chunk-local runs, compact exact directory, and
    caller-selected VM-integrated locked shard are complete as a model, rollback
@@ -526,7 +528,10 @@ flags, allocator revision, affinity, page size, and THP state.
     immutable compact fields, nonwrapping owner generation, exact one-winner
     return, and external next-page ID. Registry enqueue, guarded lazy mapping,
     and production arithmetic resolution are complete.
-12. **Local slab:** one class first, generated classes after assembly review.
+12. **Local slab:** guarded C40 slab records, create/publish, owner-local
+    allocation/free, payload commitment, and empty retirement are complete.
+    Active-slab thread state, selection/density policy, randomized model stress,
+    and the prefixed small API remain.
 13. **Abandoned ownership:** registry state, bounded node-local discovery, and
     the compact immutable owned-chunk manifest are complete and connected to
     exact arena validation, rollback signaling, and stable-domain reactivation

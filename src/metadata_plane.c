@@ -86,3 +86,58 @@ bool nalloc_metadata_page_is_ready(const nalloc_geometry_layout *layout,
   return nalloc_metadata_commit_snapshot_read(state_record, &state) &&
          state.state == NALLOC_METADATA_COMMITTED;
 }
+
+nalloc_metadata_transaction_result nalloc_metadata_deep_page_ensure(
+    const nalloc_geometry_layout *layout,
+    const nalloc_geometry_deep_commit_location *location,
+    nalloc_owner_token owner, const nalloc_vm_backend *backend,
+    nalloc_metadata_initializer_fn initializer, void *initializer_context) {
+  if (layout == NULL || location == NULL || initializer == NULL) {
+    return (nalloc_metadata_transaction_result){
+        .outcome = NALLOC_METADATA_TRANSACTION_INVALID,
+        .operation_status = NALLOC_VM_INVALID_ARGUMENT,
+    };
+  }
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  nalloc_metadata_commit_record *const top_record =
+      (nalloc_metadata_commit_record *)location->top_record;
+  nalloc_metadata_commit_record *const root_record =
+      (nalloc_metadata_commit_record *)location->root_record;
+  nalloc_metadata_commit_record *const state_record =
+      (nalloc_metadata_commit_record *)location->state_record;
+  // NOLINTEND(performance-no-int-to-ptr)
+  nalloc_metadata_transaction_result result =
+      nalloc_metadata_transaction_execute(
+          top_record, owner, backend, location->root_page, layout->page_size,
+          nalloc_metadata_commit_page_initialize, NULL);
+  if (result.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return result;
+  }
+  result = nalloc_metadata_transaction_execute(
+      root_record, owner, backend, location->state_page, layout->page_size,
+      nalloc_metadata_commit_page_initialize, NULL);
+  if (result.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return result;
+  }
+  return nalloc_metadata_transaction_execute(
+      state_record, owner, backend, location->target_page, layout->page_size,
+      initializer, initializer_context);
+}
+
+static bool nalloc_metadata_deep_record_is_ready(uintptr_t address) {
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_metadata_commit_record *const record =
+      (const nalloc_metadata_commit_record *)address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  nalloc_metadata_commit_snapshot snapshot;
+  return nalloc_metadata_commit_snapshot_read(record, &snapshot) &&
+         snapshot.state == NALLOC_METADATA_COMMITTED;
+}
+
+bool nalloc_metadata_deep_page_is_ready(
+    const nalloc_geometry_deep_commit_location *location) {
+  return location != NULL &&
+         nalloc_metadata_deep_record_is_ready(location->top_record) &&
+         nalloc_metadata_deep_record_is_ready(location->root_record) &&
+         nalloc_metadata_deep_record_is_ready(location->state_record);
+}

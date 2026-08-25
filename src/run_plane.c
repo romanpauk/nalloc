@@ -40,39 +40,9 @@ nalloc_run_plane_prepare(const nalloc_geometry_layout *layout,
     return nalloc_run_plane_invalid_result();
   }
 
-  // The guarded bootstrap eagerly commits and initializes the top record.
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  nalloc_metadata_commit_record *const top_record =
-      (nalloc_metadata_commit_record *)location.top_record;
-  // NOLINTEND(performance-no-int-to-ptr)
-  nalloc_metadata_transaction_result result =
-      nalloc_metadata_transaction_execute(
-          top_record, owner, backend, location.root_page, layout->page_size,
-          nalloc_metadata_commit_page_initialize, NULL);
-  if (result.outcome != NALLOC_METADATA_TRANSACTION_READY) {
-    return result;
-  }
-
-  // Top READY acquire-publishes the root-record page.
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  nalloc_metadata_commit_record *const root_record =
-      (nalloc_metadata_commit_record *)location.root_record;
-  // NOLINTEND(performance-no-int-to-ptr)
-  result = nalloc_metadata_transaction_execute(
-      root_record, owner, backend, location.state_page, layout->page_size,
-      nalloc_metadata_commit_page_initialize, NULL);
-  if (result.outcome != NALLOC_METADATA_TRANSACTION_READY) {
-    return result;
-  }
-
-  // Root READY acquire-publishes the run-state page.
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  nalloc_metadata_commit_record *const state_record =
-      (nalloc_metadata_commit_record *)location.state_record;
-  // NOLINTEND(performance-no-int-to-ptr)
-  result = nalloc_metadata_transaction_execute(
-      state_record, owner, backend, location.target_page, layout->page_size,
-      nalloc_run_plane_page_initialize, NULL);
+  const nalloc_metadata_transaction_result result =
+      nalloc_metadata_deep_page_ensure(layout, &location, owner, backend,
+                                       nalloc_run_plane_page_initialize, NULL);
   if (result.outcome == NALLOC_METADATA_TRANSACTION_READY) {
     // Target READY acquire-publishes every run record in this native page.
     // NOLINTBEGIN(performance-no-int-to-ptr)
@@ -80,16 +50,6 @@ nalloc_run_plane_prepare(const nalloc_geometry_layout *layout,
     // NOLINTEND(performance-no-int-to-ptr)
   }
   return result;
-}
-
-static bool nalloc_run_plane_record_is_committed(uintptr_t address) {
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  const nalloc_metadata_commit_record *const record =
-      (const nalloc_metadata_commit_record *)address;
-  // NOLINTEND(performance-no-int-to-ptr)
-  nalloc_metadata_commit_snapshot snapshot;
-  return nalloc_metadata_commit_snapshot_read(record, &snapshot) &&
-         snapshot.state == NALLOC_METADATA_COMMITTED;
 }
 
 bool nalloc_run_plane_resolve(void *context, nalloc_page_id page,
@@ -100,9 +60,7 @@ bool nalloc_run_plane_resolve(void *context, nalloc_page_id page,
   if (record == NULL ||
       !nalloc_geometry_layout_run_commit_location_checked(layout, page,
                                                           &location) ||
-      !nalloc_run_plane_record_is_committed(location.top_record) ||
-      !nalloc_run_plane_record_is_committed(location.root_record) ||
-      !nalloc_run_plane_record_is_committed(location.state_record)) {
+      !nalloc_metadata_deep_page_is_ready(&location)) {
     return false;
   }
   // The three acquire observations prove this exact target record accessible.

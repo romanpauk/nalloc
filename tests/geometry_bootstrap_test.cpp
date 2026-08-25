@@ -201,11 +201,13 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowAndOnlyCommitsRoot) {
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_REGISTRY],
             std::size_t{256U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE],
-            std::size_t{68228U} * 1024U);
+            std::size_t{70276U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE],
             std::size_t{256U} * 1024U * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE],
+            std::size_t{1U} * 1024U * 1024U * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT],
-            std::size_t{136U} * 1024U);
+            std::size_t{140U} * 1024U);
 
   EXPECT_EQ(
       nalloc_geometry_layout_bootstrap(&backend, NALLOC_GEOMETRY_G1, &layout),
@@ -249,6 +251,8 @@ TEST(GeometryBootstrap, ScalesShadowsWithNativePageSize) {
             std::size_t{64U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE],
             std::size_t{64U} * 1024U);
+  EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE],
+            std::size_t{256U} * 1024U);
   EXPECT_EQ(layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT],
             std::size_t{64U} * 1024U);
   EXPECT_EQ(layout.bases[NALLOC_GEOMETRY_REGION_PAYLOAD] %
@@ -474,6 +478,60 @@ TEST(GeometryBootstrap, MapsLifecycleAndCommitHierarchyWithArithmetic) {
       &layout, nalloc_page_id_make(layout.geometry.page_count),
       &last_run_location));
 
+  nalloc_geometry_slab_commit_location first_local_slab{};
+  ASSERT_TRUE(nalloc_geometry_layout_slab_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_LOCAL, nalloc_page_id_make(0U),
+      &first_local_slab));
+  EXPECT_EQ(first_local_slab.record,
+            layout.bases[NALLOC_GEOMETRY_REGION_LOCAL]);
+  EXPECT_EQ(first_local_slab.target_page, first_local_slab.record);
+  EXPECT_EQ(first_local_slab.state_page,
+            layout.bases[NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE]);
+  EXPECT_EQ(first_local_slab.state_record, first_local_slab.state_page);
+  const std::size_t run_state_pages =
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] /
+      layout.page_size;
+  EXPECT_EQ(first_local_slab.root_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                (primary_target_units + run_state_pages) *
+                    NALLOC_METADATA_COMMIT_RECORD_BYTES);
+
+  nalloc_geometry_slab_commit_location first_remote_slab{};
+  ASSERT_TRUE(nalloc_geometry_layout_slab_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_REMOTE, nalloc_page_id_make(0U),
+      &first_remote_slab));
+  EXPECT_EQ(first_remote_slab.record,
+            layout.bases[NALLOC_GEOMETRY_REGION_REMOTE]);
+  const std::size_t local_shadow_pages =
+      layout.usable_bytes[NALLOC_GEOMETRY_REGION_LOCAL] / layout.page_size;
+  EXPECT_EQ(first_remote_slab.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE] +
+                local_shadow_pages * NALLOC_METADATA_COMMIT_RECORD_BYTES);
+
+  nalloc_geometry_slab_commit_location last_remote_slab{};
+  ASSERT_TRUE(nalloc_geometry_layout_slab_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_REMOTE,
+      nalloc_page_id_make(layout.geometry.page_count - UINT32_C(1)),
+      &last_remote_slab));
+  EXPECT_LT(last_remote_slab.record,
+            layout.bases[NALLOC_GEOMETRY_REGION_REMOTE] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_REMOTE]);
+  EXPECT_LT(last_remote_slab.state_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE]);
+  EXPECT_LT(last_remote_slab.root_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE]);
+  EXPECT_LT(last_remote_slab.top_record,
+            layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_ROOT] +
+                layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_ROOT]);
+  EXPECT_FALSE(nalloc_geometry_layout_slab_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_RUN, nalloc_page_id_make(0U),
+      &last_remote_slab));
+  EXPECT_FALSE(nalloc_geometry_layout_slab_commit_location_checked(
+      &layout, NALLOC_GEOMETRY_REGION_LOCAL,
+      nalloc_page_id_make(layout.geometry.page_count), &last_remote_slab));
+
   EXPECT_FALSE(nalloc_geometry_layout_lifecycle_record_checked(
       &layout, nalloc_chunk_id_make(layout.geometry.chunk_count),
       &first_lifecycle));
@@ -634,6 +692,9 @@ TEST(GeometryBootstrap, NamesRegionsAndRejectsInvalidRequests) {
   EXPECT_STREQ(
       nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE),
       "run-commit-state");
+  EXPECT_STREQ(
+      nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE),
+      "slab-commit-state");
   EXPECT_STREQ(nalloc_geometry_region_name(NALLOC_GEOMETRY_REGION_COUNT),
                "invalid");
 
