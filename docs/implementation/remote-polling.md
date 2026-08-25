@@ -17,8 +17,9 @@ words, merges its local bitmaps, and updates complete candidate chains. The
 cursor occupies previously unused high bits of the existing 64-bit active
 policy word. A full-to-partial drain links the slab into its complete owner
 candidate chain. The low C40 bits remain density-reorder flags, so the active
-table
-stays 328 bytes and complete thread state stays 416 bytes.
+table stayed 328 bytes and complete thread state stayed 416 bytes at this
+checkpoint; the later biased-reference entry layout grows them to 336 and 424
+bytes respectively.
 
 ## Bounded policy
 

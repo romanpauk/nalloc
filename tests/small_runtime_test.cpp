@@ -3,7 +3,6 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -17,6 +16,41 @@ namespace {
 constexpr std::uint32_t runtime_group_count = 2U;
 constexpr std::uint16_t runtime_first_slot = 65U;
 constexpr std::uint16_t runtime_slot_count = 8U;
+
+void expect_thread_equal(const nalloc_thread &actual,
+                         const nalloc_thread &expected) {
+  for (std::size_t index = 0U; index < NALLOC_ACTIVE_SLAB_SLOT_COUNT; ++index) {
+    EXPECT_EQ(actual.active.by_class[index].value,
+              expected.active.by_class[index].value);
+  }
+  for (std::size_t index = 0U; index < NALLOC_SIZE_CLASS_COUNT; ++index) {
+    EXPECT_EQ(actual.active.candidate_head[index].value,
+              expected.active.candidate_head[index].value);
+  }
+  EXPECT_EQ(actual.active.policy_word, expected.active.policy_word);
+
+  const nalloc_page_arena &actual_arena = actual.domain.arena;
+  const nalloc_page_arena &expected_arena = expected.domain.arena;
+  EXPECT_EQ(actual_arena.owner.value, expected_arena.owner.value);
+  EXPECT_EQ(actual_arena.chunk_count, expected_arena.chunk_count);
+  EXPECT_EQ(actual_arena.cursor, expected_arena.cursor);
+  EXPECT_EQ(actual_arena.described_chunk_mask,
+            expected_arena.described_chunk_mask);
+  EXPECT_EQ(actual_arena.reserved, expected_arena.reserved);
+  for (std::size_t index = 0U; index < NALLOC_PAGE_ARENA_CHUNK_CAPACITY;
+       ++index) {
+    EXPECT_EQ(actual_arena.entries[index].chunk.value,
+              expected_arena.entries[index].chunk.value);
+    EXPECT_EQ(actual_arena.entries[index].generation,
+              expected_arena.entries[index].generation);
+    EXPECT_EQ(actual_arena.padding[index], expected_arena.padding[index]);
+  }
+
+  EXPECT_EQ(actual.next_group, expected.next_group);
+  EXPECT_EQ(actual.next_local, expected.next_local);
+  EXPECT_EQ(actual.state, expected.state);
+  EXPECT_EQ(actual.reserved, expected.reserved);
+}
 
 class SmallRuntimePlatform : public ::testing::Test {
 protected:
@@ -42,13 +76,13 @@ protected:
                          false, 0U};
     }
     runtime_ = {&layout_, &pool_, backend_, density_.data(), 2U, 0U};
-    ready_ = nalloc_small_thread_initialize(&thread_) &&
+    ready_ = nalloc_thread_initialize(&thread_) &&
              nalloc_small_runtime_is_canonical(&runtime_);
   }
 
   void TearDown() override {
-    if (ready_ && thread_.state == NALLOC_SMALL_THREAD_REGISTERED) {
-      EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
+    if (ready_ && thread_.state == NALLOC_THREAD_REGISTERED) {
+      EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome,
                 NALLOC_SMALL_OK);
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
@@ -64,7 +98,7 @@ protected:
     if (!ready_) {
       GTEST_SKIP() << "platform could not bootstrap small runtime";
     }
-    ASSERT_EQ(nalloc_small_thread_register(&runtime_, 0U, &thread_).outcome,
+    ASSERT_EQ(nalloc_thread_register(&runtime_, 0U, &thread_).outcome,
               NALLOC_SMALL_OK);
   }
 
@@ -84,26 +118,26 @@ protected:
   nalloc_node_pool pool_{};
   std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
   nalloc_small_runtime runtime_{};
-  nalloc_small_thread thread_{};
+  nalloc_thread thread_{};
   bool ready_{};
 };
 
 TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
-  EXPECT_EQ(sizeof(nalloc_small_thread), NALLOC_SMALL_THREAD_BYTES);
-  EXPECT_EQ(sizeof(nalloc_small_thread), 416U);
+  EXPECT_EQ(sizeof(nalloc_thread), NALLOC_THREAD_BYTES);
+  EXPECT_EQ(sizeof(nalloc_thread), 424U);
   EXPECT_EQ(sizeof(nalloc_small_reaper), NALLOC_SMALL_REAPER_BYTES);
   EXPECT_EQ(sizeof(nalloc_small_reaper), 88U);
-  EXPECT_EQ(offsetof(nalloc_small_thread, active), 0U);
-  EXPECT_EQ(offsetof(nalloc_small_thread, domain), 328U);
+  EXPECT_EQ(offsetof(nalloc_thread, active), 0U);
+  EXPECT_EQ(offsetof(nalloc_thread, domain), 336U);
   EXPECT_EQ(sizeof(nalloc_small_result), 2U);
-  EXPECT_FALSE(nalloc_small_thread_initialize(nullptr));
+  EXPECT_FALSE(nalloc_thread_initialize(nullptr));
 
-  nalloc_small_thread thread{};
-  ASSERT_TRUE(nalloc_small_thread_initialize(&thread));
-  EXPECT_EQ(thread.state, NALLOC_SMALL_THREAD_INACTIVE);
+  nalloc_thread thread{};
+  ASSERT_TRUE(nalloc_thread_initialize(&thread));
+  EXPECT_EQ(thread.state, NALLOC_THREAD_INACTIVE);
   EXPECT_FALSE(nalloc_owner_domain_is_registered(&thread.domain));
   for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
-    EXPECT_FALSE(nalloc_page_id_is_valid(thread.active.by_class[value]));
+    EXPECT_TRUE(nalloc_active_ref_is_exhausted(thread.active.by_class[value]));
     EXPECT_FALSE(nalloc_page_id_is_valid(thread.active.candidate_head[value]));
   }
 }
@@ -111,7 +145,7 @@ TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
 TEST_F(SmallRuntimePlatform,
        RegistersRefillsAllocatesReturnsAndClosesWithoutPayloadBookkeeping) {
   require_runtime();
-  ASSERT_TRUE(nalloc_small_thread_is_canonical(&runtime_, &thread_));
+  ASSERT_TRUE(nalloc_thread_is_canonical(&runtime_, &thread_));
   EXPECT_EQ(thread_.domain.arena.chunk_count, 0U);
 
   const std::uintptr_t address = allocate(64U);
@@ -128,11 +162,10 @@ TEST_F(SmallRuntimePlatform,
   nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
   EXPECT_EQ(payload[0], 0x5aU);
   EXPECT_EQ(payload[63], 0xa5U);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
-  EXPECT_EQ(thread_.state, NALLOC_SMALL_THREAD_INACTIVE);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
+  EXPECT_EQ(thread_.state, NALLOC_THREAD_INACTIVE);
   EXPECT_FALSE(nalloc_owner_domain_is_registered(&thread_.domain));
-  EXPECT_TRUE(nalloc_small_thread_is_canonical(&runtime_, &thread_));
+  EXPECT_TRUE(nalloc_thread_is_canonical(&runtime_, &thread_));
 }
 
 TEST_F(SmallRuntimePlatform, RejectsUnsupportedSizesAndInvalidContexts) {
@@ -175,15 +208,14 @@ TEST_F(SmallRuntimePlatform, EveryGeneratedClassUsesTheIntegratedPath) {
   for (const std::uintptr_t address : objects) {
     ASSERT_TRUE(nalloc_small_deallocate_checked(&runtime_, &thread_, address));
   }
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform, CrossOwnerReturnDrainsOnActiveExhaustion) {
   require_runtime();
-  nalloc_small_thread peer{};
-  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
-  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+  nalloc_thread peer{};
+  ASSERT_TRUE(nalloc_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_thread_register(&runtime_, 1U, &peer).outcome,
             NALLOC_SMALL_OK);
 
   const std::uintptr_t object = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
@@ -208,18 +240,16 @@ TEST_F(SmallRuntimePlatform, CrossOwnerReturnDrainsOnActiveExhaustion) {
   // NOLINTEND(performance-no-int-to-ptr)
 
   nalloc_small_deallocate_unchecked(&thread_, &layout_, reused);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
-            NALLOC_SMALL_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform,
        RemoteReturnAndOwnerDrainDoNotAccessProtectedPayloadPages) {
   require_runtime();
-  nalloc_small_thread peer{};
-  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
-  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+  nalloc_thread peer{};
+  ASSERT_TRUE(nalloc_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_thread_register(&runtime_, 1U, &peer).outcome,
             NALLOC_SMALL_OK);
 
   const std::uintptr_t object = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
@@ -258,18 +288,16 @@ TEST_F(SmallRuntimePlatform,
   ASSERT_EQ(refill.outcome, NALLOC_SMALL_OK);
   EXPECT_EQ(reused, object);
   nalloc_small_deallocate_unchecked(&thread_, &layout_, reused);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
-            NALLOC_SMALL_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform,
        AbandonRemoteReturnAndReaperDoNotAccessProtectedPayloadPages) {
   require_runtime();
-  nalloc_small_thread peer{};
-  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
-  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+  nalloc_thread peer{};
+  ASSERT_TRUE(nalloc_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_thread_register(&runtime_, 1U, &peer).outcome,
             NALLOC_SMALL_OK);
 
   const std::uintptr_t object = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
@@ -296,7 +324,7 @@ TEST_F(SmallRuntimePlatform,
 
   nalloc_small_reaper reaper{};
   ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  EXPECT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+  EXPECT_EQ(nalloc_thread_abandon(&runtime_, &thread_).outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
             NALLOC_SMALL_NOT_EMPTY);
@@ -307,8 +335,7 @@ TEST_F(SmallRuntimePlatform,
   ASSERT_EQ(nalloc_vm_protect(backend_, slab_base, slab_bytes,
                               NALLOC_VM_ACCESS_READ_WRITE),
             NALLOC_VM_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform, ConcurrentRemoteFanInReturnsEveryActiveSlot) {
@@ -328,15 +355,15 @@ TEST_F(SmallRuntimePlatform, ConcurrentRemoteFanInReturnsEveryActiveSlot) {
   ASSERT_FALSE(
       nalloc_small_allocate_unchecked(&thread_, &layout_, size, &exhausted));
 
-  std::array<nalloc_small_thread, peer_count> peers{};
+  std::array<nalloc_thread, peer_count> peers{};
   std::array<std::thread, peer_count> workers;
   for (std::size_t peer = 0U; peer < peer_count; ++peer) {
-    ASSERT_TRUE(nalloc_small_thread_initialize(&peers[peer]));
-    ASSERT_EQ(
-        nalloc_small_thread_register(
-            &runtime_, static_cast<std::uint16_t>(peer + 1U), &peers[peer])
-            .outcome,
-        NALLOC_SMALL_OK);
+    ASSERT_TRUE(nalloc_thread_initialize(&peers[peer]));
+    ASSERT_EQ(nalloc_thread_register(&runtime_,
+                                     static_cast<std::uint16_t>(peer + 1U),
+                                     &peers[peer])
+                  .outcome,
+              NALLOC_SMALL_OK);
   }
   for (std::size_t peer = 0U; peer < peer_count; ++peer) {
     workers[peer] = std::thread([&, peer] {
@@ -364,18 +391,16 @@ TEST_F(SmallRuntimePlatform, ConcurrentRemoteFanInReturnsEveryActiveSlot) {
     nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
   }
   for (auto &peer : peers) {
-    EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
-              NALLOC_SMALL_OK);
+    EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
   }
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform, CloseDrainsRemoteReturnsFromNonActiveSlab) {
   require_runtime();
-  nalloc_small_thread peer{};
-  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
-  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+  nalloc_thread peer{};
+  ASSERT_TRUE(nalloc_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_thread_register(&runtime_, 1U, &peer).outcome,
             NALLOC_SMALL_OK);
 
   const nalloc_class_id size_class = nalloc_class_id_make(0U);
@@ -388,10 +413,12 @@ TEST_F(SmallRuntimePlatform, CloseDrainsRemoteReturnsFromNonActiveSlab) {
   for (std::size_t slot = 0U; slot < slot_count; ++slot) {
     first_slab.push_back(allocate(size));
   }
-  const nalloc_page_id old_anchor = thread_.active.by_class[size_class.value];
+  const nalloc_page_id old_anchor =
+      nalloc_active_slab_page_unchecked(&thread_.active, size_class);
   const std::uintptr_t replacement = allocate(size);
-  ASSERT_FALSE(nalloc_page_id_equal(old_anchor,
-                                    thread_.active.by_class[size_class.value]));
+  ASSERT_FALSE(nalloc_page_id_equal(
+      old_anchor,
+      nalloc_active_slab_page_unchecked(&thread_.active, size_class)));
 
   nalloc_small_deallocate_routed_unchecked(&peer, &layout_, first_slab.back());
   first_slab.pop_back();
@@ -400,25 +427,22 @@ TEST_F(SmallRuntimePlatform, CloseDrainsRemoteReturnsFromNonActiveSlab) {
   }
   nalloc_small_deallocate_unchecked(&thread_, &layout_, replacement);
 
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
-            NALLOC_SMALL_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform, ClosePreflightPreservesLiveState) {
   require_runtime();
   const std::uintptr_t first = allocate(16U);
   const std::uintptr_t second = allocate(32768U);
-  const nalloc_small_thread before = thread_;
+  const nalloc_thread before = thread_;
 
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome,
             NALLOC_SMALL_NOT_EMPTY);
-  EXPECT_EQ(std::memcmp(&thread_, &before, sizeof(thread_)), 0);
+  expect_thread_equal(thread_, before);
   nalloc_small_deallocate_unchecked(&thread_, &layout_, first);
   nalloc_small_deallocate_unchecked(&thread_, &layout_, second);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform, CloseQuarantinesWrongOwnerSlabDescriptor) {
@@ -450,18 +474,17 @@ TEST_F(SmallRuntimePlatform, CloseQuarantinesWrongOwnerSlabDescriptor) {
     descriptor[page_index] = wrong_owner;
   }
 
-  const nalloc_small_thread before = thread_;
-  ASSERT_TRUE(nalloc_small_thread_is_canonical(&runtime_, &thread_));
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
+  const nalloc_thread before = thread_;
+  ASSERT_TRUE(nalloc_thread_is_canonical(&runtime_, &thread_));
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome,
             NALLOC_SMALL_QUARANTINED);
-  EXPECT_EQ(std::memcmp(&thread_, &before, sizeof(thread_)), 0);
+  expect_thread_equal(thread_, before);
 
   for (std::uint8_t page_index = 0U; page_index < slab_pages; ++page_index) {
     descriptor[page_index] = saved;
   }
   nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform, CloseNeverWaitsForOutstandingPublisher) {
@@ -472,13 +495,12 @@ TEST_F(SmallRuntimePlatform, CloseNeverWaitsForOutstandingPublisher) {
   ASSERT_EQ(nalloc_owner_registry_publisher_acquire(record, token),
             NALLOC_OWNER_REGISTRY_OK);
 
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome,
             NALLOC_SMALL_RETRYABLE);
-  EXPECT_EQ(thread_.state, NALLOC_SMALL_THREAD_REGISTERED);
+  EXPECT_EQ(thread_.state, NALLOC_THREAD_REGISTERED);
   ASSERT_EQ(nalloc_owner_registry_publisher_release(record, token),
             NALLOC_OWNER_REGISTRY_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform, OneSlotClassAutomaticallyGrowsPastOneChunk) {
@@ -492,16 +514,15 @@ TEST_F(SmallRuntimePlatform, OneSlotClassAutomaticallyGrowsPastOneChunk) {
   for (const std::uintptr_t address : objects) {
     nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
   }
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform,
        HardCapacitySweepFindsAnOlderRemoteReturnBeforeFailure) {
   require_runtime();
-  nalloc_small_thread peer{};
-  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
-  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+  nalloc_thread peer{};
+  ASSERT_TRUE(nalloc_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_thread_register(&runtime_, 1U, &peer).outcome,
             NALLOC_SMALL_OK);
 
   const nalloc_size_class_record *const record = nalloc_size_class_record_for(
@@ -527,10 +548,8 @@ TEST_F(SmallRuntimePlatform,
   for (const std::uintptr_t address : objects) {
     nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
   }
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
-            NALLOC_SMALL_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform, RandomOperationsMatchIndependentLiveSet) {
@@ -576,8 +595,7 @@ TEST_F(SmallRuntimePlatform, RandomOperationsMatchIndependentLiveSet) {
   for (const Live &entry : live) {
     nalloc_small_deallocate_unchecked(&thread_, &layout_, entry.address);
   }
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform,
@@ -594,14 +612,14 @@ TEST_F(SmallRuntimePlatform,
 
   nalloc_small_reaper reaper{};
   ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  ASSERT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+  ASSERT_EQ(nalloc_thread_abandon(&runtime_, &thread_).outcome,
             NALLOC_SMALL_OK);
-  EXPECT_EQ(thread_.state, NALLOC_SMALL_THREAD_INACTIVE);
+  EXPECT_EQ(thread_.state, NALLOC_THREAD_INACTIVE);
   EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
 
-  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 0U, &thread_).outcome,
+  ASSERT_EQ(nalloc_thread_register(&runtime_, 0U, &thread_).outcome,
             NALLOC_SMALL_OK);
   std::uint16_t new_slot = 0U;
   std::uint32_t new_generation = 0U;
@@ -609,16 +627,15 @@ TEST_F(SmallRuntimePlatform,
                                                  &new_slot, &new_generation));
   EXPECT_EQ(new_slot, old_slot);
   EXPECT_GT(new_generation, old_generation);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform,
        LiveAbandonedSlabIsRepublishedUntilFinalRemoteReturn) {
   require_runtime();
-  nalloc_small_thread peer{};
-  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
-  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+  nalloc_thread peer{};
+  ASSERT_TRUE(nalloc_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_thread_register(&runtime_, 1U, &peer).outcome,
             NALLOC_SMALL_OK);
   const std::uintptr_t address = allocate(64U);
   // The test acts as the user; abandonment, reaping, and remote free must not
@@ -630,7 +647,7 @@ TEST_F(SmallRuntimePlatform,
 
   nalloc_small_reaper reaper{};
   ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  ASSERT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+  ASSERT_EQ(nalloc_thread_abandon(&runtime_, &thread_).outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
             NALLOC_SMALL_NOT_EMPTY);
@@ -652,8 +669,7 @@ TEST_F(SmallRuntimePlatform,
   EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
-            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
 }
 
 TEST_F(SmallRuntimePlatform,
@@ -669,7 +685,7 @@ TEST_F(SmallRuntimePlatform,
 
   nalloc_small_reaper reaper{};
   ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  ASSERT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+  ASSERT_EQ(nalloc_thread_abandon(&runtime_, &thread_).outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
             NALLOC_SMALL_RETRYABLE);
@@ -699,19 +715,19 @@ TEST_F(SmallRuntimePlatform,
     objects.push_back(allocate(size));
   }
 
-  std::array<nalloc_small_thread, peer_count> peers{};
+  std::array<nalloc_thread, peer_count> peers{};
   std::array<std::thread, peer_count> workers;
   for (std::size_t peer = 0U; peer < peer_count; ++peer) {
-    ASSERT_TRUE(nalloc_small_thread_initialize(&peers[peer]));
-    ASSERT_EQ(
-        nalloc_small_thread_register(
-            &runtime_, static_cast<std::uint16_t>(peer + 1U), &peers[peer])
-            .outcome,
-        NALLOC_SMALL_OK);
+    ASSERT_TRUE(nalloc_thread_initialize(&peers[peer]));
+    ASSERT_EQ(nalloc_thread_register(&runtime_,
+                                     static_cast<std::uint16_t>(peer + 1U),
+                                     &peers[peer])
+                  .outcome,
+              NALLOC_SMALL_OK);
   }
   nalloc_small_reaper reaper{};
   ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  ASSERT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+  ASSERT_EQ(nalloc_thread_abandon(&runtime_, &thread_).outcome,
             NALLOC_SMALL_OK);
 
   std::atomic<bool> start{false};
@@ -754,8 +770,7 @@ TEST_F(SmallRuntimePlatform,
   EXPECT_TRUE(reclaimed);
   EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
   for (auto &peer : peers) {
-    EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
-              NALLOC_SMALL_OK);
+    EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
   }
 }
 

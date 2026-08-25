@@ -43,14 +43,14 @@ acquires and activates those node slots, exposes the existing 80-byte page
 arena as owner-local state, and returns a slot only after nonblocking final
 close proves publishers and returned runs quiescent. Phase 3 now composes these
 pieces with every generated C40 slab class in an explicit-context small-runtime
-engine: an exact 416-byte pointer-free owner state, bounded automatic chunk
+engine: an exact 424-byte pointer-free owner state, bounded automatic chunk
 refill, arithmetic same-owner free routing, density policy, and complete close.
 Normal-signature allocation/TLS bootstrap was deferred to Phase 7. Phase 4
 routes cross-owner frees to one release RMW in the isolated remote slab shadow,
 acquire-drains the active slab on exhaustion, and drains every slab during final
 close without adding metadata. Bounded owner-side metadata polling discovers
 non-active remote returns without adding a second remote-free atomic or growing
-the 416-byte thread state. Quiescent threads now publish their stable domain to an
+the then-416-byte thread state. Quiescent threads now publish their stable domain to an
 88-byte caller-owned reaper, which drains but never allocates from live slabs,
 reabandons them, and retires only proved-empty slabs/chunks after the final
 remote return. Protected-page tests and an optimized discard/residency probe
@@ -120,13 +120,21 @@ inlines the one public malloc dispatch, and reuses the public free boundary's
 page ID and descriptor routing. A follow-up owner-local candidate chain now
 records every non-active full-to-partial transition, density-reorders only that
 complete structure, and unlinks cold retirement directly. Allocation policy no
-longer reconstructs candidates by scanning the owner arena. It changes neither
-TLS nor mapped metadata size and removes a severe repeated-refill cliff. The
-next pass adds one 24-byte TLS lane for a recent slab and treats the immutable
-dense page descriptor as the prepared O(1) fallback for older slabs. The
-64-byte immediate-pair workload improves by 30.9% and beats the measured
-jemalloc result, but remains behind mimalloc/system; upper one-slot-class gaps
-also remain. These are narrow checkpoints, not a general performance claim.
+longer reconstructs candidates by scanning the owner arena. That checkpoint
+changed neither TLS nor mapped metadata and removed a severe repeated-refill
+cliff. The current pass composes one 24-byte recent-return lane with biased
+zero-is-exhausted active references and a 23-slot prepared allocation batch in
+each existing owner-local slab record. Fresh unregistered TLS therefore fails
+the ordinary attempted consume and enters registration out of line; a prepared
+hit has no lifecycle branch or bitmap RMW. The resulting 424-byte
+`nalloc_thread` and 448-byte preload TLS add no mapped metadata or payload
+metadata. In the narrow 64-byte immediate-pair Release workload nalloc now uses
+fewer cycles than the measured system allocator, mimalloc, and jemalloc. These
+are narrow checkpoints, not a general performance claim. Measuring every C40
+class boundary confirms that nalloc wins the immediate-pair cycle comparison
+at all 40 sizes, but jemalloc wins almost the entire live-batch-16 comparison.
+The split identifies repeated upper-class slab transitions as the next problem
+without weakening the minimal prepared hit.
 
 Start with:
 

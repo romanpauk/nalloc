@@ -181,6 +181,22 @@ nalloc_slab_return_lane_try_unchecked(const nalloc_slab_return_lane *lane,
 /* Common owner-only paths. The caller has already validated the descriptor,
  * class, anchor, exact object start, and owner token. Neither helper touches
  * payload bytes or shared metadata. */
+static inline bool nalloc_slab_allocate_local_prepared_unchecked(
+    const nalloc_geometry_layout *layout, nalloc_class_id size_class,
+    nalloc_page_id anchor, uintptr_t *address) {
+  nalloc_local_bitmap *const local =
+      nalloc_slab_local_record_unchecked(layout, anchor);
+  nalloc_slot_id slot;
+  if (!nalloc_local_bitmap_allocate_prepared(local, &slot)) {
+    return false;
+  }
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  *address = nalloc_geometry_page_address_unchecked(&layout->geometry, anchor) +
+             (uintptr_t)slot.value * (uintptr_t)nalloc_size_class_size(record);
+  return true;
+}
+
 static inline bool nalloc_slab_allocate_local_unchecked(
     const nalloc_geometry_layout *layout, nalloc_class_id size_class,
     nalloc_page_id anchor, uintptr_t *address) {
@@ -188,6 +204,23 @@ static inline bool nalloc_slab_allocate_local_unchecked(
       nalloc_slab_local_record_unchecked(layout, anchor);
   nalloc_slot_id slot;
   if (!nalloc_local_bitmap_allocate(local, &slot)) {
+    return false;
+  }
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  *address = nalloc_geometry_page_address_unchecked(&layout->geometry, anchor) +
+             (uintptr_t)slot.value * (uintptr_t)nalloc_size_class_size(record);
+  return true;
+}
+
+/* Prepared exhaustion with known backing-bitmap availability. This skips the
+ * already-failed prepared probe and publishes the next bounded slot batch. */
+static inline bool nalloc_slab_allocate_local_transition_unchecked(
+    const nalloc_geometry_layout *layout, nalloc_class_id size_class,
+    nalloc_page_id anchor, uintptr_t *address) {
+  nalloc_slot_id slot;
+  if (!nalloc_local_bitmap_allocate_transition(
+          nalloc_slab_local_record_unchecked(layout, anchor), &slot)) {
     return false;
   }
   const nalloc_size_class_record *const record =

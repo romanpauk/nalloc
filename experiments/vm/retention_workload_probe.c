@@ -31,7 +31,7 @@ typedef struct {
   nalloc_medium_runtime medium;
   nalloc_large_runtime large;
   nalloc_allocation_runtime allocation;
-  nalloc_small_thread thread;
+  nalloc_thread thread;
 } nalloc_probe_runtime;
 
 typedef struct {
@@ -171,8 +171,8 @@ static bool nalloc_probe_runtime_initialize(nalloc_probe_runtime *runtime) {
   runtime->allocation = (nalloc_allocation_runtime){
       &runtime->small, &runtime->medium, &runtime->large,
       nalloc_allocation_policy_default()};
-  return nalloc_small_thread_initialize(&runtime->thread) &&
-         nalloc_small_thread_register(&runtime->small, 0U, &runtime->thread)
+  return nalloc_thread_initialize(&runtime->thread) &&
+         nalloc_thread_register(&runtime->small, 0U, &runtime->thread)
                  .outcome == NALLOC_SMALL_OK &&
          nalloc_allocation_runtime_is_canonical(&runtime->allocation);
 }
@@ -182,15 +182,14 @@ static bool nalloc_probe_runtime_destroy(nalloc_probe_runtime *runtime) {
     return false;
   }
   bool success = true;
-  if (runtime->thread.state == NALLOC_SMALL_THREAD_REGISTERED) {
+  if (runtime->thread.state == NALLOC_THREAD_REGISTERED) {
     success =
         nalloc_medium_drain_returned(&runtime->medium, &runtime->thread.domain)
                 .outcome == NALLOC_MEDIUM_OK &&
         success;
-    success =
-        nalloc_small_thread_close(&runtime->small, &runtime->thread).outcome ==
-            NALLOC_SMALL_OK &&
-        success;
+    success = nalloc_thread_close(&runtime->small, &runtime->thread).outcome ==
+                  NALLOC_SMALL_OK &&
+              success;
   }
   if (nalloc_large_pool_has_reservation(&runtime->large_pool)) {
     success = nalloc_large_pool_release(runtime->backend,

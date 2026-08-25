@@ -105,10 +105,13 @@ bool nalloc_active_slab_table_initialize(nalloc_active_slab_table *table) {
   if (table == NULL) {
     return false;
   }
+  for (size_t index = 0U; index < NALLOC_ACTIVE_SLAB_SLOT_COUNT; ++index) {
+    table->by_class[index] = nalloc_active_ref_exhausted();
+  }
   for (uint8_t index = 0U; index < NALLOC_SIZE_CLASS_COUNT; ++index) {
-    table->by_class[index] = nalloc_page_id_invalid();
     table->candidate_head[index] = nalloc_page_id_invalid();
   }
+  table->reserved = 0U;
   table->policy_word = UINT64_C(0);
   return true;
 }
@@ -120,7 +123,11 @@ bool nalloc_active_slab_table_is_canonical(
     return false;
   }
   for (uint8_t index = 0U; index < NALLOC_SIZE_CLASS_COUNT; ++index) {
-    const nalloc_page_id anchor = table->by_class[index];
+    const nalloc_active_ref active = table->by_class[index];
+    const nalloc_page_id anchor =
+        nalloc_active_ref_is_exhausted(active)
+            ? nalloc_page_id_invalid()
+            : nalloc_active_ref_page_unchecked(active);
     const nalloc_page_id candidate = table->candidate_head[index];
     if ((nalloc_page_id_is_valid(anchor) &&
          anchor.value >= layout->geometry.page_count) ||
@@ -131,7 +138,10 @@ bool nalloc_active_slab_table_is_canonical(
       return false;
     }
   }
-  return (table->policy_word & ~NALLOC_ACTIVE_SLAB_POLICY_MASK) == 0U;
+  return nalloc_active_ref_is_exhausted(
+             table->by_class[NALLOC_ACTIVE_SLAB_SENTINEL_CLASS]) &&
+         table->reserved == 0U &&
+         (table->policy_word & ~NALLOC_ACTIVE_SLAB_POLICY_MASK) == 0U;
 }
 
 static void
@@ -391,7 +401,8 @@ static nalloc_slab_result nalloc_active_slab_select(
     nalloc_active_slab_table *table, const nalloc_page_arena *arena,
     const nalloc_geometry_layout *layout, nalloc_class_id size_class,
     nalloc_page_id anchor, uintptr_t *address) {
-  const nalloc_page_id prior = table->by_class[size_class.value];
+  const nalloc_page_id prior =
+      nalloc_active_slab_page_unchecked(table, size_class);
   uint16_t prior_cursor = 0U;
   if (nalloc_page_id_is_valid(prior) &&
       !nalloc_active_slab_cursor_for_page(arena, prior, &prior_cursor)) {
@@ -402,7 +413,7 @@ static nalloc_slab_result nalloc_active_slab_select(
                                             &candidate)) {
     return nalloc_active_slab_result(NALLOC_SLAB_QUARANTINED, NALLOC_VM_OK);
   }
-  table->by_class[size_class.value] = anchor;
+  nalloc_active_slab_publish_unchecked(table, size_class, anchor);
   if (nalloc_page_id_is_valid(prior)) {
     nalloc_active_slab_set_remote_cursor(table, prior_cursor);
   }
@@ -518,7 +529,8 @@ static nalloc_slab_result nalloc_active_slab_allocate_refill(
     nalloc_class_id size_class, uint8_t start_entry,
     const nalloc_size_class_record *size_record,
     const nalloc_slab_density_policy *policy, uintptr_t *address) {
-  const nalloc_page_id prior = table->by_class[size_class.value];
+  const nalloc_page_id prior =
+      nalloc_active_slab_page_unchecked(table, size_class);
   if (nalloc_page_id_is_valid(prior)) {
     uintptr_t candidate = 0U;
     if (nalloc_slab_allocate_local_unchecked(layout, size_class, prior,
@@ -596,7 +608,7 @@ static nalloc_slab_result nalloc_active_slab_allocate_refill(
     return nalloc_active_slab_abort_created(arena, layout, size_class,
                                             replacement);
   }
-  table->by_class[size_class.value] = replacement;
+  nalloc_active_slab_publish_unchecked(table, size_class, replacement);
   if (nalloc_page_id_is_valid(prior)) {
     nalloc_active_slab_set_remote_cursor(table, prior_cursor);
   }
@@ -683,8 +695,9 @@ bool nalloc_active_slab_retire_known_empty(nalloc_active_slab_table *table,
   if (!nalloc_slab_retire_empty(arena, layout, size_class, anchor)) {
     return false;
   }
-  if (nalloc_page_id_equal(table->by_class[size_class.value], anchor)) {
-    table->by_class[size_class.value] = nalloc_page_id_invalid();
+  if (nalloc_active_ref_matches_page(table->by_class[size_class.value],
+                                     anchor)) {
+    table->by_class[size_class.value] = nalloc_active_ref_exhausted();
   }
   if (unlink.linked) {
     if (nalloc_page_id_is_valid(unlink.prior)) {
@@ -712,5 +725,6 @@ bool nalloc_active_slab_retire_empty(nalloc_active_slab_table *table,
     return false;
   }
   return nalloc_active_slab_retire_known_empty(
-      table, arena, layout, size_class, table->by_class[size_class.value]);
+      table, arena, layout, size_class,
+      nalloc_active_slab_page_unchecked(table, size_class));
 }

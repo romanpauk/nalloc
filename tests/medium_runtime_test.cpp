@@ -73,20 +73,20 @@ protected:
     }
     small_runtime_ = {&layout_, &pool_, backend_, density_.data(), 2U, 0U};
     medium_runtime_ = {&layout_, &pool_, backend_, 2U, 0U};
-    ready_ = nalloc_small_thread_initialize(&owner_) &&
-             nalloc_small_thread_initialize(&peer_) &&
+    ready_ = nalloc_thread_initialize(&owner_) &&
+             nalloc_thread_initialize(&peer_) &&
              nalloc_medium_runtime_is_canonical(&medium_runtime_);
   }
 
   void TearDown() override {
-    if (peer_.state == NALLOC_SMALL_THREAD_REGISTERED) {
-      EXPECT_EQ(nalloc_small_thread_close(&small_runtime_, &peer_).outcome,
+    if (peer_.state == NALLOC_THREAD_REGISTERED) {
+      EXPECT_EQ(nalloc_thread_close(&small_runtime_, &peer_).outcome,
                 NALLOC_SMALL_OK);
     }
-    if (owner_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+    if (owner_.state == NALLOC_THREAD_REGISTERED) {
       static_cast<void>(
           nalloc_medium_drain_returned(&medium_runtime_, &owner_.domain));
-      static_cast<void>(nalloc_small_thread_close(&small_runtime_, &owner_));
+      static_cast<void>(nalloc_thread_close(&small_runtime_, &owner_));
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
       EXPECT_EQ(nalloc_node_pool_release(backend_, &pool_), NALLOC_VM_OK);
@@ -101,13 +101,11 @@ protected:
     if (!ready_) {
       GTEST_SKIP() << "platform could not bootstrap medium runtime";
     }
-    ASSERT_EQ(
-        nalloc_small_thread_register(&small_runtime_, 0U, &owner_).outcome,
-        NALLOC_SMALL_OK);
+    ASSERT_EQ(nalloc_thread_register(&small_runtime_, 0U, &owner_).outcome,
+              NALLOC_SMALL_OK);
     if (register_peer) {
-      ASSERT_EQ(
-          nalloc_small_thread_register(&small_runtime_, 1U, &peer_).outcome,
-          NALLOC_SMALL_OK);
+      ASSERT_EQ(nalloc_thread_register(&small_runtime_, 1U, &peer_).outcome,
+                NALLOC_SMALL_OK);
     }
   }
 
@@ -148,8 +146,8 @@ protected:
   std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
   nalloc_small_runtime small_runtime_{};
   nalloc_medium_runtime medium_runtime_{};
-  nalloc_small_thread owner_{};
-  nalloc_small_thread peer_{};
+  nalloc_thread owner_{};
+  nalloc_thread peer_{};
   bool ready_{};
 };
 
@@ -249,7 +247,7 @@ TEST_F(MediumRuntimePlatform,
   EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, reused)
                 .outcome,
             NALLOC_MEDIUM_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&small_runtime_, &owner_).outcome,
+  EXPECT_EQ(nalloc_thread_close(&small_runtime_, &owner_).outcome,
             NALLOC_SMALL_OK);
 }
 
@@ -383,9 +381,9 @@ TEST_F(MediumRuntimePlatform,
   EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, reused)
                 .outcome,
             NALLOC_MEDIUM_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&small_runtime_, &peer_).outcome,
+  EXPECT_EQ(nalloc_thread_close(&small_runtime_, &peer_).outcome,
             NALLOC_SMALL_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&small_runtime_, &owner_).outcome,
+  EXPECT_EQ(nalloc_thread_close(&small_runtime_, &owner_).outcome,
             NALLOC_SMALL_OK);
 }
 
@@ -494,7 +492,7 @@ TEST_F(MediumRuntimePlatform,
 
   nalloc_small_reaper reaper{};
   ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  ASSERT_EQ(nalloc_small_thread_abandon(&small_runtime_, &owner_).outcome,
+  ASSERT_EQ(nalloc_thread_abandon(&small_runtime_, &owner_).outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(
       nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper, 0U, 1U).outcome,
@@ -532,7 +530,7 @@ TEST_F(MediumRuntimePlatform,
 
   nalloc_small_reaper reaper{};
   ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  ASSERT_EQ(nalloc_small_thread_abandon(&small_runtime_, &owner_).outcome,
+  ASSERT_EQ(nalloc_thread_abandon(&small_runtime_, &owner_).outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(
       nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper, 0U, 1U).outcome,
@@ -559,7 +557,7 @@ TEST_F(MediumRuntimePlatform,
 
   nalloc_small_reaper reaper{};
   ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  ASSERT_EQ(nalloc_small_thread_abandon(&small_runtime_, &owner_).outcome,
+  ASSERT_EQ(nalloc_thread_abandon(&small_runtime_, &owner_).outcome,
             NALLOC_SMALL_OK);
 
   std::atomic<std::size_t> next{0U};
@@ -705,7 +703,7 @@ TEST_F(MediumRuntimePlatform, SlabsAndMediumRunsShareOneStableOwnerDomain) {
   EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, medium)
                 .outcome,
             NALLOC_MEDIUM_OK);
-  EXPECT_EQ(nalloc_small_thread_close(&small_runtime_, &owner_).outcome,
+  EXPECT_EQ(nalloc_thread_close(&small_runtime_, &owner_).outcome,
             NALLOC_SMALL_OK);
 }
 

@@ -16,7 +16,7 @@ three regimes use the same geometry and VM backend and that small and medium
 share the same ordinary-chunk pool. It adds no global, per-thread, per-page, or
 per-allocation state.
 
-The explicit caller still supplies a registered 416-byte `nalloc_small_thread`.
+The explicit caller still supplies a registered 424-byte `nalloc_thread`.
 Its stable owner domain is also the medium owner and the large metadata
 claimant. This preserves one ownership identity across all regimes without a
 second TLS record.

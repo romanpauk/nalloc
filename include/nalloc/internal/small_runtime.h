@@ -8,16 +8,16 @@
 extern "C" {
 #endif
 
-#define NALLOC_SMALL_THREAD_BYTES ((size_t)UINT16_C(416))
+#define NALLOC_THREAD_BYTES ((size_t)UINT16_C(424))
 #define NALLOC_SMALL_REAPER_BYTES ((size_t)UINT8_C(88))
 #define NALLOC_SMALL_RUNTIME_BYTES                                             \
   (sizeof(void *) * (size_t)UINT8_C(4) + (size_t)UINT8_C(8))
 
-typedef uint8_t nalloc_small_thread_state;
+typedef uint8_t nalloc_thread_state;
 
-#define NALLOC_SMALL_THREAD_UNINITIALIZED UINT8_C(0)
-#define NALLOC_SMALL_THREAD_INACTIVE UINT8_C(1)
-#define NALLOC_SMALL_THREAD_REGISTERED UINT8_C(2)
+#define NALLOC_THREAD_UNINITIALIZED UINT8_C(0)
+#define NALLOC_THREAD_INACTIVE UINT8_C(1)
+#define NALLOC_THREAD_REGISTERED UINT8_C(2)
 
 typedef uint8_t nalloc_small_reaper_state;
 
@@ -59,9 +59,9 @@ typedef struct {
   nalloc_owner_domain domain;
   uint32_t next_group;
   uint16_t next_local;
-  nalloc_small_thread_state state;
+  nalloc_thread_state state;
   uint8_t reserved;
-} nalloc_small_thread;
+} nalloc_thread;
 
 /* Cold caller-owned progress state. A reaper that encounters a closing domain
  * with an outstanding publisher retains its exact arena/token here so a later
@@ -75,38 +75,38 @@ typedef struct {
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_small_result) == 2U);
 static_assert(sizeof(nalloc_small_runtime) == NALLOC_SMALL_RUNTIME_BYTES);
-static_assert(sizeof(nalloc_small_thread) == NALLOC_SMALL_THREAD_BYTES);
+static_assert(sizeof(nalloc_thread) == NALLOC_THREAD_BYTES);
 static_assert(sizeof(nalloc_small_reaper) == NALLOC_SMALL_REAPER_BYTES);
-static_assert(offsetof(nalloc_small_thread, active) == 0U);
+static_assert(offsetof(nalloc_thread, active) == 0U);
 #else
 _Static_assert(sizeof(nalloc_small_result) == 2U,
                "small-runtime outcomes remain compact");
 _Static_assert(sizeof(nalloc_small_runtime) == NALLOC_SMALL_RUNTIME_BYTES,
                "runtime context contains four pointers and two words");
-_Static_assert(sizeof(nalloc_small_thread) == NALLOC_SMALL_THREAD_BYTES,
-               "small thread state has a fixed 416-byte footprint");
+_Static_assert(sizeof(nalloc_thread) == NALLOC_THREAD_BYTES,
+               "small thread state has a fixed compact footprint");
 _Static_assert(sizeof(nalloc_small_reaper) == NALLOC_SMALL_REAPER_BYTES,
                "small reaper retains one compact owner domain");
-_Static_assert(offsetof(nalloc_small_thread, active) == 0U,
-               "active IDs remain first for the hot allocation path");
+_Static_assert(offsetof(nalloc_thread, active) == 0U,
+               "active references remain first for the hot allocation path");
 #endif
 
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_small_runtime_is_canonical(const nalloc_small_runtime *runtime);
 /* Initialize only fresh storage or a thread state whose close completed. */
-bool nalloc_small_thread_initialize(nalloc_small_thread *thread);
+bool nalloc_thread_initialize(nalloc_thread *thread);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_small_thread_is_canonical(const nalloc_small_runtime *runtime,
-                                 const nalloc_small_thread *thread);
+nalloc_thread_is_canonical(const nalloc_small_runtime *runtime,
+                           const nalloc_thread *thread);
 
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result
-nalloc_small_thread_register(const nalloc_small_runtime *runtime,
-                             uint16_t start_slot, nalloc_small_thread *thread);
+nalloc_thread_register(const nalloc_small_runtime *runtime, uint16_t start_slot,
+                       nalloc_thread *thread);
 
 /* Requires a registered canonical thread and a size in the generated small
  * regime. False leaves output unchanged and requires the cold refill path. */
 static inline bool
-nalloc_small_allocate_unchecked(nalloc_small_thread *thread,
+nalloc_small_allocate_unchecked(nalloc_thread *thread,
                                 const nalloc_geometry_layout *layout,
                                 size_t size, uintptr_t *address) {
   return nalloc_active_slab_allocate_unchecked(
@@ -116,32 +116,32 @@ nalloc_small_allocate_unchecked(nalloc_small_thread *thread,
 /* Canonical-class variant used by policy dispatch and the future fixed-class
  * C++ path. It avoids mapping an already classified request a second time. */
 static inline bool nalloc_small_allocate_class_unchecked(
-    nalloc_small_thread *thread, const nalloc_geometry_layout *layout,
+    nalloc_thread *thread, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, uintptr_t *address) {
-  return nalloc_active_slab_allocate_unchecked(&thread->active, layout,
-                                               size_class, address);
+  return nalloc_active_slab_allocate_prepared_unchecked(&thread->active, layout,
+                                                        size_class, address);
 }
 
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_allocate_slow(
-    const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
-    size_t size, uintptr_t *address);
+    const nalloc_small_runtime *runtime, nalloc_thread *thread, size_t size,
+    uintptr_t *address);
 
 /* Normal refill after the inline attempt failed. Requires the same registered
  * canonical-thread and supported-small-size contract already established by
  * the runtime dispatcher; unlike the checked boundary it does not rescan the
  * complete owner domain. */
 NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_refill_unchecked(
-    const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
-    size_t size, uintptr_t *address);
+    const nalloc_small_runtime *runtime, nalloc_thread *thread, size_t size,
+    uintptr_t *address);
 NALLOC_NOINLINE nalloc_small_result
 nalloc_small_allocate_refill_class_unchecked(
-    const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_small_runtime *runtime, nalloc_thread *thread,
     nalloc_class_id size_class, uintptr_t *address);
 
 /* Valid live same-owner slab pointer contract. All routing and bookkeeping
  * remain in external metadata; no payload byte is accessed. */
 static inline void
-nalloc_small_deallocate_unchecked(nalloc_small_thread *thread,
+nalloc_small_deallocate_unchecked(nalloc_thread *thread,
                                   const nalloc_geometry_layout *layout,
                                   uintptr_t address) {
   const nalloc_page_id page =
@@ -170,7 +170,7 @@ nalloc_small_deallocate_unchecked(nalloc_small_thread *thread,
  * loads after it identifies a slab. */
 #if !defined(__cplusplus)
 static inline void nalloc_small_deallocate_described_unchecked(
-    nalloc_small_thread *thread, const nalloc_geometry_layout *layout,
+    nalloc_thread *thread, const nalloc_geometry_layout *layout,
     uintptr_t address, nalloc_page_id page, nalloc_page_descriptor descriptor) {
   const nalloc_class_id size_class =
       nalloc_page_descriptor_slab_class(descriptor);
@@ -195,25 +195,25 @@ static inline void nalloc_small_deallocate_described_unchecked(
  * shadow. The freeing thread must be registered but does not otherwise mutate
  * its own state. */
 void nalloc_small_deallocate_routed_unchecked(
-    nalloc_small_thread *thread, const nalloc_geometry_layout *layout,
+    nalloc_thread *thread, const nalloc_geometry_layout *layout,
     uintptr_t address);
 
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_small_deallocate_checked(const nalloc_small_runtime *runtime,
-                                nalloc_small_thread *thread, uintptr_t address);
+                                nalloc_thread *thread, uintptr_t address);
 
 /* Close drains each bounded external remote record, proves that every described
  * allocation is an empty slab, then retires slabs/chunks and finally releases
  * the owner-domain slot. */
-NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_thread_close(
-    const nalloc_small_runtime *runtime, nalloc_small_thread *thread);
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_result
+nalloc_thread_close(const nalloc_small_runtime *runtime, nalloc_thread *thread);
 
 /* The caller has made this registered thread quiescent. Slabs and chunks stay
  * under the immutable stable token; successful abandonment discards only the
- * private 416-byte thread view and remains discoverable even if hint signaling
+ * private 424-byte thread view and remains discoverable even if hint signaling
  * was interrupted. */
-NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_thread_abandon(
-    const nalloc_small_runtime *runtime, nalloc_small_thread *thread);
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_thread_abandon(
+    const nalloc_small_runtime *runtime, nalloc_thread *thread);
 
 bool nalloc_small_reaper_initialize(nalloc_small_reaper *reaper);
 NALLOC_NOINLINE NALLOC_COLD bool

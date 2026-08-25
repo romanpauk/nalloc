@@ -36,8 +36,8 @@ int main(void) {
   nalloc_node_pool pool = {0};
   nalloc_slab_density_policy density[NALLOC_SIZE_CLASS_COUNT] = {{0}};
   nalloc_small_runtime runtime = {0};
-  nalloc_small_thread owner = {0};
-  nalloc_small_thread peer = {0};
+  nalloc_thread owner = {0};
+  nalloc_thread peer = {0};
   nalloc_discard_region payload = {0};
   nalloc_mapping_observation filled = {0};
   nalloc_mapping_observation discarded = {0};
@@ -73,12 +73,9 @@ int main(void) {
         0U};
   }
   runtime = (nalloc_small_runtime){&layout, &pool, backend, density, 1U, 0U};
-  if (!nalloc_small_thread_initialize(&owner) ||
-      !nalloc_small_thread_initialize(&peer) ||
-      nalloc_small_thread_register(&runtime, 0U, &owner).outcome !=
-          NALLOC_SMALL_OK ||
-      nalloc_small_thread_register(&runtime, 1U, &peer).outcome !=
-          NALLOC_SMALL_OK ||
+  if (!nalloc_thread_initialize(&owner) || !nalloc_thread_initialize(&peer) ||
+      nalloc_thread_register(&runtime, 0U, &owner).outcome != NALLOC_SMALL_OK ||
+      nalloc_thread_register(&runtime, 1U, &peer).outcome != NALLOC_SMALL_OK ||
       nalloc_small_allocate_slow(&runtime, &owner,
                                  NALLOC_SIZE_CLASS_SMALL_LIMIT, &object)
               .outcome != NALLOC_SMALL_OK) {
@@ -189,14 +186,14 @@ int main(void) {
             control.mapping.resident_pages == control.mapping.page_count;
 
 cleanup:
-  if (object_live && owner.state == NALLOC_SMALL_THREAD_REGISTERED) {
+  if (object_live && owner.state == NALLOC_THREAD_REGISTERED) {
     nalloc_small_deallocate_unchecked(&owner, &layout, object);
   }
-  if (peer.state == NALLOC_SMALL_THREAD_REGISTERED) {
-    (void)nalloc_small_thread_close(&runtime, &peer);
+  if (peer.state == NALLOC_THREAD_REGISTERED) {
+    (void)nalloc_thread_close(&runtime, &peer);
   }
-  if (owner.state == NALLOC_SMALL_THREAD_REGISTERED) {
-    (void)nalloc_small_thread_close(&runtime, &owner);
+  if (owner.state == NALLOC_THREAD_REGISTERED) {
+    (void)nalloc_thread_close(&runtime, &owner);
   }
   if (nalloc_node_pool_has_reservation(&pool)) {
     (void)nalloc_node_pool_release(backend, &pool);

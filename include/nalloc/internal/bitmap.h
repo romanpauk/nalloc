@@ -20,13 +20,17 @@ extern "C" {
 #define NALLOC_BITMAP_WORD_BITS UINT16_C(64)
 #define NALLOC_BITMAP_MAX_WORDS UINT8_C(4)
 #define NALLOC_BITMAP_MAX_SLOTS UINT16_C(256)
+#define NALLOC_BITMAP_PREPARED_CAPACITY UINT8_C(23)
+#define NALLOC_BITMAP_POLICY_PADDING_BYTES UINT8_C(4)
 
 typedef struct {
   NALLOC_ALIGNAS(64) uint64_t free_words[NALLOC_BITMAP_MAX_WORDS];
   uint16_t slot_count;
   uint8_t word_count;
   uint8_t nonempty_word_mask;
-  uint8_t padding[28];
+  uint8_t prepared_count;
+  uint8_t prepared_slots[NALLOC_BITMAP_PREPARED_CAPACITY];
+  uint8_t padding[NALLOC_BITMAP_POLICY_PADDING_BYTES];
 } nalloc_local_bitmap;
 
 #if defined(__cplusplus)
@@ -94,42 +98,74 @@ bool nalloc_local_bitmap_initialize(nalloc_local_bitmap *bitmap,
                                     uint16_t slot_count,
                                     bool initially_available);
 
-/* Fast local operations require a canonical bitmap and valid arguments. */
-static inline bool nalloc_local_bitmap_allocate(nalloc_local_bitmap *bitmap,
-                                                nalloc_slot_id *slot) {
-  if (bitmap->nonempty_word_mask == 0U) {
+/* Replenishes a bounded owner-only slot batch after prepared exhaustion. */
+NALLOC_NOINLINE bool
+nalloc_local_bitmap_allocate_transition(nalloc_local_bitmap *bitmap,
+                                        nalloc_slot_id *slot);
+
+/* Fast local operations require a canonical bitmap and valid arguments. The
+ * owner consumes prepared slot IDs without reading the backing bitmap. */
+static inline bool
+nalloc_local_bitmap_allocate_prepared(nalloc_local_bitmap *bitmap,
+                                      nalloc_slot_id *slot) {
+  const uint8_t count = bitmap->prepared_count;
+  if (!NALLOC_LIKELY(count != 0U)) {
     return false;
   }
-  const unsigned int word_index =
-      nalloc_u64_trailing_zeroes(bitmap->nonempty_word_mask);
-  const uint64_t available = bitmap->free_words[word_index];
-  const unsigned int bit_index = nalloc_u64_trailing_zeroes(available);
-  const uint64_t remaining = available & (available - UINT64_C(1));
-  bitmap->free_words[word_index] = remaining;
-  if (remaining == 0U) {
-    bitmap->nonempty_word_mask &= (uint8_t)~(UINT8_C(1) << word_index);
+  const uint8_t next = (uint8_t)(count - UINT8_C(1));
+  bitmap->prepared_count = next;
+  *slot = nalloc_slot_id_make(bitmap->prepared_slots[next]);
+  return true;
+}
+
+static inline bool nalloc_local_bitmap_allocate(nalloc_local_bitmap *bitmap,
+                                                nalloc_slot_id *slot) {
+  if (NALLOC_LIKELY(nalloc_local_bitmap_allocate_prepared(bitmap, slot))) {
+    return true;
   }
-  *slot = nalloc_slot_id_make(
-      (uint16_t)(word_index * NALLOC_BITMAP_WORD_BITS + bit_index));
+  return nalloc_local_bitmap_allocate_transition(bitmap, slot);
+}
+
+static inline bool
+nalloc_local_bitmap_return_prepared(nalloc_local_bitmap *bitmap,
+                                    nalloc_slot_id slot) {
+  const uint8_t count = bitmap->prepared_count;
+  if (!NALLOC_LIKELY(count < NALLOC_BITMAP_PREPARED_CAPACITY)) {
+    return false;
+  }
+  bitmap->prepared_slots[count] = (uint8_t)slot.value;
+  bitmap->prepared_count = (uint8_t)(count + UINT8_C(1));
   return true;
 }
 
 static inline void nalloc_local_bitmap_return(nalloc_local_bitmap *bitmap,
                                               nalloc_slot_id slot) {
+  if (NALLOC_LIKELY(nalloc_local_bitmap_return_prepared(bitmap, slot))) {
+    return;
+  }
   const uint8_t word_index = (uint8_t)(slot.value / NALLOC_BITMAP_WORD_BITS);
-  const unsigned int bit_index = slot.value % NALLOC_BITMAP_WORD_BITS;
-  bitmap->free_words[word_index] |= UINT64_C(1) << bit_index;
+  const uint64_t prior = bitmap->free_words[word_index];
+  bitmap->free_words[word_index] =
+      prior | (UINT64_C(1) << (slot.value % NALLOC_BITMAP_WORD_BITS));
+  if (NALLOC_LIKELY(prior != 0U)) {
+    return;
+  }
   bitmap->nonempty_word_mask |= (uint8_t)(UINT8_C(1) << word_index);
 }
 
 static inline uint16_t
 nalloc_local_bitmap_available_unchecked(const nalloc_local_bitmap *bitmap) {
-  uint16_t available = 0U;
+  uint16_t available = bitmap->prepared_count;
   for (uint8_t word_index = 0U; word_index < bitmap->word_count; ++word_index) {
     available = (uint16_t)(available + nalloc_u64_population_count(
                                            bitmap->free_words[word_index]));
   }
   return available;
+}
+
+static inline bool
+nalloc_local_bitmap_has_available_unchecked(const nalloc_local_bitmap *bitmap) {
+  return bitmap->prepared_count != 0U || bitmap->nonempty_word_mask != 0U;
 }
 
 NALLOC_NOINLINE NALLOC_COLD bool

@@ -14,7 +14,7 @@ reclamation without adding work to allocation or free:
 ```c
 nalloc_retention_result nalloc_allocation_reclaim_owner_checked(
     const nalloc_allocation_runtime *runtime,
-    nalloc_small_thread *thread,
+    nalloc_thread *thread,
     const nalloc_retention_policy *policy);
 ```
 
@@ -49,7 +49,7 @@ the owner hook. A future pressure coordinator can choose a policy per pass.
 Neither needs a hidden counter or conditional in malloc/free.
 
 The hook adds no persistent state and does not change the 32-byte immutable
-allocation runtime or 416-byte registered-thread record. Its mutation and
+allocation runtime or 424-byte registered-thread record. Its mutation and
 failure behavior are exactly those of the retention policy: at most eight
 chunks, 4,096 pages, eight exact VM calls, and failure quarantine owned by the
 exact page-arena transaction. Payload is never accessed.

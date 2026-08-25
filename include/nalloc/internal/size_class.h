@@ -44,17 +44,39 @@ _Static_assert(NALLOC_SIZE_CLASS_MIN_ALIGNMENT >= _Alignof(max_align_t),
 extern const nalloc_size_class_record
     nalloc_size_class_records[NALLOC_SIZE_CLASS_COUNT];
 
-/* Requires 1 <= size <= NALLOC_SIZE_CLASS_SMALL_LIMIT. */
-static inline nalloc_class_id nalloc_size_class_map_small(size_t size) {
-  if (size <= NALLOC_SIZE_CLASS_TINY_LIMIT) {
-    return nalloc_class_id_make(
-        (uint8_t)((size - 1U) >> NALLOC_SIZE_CLASS_QUANTUM_SHIFT));
-  }
+#define NALLOC_SIZE_CLASS_SENTINEL NALLOC_SIZE_CLASS_COUNT
+
+/* Tiered helpers let the hottest tiny caller exclude octave arithmetic from
+ * its instruction body. Each helper requires its documented generated range. */
+static inline nalloc_class_id nalloc_size_class_map_tiny(size_t size) {
+  return nalloc_class_id_make(
+      (uint8_t)((size - 1U) >> NALLOC_SIZE_CLASS_QUANTUM_SHIFT));
+}
+
+static inline nalloc_class_id nalloc_size_class_map_larger_small(size_t size) {
   const unsigned int octave = nalloc_size_floor_log2(size - 1U) - 7U;
   const size_t base = (size_t)NALLOC_SIZE_CLASS_TINY_LIMIT << octave;
   const size_t subgroup = (size - base - 1U) >> (octave + 5U);
   return nalloc_class_id_make(
       (uint8_t)(8U + octave * 4U + (unsigned int)subgroup));
+}
+
+/* Requires 1 <= size <= NALLOC_SIZE_CLASS_SMALL_LIMIT. */
+static inline nalloc_class_id nalloc_size_class_map_small(size_t size) {
+  return NALLOC_LIKELY(size <= NALLOC_SIZE_CLASS_TINY_LIMIT)
+             ? nalloc_size_class_map_tiny(size)
+             : nalloc_size_class_map_larger_small(size);
+}
+
+/* Maps every nonzero request to a safe active-table slot. Non-small requests
+ * select the permanently exhausted sentinel and naturally enter dispatch. */
+static inline nalloc_class_id nalloc_size_class_map_or_sentinel(size_t size) {
+  if (NALLOC_LIKELY(size <= NALLOC_SIZE_CLASS_TINY_LIMIT)) {
+    return nalloc_size_class_map_tiny(size);
+  }
+  return size <= NALLOC_SIZE_CLASS_SMALL_LIMIT
+             ? nalloc_size_class_map_larger_small(size)
+             : nalloc_class_id_make(NALLOC_SIZE_CLASS_SENTINEL);
 }
 
 static inline nalloc_class_id nalloc_size_class_map(size_t size) {

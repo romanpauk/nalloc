@@ -363,7 +363,8 @@ bool nalloc_slab_return_local_routed_checked(
       !nalloc_local_bitmap_is_canonical(records.local)) {
     return false;
   }
-  const bool was_full = records.local->nonempty_word_mask == 0U;
+  const bool was_full =
+      !nalloc_local_bitmap_has_available_unchecked(records.local);
   if (!nalloc_local_bitmap_return_checked(records.local, slot)) {
     return false;
   }

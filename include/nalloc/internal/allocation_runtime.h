@@ -59,11 +59,11 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_allocation_runtime_is_canonical(
  * page retention policy to the thread's stable owner arena. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_retention_result
 nalloc_allocation_reclaim_owner_checked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     const nalloc_retention_policy *policy);
 
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_slow(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     nalloc_allocation_route route, size_t size, size_t alignment,
     uintptr_t *address);
 
@@ -72,7 +72,7 @@ NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_slow(
  * integration. */
 static inline nalloc_allocation_result
 nalloc_allocation_allocate_route_unchecked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     nalloc_allocation_route route, size_t size, size_t alignment,
     uintptr_t *address) {
   if (route.regime == NALLOC_ALLOCATION_SMALL &&
@@ -90,7 +90,7 @@ nalloc_allocation_allocate_route_unchecked(
  * inline and has no atomic operation. */
 static inline nalloc_allocation_result
 nalloc_allocation_allocate_unchecked(const nalloc_allocation_runtime *runtime,
-                                     nalloc_small_thread *thread, size_t size,
+                                     nalloc_thread *thread, size_t size,
                                      size_t alignment, uintptr_t *address) {
   const nalloc_allocation_route route =
       nalloc_allocation_policy_route_unchecked(runtime->policy, size,
@@ -103,27 +103,27 @@ nalloc_allocation_allocate_unchecked(const nalloc_allocation_runtime *runtime,
  * helper available to C++ while preventing semantic wrappers from cloning the
  * complete allocation dispatch machinery. */
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_registered(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     size_t size, size_t alignment, uintptr_t *address);
 
 /* Defensive explicit-context boundary. A zero request is normalized to one
  * byte; malformed alignment or context is rejected without changing output. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_allocate_checked(const nalloc_allocation_runtime *runtime,
-                                   nalloc_small_thread *thread, size_t size,
+                                   nalloc_thread *thread, size_t size,
                                    size_t alignment, uintptr_t *address);
 
 /* Valid live pointer contract. Null is an OK no-op. The small route reads one
  * dense descriptor then modifies only owner-local or isolated remote state. */
 nalloc_allocation_result
 nalloc_allocation_deallocate_unchecked(const nalloc_allocation_runtime *runtime,
-                                       nalloc_small_thread *thread,
+                                       nalloc_thread *thread,
                                        uintptr_t address);
 /* Same trusted contract with the payload page already derived by a public
  * fixed-window boundary. This avoids repeating address-to-page arithmetic. */
 NALLOC_NOINLINE nalloc_allocation_result
 nalloc_allocation_deallocate_page_unchecked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     uintptr_t address, nalloc_page_id page);
 
 #if !defined(__cplusplus)
@@ -131,7 +131,7 @@ nalloc_allocation_deallocate_page_unchecked(
  * A live-page caller consumes that route directly; false identifies another
  * allocation regime and leaves all allocator state unchanged. */
 static inline bool nalloc_allocation_try_deallocate_slab_page_unchecked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     uintptr_t address, nalloc_page_id page) {
   const uintptr_t descriptor_address = nalloc_geometry_descriptor_unchecked(
       &runtime->small->layout->geometry, page);
@@ -151,8 +151,7 @@ static inline bool nalloc_allocation_try_deallocate_slab_page_unchecked(
 
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_deallocate_checked(const nalloc_allocation_runtime *runtime,
-                                     nalloc_small_thread *thread,
-                                     uintptr_t address);
+                                     nalloc_thread *thread, uintptr_t address);
 
 /* Exact live allocation base; output is class stride for slabs and the
  * committed page-rounded span for medium/large allocations. No payload byte
@@ -169,38 +168,38 @@ nalloc_allocation_usable_size_checked(const nalloc_allocation_runtime *runtime,
  * return the same address without payload access. Aligned allocation validates
  * the C size-multiple rule; POSIX alignment validates its pointer-size rule. */
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_calloc_unchecked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     size_t count, size_t size, uintptr_t *address);
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_reallocate_unchecked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     uintptr_t old_address, size_t size, uintptr_t *address);
 NALLOC_NOINLINE nalloc_allocation_result
 nalloc_allocation_aligned_alloc_unchecked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     size_t alignment, size_t size, uintptr_t *address);
 NALLOC_NOINLINE nalloc_allocation_result
 nalloc_allocation_posix_memalign_unchecked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     size_t alignment, size_t size, uintptr_t *address);
 
 /* Defensive variants additionally validate complete runtime/thread and old
  * pointer state. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_calloc_checked(const nalloc_allocation_runtime *runtime,
-                                 nalloc_small_thread *thread, size_t count,
+                                 nalloc_thread *thread, size_t count,
                                  size_t size, uintptr_t *address);
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_reallocate_checked(const nalloc_allocation_runtime *runtime,
-                                     nalloc_small_thread *thread,
+                                     nalloc_thread *thread,
                                      uintptr_t old_address, size_t size,
                                      uintptr_t *address);
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_aligned_alloc_checked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     size_t alignment, size_t size, uintptr_t *address);
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_posix_memalign_checked(
-    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     size_t alignment, size_t size, uintptr_t *address);
 
 #ifdef __cplusplus

@@ -38,8 +38,8 @@ public:
     large_ = {&layout_, &large_pool_, backend_};
     runtime_ = {&small_, &medium_, &large_, nalloc_allocation_policy_default()};
     std::uintptr_t warm = 0U;
-    ready_ = nalloc_small_thread_initialize(&thread_) &&
-             nalloc_small_thread_register(&small_, 0U, &thread_).outcome ==
+    ready_ = nalloc_thread_initialize(&thread_) &&
+             nalloc_thread_register(&small_, 0U, &thread_).outcome ==
                  NALLOC_SMALL_OK &&
              nalloc_allocation_runtime_is_canonical(&runtime_) &&
              nalloc_allocation_allocate_checked(&runtime_, &thread_, size_, 16U,
@@ -52,10 +52,10 @@ public:
   }
 
   void TearDown(const benchmark::State &) override {
-    if (thread_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+    if (thread_.state == NALLOC_THREAD_REGISTERED) {
       benchmark::DoNotOptimize(
           nalloc_medium_drain_returned(&medium_, &thread_.domain));
-      benchmark::DoNotOptimize(nalloc_small_thread_close(&small_, &thread_));
+      benchmark::DoNotOptimize(nalloc_thread_close(&small_, &thread_));
     }
     if (nalloc_large_pool_has_reservation(&large_pool_)) {
       benchmark::DoNotOptimize(
@@ -80,7 +80,7 @@ protected:
   nalloc_medium_runtime medium_{};
   nalloc_large_runtime large_{};
   nalloc_allocation_runtime runtime_{};
-  nalloc_small_thread thread_{};
+  nalloc_thread thread_{};
   std::size_t size_{};
   bool ready_{};
 };

@@ -89,8 +89,8 @@ BENCHMARK_DEFINE_F(ActiveSlabFixture, allocate_return_unchecked)
       break;
     }
     nalloc_active_slab_return_local_unchecked(
-        &table_, &layout_, size_class_, table_.by_class[size_class_.value],
-        address);
+        &table_, &layout_, size_class_,
+        nalloc_active_slab_page_unchecked(&table_, size_class_), address);
   }
   state.SetItemsProcessed(state.iterations());
 }
@@ -113,7 +113,8 @@ BENCHMARK_DEFINE_F(ActiveSlabFixture, slow_reuse)
       break;
     }
     nalloc_slab_return_local_unchecked(
-        &layout_, size_class_, table_.by_class[size_class_.value], address);
+        &layout_, size_class_,
+        nalloc_active_slab_page_unchecked(&table_, size_class_), address);
   }
   state.SetItemsProcessed(state.iterations());
 }
@@ -302,7 +303,7 @@ public:
       return false;
     }
     objects.push_back(object);
-    *anchor = table_.by_class[size_class_.value];
+    *anchor = nalloc_active_slab_page_unchecked(&table_, size_class_);
     while (nalloc_active_slab_allocate_unchecked(&table_, &layout_, size_class_,
                                                  &object)) {
       objects.push_back(object);
@@ -342,7 +343,7 @@ BENCHMARK_DEFINE_F(HintSelectionFixture, select_and_reset)
       break;
     }
     nalloc_slab_return_local_unchecked(&layout_, size_class_, old_, address);
-    table_.by_class[size_class_.value] = current_;
+    nalloc_active_slab_publish_unchecked(&table_, size_class_, current_);
     table_.candidate_head[size_class_.value] = old_;
     table_.policy_word = UINT64_C(0);
   }
@@ -417,7 +418,7 @@ public:
       return false;
     }
     objects_[index].push_back(object);
-    anchors_[index] = table_.by_class[size_class_.value];
+    anchors_[index] = nalloc_active_slab_page_unchecked(&table_, size_class_);
     while (nalloc_active_slab_allocate_unchecked(&table_, &layout_, size_class_,
                                                  &object)) {
       objects_[index].push_back(object);
@@ -449,7 +450,7 @@ BENCHMARK_DEFINE_F(CandidateChainFixture, reorder_and_consume)
   for (auto ignored : state) {
     static_cast<void>(ignored);
     state.PauseTiming();
-    table_.by_class[size_class_.value] = parking_anchor_;
+    nalloc_active_slab_publish_unchecked(&table_, size_class_, parking_anchor_);
     table_.candidate_head[size_class_.value] = nalloc_page_id_invalid();
     table_.policy_word &= ~class_bit;
     for (std::size_t index = 0U; index < candidate_count_; ++index) {

@@ -1,8 +1,9 @@
 # Phase 1 local and remote bitmap primitives
 
-Date: 2026-08-24
+Date: 2026-08-25
 
-Status: implemented production mechanism; no slab ownership lifecycle
+Status: implemented production mechanism with bounded prepared local slots;
+slab ownership lifecycle is composed by later packages
 
 ## Scope and records
 
@@ -18,7 +19,9 @@ owner-local record, 64 bytes/aligned 64
   uint16_t slot_count
   uint8_t  word_count
   uint8_t  nonempty_word_mask
-  reserved owner-only bytes
+  uint8_t  prepared_count
+  uint8_t  prepared_slots[23]
+  uint8_t  policy_padding[4]
 
 remote-return record, 64 bytes/aligned 64
   _Atomic uint64_t returned_words[4]
@@ -27,9 +30,11 @@ remote-return record, 64 bytes/aligned 64
 
 The records are intentionally separate types. Packing two slab records into one
 line is impossible because each type occupies and requires one full line. The
-unused local bytes are reserved for later owner-only density/list state; the
-unused remote bytes may hold later shared lifecycle notification. Those fields
-do not yet have semantics.
+prepared byte-sized IDs and backing bitmap represent one disjoint local free
+set. Later slab policy uses the final four local bytes for one biased candidate-
+chain page ID. The unused remote bytes may hold shared lifecycle notification.
+The prepared representation adds no mapped metadata because it reuses the
+existing owner-only cache line.
 
 The remote type is opaque in C++. Its concrete C11 `_Atomic` representation is
 defined only for C, so the project does not assume ABI or type equivalence with
@@ -40,23 +45,28 @@ the C core.
 ## Local mechanism
 
 Initialization derives one through four valid words and the final-word tail
-mask from the immutable slot count. Allocation is an inline owner-only path:
+mask from the immutable slot count. The normal allocation consume path is:
 
 ```c
-word = ctz(nonempty_word_mask);
-bits = free_words[word];
-bit = ctz(bits);
-free_words[word] = bits & (bits - 1);
-if (free_words[word] == 0) {
-  nonempty_word_mask &= ~(1U << word);
-}
+count = prepared_count;
+if (count == 0) transition;
+slot = prepared_slots[--count];
+prepared_count = count;
 ```
 
-Local return sets the corresponding ordinary bit and summary bit. Neither path
-contains an atomic, counter, call into the runtime, or payload access. Checked
-return, canonical validation, and population counting are cold/noinline. There
-is no `used` count; availability is derived with `popcount` when a slow path
-needs it.
+The noinline transition extracts up to 23 IDs from the backing bitmap using
+`ctz` and clear-lowest-bit arithmetic, publishes the complete batch, and
+consumes one. Local return pushes the ID while the prepared stack has room. If
+it is full, return sets only the new slot in the backing bitmap and repairs that
+word's summary transition if needed. It never flushes or revisits the already
+prepared IDs. Thus the repeated allocation/return consume pair is a byte load,
+two byte stores, and address-independent owner-local work with no bitmap RMW,
+atomic, runtime call, or payload access.
+
+Checked return, canonical validation, and population counting are cold/noinline.
+Canonical state rejects an out-of-range count or slot, duplicate prepared IDs,
+and overlap between prepared IDs and backing words. There is no `used` count;
+availability is the prepared count plus backing `popcount` on slow paths.
 
 ## Remote mechanism and ordering
 
@@ -71,8 +81,9 @@ The release/acquire pair also publishes user writes before the owner can reuse a
 drained slot. No sequentially consistent operation is used.
 
 The checked return reports a duplicate already pending in the remote bitmap.
-The checked drain reports overlap with an already locally available slot. These
-are diagnostics, not complete double-free detection: detecting a duplicate
+The checked drain reports overlap with either a prepared or backing locally
+available slot. These are diagnostics, not complete double-free detection:
+detecting a duplicate
 that spans a drain requires the later slab lifecycle/debug policy.
 
 Packed four-word remote state remains the production baseline. The experimental
@@ -87,51 +98,54 @@ GoogleTest covers:
 - all slot counts from 1 through 256 and every final-word mask;
 - allocation/exhaustion/return for representative word boundaries;
 - 100,000 deterministic random operations against an independent model;
+- prepared-batch consumption and full-stack return into the backing bitmap;
+- corrupt prepared count, out-of-range/duplicate IDs, and bitmap overlap;
 - summary transitions and canonical-state rejection;
 - pending duplicate and owner-overlap diagnostics;
 - remote returns in every word and full drain;
 - four concurrent producers racing an owner drain while release/acquire
   publishes side data.
 
-All 65 project tests pass in debug, ASan+UBSan, and TSan builds. The production
-core also passes dependency-aware clang-tidy, clang-format, a dependency-free
-release build, and MinGW Windows x64 cross-compilation. The remote record's
-64-bit C11 atomics are lock-free on the measured AArch64 host.
+The complete 440-test development, 439-test ASan+UBSan, and 439-test TSan suites
+pass. Dependency-aware clang-tidy, clang-format, dependency-free Release, and
+MinGW Windows x64 gates also pass. The remote record's 64-bit C11 atomics are
+lock-free on the measured AArch64 host.
 
 ## Benchmark, assembly, and footprint
 
-Seven-repetition WSL2 AArch64 release medians are:
+The original direct-bitmap checkpoint medians remain useful remote-operation
+baselines. The current prepared-local focused medians on the same WSL2 AArch64
+host are:
 
-| Primitive | GCC 16.2 | Clang 22.1 |
-|---|---:|---:|
-| 64-slot batch allocate/return | 218.6 million pairs/s | 209.9 million pairs/s |
-| 256-slot batch allocate/return | 249.0 million pairs/s | 237.0 million pairs/s |
-| recycle one local slot | 6.01 ns | 5.38 ns |
-| uncontended remote return | 2.10 ns | 2.02 ns |
-| empty drain, one word | 5.25 ns | 5.26 ns |
-| empty drain, four words | 8.82 ns | 8.74 ns |
-| return + four-word drain + local allocate | 12.8 ns | 13.1 ns |
+| Primitive | GCC 16.2 median |
+|---|---:|
+| 64-slot batch allocate/return | 332.6 million pairs/s |
+| 128-slot batch allocate/return | 294.7 million pairs/s |
+| 192-slot batch allocate/return | 283.9 million pairs/s |
+| 256-slot batch allocate/return | 282.3 million pairs/s |
+| recycle one prepared local slot | 1.93 ns |
 
 The batch item is one allocation plus one return. These mechanism benchmarks
 exclude pointer lookup, class mapping, TLS, payload address calculation, and
 slab selection, so they are not `malloc`/`free` performance claims.
 
-GCC and Clang inline local allocation into the benchmark using ordinary loads,
-stores, shifts, `rbit`/`clz`, and clear-lowest-bit arithmetic. No atomic or call
-appears in that local state transition. The out-of-line remote-return wrapper
-is 40 bytes with both compilers and lowers to one release RMW; the default
+The local consume path uses ordinary byte loads/stores; `rbit`/`clz` and clear-
+lowest-bit arithmetic occur only in the out-of-line batch transition. No atomic
+or call appears on a prepared hit. The out-of-line remote-return wrapper remains
+one release RMW; the default
 AArch64 toolchain selects its standard outline-atomic helper for CPU runtime
 dispatch. Empty drain cost scales with the shape's word count rather than always
 touching four remote words.
 
-Cold/noinline checked paths avoid duplication. The production bitmap object
-contributes 1,668 bytes of `.text` with GCC and 1,572 bytes with Clang. The
-whole current production archive is 3,091 bytes with GCC and 2,950 bytes with
-Clang. Records contribute no pointer, heap allocation, global context pool, or
-payload access.
+Cold/noinline checked and batch-transition paths avoid hot duplication. The
+current production bitmap object contributes 2,632 executable bytes with GCC.
+Records contribute no pointer, heap allocation, global context pool, additional
+mapped bytes, or payload access.
 
 Raw commands and results are in
 [`benchmark-results/2026-08-24-production-bitmap-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-production-bitmap-wsl2-aarch64.txt).
+The prepared-slot measurements and allocator comparison are recorded in
+[`benchmark-results/2026-08-25-preload-prepared-slots-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-prepared-slots-wsl2-aarch64.txt).
 
 ## Next boundary
 

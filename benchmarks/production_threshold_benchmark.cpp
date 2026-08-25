@@ -67,20 +67,18 @@ public:
     small_runtime_ = {&layout_, &node_pool_, backend_, density_.data(), 1U, 0U};
     medium_runtime_ = {&layout_, &node_pool_, backend_, 1U, 0U};
     large_runtime_ = {&layout_, &large_pool_, backend_};
-    ready_ =
-        nalloc_small_thread_initialize(&owner_) &&
-        nalloc_small_thread_register(&small_runtime_, 0U, &owner_).outcome ==
-            NALLOC_SMALL_OK &&
-        nalloc_medium_runtime_is_canonical(&medium_runtime_) &&
-        nalloc_large_runtime_is_canonical(&large_runtime_);
+    ready_ = nalloc_thread_initialize(&owner_) &&
+             nalloc_thread_register(&small_runtime_, 0U, &owner_).outcome ==
+                 NALLOC_SMALL_OK &&
+             nalloc_medium_runtime_is_canonical(&medium_runtime_) &&
+             nalloc_large_runtime_is_canonical(&large_runtime_);
   }
 
   void TearDown(const benchmark::State &) override {
-    if (owner_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+    if (owner_.state == NALLOC_THREAD_REGISTERED) {
       benchmark::DoNotOptimize(
           nalloc_medium_drain_returned(&medium_runtime_, &owner_.domain));
-      benchmark::DoNotOptimize(
-          nalloc_small_thread_close(&small_runtime_, &owner_));
+      benchmark::DoNotOptimize(nalloc_thread_close(&small_runtime_, &owner_));
     }
     if (nalloc_large_pool_has_reservation(&large_pool_)) {
       benchmark::DoNotOptimize(
@@ -183,7 +181,7 @@ protected:
   nalloc_small_runtime small_runtime_{};
   nalloc_medium_runtime medium_runtime_{};
   nalloc_large_runtime large_runtime_{};
-  nalloc_small_thread owner_{};
+  nalloc_thread owner_{};
   std::array<AddressRange, maximum_observations> ranges_{};
   std::array<SelectedCell, maximum_observations> cells_{};
   std::size_t range_count_{};

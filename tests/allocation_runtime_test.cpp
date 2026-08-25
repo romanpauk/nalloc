@@ -40,21 +40,20 @@ protected:
     medium_ = {&layout_, &pool_, backend_, 2U, 0U};
     large_ = {&layout_, &large_pool_, backend_};
     runtime_ = {&small_, &medium_, &large_, nalloc_allocation_policy_default()};
-    ready_ = nalloc_small_thread_initialize(&thread_) &&
-             nalloc_small_thread_initialize(&peer_) &&
+    ready_ = nalloc_thread_initialize(&thread_) &&
+             nalloc_thread_initialize(&peer_) &&
              nalloc_allocation_runtime_is_canonical(&runtime_);
   }
 
   void TearDown() override {
-    if (peer_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+    if (peer_.state == NALLOC_THREAD_REGISTERED) {
       static_cast<void>(nalloc_medium_drain_returned(&medium_, &peer_.domain));
-      EXPECT_EQ(nalloc_small_thread_close(&small_, &peer_).outcome,
-                NALLOC_SMALL_OK);
+      EXPECT_EQ(nalloc_thread_close(&small_, &peer_).outcome, NALLOC_SMALL_OK);
     }
-    if (thread_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+    if (thread_.state == NALLOC_THREAD_REGISTERED) {
       static_cast<void>(
           nalloc_medium_drain_returned(&medium_, &thread_.domain));
-      EXPECT_EQ(nalloc_small_thread_close(&small_, &thread_).outcome,
+      EXPECT_EQ(nalloc_thread_close(&small_, &thread_).outcome,
                 NALLOC_SMALL_OK);
     }
     if (nalloc_large_pool_has_reservation(&large_pool_)) {
@@ -74,10 +73,10 @@ protected:
     if (!ready_) {
       GTEST_SKIP() << "platform could not bootstrap allocation runtime";
     }
-    ASSERT_EQ(nalloc_small_thread_register(&small_, 0U, &thread_).outcome,
+    ASSERT_EQ(nalloc_thread_register(&small_, 0U, &thread_).outcome,
               NALLOC_SMALL_OK);
     if (register_peer) {
-      ASSERT_EQ(nalloc_small_thread_register(&small_, 1U, &peer_).outcome,
+      ASSERT_EQ(nalloc_thread_register(&small_, 1U, &peer_).outcome,
                 NALLOC_SMALL_OK);
     }
   }
@@ -134,8 +133,8 @@ protected:
   nalloc_medium_runtime medium_{};
   nalloc_large_runtime large_{};
   nalloc_allocation_runtime runtime_{};
-  nalloc_small_thread thread_{};
-  nalloc_small_thread peer_{};
+  nalloc_thread thread_{};
+  nalloc_thread peer_{};
   bool ready_{};
 };
 

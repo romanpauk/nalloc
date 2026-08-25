@@ -18,8 +18,9 @@ the public runtime composition is introduced.
 No allocator state moves into payload. The operation uses the dense descriptor
 shadow, guarded run-head plane, owner-local arena bitmap, and isolated registry
 queue already owned by the medium lifecycle. It adds no persistent metadata,
-runtime pointer, cache-line padding, or geometry region. The 416-byte owner
-thread state and 88-byte caller-owned reaper remain unchanged.
+runtime pointer, cache-line padding, or geometry region. At this checkpoint the
+416-byte owner thread state and 88-byte caller-owned reaper remained unchanged;
+the later biased-reference entry layout makes current owner state 424 bytes.
 
 ## Transaction and races
 

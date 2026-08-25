@@ -11,7 +11,8 @@ A thread that cannot close because objects remain live does not transfer those
 slabs into another allocator thread's active set. It publishes its existing
 owner arena through the immutable manifest, release-transitions the stable
 registry token to `ABANDONED`, signals the node-local abandoned bitmap, and
-discards only its private 416-byte view.
+discards only its private owner-state view (416 bytes at this checkpoint, 424
+bytes in the current biased-reference layout).
 
 One reaper wins the existing `ABANDONED -> ADOPTING` CAS and restores the arena
 under the unchanged token. Registry `ACTIVE` during this transaction means the
@@ -104,7 +105,8 @@ slab creation. They are not malloc/free latency measurements.
 The core archive grows from 68,016/76,245 to 69,708/78,707 text bytes with
 GCC/Clang, a 1,692/2,462-byte increase. `small_runtime.c` grows from
 3,648/4,988 to 5,092/6,970 bytes. The range-aware recovery wrappers account for
-the remainder. The owner allocation state remains 416 bytes, local and remote
+the remainder. At this checkpoint owner allocation state remained 416 bytes; current
+owner state is 424 bytes. Local and remote
 slab records remain 64 bytes each, and the 88-byte reaper is caller-owned cold
 state. Allocation, same-owner free, and remote free source paths are unchanged.
 

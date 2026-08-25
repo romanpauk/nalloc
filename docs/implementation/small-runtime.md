@@ -2,9 +2,8 @@
 
 Date: 2026-08-25
 
-Status: implemented Phase 3 integration for every generated C40 class; the
-first Phase 4 remote-return extension is integrated separately and normal-
-signature allocation/TLS bootstrap is Phase 7
+Status: implemented integration for every generated C40 class, remote returns,
+and the zero-default/prepared-slot Phase 7 entry contract
 
 ## Boundary and state
 
@@ -22,17 +21,18 @@ publication and must outlive every registered thread using it.
 Each allocator thread exclusively owns this exact pointer-free state:
 
 ```text
-active slab IDs                 160 bytes  offset   0
-candidate-chain heads           160 bytes  offset 160
-density reorder + remote cursor   8 bytes  offset 320
-owner domain                     80 bytes  offset 328
-claim group/local cursor          6 bytes  offset 408
-lifecycle + reserved              2 bytes  offset 414
-total                           416 bytes
+biased active references         164 bytes  offset   0
+candidate-chain heads            160 bytes  offset 164
+reserved alignment word           4 bytes  offset 324
+density reorder + remote cursor    8 bytes  offset 328
+owner domain                      80 bytes  offset 336
+claim group/local cursor           6 bytes  offset 416
+lifecycle + reserved               2 bytes  offset 422
+total                            424 bytes
 ```
 
 The active array remains at offset zero for a later TLS wrapper. A runtime must
-place different threads' 416-byte states so they do not share writable cache
+place different threads' 424-byte states so they do not share writable cache
 lines; the type itself does not impose universal padding. The state contains
 compact IDs and bitmap/owner state only. No payload or metadata pointer, object
 cache, lock, or atomic object is added to it.
@@ -46,25 +46,28 @@ freed user bytes as an intrusive node.
 
 The runtime follows a prepare/consume/transition epoch. Initialization and
 registration validate the complete geometry, owner domain, policy, and empty
-active table once. Local allocation consumes the prepared active class lane
-without repeating those proofs. An empty local bitmap is the explicit signal
-for out-of-line candidate selection, remote drain, slab creation, or chunk
-acquisition; successful refill prepares the next lane before returning.
+active table once. Zero initialization is itself a safe exhausted allocation
+representation: active references are biased so zero is not a page, and the
+extra class-sentinel entry is also zero. Local allocation consumes the prepared
+active class lane without repeating those proofs or checking lifecycle state.
+An empty prepared batch triggers out-of-line bitmap extraction; total local
+exhaustion triggers candidate selection, remote drain, slab creation, or chunk
+acquisition. Successful refill prepares the next lane before returning.
 
 Return has two intended consume tiers. A pointer in the prepared active-slab
 range can use the lane's established class, anchor, owner, and local-record
 preconditions directly. A non-active or cross-owner pointer uses deterministic
 page-to-descriptor routing and may transition candidate or remote state. The
-current explicit-context engine implements unchecked descriptor routing but not
-yet the short prepared active-return tier; the preload entry-path experiment is
-tracked in [preload.md](preload.md).
+explicit-context engine implements unchecked descriptor routing; the preload
+adapter composes the short prepared active-return tier tracked in
+[preload.md](preload.md).
 
 Fresh storage is initialized once, registered against a node-pool slot, used by
 its sole owner thread, and closed only after all allocations have been returned:
 
 ```c
-nalloc_small_thread_initialize(thread);
-nalloc_small_thread_register(runtime, start_slot, thread);
+nalloc_thread_initialize(thread);
+nalloc_thread_register(runtime, start_slot, thread);
 
 if (!nalloc_small_allocate_unchecked(thread, layout, size, &address))
   result = nalloc_small_allocate_refill_unchecked(runtime, thread, size,
@@ -72,7 +75,7 @@ if (!nalloc_small_allocate_unchecked(thread, layout, size, &address))
 
 nalloc_small_deallocate_unchecked(thread, layout, address);
 nalloc_small_deallocate_routed_unchecked(thread, layout, address);
-nalloc_small_thread_close(runtime, thread);
+nalloc_thread_close(runtime, thread);
 ```
 
 The unchecked allocation helper requires a canonical registered state, a
@@ -94,15 +97,21 @@ semantics and is constrained before arithmetic at checked boundaries.
 
 ## Fast paths
 
-The common allocation attempt is:
+The public small allocation attempt is:
 
 ```text
-size -> generated class
-active[class] -> 32-bit anchor
+size -> generated class or permanent non-small sentinel
+active[class] -> biased 32-bit reference
+zero -> out-of-line transition
 anchor -> external owner-local bitmap by arithmetic
-ctz summary, ctz word, clear bit
+decrement prepared count and load one byte-sized slot ID
 user_base + page_id * page_size + slot * class_size
 ```
+
+Prepared exhaustion extracts up to 23 backing-bitmap IDs out of line using
+`ctz`; slab exhaustion enters the existing class-specific refill. An
+unregistered thread reaches registration by the same zero-reference transition,
+so the hot function has no separate uninitialized/inactive/registered branch.
 
 The common same-owner return is:
 
@@ -118,7 +127,7 @@ otherwise
 ```
 
 The first tier is an optional caller-owned slab mechanism used by the preload
-adapter; the explicit 416-byte small-thread engine remains pointer-free. The
+adapter; the explicit 424-byte `nalloc_thread` engine remains pointer-free. The
 second tier is the complete regime-independent route and is not a repair or
 revalidation pass: slab creation prepared the immutable descriptor before
 publishing the payload allocation. Both tiers leave payload bytes untouched.
@@ -210,8 +219,9 @@ The new `small_runtime.c` object contributes 2,988/3,828 text bytes with
 GCC/Clang. The snapshot helper adds 420/456 bytes to `slab.c`, and the active
 helper changes its object by -16/0 bytes relative to the density checkpoint.
 The complete core archive grows from 62,188/69,105 to 65,580/73,389 text bytes,
-a 3,392/4,284-byte increase. The 416-byte persistent per-thread footprint is
-independent of live object count.
+a 3,392/4,284-byte increase. At that checkpoint the persistent per-thread
+footprint was 416 bytes and remained independent of live object count; the
+current biased-reference layout is 424 bytes.
 
 GCC and Clang AArch64 assembly inline the complete measured allocator portion:
 generated size mapping, indexed active-ID load, ordinary bitmap loads/stores,
@@ -233,4 +243,6 @@ Phase 4 remote-free/drain is complete in
 [remote-active-slab.md](remote-active-slab.md), older-full-slab discovery in
 [remote-polling.md](remote-polling.md), and stable-domain empty-only reclamation
 in [abandoned-slab.md](abandoned-slab.md). Normal-signature C allocation,
-process bootstrap, TLS selection, and optional interposition remain Phase 7.
+process bootstrap, TLS selection, and constrained startup interposition are now
+implemented in Phase 7. Loader lifecycle and automatic thread teardown remain
+compatibility work.

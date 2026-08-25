@@ -8,10 +8,17 @@
 extern "C" {
 #endif
 
+#define NALLOC_ACTIVE_SLAB_SLOT_COUNT                                          \
+  ((size_t)NALLOC_SIZE_CLASS_COUNT + (size_t)UINT8_C(1))
+#define NALLOC_ACTIVE_SLAB_SENTINEL_CLASS NALLOC_SIZE_CLASS_SENTINEL
+#define NALLOC_ACTIVE_SLAB_REF_BYTES                                           \
+  (NALLOC_ACTIVE_SLAB_SLOT_COUNT * sizeof(nalloc_active_ref))
 #define NALLOC_ACTIVE_SLAB_ID_BYTES                                            \
   ((size_t)NALLOC_SIZE_CLASS_COUNT * sizeof(nalloc_page_id))
 #define NALLOC_ACTIVE_SLAB_TABLE_BYTES                                         \
-  (NALLOC_ACTIVE_SLAB_ID_BYTES * 2U + sizeof(uint64_t))
+  ((NALLOC_ACTIVE_SLAB_REF_BYTES + NALLOC_ACTIVE_SLAB_ID_BYTES +               \
+    sizeof(uint64_t) + (size_t)UINT8_C(7)) &                                   \
+   ~(size_t)UINT8_C(7))
 #define NALLOC_ACTIVE_SLAB_REORDER_MASK                                        \
   ((UINT64_C(1) << NALLOC_SIZE_CLASS_COUNT) - UINT64_C(1))
 #define NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_SHIFT NALLOC_SIZE_CLASS_COUNT
@@ -23,16 +30,18 @@ extern "C" {
 #define NALLOC_ACTIVE_SLAB_POLICY_MASK                                         \
   (NALLOC_ACTIVE_SLAB_REORDER_MASK | NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_MASK)
 
-/* Caller-owned thread-local policy state. Compact IDs keep the active C40
- * subarray at 160 bytes and the complete active/candidate table at 328 bytes.
+/* Caller-owned thread-local policy state. Biased compact references keep zero
+ * naturally exhausted, including before thread registration. C40 live class
+ * slots plus one permanently exhausted non-small sentinel consume 164 bytes.
  * A candidate head starts an owner-only compact-ID chain stored in existing
  * external local-record padding. A low C40 reorder bit requests
  * density sorting of that complete chain after occupancy changed. The high 12
  * bits encode an owner-only remote polling cursor.
  * Placement must keep different threads' mutable tables from sharing lines. */
 typedef struct {
-  nalloc_page_id by_class[NALLOC_SIZE_CLASS_COUNT];
+  nalloc_active_ref by_class[NALLOC_ACTIVE_SLAB_SLOT_COUNT];
   nalloc_page_id candidate_head[NALLOC_SIZE_CLASS_COUNT];
+  uint32_t reserved;
   uint64_t policy_word;
 } nalloc_active_slab_table;
 
@@ -52,7 +61,10 @@ typedef struct {
 static_assert(NALLOC_SIZE_CLASS_COUNT + 12U <= 64U);
 static_assert(sizeof(nalloc_active_slab_table) ==
               NALLOC_ACTIVE_SLAB_TABLE_BYTES);
+static_assert(NALLOC_ACTIVE_SLAB_REF_BYTES == 164U);
 static_assert(NALLOC_ACTIVE_SLAB_ID_BYTES == 160U);
+static_assert(offsetof(nalloc_active_slab_table, reserved) == 324U);
+static_assert(offsetof(nalloc_active_slab_table, policy_word) == 328U);
 static_assert(sizeof(nalloc_active_slab_candidates) == 24U);
 #else
 _Static_assert(NALLOC_SIZE_CLASS_COUNT + 12U <= 64U,
@@ -60,8 +72,14 @@ _Static_assert(NALLOC_SIZE_CLASS_COUNT + 12U <= 64U,
 _Static_assert(sizeof(nalloc_active_slab_table) ==
                    NALLOC_ACTIVE_SLAB_TABLE_BYTES,
                "active slabs require exactly one page ID per class");
+_Static_assert(NALLOC_ACTIVE_SLAB_REF_BYTES == 164U,
+               "C40 active references and one sentinel remain compact");
 _Static_assert(NALLOC_ACTIVE_SLAB_ID_BYTES == 160U,
-               "the generated C40 active ID array remains 160 bytes");
+               "the generated C40 candidate ID array remains 160 bytes");
+_Static_assert(offsetof(nalloc_active_slab_table, reserved) == 324U,
+               "the active table names its alignment word");
+_Static_assert(offsetof(nalloc_active_slab_table, policy_word) == 328U,
+               "the policy word remains naturally aligned");
 _Static_assert(sizeof(nalloc_active_slab_candidates) == 24U,
                "density scan returns three compact candidate IDs");
 #endif
@@ -83,16 +101,47 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_active_slab_table_is_canonical(const nalloc_active_slab_table *table,
                                       const nalloc_geometry_layout *layout);
 
+static inline nalloc_page_id
+nalloc_active_slab_page_unchecked(const nalloc_active_slab_table *table,
+                                  nalloc_class_id size_class) {
+  const nalloc_active_ref active = table->by_class[size_class.value];
+  return nalloc_active_ref_is_exhausted(active)
+             ? nalloc_page_id_invalid()
+             : nalloc_active_ref_page_unchecked(active);
+}
+
+static inline void
+nalloc_active_slab_publish_unchecked(nalloc_active_slab_table *table,
+                                     nalloc_class_id size_class,
+                                     nalloc_page_id page) {
+  table->by_class[size_class.value] = nalloc_active_ref_from_page(page);
+}
+
 /* Common allocation attempt. The caller has validated the table, class, and
  * descriptor ownership. A missing or exhausted active slab returns false
  * without changing output. */
 static inline bool nalloc_active_slab_allocate_unchecked(
     const nalloc_active_slab_table *table, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, uintptr_t *address) {
-  const nalloc_page_id anchor = table->by_class[size_class.value];
-  return nalloc_page_id_is_valid(anchor) &&
-         nalloc_slab_allocate_local_unchecked(layout, size_class, anchor,
-                                              address);
+  const nalloc_active_ref active = table->by_class[size_class.value];
+  if (nalloc_active_ref_is_exhausted(active)) {
+    return false;
+  }
+  return nalloc_slab_allocate_local_unchecked(
+      layout, size_class, nalloc_active_ref_page_unchecked(active), address);
+}
+
+/* Leaf-only public fast attempt. Prepared bitmap exhaustion is a transition
+ * just like an exhausted active reference: no helper is called from here. */
+static inline bool nalloc_active_slab_allocate_prepared_unchecked(
+    const nalloc_active_slab_table *table, const nalloc_geometry_layout *layout,
+    nalloc_class_id size_class, uintptr_t *address) {
+  const nalloc_active_ref active = table->by_class[size_class.value];
+  if (nalloc_active_ref_is_exhausted(active)) {
+    return false;
+  }
+  return nalloc_slab_allocate_local_prepared_unchecked(
+      layout, size_class, nalloc_active_ref_page_unchecked(active), address);
 }
 
 /* A non-active slab has just made its owner-local full-to-partial transition.
@@ -105,7 +154,8 @@ NALLOC_NOINLINE void nalloc_active_slab_note_transition_unchecked(
 static inline void nalloc_active_slab_note_return_unchecked(
     nalloc_active_slab_table *table, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, nalloc_page_id anchor, bool was_full) {
-  if (nalloc_page_id_equal(table->by_class[size_class.value], anchor)) {
+  if (nalloc_active_ref_matches_page(table->by_class[size_class.value],
+                                     anchor)) {
     return;
   }
   if (!was_full) {
@@ -124,7 +174,8 @@ static inline void nalloc_active_slab_note_return_unchecked(
 static inline bool nalloc_active_slab_return_prepared_unchecked(
     nalloc_active_slab_table *table, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, nalloc_page_id anchor, uintptr_t address) {
-  if (!nalloc_page_id_equal(table->by_class[size_class.value], anchor)) {
+  if (!nalloc_active_ref_matches_page(table->by_class[size_class.value],
+                                      anchor)) {
     return false;
   }
   nalloc_slab_return_local_unchecked(layout, size_class, anchor, address);
@@ -137,9 +188,8 @@ static inline bool nalloc_active_slab_return_prepared_unchecked(
 static inline void nalloc_active_slab_return_nonactive_unchecked(
     nalloc_active_slab_table *table, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, nalloc_page_id anchor, uintptr_t address) {
-  const bool was_full =
-      nalloc_slab_local_record_unchecked(layout, anchor)->nonempty_word_mask ==
-      0U;
+  const bool was_full = !nalloc_local_bitmap_has_available_unchecked(
+      nalloc_slab_local_record_unchecked(layout, anchor));
   nalloc_slab_return_local_unchecked(layout, size_class, anchor, address);
   if (!was_full) {
     table->policy_word |= UINT64_C(1) << size_class.value;

@@ -32,26 +32,23 @@ public:
     small_runtime_ = {&layout_, &pool_, backend_, density_.data(), 1U, 0U};
     medium_runtime_ = {&layout_, &pool_, backend_, 1U, 0U};
     size_ = static_cast<std::size_t>(pages_) * layout_.page_size;
-    ready_ =
-        nalloc_small_thread_initialize(&owner_) &&
-        nalloc_small_thread_initialize(&peer_) &&
-        nalloc_small_reaper_initialize(&reaper_) &&
-        nalloc_small_thread_register(&small_runtime_, 0U, &owner_).outcome ==
-            NALLOC_SMALL_OK &&
-        nalloc_small_thread_register(&small_runtime_, 1U, &peer_).outcome ==
-            NALLOC_SMALL_OK;
+    ready_ = nalloc_thread_initialize(&owner_) &&
+             nalloc_thread_initialize(&peer_) &&
+             nalloc_small_reaper_initialize(&reaper_) &&
+             nalloc_thread_register(&small_runtime_, 0U, &owner_).outcome ==
+                 NALLOC_SMALL_OK &&
+             nalloc_thread_register(&small_runtime_, 1U, &peer_).outcome ==
+                 NALLOC_SMALL_OK;
   }
 
   void TearDown(const benchmark::State &) override {
-    if (peer_.state == NALLOC_SMALL_THREAD_REGISTERED) {
-      benchmark::DoNotOptimize(
-          nalloc_small_thread_close(&small_runtime_, &peer_));
+    if (peer_.state == NALLOC_THREAD_REGISTERED) {
+      benchmark::DoNotOptimize(nalloc_thread_close(&small_runtime_, &peer_));
     }
-    if (owner_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+    if (owner_.state == NALLOC_THREAD_REGISTERED) {
       benchmark::DoNotOptimize(
           nalloc_medium_drain_returned(&medium_runtime_, &owner_.domain));
-      benchmark::DoNotOptimize(
-          nalloc_small_thread_close(&small_runtime_, &owner_));
+      benchmark::DoNotOptimize(nalloc_thread_close(&small_runtime_, &owner_));
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
       benchmark::DoNotOptimize(nalloc_node_pool_release(backend_, &pool_));
@@ -69,8 +66,8 @@ protected:
   std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
   nalloc_small_runtime small_runtime_{};
   nalloc_medium_runtime medium_runtime_{};
-  nalloc_small_thread owner_{};
-  nalloc_small_thread peer_{};
+  nalloc_thread owner_{};
+  nalloc_thread peer_{};
   nalloc_small_reaper reaper_{};
   std::size_t size_{};
   std::uint16_t pages_{};
@@ -215,7 +212,7 @@ BENCHMARK_DEFINE_F(MediumRuntimeFixture, abandon_live_remote_return_reclaim)
   }
   for (auto iteration : state) {
     static_cast<void>(iteration);
-    if (nalloc_small_thread_abandon(&small_runtime_, &owner_).outcome !=
+    if (nalloc_thread_abandon(&small_runtime_, &owner_).outcome !=
             NALLOC_SMALL_OK ||
         nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper_, 0U, 1U)
                 .outcome != NALLOC_SMALL_NOT_EMPTY ||
@@ -223,7 +220,7 @@ BENCHMARK_DEFINE_F(MediumRuntimeFixture, abandon_live_remote_return_reclaim)
                 .outcome != NALLOC_MEDIUM_OK ||
         nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper_, 0U, 1U)
                 .outcome != NALLOC_SMALL_OK ||
-        nalloc_small_thread_register(&small_runtime_, 0U, &owner_).outcome !=
+        nalloc_thread_register(&small_runtime_, 0U, &owner_).outcome !=
             NALLOC_SMALL_OK ||
         nalloc_medium_allocate(&medium_runtime_, &owner_.domain, 0U, 0U, size_,
                                &address)
@@ -233,7 +230,7 @@ BENCHMARK_DEFINE_F(MediumRuntimeFixture, abandon_live_remote_return_reclaim)
     }
     benchmark::DoNotOptimize(address);
   }
-  if (owner_.state == NALLOC_SMALL_THREAD_REGISTERED && address != 0U) {
+  if (owner_.state == NALLOC_THREAD_REGISTERED && address != 0U) {
     benchmark::DoNotOptimize(
         nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, address));
   }

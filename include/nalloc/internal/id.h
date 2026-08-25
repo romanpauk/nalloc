@@ -8,6 +8,12 @@ typedef struct {
   uint32_t value;
 } nalloc_page_id;
 
+/* Zero is the naturally exhausted TLS representation. Published page IDs are
+ * biased by one so an uninitialized active table cannot name payload page 0. */
+typedef struct {
+  uint32_t value;
+} nalloc_active_ref;
+
 typedef struct {
   uint32_t value;
 } nalloc_chunk_id;
@@ -42,6 +48,7 @@ typedef struct {
 
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_page_id) == sizeof(uint32_t));
+static_assert(sizeof(nalloc_active_ref) == sizeof(uint32_t));
 static_assert(sizeof(nalloc_chunk_id) == sizeof(uint32_t));
 static_assert(sizeof(nalloc_owner_token) == sizeof(uint32_t));
 static_assert(sizeof(nalloc_slot_id) == sizeof(uint16_t));
@@ -53,6 +60,8 @@ static_assert(sizeof(nalloc_large_group_id) == sizeof(uint16_t));
 #else
 _Static_assert(sizeof(nalloc_page_id) == sizeof(uint32_t),
                "page IDs must remain compact");
+_Static_assert(sizeof(nalloc_active_ref) == sizeof(uint32_t),
+               "active references must remain compact");
 _Static_assert(sizeof(nalloc_chunk_id) == sizeof(uint32_t),
                "chunk IDs must remain compact");
 _Static_assert(sizeof(nalloc_owner_token) == sizeof(uint32_t),
@@ -97,6 +106,31 @@ static inline bool nalloc_page_id_is_valid(nalloc_page_id id) {
 static inline bool nalloc_page_id_equal(nalloc_page_id left,
                                         nalloc_page_id right) {
   return left.value == right.value;
+}
+
+static inline nalloc_active_ref nalloc_active_ref_exhausted(void) {
+  const nalloc_active_ref result = {0U};
+  return result;
+}
+
+static inline nalloc_active_ref
+nalloc_active_ref_from_page(nalloc_page_id page) {
+  const nalloc_active_ref result = {page.value + UINT32_C(1)};
+  return result;
+}
+
+static inline bool nalloc_active_ref_is_exhausted(nalloc_active_ref ref) {
+  return ref.value == 0U;
+}
+
+static inline nalloc_page_id
+nalloc_active_ref_page_unchecked(nalloc_active_ref ref) {
+  return nalloc_page_id_make(ref.value - UINT32_C(1));
+}
+
+static inline bool nalloc_active_ref_matches_page(nalloc_active_ref ref,
+                                                  nalloc_page_id page) {
+  return ref.value == page.value + UINT32_C(1);
 }
 
 static inline nalloc_chunk_id nalloc_chunk_id_make(uint32_t value) {

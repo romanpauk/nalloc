@@ -275,8 +275,8 @@ Applied to the allocator regimes:
 | Mechanism | Prepared state | Consume operation | Epoch-ending signal |
 |---|---|---|---|
 | Geometry/shadow mapping | immutable checked layout and fixed bases | unchecked ID/address arithmetic | runtime release or profile replacement |
-| Small allocation | class lane with active slab and published local record | bitmap select/clear and address construction | local bitmap empty |
-| Same-owner small return | prepared active-slab range/route when it matches | slot arithmetic and local bit set | non-active pointer or slab transition |
+| Small allocation | class lane with biased active reference and bounded prepared slot IDs | decrement/pop one byte and construct the address | zero active reference or empty prepared batch |
+| Same-owner small return | prepared active-slab range/route when it matches | slot arithmetic and prepared push, or one backing-bitmap set when full | non-active pointer or slab transition |
 | General/remote small return | published dense descriptor and remote record | arithmetic route or one release OR | owner drain/ownership lifecycle |
 | Owner page arena | owned chunk entries and complete local bitmaps | local page/run bit operations | no suitable local run |
 | Medium allocation | claimed run plus prepared external head/descriptors | publish/use the contiguous run | return, resize, or ownership recovery |
@@ -284,13 +284,15 @@ Applied to the allocator regimes:
 | Remote drain | acquire-detached bitmap/list snapshot | owner-only merge/reconcile | detached batch consumed |
 | Reclamation | quiescent exact retained selection | one bounded VM transaction | transaction completion or failure |
 
-The initial preload adapter only partially meets this rule. Its active bitmap
-consumer is unchecked, but the public `malloc`/`free` entries still repeat TLS,
-runtime, range, and generic routing work. The next entry-path work must move
-stable facts into a prepared thread/lane epoch and give same-owner active-slab
-return a short prepared route. It must preserve a general descriptor fallback
-for non-active and cross-owner pointers. This is a measured optimization target,
-not evidence for pointer tagging, payload headers, or intrusive free objects.
+The preload small-allocation entry now applies this rule directly. Zero-filled
+TLS contains zero active references, and zero means exhausted rather than a
+valid page ID. Therefore an unregistered thread executes the same class lookup,
+active-reference load, and failed consume attempt as an exhausted registered
+thread; registration is owned by the out-of-line transition. A live lane
+consumes one prepared byte-sized slot ID. Empty prepared capacity transitions
+to bitmap extraction, while slab exhaustion transitions to the existing
+candidate/refill policy. `free` retains the prepared same-slab range route and
+the general descriptor fallback for non-active and cross-owner pointers.
 
 ## 4. Virtual-address geometry
 
@@ -529,7 +531,7 @@ tables become read-only.
 
 ### 5.2 Thread-owned mutable
 
-TLS active slab IDs, owner/node token, local bitmap/summary, owner density
+TLS active slab references, owner/node token, local bitmap/summary, owner density
 lists, and a bounded local empty-page cache. These lines have one writer;
 unrelated threads' hot state is not packed together.
 
@@ -706,16 +708,20 @@ Each anchor has independently addressed records:
 
 ```text
 owner-local record (owner-only line)
-  local_free[4]          non-atomic availability bits
-  nonempty_word_mask     owner summary
+  local_free[4]          non-atomic backing availability bits
+  nonempty_word_mask     backing-bitmap summary
+  prepared_count         immediately consumable slot-ID count
+  prepared_slots[23]     owner-only byte-sized slot-ID stack
+  candidate_next         four-byte encoded candidate-chain ID
 
 remote record (isolated shared line)
   atomic remote_free[4]  returned, not drained
   atomic lifecycle       OWNED/ABANDONED notification
 
 owner policy table (thread-owned, separate from slab records)
-  active[40]             32-bit selected anchor IDs
+  active[41]             biased 32-bit references for C40 plus one sentinel
   candidate_head[40]     32-bit candidate-chain heads
+  reserved               explicit zero alignment/canonical word
   policy word            density-reorder mask plus bounded remote cursor
 ```
 
@@ -736,7 +742,7 @@ The reusable local/remote bitmap portion is implemented and measured in
 mapping, creation, owner-local allocation/free, and empty retirement are
 implemented in [implementation/slab.md](implementation/slab.md). Lifecycle
 remains later work. Density is deliberately not persisted in each slab record:
-owner policy derives it from exact external bitmap occupancy. The 328-byte
+owner policy derives it from exact external bitmap occupancy. The 336-byte
 active/candidate table and its cold refill transaction are implemented in
 [implementation/active-slab.md](implementation/active-slab.md). The
 explicit-context integration of owner registration, automatic chunk refill,
@@ -745,10 +751,10 @@ generic local-free routing, and complete close is implemented in
 
 ### 8.2 Local allocation
 
-The implemented owner-thread state is exactly 416 bytes and contains no
-pointer: a 328-byte active/candidate policy table first, an 80-byte owner domain,
+The implemented `nalloc_thread` state is exactly 424 bytes and contains no
+pointer: a 336-byte active/candidate policy table first, an 80-byte owner domain,
 and eight bytes of bounded claim cursor and lifecycle state. The future TLS
-wrapper can embed this representation without changing active-ID offset zero;
+wrapper can embed this representation without changing active-reference offset zero;
 the current engine accepts it explicitly so no global singleton or TLS model is
 prematurely fixed. Geometry, node pool, VM backend, and 40 density records live
 in a separate read-only context that outlives registered threads. There is no
@@ -761,9 +767,13 @@ retirement unlinks its target directly. Bounded remote polling reserves a
 complete descriptor sweep only for hard-capacity remote discovery, not local
 candidate reconstruction.
 
-The inline integrated attempt performs generic size-to-class mapping, adds one
-indexed ID load, and then uses the existing local bitmap path. Cold refill
-validates and reuses the selected slab or publishes a new ID only after
+The inline integrated attempt maps the request to one of C40 classes or the
+permanently exhausted non-small sentinel, loads one biased active reference,
+then decrements a prepared count and pops one byte-sized slot ID. Zero-filled
+state is a valid exhausted representation, so first use and registered
+exhaustion share this attempt without a lifecycle branch. The out-of-line
+prepared-batch transition extracts at most 23 slots from the backing bitmap;
+slab refill validates and reuses the selected slab or publishes a new ID only after
 transactional slab creation and the first allocation succeed. If the arena has
 no logical capacity, one call makes at most one bounded claim-directory search
 and one slab retry; it does not poll another allocator thread. Each owner holds
@@ -773,20 +783,22 @@ accepting sparse reuse at the hard owner-capacity boundary.
 When a non-active full slab first becomes partial, same-owner free prepends its
 anchor to the class candidate chain. Later returns to a linked slab set the
 class density-reorder bit. No candidate is overwritten or rediscovered by an
-arena scan. The active-ID array remains first and common active allocation does
+arena scan. The active-reference array remains first and common active allocation does
 not touch chain state.
 
 ```c
-word_index = ctz(local->nonempty_word_mask);
-bits = local->local_free[word_index];
-slot = word_index * 64 + ctz(bits);
-local->local_free[word_index] = bits & (bits - 1);
-if (new_word == 0) clear summary bit;
+count = local->prepared_count;
+if (count == 0) transition;
+slot = local->prepared_slots[--count];
+local->prepared_count = count;
 return slab_base + slot * class_size;
 ```
 
-A current-word hint may remove one `ctz` if measured. Low/empty availability
-calls an out-of-line drain/select/acquire slow path.
+Same-owner return pushes one slot ID while prepared capacity remains. If the
+23-byte stack is full, it sets only that returned slot in the backing bitmap;
+it does not scan, flush, repair, or reprocess the prepared batch. Empty prepared
+capacity calls an out-of-line extraction transition. Empty total availability
+continues to the existing drain/select/acquire slab transition.
 
 ### 8.3 Local free
 
@@ -1721,8 +1733,8 @@ geometry, ordinary node pool, large pool, forty compact density values, and the
 small/medium/large/allocation contexts. It lives in allocator-private data;
 mutable node and allocation metadata remains in separately guarded mappings.
 The DSO CAS-elects one bootstrap owner and release-publishes only a canonical
-root. Registered threads use the existing 416-byte state in initial-exec TLS.
-The preload adapter appends one 24-byte recent-slab return lane, for 440 TLS
+root. Registered threads use the existing 424-byte state in initial-exec TLS.
+The preload adapter appends one 24-byte recent-slab return lane, for 448 TLS
 bytes total; the reusable explicit-context state remains pointer-free. The
 relaxed global slot-hint RMW occurs once per thread, while ordinary local
 malloc/free after registration does not read the singleton publication word.
@@ -1746,11 +1758,11 @@ The internal engine continues to expose explicit ownership and lifetime for
 tests, mechanisms, and non-interposing benchmark binaries:
 
 ```c
-nalloc_small_thread_register(runtime, start_slot, thread);
+nalloc_thread_register(runtime, start_slot, thread);
 nalloc_small_allocate_unchecked(thread, layout, size, &address);
 nalloc_small_allocate_slow(runtime, thread, size, &address);
 nalloc_small_deallocate_unchecked(thread, layout, address);
-nalloc_small_thread_close(runtime, thread);
+nalloc_thread_close(runtime, thread);
 ```
 
 Phase 5 adds an immutable composition boundary over those same mechanisms:

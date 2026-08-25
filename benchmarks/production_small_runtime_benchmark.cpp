@@ -32,12 +32,12 @@ public:
     runtime_ = {&layout_, &pool_, backend_, density_.data(), 1U, 0U};
     std::uintptr_t address = 0U;
     size_ = nalloc_size_class_size(nalloc_size_class_record_for(size_class_));
-    ready_ = nalloc_small_thread_initialize(&thread_) &&
-             nalloc_small_thread_initialize(&peer_) &&
+    ready_ = nalloc_thread_initialize(&thread_) &&
+             nalloc_thread_initialize(&peer_) &&
              nalloc_small_reaper_initialize(&reaper_) &&
-             nalloc_small_thread_register(&runtime_, 0U, &thread_).outcome ==
+             nalloc_thread_register(&runtime_, 0U, &thread_).outcome ==
                  NALLOC_SMALL_OK &&
-             nalloc_small_thread_register(&runtime_, 1U, &peer_).outcome ==
+             nalloc_thread_register(&runtime_, 1U, &peer_).outcome ==
                  NALLOC_SMALL_OK &&
              nalloc_small_allocate_slow(&runtime_, &thread_, size_, &address)
                      .outcome == NALLOC_SMALL_OK;
@@ -47,11 +47,11 @@ public:
   }
 
   void TearDown(const benchmark::State &) override {
-    if (peer_.state == NALLOC_SMALL_THREAD_REGISTERED) {
-      benchmark::DoNotOptimize(nalloc_small_thread_close(&runtime_, &peer_));
+    if (peer_.state == NALLOC_THREAD_REGISTERED) {
+      benchmark::DoNotOptimize(nalloc_thread_close(&runtime_, &peer_));
     }
-    if (thread_.state == NALLOC_SMALL_THREAD_REGISTERED) {
-      benchmark::DoNotOptimize(nalloc_small_thread_close(&runtime_, &thread_));
+    if (thread_.state == NALLOC_THREAD_REGISTERED) {
+      benchmark::DoNotOptimize(nalloc_thread_close(&runtime_, &thread_));
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
       benchmark::DoNotOptimize(nalloc_node_pool_release(backend_, &pool_));
@@ -68,8 +68,8 @@ protected:
   nalloc_node_pool pool_{};
   std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
   nalloc_small_runtime runtime_{};
-  nalloc_small_thread thread_{};
-  nalloc_small_thread peer_{};
+  nalloc_thread thread_{};
+  nalloc_thread peer_{};
   nalloc_small_reaper reaper_{};
   nalloc_class_id size_class_{nalloc_class_id_invalid()};
   std::size_t size_{};
@@ -151,7 +151,8 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_return_routed_contended)
   nalloc_bitmap_drain_result drained{};
   benchmark::DoNotOptimize(nalloc_slab_drain_remote_checked(
       &layout_, thread_.domain.arena.owner, size_class_,
-      thread_.active.by_class[size_class_.value], &drained));
+      nalloc_active_slab_page_unchecked(&thread_.active, size_class_),
+      &drained));
   state.SetItemsProcessed(state.iterations());
 }
 
@@ -236,11 +237,10 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, abandon_reclaim_empty_slab)
   }
   for (auto ignored : state) {
     static_cast<void>(ignored);
-    if (nalloc_small_thread_abandon(&runtime_, &thread_).outcome !=
-            NALLOC_SMALL_OK ||
+    if (nalloc_thread_abandon(&runtime_, &thread_).outcome != NALLOC_SMALL_OK ||
         nalloc_small_reaper_try_reclaim(&runtime_, &reaper_, 0U, 1U).outcome !=
             NALLOC_SMALL_OK ||
-        nalloc_small_thread_register(&runtime_, 0U, &thread_).outcome !=
+        nalloc_thread_register(&runtime_, 0U, &thread_).outcome !=
             NALLOC_SMALL_OK) {
       state.SkipWithError("empty abandoned slab lifecycle failed");
       break;
@@ -274,8 +274,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture,
   }
   for (auto ignored : state) {
     static_cast<void>(ignored);
-    if (nalloc_small_thread_abandon(&runtime_, &thread_).outcome !=
-            NALLOC_SMALL_OK ||
+    if (nalloc_thread_abandon(&runtime_, &thread_).outcome != NALLOC_SMALL_OK ||
         nalloc_small_reaper_try_reclaim(&runtime_, &reaper_, 0U, 1U).outcome !=
             NALLOC_SMALL_NOT_EMPTY) {
       state.SkipWithError("live abandoned slab was not preserved");
@@ -284,7 +283,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture,
     nalloc_small_deallocate_routed_unchecked(&peer_, &layout_, address);
     if (nalloc_small_reaper_try_reclaim(&runtime_, &reaper_, 0U, 1U).outcome !=
             NALLOC_SMALL_OK ||
-        nalloc_small_thread_register(&runtime_, 0U, &thread_).outcome !=
+        nalloc_thread_register(&runtime_, 0U, &thread_).outcome !=
             NALLOC_SMALL_OK ||
         nalloc_small_allocate_slow(&runtime_, &thread_, size_, &address)
                 .outcome != NALLOC_SMALL_OK) {
@@ -293,7 +292,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture,
     }
     benchmark::DoNotOptimize(address);
   }
-  if (thread_.state == NALLOC_SMALL_THREAD_REGISTERED && address != 0U) {
+  if (thread_.state == NALLOC_THREAD_REGISTERED && address != 0U) {
     nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
   }
   state.SetItemsProcessed(state.iterations());

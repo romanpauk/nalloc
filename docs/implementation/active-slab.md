@@ -8,19 +8,20 @@ active-exhaustion remote drain, and bounded non-active remote polling
 
 ## Boundary and ownership
 
-`nalloc_active_slab_table` is owner-thread state containing two compact-ID
-arrays and one packed policy word:
+`nalloc_active_slab_table` is owner-thread state containing one biased compact-
+reference array, one compact-ID array, and one packed policy word:
 
 ```text
-active IDs          40 * 4 bytes = 160 bytes
+active references   41 * 4 bytes = 164 bytes
 candidate heads     40 * 4 bytes = 160 bytes
-reorder mask + remote cursor       8 bytes
-total                             328 bytes
+reserved alignment word             4 bytes
+reorder mask + remote cursor         8 bytes
+total                               336 bytes
 ```
 
 It stores no metadata pointer, payload pointer, object cache, counter, lock, or
 atomic object. The small runtime places this table first in its pointer-free
-416-byte thread state beside the 80-byte owner domain and eight-byte bounded
+424-byte `nalloc_thread` state beside the 80-byte owner domain and eight-byte bounded
 claim/lifecycle tail. Different threads' states must not share a cache line.
 The upper 12 policy bits encode the owner-only remote cursor; the low C40 bits
 request density reorder for one complete class chain.
@@ -30,8 +31,9 @@ links, and selected slab's local bitmap. Remote writers modify only the
 separate atomic return record. Local allocation and free use no atomic, lock,
 global mutation, OS call, tree/hash lookup, or payload access.
 
-Each 64-byte external local bitmap record already reserves 28 tail bytes. Four
-bytes now hold one owner-only encoded next page ID:
+Each 64-byte external local bitmap record contains a 23-byte prepared slot-ID
+batch plus four policy bytes. Those final four bytes hold one owner-only encoded
+next page ID:
 
 ```text
 zero              chain end or unlinked record
@@ -47,22 +49,35 @@ remotely, and adds no mapping or commitment. The local and remote planes remain
 
 ## Allocation and return policy
 
-Given a validated class, the inline selected-slab attempt remains:
+The active-reference representation deliberately biases valid page IDs:
 
 ```text
-anchor = active[class]
-if anchor is invalid: refill
+zero              exhausted/unpublished
+page_id + 1       valid active payload page
+```
+
+This preserves page ID zero and the complete valid 32-bit page-ID range. The
+array has one extra permanently exhausted entry for the non-small size-class
+sentinel. Consequently a zero-filled, unregistered TLS record can execute the
+same attempt as a registered thread whose lane is exhausted, without consulting
+lifecycle state or dereferencing geometry. Given a mapped class or sentinel,
+the inline attempt is:
+
+```text
+active = active_reference[class]
+if active is zero: transition
+anchor = active - 1
 local = local_base + anchor * 64
-slot = local bitmap allocate
-if no slot: refill
+if local.prepared_count is zero: transition
+slot = local.prepared_slots[--local.prepared_count]
 return user_base + anchor * page_size + slot * class_size
 ```
 
-The normal registered-thread refill uses an unchecked internal boundary after
-the allocation dispatcher established the table, arena, class, and policy
-contracts. The separately callable checked boundary retains complete cold
-validation for tests and untrusted internal callers. Slow regime selection,
-remote polling, VM allocation, and slab creation stay out of line.
+Prepared-batch exhaustion first transitions out of line to extract up to 23
+backing-bitmap slots. Total local exhaustion then invokes the existing class-
+specific slab refill. Registration, regime selection, remote polling, VM
+allocation, and slab creation stay out of line. A replacement reference is
+published only after the new slab and first allocation succeed.
 
 When a non-active full slab first becomes partial, the owner prepends its
 anchor to the complete class candidate chain. A later return to a non-active
@@ -116,7 +131,7 @@ corrupt later-candidate shape are rejected before selection or link mutation.
 The production ceiling test builds and consumes 4,095 candidates across all
 eight owner chunks.
 
-The complete 435-test development suite, 434-test ASan+UBSan suite, and
+At the complete-chain checkpoint, the 435-test development suite, 434-test ASan+UBSan suite, and
 434-test TSan suite pass. Dependency-aware clang-tidy, clang-format, the
 dependency-free Release build, MinGW Windows x64 cross-compilation, and
 `git diff --check` also pass.
@@ -129,15 +144,17 @@ owned chunks/thread                8
 pages/owned chunk                512
 candidate-chain ceiling        4,096
 availability buckets             257
-persistent owner policy bytes     328
-semantic bytes/local slab record    4
+persistent owner policy bytes     336
+semantic prepared bytes/record     24
+semantic policy bytes/record        4
 additional mapped bytes             0
 reorder stack bytes             2,056
 ```
 
 Reorder is `O(candidates + 256)` and cold arbitrary unlink is
-`O(candidates)`. Ordered selection is O(1). Active allocation remains one ID
-load plus local bitmap and address arithmetic. Same-owner free has no atomics;
+`O(candidates)`. Ordered selection is O(1). Active allocation is one biased
+reference load, one prepared-count decrement, one byte slot load, and address
+arithmetic. Same-owner free has no atomics;
 cross-owner free remains one release bitmap RMW and does not touch this chain.
 
 The predecessor implementation rebuilt the index by scanning 512--4,096 page
@@ -156,7 +173,7 @@ candidates. Median CPU time is 365/419/727 ns for 2/8/32 C3 candidates and
 306/360/604 ns for 2/8/32 one-slot C39 candidates. These replace the old exact
 one-chunk rebuild results of 5.42/7.40/14.93 microseconds.
 
-The Release DSO is 89,052 bytes of `.text`, 416 bytes of `.tbss` per thread,
+At the complete-chain checkpoint, the Release DSO was 89,052 bytes of `.text`, 416 bytes of `.tbss` per thread,
 and 1,224 bytes of `.bss`. Relative to the preceding partial-index checkpoint,
 `.text` grows 1,696 bytes (+1.9%) while TLS, process BSS, and mapped metadata
 are unchanged. This is a meaningful code-size cost; further optimization must
@@ -169,18 +186,27 @@ adapters used only by tests/untrusted internal callers are separate as well.
 Production active policy references neither object, removing 1,024 aligned
 `.text` bytes from `libnalloc.so`; the production checked-free boundary remains.
 
-Pinned allocator comparisons still show important gaps: nalloc wins the narrow
-64-byte/batch-1,024 cycle measurement, but jemalloc remains faster for the
-measured 4-KiB and one-slot 16/32-KiB batches. This checkpoint removes a severe
-algorithmic cliff; it does not establish general allocator superiority.
+The later biased-reference/prepared-slot checkpoint has 336 policy bytes, 424
+explicit thread bytes, and 448 preload TLS bytes. Its 440 development, 439
+ASan+UBSan, and 439 TSan tests pass, as do formatting, dependency-aware tidy,
+dependency-free Release, and MinGW cross-build gates. Its allocator comparison
+and current footprint are recorded separately because they measure the public
+`malloc`/`free` path rather than candidate-chain policy in isolation.
+
+Pinned allocator comparisons at the complete-chain checkpoint still showed
+important gaps: nalloc won the narrow 64-byte/batch-1,024 cycle measurement,
+but jemalloc remained faster for the measured 4-KiB and one-slot 16/32-KiB
+batches. The later prepared-slot epoch changes those narrow results without
+establishing general allocator superiority.
 Environment, commands, counters, and limitations are recorded in
 [`benchmark-results/2026-08-25-preload-candidate-chain-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-candidate-chain-wsl2-aarch64.txt).
+Current entry-path evidence is in
+[`benchmark-results/2026-08-25-preload-prepared-slots-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-prepared-slots-wsl2-aarch64.txt).
 
 ## Next boundary
 
-The next local-policy experiment should evaluate larger slab shapes for the
-one-/few-slot upper classes against cycles, retained/committed/RSS bytes, page
-faults, and `.text`. The next scaling checkpoint adds multithread local and
-producer/consumer remote-free preload workloads. The simplification audit in
-the architecture classifies the remaining repair paths as either quiescent
-ownership reconciliation or a justified shared lock-free advisory summary.
+The next scaling checkpoint adds multithread local and producer/consumer
+remote-free preload workloads. Batch-size and realistic-distribution evidence
+must determine whether all classes keep the 23-slot representation or whether
+some use a smaller prepared batch/direct bitmap consume path. Larger slab shapes
+for one-/few-slot upper classes remain a separate RSS/fragmentation experiment.

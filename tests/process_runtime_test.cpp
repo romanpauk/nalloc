@@ -94,10 +94,10 @@ protected:
   }
 
   void TearDown() override {
-    if (thread_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+    if (thread_.state == NALLOC_THREAD_REGISTERED) {
       static_cast<void>(
           nalloc_medium_drain_returned(&runtime_.medium, &thread_.domain));
-      EXPECT_EQ(nalloc_small_thread_close(&runtime_.small, &thread_).outcome,
+      EXPECT_EQ(nalloc_thread_close(&runtime_.small, &thread_).outcome,
                 NALLOC_SMALL_OK);
     }
     if (runtime_.backend != nullptr) {
@@ -112,15 +112,15 @@ protected:
   }
 
   nalloc_process_runtime runtime_{};
-  nalloc_small_thread thread_{};
+  nalloc_thread thread_{};
   bool ready_{false};
 };
 
 TEST_F(ProcessRuntimePlatform, ComposesAndReleasesEveryAllocationRegime) {
   require_runtime();
   ASSERT_TRUE(nalloc_process_runtime_is_ready(&runtime_));
-  ASSERT_TRUE(nalloc_small_thread_initialize(&thread_));
-  ASSERT_EQ(nalloc_small_thread_register(&runtime_.small, 0U, &thread_).outcome,
+  ASSERT_TRUE(nalloc_thread_initialize(&thread_));
+  ASSERT_EQ(nalloc_thread_register(&runtime_.small, 0U, &thread_).outcome,
             NALLOC_SMALL_OK);
 
   constexpr std::array<std::size_t, 3> sizes{64U, std::size_t{64U} * 1024U,
@@ -143,7 +143,7 @@ TEST_F(ProcessRuntimePlatform, ComposesAndReleasesEveryAllocationRegime) {
               NALLOC_DISPATCH_OK);
   }
 
-  EXPECT_EQ(nalloc_small_thread_close(&runtime_.small, &thread_).outcome,
+  EXPECT_EQ(nalloc_thread_close(&runtime_.small, &thread_).outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(nalloc_process_runtime_release(&runtime_), NALLOC_VM_OK);
   EXPECT_EQ(runtime_.backend, nullptr);

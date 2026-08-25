@@ -1,6 +1,7 @@
 # Phase 7 Linux preload bootstrap
 
-Status: initial constrained `libnalloc.so` checkpoint implemented, 2026-08-25
+Status: constrained `libnalloc.so` with zero-default prepared allocation and
+return lanes implemented, 2026-08-25
 
 ## Change contract
 
@@ -25,8 +26,8 @@ Mutation and cache-line ownership:
 - The process state and the relaxed thread-slot hint occupy separate cache
   lines. The slot hint pays one RMW per registering thread, never per
   allocation.
-- Each registered thread exclusively mutates 440 bytes of initial-exec TLS:
-  the pointer-free 416-byte small-thread state plus one 24-byte prepared return
+- Each registered thread exclusively mutates 448 bytes of initial-exec TLS:
+  the pointer-free 424-byte `nalloc_thread` state plus one 24-byte prepared return
   lane. Existing isolated remote-return records remain the only shared slab
   free target.
 - The process composition root lives in the DSO's private data mapping. Node,
@@ -37,7 +38,7 @@ Input dimensions and production ceilings:
 
 - The first DSO is Linux-only and startup-preload-only.
 - One process runtime is 1,024 bytes on the supported 64-bit ABI. Each thread
-  adds 440 bytes of TLS state.
+  adds 448 bytes of TLS state.
 - The 4-KiB G1 bootstrap commits exactly 404 KiB of external allocator
   metadata: the 12-KiB geometry root, 120-KiB node pool, 256-KiB registry
   plane, one 4-KiB registry commit-state page, and 12-KiB large pool. It commits
@@ -50,8 +51,11 @@ Input dimensions and production ceilings:
 
 Common-path atomics, locks, OS calls, and payload accesses:
 
-- After TLS registration, local `malloc` reaches the existing allocation path
-  with no singleton atomic, lock, or OS call on an active-slab hit.
+- Local `malloc` first consumes a zero-safe class lane: size mapping, one TLS
+  active-reference load, one prepared-count decrement, one byte slot-ID load,
+  and address arithmetic. It has no lifecycle-state branch, singleton atomic,
+  lock, or OS call on a prepared hit. Zero-filled unregistered TLS naturally
+  fails this attempt and reaches registration out of line.
 - Same-owner `free` first consumes a prepared recent-slab lane. A miss consumes
   the slab's published dense page descriptor in an out-of-line route. Neither
   path has an atomic, lock, OS call, or payload access. Cross-owner slab free
@@ -302,14 +306,93 @@ call, descriptor load, or payload access. Full commands, counters, rejected
 layouts, footprint, and limitations are recorded in
 [`benchmark-results/2026-08-25-preload-prepared-return-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-prepared-return-wsl2-aarch64.txt).
 
+## Zero-default prepared allocation epoch
+
+The current iteration removes thread-lifecycle checks and bitmap mutation from
+the repeated small-allocation dependency chain. The C40 class table is followed
+by one permanent non-small sentinel. Each TLS active entry is a biased reference:
+zero means exhausted and `page_id + 1` means live. Therefore freshly zeroed,
+unregistered TLS safely executes the ordinary attempted consume and fails before
+geometry access. Registration, regime routing, and refill remain in the exact
+out-of-line transition.
+
+The existing 64-byte owner-local record now divides its 28 tail bytes into a
+23-byte slot-ID stack, one byte count, and the existing four-byte candidate
+link. A prepared hit decrements the count, loads one byte, computes the payload
+address, and returns. Empty prepared capacity extracts up to 23 slots from the
+backing bitmap out of line. Local free pushes while the stack has room; on full
+capacity it sets only the returned slot in the backing bitmap. It does not
+flush or repair the prepared stack. This preserves the rule that consumers use
+already prepared data until they actually need new data.
+
+The active table grows from 328 to 336 bytes because it holds 41 biased
+references instead of 40 raw IDs. `nalloc_thread` consequently grows from 416
+to 424 bytes, and the preload TLS composition from 440 to 448 bytes. No mapped
+metadata, payload metadata, atomic operation, or payload access is added. The
+extra sentinel avoids a separate medium/large branch before the failed attempt.
+
+Pinned GCC 16.2 Release `perf stat` arithmetic means over five million warmed
+allocation/free pairs are:
+
+| Request / live batch | Prepared-slot cycles | Prior prepared-return cycles |
+|---|---:|---:|
+| 64 / 1 | 105,125,141 | 192,701,900 |
+| 64 / 1,024 | 153,735,603 | 163,513,440 |
+| 16,384 / 16 | 480,103,016 | 487,665,407 |
+| 32,768 / 16 | 481,664,992 | 484,497,021 |
+
+In the same measurement session, the 64-byte/batch-1 workload used 144.1
+million cycles with the system allocator, 144.2 million with mimalloc, and
+253.2 million with jemalloc. At batch 1,024 those values were 311.4, 311.6, and
+289.2 million cycles. Nalloc is ahead in both narrow cases, but this is one
+single-thread no-payload-touch workload, not a general allocator ranking.
+
+The GCC public bodies are 252 bytes for `malloc` and 164 bytes for `free`; the
+common hit paths have no stack frame. Exact ELF `.text` is 92,220 bytes,
+`.tbss` is 448 bytes, and `.bss` is 1,224 bytes. The whole `size` text column,
+which includes other executable-related sections, is 117,393 bytes. TCMalloc
+was not installed. Complete commands, raw counters, rejected alternatives, and
+limitations are in
+[`benchmark-results/2026-08-25-preload-prepared-slots-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-prepared-slots-wsl2-aarch64.txt).
+
+An immediate follow-up measures every generated C40 class boundary at live
+batches 1 and 16 against the same-session system allocator, jemalloc, and
+mimalloc. Nalloc uses fewer cycles than the best alternative at all 40 batch-1
+sizes, by 12.7--63.7%. This shows that the repeated prepared hit remains cheap
+even for upper classes: payload size does not itself lengthen that path.
+
+Batch 16 gives a different result. Nalloc beats the best alternative only at
+1,792 bytes, by 1.7%; jemalloc is best at 38 of the 40 sizes. Nalloc remains
+ahead of the system allocator and mimalloc through 14,336 bytes, but its first
+large cliff appears at 2,048 bytes, where the generated slab shape drops from
+at least 16 slots to 12. At 16,384 bytes and above, a slab holds one slot and
+nalloc also falls behind the system allocator and mimalloc. The counters track
+repeated active-slab transitions as slot count falls, not the arithmetic
+allocation hit. The next optimization must therefore prepare enough upper-
+class allocation capacity per transition or make a transition substantially
+cheaper; it must not add lifecycle or regime branches to the common hit.
+
+The complete 320-row counter matrix, commands, scope, and limitations are in
+[`benchmark-results/2026-08-25-preload-size-class-matrix-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-size-class-matrix-wsl2-aarch64.txt).
+
+The final 440-test development, 439-test ASan+UBSan, and 439-test TSan suites
+pass. Dependency-aware clang-tidy, clang-format, dependency-free Release,
+MinGW Windows x64, and GCC/Clang Release assembly gates also pass.
+
 ## Next performance checkpoints
 
-1. Evaluate larger slab shapes for one-/few-slot upper classes against cycles,
-   retained/committed/RSS bytes, page faults, and DSO `.text`.
+1. Prototype an upper-class prepared-capacity/refill policy against the exact
+   class matrix. Evaluate by slab slot-count bands and reject any design that
+   slows the batch-1 hit or adds a common-path state/regime branch.
 2. Add multithread local scaling and producer/consumer remote-free child
    workloads, then compare system, jemalloc, mimalloc, and TCMalloc when it is
    locally available.
-3. Continue entry-path specialization only when cycles and DSO `.text` both
+3. Test prepared capacity/representation against randomized and realistic size
+   and lifetime distributions; retain a class-specific variant only when both
+   cycles and metadata working set justify it.
+4. Evaluate larger slab shapes for one-/few-slot upper classes against cycles,
+   retained/committed/RSS bytes, page faults, and DSO `.text`.
+5. Continue entry-path specialization only when cycles and DSO `.text` both
    justify it; retired-instruction reduction alone is insufficient.
 
 ## Next compatibility checkpoints

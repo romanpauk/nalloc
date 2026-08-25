@@ -42,14 +42,14 @@ ownership and preparation of accessible registry pages are now connected by a
 guarded production node pool with failure cleanup. Production owner-domain
 registration and nonblocking final slot reuse remove the last fixture boundary
 before Phase 3. Phase 3 now has guarded local/remote slab-record mapping and an
-owner-local slab lifecycle for every generated C40 class. Its 328-byte C40
+owner-local slab lifecycle for every generated C40 class. Its 336-byte C40
 active/candidate table, selected-slab reuse, transactional refill,
 active/known-empty retirement, derived full/dense/sparse/empty categories,
 complete transition-maintained candidate chains, density reorder, direct cold
 unlink, and randomized density model are implemented. The explicit-context
 small-runtime engine now composes that table with the owner domain, bounded
 chunk refill, generic local-free routing, and
-complete close in an exact 416-byte owner-thread state. Normal-signature C
+complete close in an exact 424-byte owner-thread state. Normal-signature C
 allocation symbols, implicit process bootstrap, and TLS placement were
 deliberately deferred to Phase 7 so validation executables could not interpose
 themselves; the constrained Phase 7 target remains isolated below.
@@ -385,8 +385,10 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 
 - Generated slab-shape table and direct owner-local shadow.
 - Thread state with owner token, one active page ID/class, one candidate-chain
-  head per class, and a packed reorder/cursor word. The 328-byte policy table is
-  first in the exact 416-byte pointer-free owner-thread state.
+  head per class, and a packed reorder/cursor word. The 336-byte policy table is
+  first in the exact 424-byte pointer-free owner-thread state. Forty-one biased
+  active references make zero-filled TLS and the non-small sentinel exhausted
+  without a lifecycle branch on the attempted consume path.
 - Slab create/publish, local allocate/free, selected-slab refill, and active
   empty reuse are implemented.
 - Owner-local dense/full/sparse/empty categories, complete compact-ID candidate
@@ -684,7 +686,7 @@ interposition compatibility and C++.
 
 The exact `libnalloc.so` target exports prefixed and normal malloc-family names
 from one implementation, bootstraps a 1,024-byte process composition root
-without public allocation, and registers the existing 416-byte owner state in
+without public allocation, and registers the existing 424-byte owner state in
 initial-exec TLS beside a 24-byte prepared return lane. Singleton publication
 is one-writer release/acquire; a
 contender never spins, while a registered thread performs no singleton atomic
@@ -708,11 +710,19 @@ arena. The severe 4--32-KiB repeated-refill scan cliff is removed. A subsequent
 24-byte prepared TLS return lane removes repeated descriptor/class/owner
 discovery for recent slabs, while an out-of-line consumer of the already-
 published dense page descriptor handles older slabs without a TLS search. The
-64-byte immediate-pair workload improves by 30.9% and now beats the measured
-jemalloc result, but remains slower than mimalloc/system; upper-class gaps also
-remain. Slab-shape experiments and multithread local/remote workloads are the
-next performance checkpoints; compatibility checkpoints follow the
-performance loop.
+current allocation epoch adds 41 biased zero-is-exhausted active references and
+uses the remaining owner-local record bytes as a 23-slot prepared batch. The
+ordinary attempt therefore runs before registration/state testing; zero or
+prepared exhaustion enters the exact out-of-line transition. Current 64-byte
+batch-1 and batch-1,024 measurements beat the same-session system, mimalloc,
+and jemalloc cycle totals. An all-C40 follow-up separates the hit from refill
+policy: nalloc wins all 40 batch-1 class-boundary cases against the best measured
+alternative, but only one of 40 batch-16 cases. The first transition cliff is
+at the 2,048-byte class with 12 slots per slab, and one-slot classes at 16 KiB
+and above also lose to the system allocator and mimalloc. The next performance
+checkpoint is therefore upper-class prepared capacity/refill by slab-shape
+band, with no added common-hit branch, followed by multithread local/remote and
+randomized workloads. Compatibility checkpoints follow the loop.
 
 ### Deliverables
 
@@ -845,7 +855,7 @@ flags, allocator revision, affinity, page size, and THP state.
     allocation/free, payload commitment, empty retirement, compact
     active/candidate policy state, complete candidate chains, density reorder,
     direct cold unlink, and randomized model stress are complete. The exact
-    416-byte pointer-free thread state, immutable runtime context, automatic
+    424-byte pointer-free thread state, immutable runtime context, automatic
     bounded chunk refill, arithmetic local-free
     routing, and nonblocking close complete the explicit small-runtime engine.
     Public normal-signature allocation symbols remain Phase 7.
@@ -865,7 +875,8 @@ flags, allocator revision, affinity, page size, and THP state.
     persistent metadata. Stable-domain abandonment, range-aware one-winner
     reaping, live reabandonment, exact-empty slab/chunk retirement, final remote
     return progress, and resumable close use an 88-byte caller-owned cold
-    handle without growing the 416-byte owner state.
+    handle without growing the then-416-byte owner state; the later biased
+    active-reference entry contract grows it to 424 bytes.
 15. **Medium and regime policy:** explicit 2..512-page owner-local runs,
     retained payload state, remote return/drain, abandoned reconciliation, and
     generated size/alignment routing are complete. The measured 32-KiB small
