@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 explicit-context C allocation semantics
-implemented with a measured 1-MiB cutover, 2026-08-25
+Status: Phase 4 complete; Phase 5 explicit-context C allocation semantics,
+measured 1-MiB cutover, and medium in-place resize implemented, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -16,7 +16,8 @@ foundation, isolated Phase 0A experiments, the complete Phase 1 and Phase 2
 production mechanisms, the Phase 3 explicit-context small-runtime engine, and
 the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the Phase 5
 explicit-context three-regime runtime through checked allocation, `calloc`,
-`realloc`, `aligned_alloc`, and POSIX-alignment semantics.
+`realloc`, medium in-place resize, `aligned_alloc`, and POSIX-alignment
+semantics.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1075,9 +1076,11 @@ access. Empty retirement removes the local entry before publishing lifecycle
 eight-chunk bound is an initial replaceable policy ceiling, not a claim that
 eight is optimal.
 
-The implemented descriptor-span mechanism publishes one immutable slab or
-page-run descriptor across an already reserved owner-local run of at most 512
-pages. Such a run occupies at most one native descriptor page. The existing
+The implemented descriptor-span mechanism publishes one slab or page-run
+descriptor across an already reserved owner-local run of at most 512 pages.
+Descriptors are stable while a run head is `LIVE`; the sole owner may replace
+the complete page-run shape only while that head is transient. Such a run
+occupies at most one native descriptor page. The existing
 metadata hierarchy makes that page accessible before ordinary descriptor
 writes. A skipped/retryable preparation can return the unpublished logical
 pages; an uncertain/quarantined preparation retains them. Retirement validates
@@ -1101,6 +1104,19 @@ the exact base through descriptor and run-head metadata before retiring the
 span to `RETAINED`. Cross-owner free publishes only the external run head and
 registry stack; owner drain performs the same external retirement. Neither free
 path reads or writes payload pages or calls the OS.
+
+Same-owner medium `realloc` changes physical shape only when the target remains
+in the medium regime and the page-rounded count changes. The versioned head
+acquire-release claims `LIVE -> INITIALIZING`; while transient, the owner may
+exact-claim an adjacent bitmap suffix, commit only fresh growth pages, or retire
+a shrink suffix to `RETAINED`. Complete descriptor preflight precedes mutation,
+then updated external fields are release-published with `INITIALIZING -> LIVE`.
+Busy adjacency leaves the old allocation unchanged and invokes the normal
+move fallback. Known-safe failures restore the old shape; uncertain suffix VM
+state is quarantined externally. The transaction is bounded by 512 descriptors
+and eight bitmap words, adds no metadata, and does not access existing payload.
+A remote return never polls a transient head. Valid `realloc` and free calls on
+the same object still require caller lifetime synchronization.
 
 The same descriptor-state mechanism guards slab creation. This is required for
 cross-regime safety: slabs and medium runs may reuse the same pages, so neither
@@ -1544,10 +1560,13 @@ without changing allocation bookkeeping. It may skip a medium/large clear only
 immediately after complete publication, while an external descriptor proves
 that allocation's complete physical lifetime fresh and zeroed. Slab slot reuse
 always clears, and retirement conservatively removes a live span's zero proof.
-Realloc reuses existing class/page capacity without payload access; otherwise
-it allocates, copies metadata-derived capacity, and retires the old object only
-after allocation succeeds. Replacement-allocation failure preserves the old
-object and output address.
+Realloc reuses existing class/page capacity without payload access. A
+same-owner medium allocation also grows or shrinks in place when adjacent
+owner-local pages permit it; same-page-count reuse keeps the original compact
+capacity check. Other changes allocate, copy metadata-derived capacity, and
+retire the old object only after allocation succeeds. Busy adjacency falls back
+to that move, while replacement-allocation failure preserves the old object and
+output address.
 
 Aligned allocation reuses that one registered allocation symbol after applying
 the distinct C or POSIX validity rule. C fundamental power-of-two alignments

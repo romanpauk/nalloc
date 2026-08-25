@@ -61,6 +61,12 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_page_bitmap_allocate_run(nalloc_chunk_page_bitmap *bitmap,
                                       uint16_t page_count,
                                       nalloc_chunk_page_id *first_page);
+/* Owner-only exact-range claim. Unlike first-fit allocation this never searches
+ * and leaves the bitmap unchanged unless every requested bit is available. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_chunk_page_bitmap_claim_run_checked(nalloc_chunk_page_bitmap *bitmap,
+                                           nalloc_chunk_page_id first_page,
+                                           uint16_t page_count);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_page_bitmap_release_run_checked(nalloc_chunk_page_bitmap *bitmap,
                                              nalloc_chunk_page_id first_page,

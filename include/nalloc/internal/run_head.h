@@ -107,6 +107,20 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_run_head_result nalloc_run_head_activate(
     nalloc_run_head_record *record, nalloc_owner_token owner,
     nalloc_run_head_fields fields, nalloc_run_head_stamp *stamp);
 
+/* The stable owner acquire-claims LIVE as transient INITIALIZING before
+ * changing an allocation's external shape. A failed begin changes nothing.
+ * Finish writes the new fields and release-publishes LIVE; abort republishes
+ * the unchanged fields. Remote return never waits for this transaction. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_run_head_result nalloc_run_head_begin_resize(
+    nalloc_run_head_record *record, nalloc_run_head_stamp stamp,
+    nalloc_run_head_fields *old_fields);
+NALLOC_NOINLINE NALLOC_COLD nalloc_run_head_result
+nalloc_run_head_finish_resize(nalloc_run_head_record *record,
+                              nalloc_run_head_stamp stamp,
+                              nalloc_run_head_fields fields);
+NALLOC_NOINLINE NALLOC_COLD nalloc_run_head_result nalloc_run_head_abort_resize(
+    nalloc_run_head_record *record, nalloc_run_head_stamp stamp);
+
 /* Exactly one legitimate free claims LIVE. The winner writes its external
  * compact-ID queue link and publishes RETURNED before publishing the record ID
  * to the future owner-registry MPSC head. */

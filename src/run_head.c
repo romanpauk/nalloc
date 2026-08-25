@@ -202,6 +202,58 @@ static nalloc_run_head_result nalloc_run_head_stamp_transition(
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
 nalloc_run_head_result
+nalloc_run_head_begin_resize(nalloc_run_head_record *record,
+                             nalloc_run_head_stamp stamp,
+                             nalloc_run_head_fields *old_fields) {
+  nalloc_run_head_fields fields;
+  if (old_fields == NULL || !nalloc_run_head_fields_read(
+                                record, stamp, NALLOC_RUN_HEAD_LIVE, &fields)) {
+    return record == NULL || !nalloc_run_head_stamp_is_valid(stamp)
+               ? NALLOC_RUN_HEAD_INVALID
+               : NALLOC_RUN_HEAD_STATE_MISMATCH;
+  }
+  const nalloc_run_head_result result = nalloc_run_head_stamp_transition(
+      record, stamp, NALLOC_RUN_HEAD_LIVE, NALLOC_RUN_HEAD_INITIALIZING,
+      memory_order_acq_rel);
+  if (result == NALLOC_RUN_HEAD_OK) {
+    *old_fields = fields;
+  }
+  return result;
+}
+
+nalloc_run_head_result
+nalloc_run_head_finish_resize(nalloc_run_head_record *record,
+                              nalloc_run_head_stamp stamp,
+                              nalloc_run_head_fields fields) {
+  if (record == NULL || !nalloc_run_head_stamp_is_valid(stamp) ||
+      !nalloc_run_head_fields_are_valid(fields) ||
+      !nalloc_run_head_snapshot_matches(record, stamp,
+                                        NALLOC_RUN_HEAD_INITIALIZING)) {
+    return record == NULL || !nalloc_run_head_stamp_is_valid(stamp) ||
+                   !nalloc_run_head_fields_are_valid(fields)
+               ? NALLOC_RUN_HEAD_INVALID
+               : NALLOC_RUN_HEAD_STATE_MISMATCH;
+  }
+  record->usable_size = fields.usable_size;
+  record->page_count = fields.page_count;
+  record->returned_offset = fields.returned_offset;
+  record->numa_node = fields.numa_node;
+  record->alignment_shift = fields.alignment_shift;
+  record->flags = fields.flags;
+  return nalloc_run_head_stamp_transition(
+      record, stamp, NALLOC_RUN_HEAD_INITIALIZING, NALLOC_RUN_HEAD_LIVE,
+      memory_order_release);
+}
+
+nalloc_run_head_result
+nalloc_run_head_abort_resize(nalloc_run_head_record *record,
+                             nalloc_run_head_stamp stamp) {
+  return nalloc_run_head_stamp_transition(
+      record, stamp, NALLOC_RUN_HEAD_INITIALIZING, NALLOC_RUN_HEAD_LIVE,
+      memory_order_release);
+}
+
+nalloc_run_head_result
 nalloc_run_head_begin_return(nalloc_run_head_record *record,
                              nalloc_run_head_stamp stamp) {
   return nalloc_run_head_stamp_transition(record, stamp, NALLOC_RUN_HEAD_LIVE,

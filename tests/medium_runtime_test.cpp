@@ -168,6 +168,9 @@ TEST(MediumRuntime, FreezesCompactContextAndResultLayouts) {
   EXPECT_EQ(unchanged, std::uintptr_t{0x7070});
   EXPECT_EQ(nalloc_medium_deallocate(nullptr, nullptr, unchanged).outcome,
             NALLOC_MEDIUM_INVALID);
+  EXPECT_EQ(
+      nalloc_medium_resize_in_place(nullptr, nullptr, unchanged, 8192U).outcome,
+      NALLOC_MEDIUM_INVALID);
   EXPECT_EQ(nalloc_medium_drain_returned(nullptr, nullptr).outcome,
             NALLOC_MEDIUM_INVALID);
   bool unchanged_live = true;
@@ -248,6 +251,110 @@ TEST_F(MediumRuntimePlatform,
             NALLOC_MEDIUM_OK);
   EXPECT_EQ(nalloc_small_thread_close(&small_runtime_, &owner_).outcome,
             NALLOC_SMALL_OK);
+}
+
+TEST_F(MediumRuntimePlatform,
+       SameOwnerResizeGrowsAndReturnsOnlyTheAdjacentSuffix) {
+  require_runtime();
+  const std::size_t initial_size = layout_.page_size * 9U - 1U;
+  const std::uintptr_t address = allocate(initial_size);
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  *reinterpret_cast<std::uint8_t *>(address) = UINT8_C(0x5a);
+  ASSERT_EQ(nalloc_vm_protect(backend_, address, layout_.page_size * 9U,
+                              NALLOC_VM_ACCESS_NONE),
+            NALLOC_VM_OK);
+
+  ASSERT_EQ(nalloc_medium_resize_in_place(&medium_runtime_, &owner_.domain,
+                                          address, layout_.page_size * 20U - 1U)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  ASSERT_EQ(nalloc_vm_protect(backend_, address, layout_.page_size * 9U,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+  std::size_t usable = 0U;
+  ASSERT_TRUE(nalloc_medium_usable_size(&medium_runtime_, address, &usable));
+  EXPECT_EQ(usable, layout_.page_size * 20U);
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  EXPECT_EQ(*reinterpret_cast<const std::uint8_t *>(address), UINT8_C(0x5a));
+
+  ASSERT_EQ(nalloc_vm_protect(backend_, address, layout_.page_size * 20U,
+                              NALLOC_VM_ACCESS_NONE),
+            NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_medium_resize_in_place(&medium_runtime_, &owner_.domain,
+                                          address, layout_.page_size * 5U - 1U)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  ASSERT_EQ(nalloc_vm_protect(backend_, address, layout_.page_size * 20U,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+  ASSERT_TRUE(nalloc_medium_usable_size(&medium_runtime_, address, &usable));
+  EXPECT_EQ(usable, layout_.page_size * 5U);
+
+  const std::uintptr_t suffix = allocate(layout_.page_size * 4U);
+  EXPECT_EQ(suffix, address + layout_.page_size * 5U);
+  EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, suffix)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, address)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+}
+
+TEST_F(MediumRuntimePlatform,
+       ResizeWithoutAdjacentCapacityLeavesTheOldRunLive) {
+  require_runtime(true);
+  const std::size_t initial_size = layout_.page_size * 9U;
+  const std::uintptr_t address = allocate(initial_size);
+  EXPECT_EQ(nalloc_medium_resize_in_place(&medium_runtime_, &owner_.domain,
+                                          address, layout_.page_size)
+                .outcome,
+            NALLOC_MEDIUM_UNSUPPORTED_SIZE);
+  EXPECT_EQ(nalloc_medium_resize_in_place(&medium_runtime_, &peer_.domain,
+                                          address, layout_.page_size * 20U)
+                .outcome,
+            NALLOC_MEDIUM_UNAVAILABLE);
+  const std::uintptr_t blocker = allocate(layout_.page_size * 4U);
+  ASSERT_EQ(blocker, address + initial_size);
+
+  EXPECT_EQ(nalloc_medium_resize_in_place(&medium_runtime_, &owner_.domain,
+                                          address, layout_.page_size * 20U)
+                .outcome,
+            NALLOC_MEDIUM_UNAVAILABLE);
+  std::size_t usable = 0U;
+  ASSERT_TRUE(nalloc_medium_usable_size(&medium_runtime_, address, &usable));
+  EXPECT_EQ(usable, initial_size);
+  EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, blocker)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, address)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+}
+
+TEST_F(MediumRuntimePlatform,
+       ResizeCommitFailurePreservesOldShapeAndQuarantinesOnlySuffix) {
+  require_runtime();
+  const std::size_t initial_size = layout_.page_size * 9U;
+  const std::uintptr_t address = allocate(initial_size);
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  *reinterpret_cast<std::uint8_t *>(address) = UINT8_C(0xa6);
+
+  FailingCommitBackend failure{backend_, 0U, 0U};
+  nalloc_vm_backend wrapper{};
+  nalloc_medium_runtime failing = failing_runtime(&failure, &wrapper);
+  const nalloc_medium_result resized = nalloc_medium_resize_in_place(
+      &failing, &owner_.domain, address, layout_.page_size * 20U);
+  EXPECT_EQ(resized.outcome, NALLOC_MEDIUM_FAILED);
+  EXPECT_EQ(resized.operation_status, NALLOC_VM_SYSTEM_ERROR);
+
+  std::size_t usable = 0U;
+  ASSERT_TRUE(nalloc_medium_usable_size(&medium_runtime_, address, &usable));
+  EXPECT_EQ(usable, initial_size);
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  EXPECT_EQ(*reinterpret_cast<const std::uint8_t *>(address), UINT8_C(0xa6));
+  EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, address)
+                .outcome,
+            NALLOC_MEDIUM_OK);
 }
 
 TEST_F(MediumRuntimePlatform,

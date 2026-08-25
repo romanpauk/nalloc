@@ -539,6 +539,163 @@ bool nalloc_medium_usable_size(const nalloc_medium_runtime *runtime,
 }
 
 static nalloc_medium_result
+nalloc_medium_abort_resize(nalloc_medium_live_run run,
+                           nalloc_medium_result intended) {
+  return nalloc_run_head_abort_resize(run.record, run.stamp) ==
+                 NALLOC_RUN_HEAD_OK
+             ? intended
+             : nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
+                                         intended.operation_status, 0U);
+}
+
+static nalloc_medium_result
+nalloc_medium_quarantine_resize(nalloc_medium_live_run run,
+                                nalloc_vm_status operation_status) {
+  (void)nalloc_run_head_quarantine(run.record, run.stamp,
+                                   NALLOC_RUN_HEAD_INITIALIZING);
+  return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, operation_status,
+                                   0U);
+}
+
+/* Resize deliberately retains the realloc address/size order. */
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+nalloc_medium_result
+nalloc_medium_resize_in_place(const nalloc_medium_runtime *runtime,
+                              nalloc_owner_domain *owner, uintptr_t address,
+                              size_t size) {
+  uint16_t new_page_count = 0U;
+  size_t new_span_bytes = 0U;
+  nalloc_medium_live_run run;
+  if (!nalloc_medium_runtime_is_canonical(runtime) || owner == NULL ||
+      !nalloc_owner_domain_is_registered(owner) ||
+      !nalloc_medium_live_run_read(runtime, address, &run)) {
+    return nalloc_medium_result_make(NALLOC_MEDIUM_INVALID,
+                                     NALLOC_VM_INVALID_ARGUMENT, 0U);
+  }
+  if (!nalloc_medium_request_shape(runtime, size, &new_page_count,
+                                   &new_span_bytes)) {
+    return nalloc_medium_result_make(NALLOC_MEDIUM_UNSUPPORTED_SIZE,
+                                     NALLOC_VM_OK, 0U);
+  }
+  if (!nalloc_owner_token_equal(run.stamp.owner, owner->arena.owner)) {
+    return nalloc_medium_result_make(NALLOC_MEDIUM_UNAVAILABLE, NALLOC_VM_OK,
+                                     0U);
+  }
+  if (new_page_count == run.page_count) {
+    return nalloc_medium_result_make(NALLOC_MEDIUM_OK, NALLOC_VM_OK, 0U);
+  }
+  const nalloc_chunk_page_id local =
+      nalloc_geometry_page_in_chunk_unchecked(run.anchor);
+  if (new_page_count > (uint16_t)(NALLOC_CHUNK_PAGES - (uint32_t)local.value)) {
+    return nalloc_medium_result_make(NALLOC_MEDIUM_UNAVAILABLE, NALLOC_VM_OK,
+                                     0U);
+  }
+
+  nalloc_run_head_fields old_fields;
+  if (nalloc_run_head_begin_resize(run.record, run.stamp, &old_fields) !=
+      NALLOC_RUN_HEAD_OK) {
+    return nalloc_medium_result_make(NALLOC_MEDIUM_RETRYABLE, NALLOC_VM_OK, 0U);
+  }
+  if (old_fields.page_count != run.page_count ||
+      old_fields.flags != run.fields.flags) {
+    return nalloc_medium_quarantine_resize(run, NALLOC_VM_OK);
+  }
+
+  nalloc_page_id suffix = nalloc_page_id_invalid();
+  uint16_t suffix_page_count = 0U;
+  if (new_page_count > run.page_count) {
+    suffix = nalloc_page_id_make(run.anchor.value + run.page_count);
+    suffix_page_count = (uint16_t)(new_page_count - run.page_count);
+    if (!nalloc_page_arena_claim_run_checked(&owner->arena, runtime->layout,
+                                             suffix, suffix_page_count)) {
+      return nalloc_medium_abort_resize(
+          run, nalloc_medium_result_make(NALLOC_MEDIUM_UNAVAILABLE,
+                                         NALLOC_VM_OK, 0U));
+    }
+
+    nalloc_descriptor_span_free_state suffix_state =
+        NALLOC_DESCRIPTOR_SPAN_FRESH;
+    const nalloc_page_arena_result prepared =
+        nalloc_page_arena_prepare_reserved_run(
+            &owner->arena, runtime->layout, runtime->backend, suffix,
+            suffix_page_count, &suffix_state);
+    if (prepared.outcome != NALLOC_PAGE_ARENA_OK) {
+      const nalloc_medium_result failure = nalloc_medium_arena_result(prepared);
+      if (prepared.outcome == NALLOC_PAGE_ARENA_SKIPPED ||
+          prepared.outcome == NALLOC_PAGE_ARENA_RETRYABLE) {
+        if (!nalloc_page_arena_release_run_checked(
+                &owner->arena, runtime->layout, suffix, suffix_page_count)) {
+          return nalloc_medium_quarantine_resize(run,
+                                                 prepared.operation_status);
+        }
+        return nalloc_medium_abort_resize(run, failure);
+      }
+      return nalloc_medium_quarantine_resize(run, prepared.operation_status);
+    }
+
+    if (suffix_state != NALLOC_DESCRIPTOR_SPAN_RETAINED) {
+      uintptr_t suffix_address = 0U;
+      size_t suffix_bytes = 0U;
+      if (!nalloc_geometry_page_address_checked(&runtime->layout->geometry,
+                                                suffix, &suffix_address) ||
+          !nalloc_size_multiply_checked((size_t)suffix_page_count,
+                                        runtime->layout->page_size,
+                                        &suffix_bytes)) {
+        return nalloc_medium_quarantine_resize(run, NALLOC_VM_INVALID_ARGUMENT);
+      }
+      const nalloc_vm_status committed =
+          nalloc_vm_commit(runtime->backend, suffix_address, suffix_bytes);
+      if (committed != NALLOC_VM_OK) {
+        if (!nalloc_page_arena_quarantine_reserved_run(
+                &owner->arena, runtime->layout, suffix, suffix_page_count)) {
+          return nalloc_medium_quarantine_resize(run, committed);
+        }
+        return nalloc_medium_abort_resize(
+            run,
+            nalloc_medium_result_make(NALLOC_MEDIUM_FAILED, committed, 0U));
+      }
+    }
+  }
+
+  const uint8_t resized_flags = NALLOC_RUN_HEAD_FLAG_COMMITTED;
+  nalloc_page_descriptor old_descriptor = nalloc_page_descriptor_unused();
+  nalloc_page_descriptor new_descriptor = nalloc_page_descriptor_unused();
+  if (!nalloc_page_descriptor_make_page_run(
+          (nalloc_span_descriptor_fields){run.anchor, run.page_count,
+                                          run.fields.flags},
+          &old_descriptor) ||
+      !nalloc_page_descriptor_make_page_run(
+          (nalloc_span_descriptor_fields){run.anchor, new_page_count,
+                                          resized_flags},
+          &new_descriptor) ||
+      !nalloc_page_arena_resize_described_run_checked(
+          &owner->arena, runtime->layout, run.anchor, run.page_count,
+          old_descriptor, new_page_count, new_descriptor)) {
+    if (suffix_page_count != 0U) {
+      (void)nalloc_page_arena_quarantine_reserved_run(
+          &owner->arena, runtime->layout, suffix, suffix_page_count);
+    }
+    return nalloc_medium_quarantine_resize(run, NALLOC_VM_OK);
+  }
+
+  nalloc_run_head_fields new_fields = old_fields;
+  new_fields.usable_size = (uint32_t)size;
+  new_fields.page_count = new_page_count;
+  new_fields.flags = resized_flags;
+  if (nalloc_run_head_finish_resize(run.record, run.stamp, new_fields) !=
+      NALLOC_RUN_HEAD_OK) {
+    return nalloc_medium_quarantine_resize(run, NALLOC_VM_OK);
+  }
+  if (new_page_count > run.page_count) {
+    (void)nalloc_page_arena_advise_huge_if_full(&owner->arena, runtime->layout,
+                                                runtime->backend, run.anchor);
+  }
+  (void)new_span_bytes;
+  return nalloc_medium_result_make(NALLOC_MEDIUM_OK, NALLOC_VM_OK, 0U);
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
+static nalloc_medium_result
 nalloc_medium_retire_local(const nalloc_medium_runtime *runtime,
                            nalloc_owner_domain *owner,
                            nalloc_medium_live_run run) {

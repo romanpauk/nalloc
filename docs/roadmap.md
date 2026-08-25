@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context C allocation
-semantics and a measured 1-MiB cutover, 2026-08-25
+semantics, a measured 1-MiB cutover, and medium in-place resize, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -94,8 +94,10 @@ dispatch and checked usable-size lookup access only external metadata. Checked
 multiplication/zeroing and metadata-derived `realloc` now provide retained-zero,
 in-capacity, moving-content, and failure-preservation semantics without headers.
 Distinct C/POSIX aligned rules now share that routing without headers. Requests
-above 1 GiB, physical in-place run/extent growth, statistics, normal-signature
-C symbols, implicit process bootstrap, and TLS remain.
+above 1 GiB, large-extent in-place growth, statistics, normal-signature C
+symbols, implicit process bootstrap, and TLS remain. Same-owner medium realloc
+now uses a versioned external shape transaction to exact-claim or return an
+adjacent owner-local suffix without payload bookkeeping or metadata growth.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -453,7 +455,8 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   `aligned_alloc` and `posix_memalign` now apply their distinct size/alignment
   validity rules over the same boundary; normal signatures/errno mapping remain.
 - External fresh-zero tracking is implemented for slab, medium, and large
-  physical lifetimes; in-place medium resize remains.
+  physical lifetimes. Same-owner medium in-place grow/shrink is implemented;
+  large extent resize remains deferred.
 - Prefixed usable-size/statistics test APIs. Metadata-only usable size is
   implemented for exact slab, medium, and large bases; statistics remain.
 
@@ -538,10 +541,22 @@ zeroing, in-capacity lookup, and moving resize. C/POSIX aligned wrappers now
 enforce different size/alignment rules, leave output unchanged on failure, and
 route exact alignments through every regime without payload metadata. Their
 trusted AArch64 paths use bit tests and a tail branch into registered allocation.
-The complete runtime object is 3,964/4,132 bytes of GCC/Clang executable
-sections. This aligned slice adds 416/396 bytes; the cumulative semantic delta
-over allocation/free dispatch is 1,784/1,848 bytes with no metadata growth. See
-[implementation/allocation-runtime.md](implementation/allocation-runtime.md).
+At the aligned checkpoint the runtime object was 3,964/4,132 bytes of GCC/Clang
+executable sections and that slice added 416/396 bytes. Medium-resize dispatch
+now raises it to 4,212/4,468 bytes, a further 248/336 bytes with no metadata
+growth. See [implementation/allocation-runtime.md](implementation/allocation-runtime.md).
+
+Owner-local medium resize now reuses the run head's transient `INITIALIZING`
+state to exclude return publication while an exact adjacent suffix is claimed
+or released. Growth commits only non-retained suffix pages; shrink retires the
+suffix to `RETAINED` before returning bitmap bits. Complete descriptor
+preflight precedes mutation, busy adjacency leaves the old allocation intact
+for move fallback, and uncertain commit state quarantines only the exact suffix
+while restoring the old run. The operation is bounded by one 512-page chunk,
+adds no metadata, and leaves ordinary allocation/free unchanged. Retained
+grow+shrink pairs measure 214--557 ns with GCC and 228--584 ns with Clang over
+9-to-256-page samples. See
+[implementation/medium-runtime.md](implementation/medium-runtime.md).
 
 ## 9. Phase 6: density and reclamation policy
 
@@ -726,7 +741,9 @@ flags, allocator revision, affinity, page size, and THP state.
     retained payload state, remote return/drain, abandoned reconciliation, and
     generated size/alignment routing are complete. The measured 32-KiB small
     boundary and 1-MiB medium/large cutover are selected; the 256-KiB record
-    remains generated for controlled comparisons.
+    remains generated for controlled comparisons. Exact adjacent-suffix claim,
+    versioned descriptor/head replacement, same-owner grow/shrink, and realloc
+    move fallback are complete without metadata growth.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

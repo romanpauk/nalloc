@@ -469,6 +469,52 @@ TEST_F(AllocationRuntimePlatform, ReallocMovesAcrossRegimesAndPreservesData) {
       NALLOC_DISPATCH_OK);
 }
 
+TEST_F(AllocationRuntimePlatform,
+       ReallocResizesOwnerMediumRunAndFallsBackWhenSuffixIsBusy) {
+  require_runtime();
+  const std::size_t initial_size = layout_.page_size * 9U - 1U;
+  const std::uintptr_t original = allocate(initial_size);
+  ASSERT_EQ(kind_of(original), NALLOC_PAGE_KIND_PAGE_RUN);
+  fill(original, initial_size, UINT8_C(0x4d));
+
+  std::uintptr_t resized = 0U;
+  ASSERT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_, original,
+                                                 layout_.page_size * 20U - 1U,
+                                                 &resized)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_EQ(resized, original);
+  expect_bytes(resized, initial_size, UINT8_C(0x4d));
+
+  ASSERT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_, resized,
+                                                 layout_.page_size * 12U - 1U,
+                                                 &resized)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_EQ(resized, original);
+  std::size_t usable = 0U;
+  ASSERT_TRUE(
+      nalloc_allocation_usable_size_checked(&runtime_, resized, &usable));
+  EXPECT_EQ(usable, layout_.page_size * 12U);
+
+  const std::uintptr_t blocker = allocate(layout_.page_size * 4U);
+  ASSERT_EQ(blocker, original + usable);
+  std::uintptr_t moved = 0U;
+  ASSERT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_, resized,
+                                                 layout_.page_size * 20U - 1U,
+                                                 &moved)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_NE(moved, original);
+  expect_bytes(moved, initial_size, UINT8_C(0x4d));
+  EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, blocker)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_EQ(
+      nalloc_allocation_deallocate_checked(&runtime_, &thread_, moved).outcome,
+      NALLOC_DISPATCH_OK);
+}
+
 TEST_F(AllocationRuntimePlatform, ReallocReusesCapacityAndImplementsZeroSize) {
   require_runtime();
   const std::array<std::size_t, 3U> requests{

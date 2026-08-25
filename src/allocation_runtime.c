@@ -501,6 +501,21 @@ static bool nalloc_allocation_usable_size_unchecked(
   }
 }
 
+static nalloc_page_kind
+nalloc_allocation_kind_unchecked(const nalloc_allocation_runtime *runtime,
+                                 uintptr_t address) {
+  const nalloc_page_id page = nalloc_geometry_page_id_unchecked(
+      &runtime->small->layout->geometry, address);
+  const uintptr_t descriptor_address = nalloc_geometry_descriptor_unchecked(
+      &runtime->small->layout->geometry, page);
+  // Valid live-pointer publication proves this external page accessible.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor descriptor =
+      *(const nalloc_page_descriptor *)descriptor_address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  return nalloc_page_descriptor_kind(descriptor);
+}
+
 /* Realloc deliberately retains the standard pointer/size/output shape. */
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
 nalloc_allocation_result nalloc_allocation_reallocate_unchecked(
@@ -530,6 +545,35 @@ nalloc_allocation_result nalloc_allocation_reallocate_unchecked(
                                                &old_usable_size)) {
     return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
                                          NALLOC_VM_INVALID_ARGUMENT);
+  }
+  if (size <= old_usable_size &&
+      (old_usable_size < runtime->small->layout->page_size ||
+       size > old_usable_size - runtime->small->layout->page_size)) {
+    *address = old_address;
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+  }
+  const nalloc_page_kind old_kind =
+      nalloc_allocation_kind_unchecked(runtime, old_address);
+  if (size <= old_usable_size && old_kind != NALLOC_PAGE_KIND_PAGE_RUN) {
+    *address = old_address;
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+  }
+  const nalloc_allocation_route target_route =
+      nalloc_allocation_policy_route_unchecked(runtime->policy, size,
+                                               NALLOC_SIZE_CLASS_MIN_ALIGNMENT);
+  if (old_kind == NALLOC_PAGE_KIND_PAGE_RUN &&
+      target_route.regime == NALLOC_ALLOCATION_MEDIUM &&
+      (size > old_usable_size ||
+       size <= old_usable_size - runtime->small->layout->page_size)) {
+    const nalloc_medium_result resized = nalloc_medium_resize_in_place(
+        runtime->medium, &thread->domain, old_address, size);
+    if (resized.outcome == NALLOC_MEDIUM_OK) {
+      *address = old_address;
+      return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+    }
+    if (resized.outcome != NALLOC_MEDIUM_UNAVAILABLE) {
+      return nalloc_allocation_medium_result(resized);
+    }
   }
   if (size <= old_usable_size) {
     *address = old_address;

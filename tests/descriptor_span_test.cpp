@@ -161,6 +161,51 @@ TEST_F(DescriptorSpan, TracksFreshRetainedMixedAndQuarantinedPagesExternally) {
       nalloc_descriptor_chunk_is_canonical(&layout_, nalloc_chunk_id_make(0U)));
 }
 
+TEST_F(DescriptorSpan, ResizesLiveRunAfterCompletePreflight) {
+  configure(4096U, NALLOC_CHUNK_PAGES);
+  const nalloc_page_id first = nalloc_page_id_make(64U);
+  const nalloc_page_descriptor initial =
+      page_run(first.value, 16U,
+               NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED |
+                   NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED);
+  ASSERT_TRUE(
+      nalloc_descriptor_span_publish_checked(&layout_, first, 16U, initial));
+
+  const nalloc_page_descriptor grown =
+      page_run(first.value, 24U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
+  ASSERT_TRUE(nalloc_descriptor_span_resize_checked(&layout_, first, 16U,
+                                                    initial, 24U, grown));
+  for (std::uint32_t page = first.value; page < first.value + 24U; ++page) {
+    EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(page)),
+              nalloc_page_descriptor_raw(grown));
+  }
+
+  const nalloc_page_descriptor shrunk =
+      page_run(first.value, 8U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
+  ASSERT_TRUE(nalloc_descriptor_span_resize_checked(&layout_, first, 24U, grown,
+                                                    8U, shrunk));
+  for (std::uint32_t page = first.value; page < first.value + 8U; ++page) {
+    EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(page)),
+              nalloc_page_descriptor_raw(shrunk));
+  }
+  for (std::uint32_t page = first.value + 8U; page < first.value + 24U;
+       ++page) {
+    EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(page)),
+              NALLOC_PAGE_KIND_RETAINED);
+  }
+
+  const nalloc_page_descriptor regrown =
+      page_run(first.value, 12U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
+  const std::uintptr_t corrupt = nalloc_geometry_descriptor_unchecked(
+      &layout_.geometry, nalloc_page_id_make(first.value + 10U));
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  *reinterpret_cast<nalloc_page_descriptor *>(corrupt) = slab(10U);
+  EXPECT_FALSE(nalloc_descriptor_span_resize_checked(&layout_, first, 8U,
+                                                     shrunk, 12U, regrown));
+  EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(first.value)),
+            nalloc_page_descriptor_raw(shrunk));
+}
+
 TEST_F(DescriptorSpan, SupportsLargeNativeMetadataPagesAndFinalChunks) {
   configure(std::size_t{64U} * 1024U, 700U);
   const nalloc_page_id first = nalloc_page_id_make(512U);

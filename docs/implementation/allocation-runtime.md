@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: three-regime allocation/free/calloc/realloc/aligned dispatch and
-metadata-only usable-size lookup implemented; normal-signature symbols and
-implicit TLS remain deferred
+Status: three-regime allocation/free/calloc/realloc/aligned dispatch,
+owner-local medium in-place resize, and metadata-only usable-size lookup
+implemented; normal-signature symbols and implicit TLS remain deferred
 
 ## Boundary
 
@@ -118,10 +118,15 @@ payload; `memset` is performed solely for caller-visible `calloc` behavior.
 
 `realloc(NULL, size)` delegates to registered allocation, and a zero new size
 logically frees the old object and publishes null only after successful free.
-An exact live allocation whose new size fits its class/page capacity returns
-the same address without touching payload. Otherwise it allocates first,
-copies the old metadata-derived usable capacity, and only then frees the old
-allocation. Allocation failure leaves the old allocation and output unchanged.
+An exact live allocation whose new size remains in the same slab class or
+medium page count returns the same address without touching payload. A
+same-owner medium-to-medium page-count change first attempts the external
+adjacent-suffix transaction described in
+[medium-runtime.md](medium-runtime.md). Busy adjacency is `UNAVAILABLE` and
+falls through to moving allocation; safe transaction failure preserves the old
+shape. Otherwise realloc allocates first, copies the old metadata-derived
+usable capacity, and only then frees the old allocation. Allocation failure
+leaves the old allocation and output unchanged.
 If retiring the old allocation fails, the new unpublished allocation is rolled
 back; an uncertain rollback reports its stronger cleanup outcome instead of
 publishing either address.
@@ -239,19 +244,30 @@ call, payload access, tree, or hash lookup. The shared registered allocation
 symbol contains the only generic C copy of policy mapping and active-bitmap
 allocation before its out-of-line refill edge.
 
+Medium-resize dispatch raises the complete runtime object to 4,212/4,468 bytes
+of GCC/Clang executable sections, a 248/336-byte delta over the aligned
+checkpoint. The complete mechanism delta, including reusable exact bitmap
+claim, descriptor replacement, page-arena composition, and run-head shape
+publication, is 3,316/3,232 archive text bytes with unwind tables. No context or
+metadata structure grows. Same-page-count medium realloc remains on the
+capacity branch and measures 1.83/2.17 ns in the recorded GCC/Clang rerun;
+retained physical grow+shrink pairs are recorded in
+[medium-runtime.md](medium-runtime.md).
+
 Commands and raw observations are in
 [`benchmark-results/2026-08-25-allocation-runtime-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-allocation-runtime-wsl2-aarch64.txt).
 The semantic-operation results and footprint delta are in
 [`benchmark-results/2026-08-25-calloc-realloc-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-calloc-realloc-wsl2-aarch64.txt).
 Aligned-operation results are in
 [`benchmark-results/2026-08-25-aligned-allocation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-aligned-allocation-wsl2-aarch64.txt).
+Medium-resize results are in
+[`benchmark-results/2026-08-25-medium-resize-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-medium-resize-wsl2-aarch64.txt).
 
 ## Next boundary
 
-Design and implement the owner-local medium in-place resize transaction: reserve
-or return an adjacent bitmap suffix, version/update external run metadata and
-descriptors without exposing a partial shape, and preserve nonblocking remote
-return semantics. Keep normal-signature symbols, implicit process bootstrap,
-and TLS in Phase 7. Large fixed-zone allocations will continue to reuse only
-their already committed/requested capacity until a separately justified head
-resize protocol exists.
+Design and implement a cold prefixed statistics/snapshot boundary derived from
+external metadata and owner-local state without adding counters to allocation
+or free. Keep normal-signature symbols, implicit process bootstrap, and TLS in
+Phase 7. Large fixed-zone allocations continue to reuse only their already
+committed/requested capacity until a separately justified head resize protocol
+exists.

@@ -116,6 +116,43 @@ TEST(RunHead, PublishesExternalReturnLinkBeforeOwnerRetirement) {
   EXPECT_EQ(nalloc_run_head_finish_retire(record, stamp), NALLOC_RUN_HEAD_OK);
 }
 
+TEST(RunHead, ResizeExcludesReturnAndPublishesOrAbortsOneShape) {
+  nalloc_run_head_record *const record = reset(10U);
+  const nalloc_run_head_fields initial = fields(40000U, 10U, 0U);
+  nalloc_run_head_stamp stamp{};
+  ASSERT_EQ(nalloc_run_head_activate(record, nalloc_owner_token_make(101U),
+                                     initial, &stamp),
+            NALLOC_RUN_HEAD_OK);
+
+  nalloc_run_head_fields observed{};
+  ASSERT_EQ(nalloc_run_head_begin_resize(record, stamp, &observed),
+            NALLOC_RUN_HEAD_OK);
+  EXPECT_EQ(observed.page_count, initial.page_count);
+  EXPECT_EQ(snapshot_of(record).state, NALLOC_RUN_HEAD_INITIALIZING);
+  EXPECT_EQ(nalloc_run_head_begin_return(record, stamp),
+            NALLOC_RUN_HEAD_STATE_MISMATCH);
+
+  nalloc_run_head_fields grown = initial;
+  grown.usable_size = 80000U;
+  grown.page_count = 20U;
+  ASSERT_EQ(nalloc_run_head_finish_resize(record, stamp, grown),
+            NALLOC_RUN_HEAD_OK);
+  EXPECT_EQ(snapshot_of(record).state, NALLOC_RUN_HEAD_LIVE);
+  ASSERT_TRUE(nalloc_run_head_fields_read(record, stamp, NALLOC_RUN_HEAD_LIVE,
+                                          &observed));
+  EXPECT_EQ(observed.usable_size, grown.usable_size);
+  EXPECT_EQ(observed.page_count, grown.page_count);
+
+  ASSERT_EQ(nalloc_run_head_begin_resize(record, stamp, &observed),
+            NALLOC_RUN_HEAD_OK);
+  ASSERT_EQ(nalloc_run_head_abort_resize(record, stamp), NALLOC_RUN_HEAD_OK);
+  ASSERT_TRUE(nalloc_run_head_fields_read(record, stamp, NALLOC_RUN_HEAD_LIVE,
+                                          &observed));
+  EXPECT_EQ(observed.page_count, grown.page_count);
+  EXPECT_EQ(nalloc_run_head_abort_resize(record, stamp),
+            NALLOC_RUN_HEAD_STATE_MISMATCH);
+}
+
 TEST(RunHead, ExactlyOneConcurrentReturnWins) {
   constexpr std::size_t thread_count = 16U;
   nalloc_run_head_record *const record = reset(3U);

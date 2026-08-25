@@ -75,6 +75,9 @@ bool nalloc_page_arena_allocate_run(nalloc_page_arena *arena,
                                     const nalloc_geometry_layout *layout,
                                     uint8_t start_entry, uint16_t page_count,
                                     nalloc_page_id *first_page);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_claim_run_checked(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count);
 bool nalloc_page_arena_release_run_checked(nalloc_page_arena *arena,
                                            const nalloc_geometry_layout *layout,
                                            nalloc_page_id first_page,
@@ -128,6 +131,15 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_page_arena_release_described_run_checked(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);
+
+/* The head lifecycle must already exclude return publishers. Growth requires
+ * the adjacent suffix to have been claimed; shrink releases its suffix only
+ * after the complete descriptor replacement succeeds. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_resize_described_run_checked(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t old_page_count,
+    nalloc_page_descriptor old_descriptor, uint16_t new_page_count,
+    nalloc_page_descriptor new_descriptor);
 
 /* Read-only returned-run preflight. The span must be an allocated page-run,
  * not a slab, in one of this exact owner's described chunks. */

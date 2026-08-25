@@ -3,7 +3,7 @@
 Date: 2026-08-24
 
 Status: production state, guarded run-plane commitment, registry publication,
-and page-arena retirement integration implemented
+page-arena retirement, and owner-local shape publication implemented
 
 ## Boundary
 
@@ -30,7 +30,7 @@ bytes 16..17  exact page count
 bytes 18..19  returned user-pointer offset from head page
 bytes 20..21  NUMA node ID
 byte      22  log2 alignment
-byte      23  immutable commit/zero flags
+byte      23  live-shape commit/zero flags
 bytes 24..31  reserved, zero in a live canonical record
 ```
 
@@ -61,6 +61,8 @@ which would add another 128 GiB of G16 virtual shadow.
 ```text
 UNINITIALIZED -> INITIALIZING -> LIVE -> RETIRING -> AVAILABLE
                                   |
+                                  +-> INITIALIZING -> LIVE  (owner resize)
+                                  |
                                   v
                               RETURNING -> RETURNED -> RETIRING
 
@@ -80,6 +82,15 @@ occur while `RETIRING`. Only afterward does `finish_retire` release-publish
 Generation exhaustion quarantines rather than wraps. Unexpected uncertainty in
 an exclusively claimed transition can likewise quarantine the exact stamp.
 
+The stable owner also reuses `INITIALIZING` as the private state for in-place
+shape replacement. It acquire-release claims `LIVE`, changes only owner-local
+bitmap/descriptor state and private head fields, then release-publishes `LIVE`
+with the same owner-generation stamp. A known-safe failure release-aborts to
+the unchanged shape. A remote return performs one failed CAS while the state is
+transient and never waits. This adds no state value or record byte. Allocation
+lifetime synchronization remains a caller requirement for `realloc` versus
+free on the same object.
+
 All standalone run-head operations are bounded and allocation-free. There is no
 lock, retry loop, VM call, payload access, tree, hash, stored address, or
 sequentially consistent operation. This state machine is lock-free on the
@@ -91,6 +102,9 @@ lock-free CAS retry without changing this record contract; see
 
 - Activation claims with acquire-release, writes all fields privately, then
   release-publishes `LIVE`.
+- Resize claims `LIVE -> INITIALIZING` with acquire-release, consuming the old
+  publication and excluding a return winner. Finish or abort release-publishes
+  `LIVE`; finish writes the replacement fields before that publication.
 - The return winner uses acquire-release `LIVE -> RETURNING`, consuming the
   immutable field publication while establishing exclusive return authority.
 - Link completion release-publishes `RETURNED`. Registry-head publication must
@@ -109,11 +123,12 @@ for that interval; close fails immediately while it remains. See
 
 ## Verification and measured cost
 
-Ten focused GoogleTests cover exact layout/alignment, native-page array
+Focused GoogleTests cover exact layout/alignment, native-page array
 initialization, and runtime lock freedom; field publication; local and returned
 lifetimes; external link visibility; sixteen-way one-winner return contention;
 release/acquire field visibility;
-50,000 deterministic mixed lifetimes; generation exhaustion; quarantine;
+resize finish/abort and return exclusion; 50,000 deterministic mixed lifetimes;
+generation exhaustion; quarantine;
 invalid dimensions, stale stamps, corruption, and output stability. The TSan
 focused suite passes. The complete 182-test development, ASan+UBSan, and TSan
 suites pass, along with dependency-aware clang-tidy, clang-format, the

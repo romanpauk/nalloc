@@ -71,6 +71,14 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_medium_usable_size(const nalloc_medium_runtime *runtime,
                           uintptr_t address, size_t *usable_size);
 
+/* Same-owner medium-to-medium shape transaction. Equal page capacity is an OK
+ * no-op. Growth claims only the adjacent suffix; lack of adjacency is
+ * UNAVAILABLE with the old allocation unchanged. Shrink returns its suffix
+ * after external descriptor replacement. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result nalloc_medium_resize_in_place(
+    const nalloc_medium_runtime *runtime, nalloc_owner_domain *owner,
+    uintptr_t address, size_t size);
+
 /* The stable owner acquire-detaches and reconciles its complete current stack.
  * Empty is OK with reclaimed_count zero. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result nalloc_medium_drain_returned(

@@ -51,6 +51,13 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_publish_checked(
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_retire_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count, nalloc_page_descriptor expected);
+/* Owner-exclusive live page-run shape replacement. The complete old span and,
+ * on growth, the complete free suffix are validated before any descriptor is
+ * changed. A released committed suffix becomes retained. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_resize_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t old_page_count, nalloc_page_descriptor old_descriptor,
+    uint16_t new_page_count, nalloc_page_descriptor new_descriptor);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_descriptor_span_quarantine_checked(const nalloc_geometry_layout *layout,
                                           nalloc_page_id first_page,

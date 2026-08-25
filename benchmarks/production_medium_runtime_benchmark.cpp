@@ -154,6 +154,52 @@ BENCHMARK_REGISTER_F(MediumRuntimeFixture, remote_free_drain_reuse)
     ->Arg(256)
     ->Arg(512);
 
+BENCHMARK_DEFINE_F(MediumRuntimeFixture, resize_grow_shrink_retained)
+(benchmark::State &state) {
+  const auto grown_pages = static_cast<std::uint16_t>(state.range(1));
+  if (!ready_ || grown_pages <= pages_ || grown_pages > NALLOC_CHUNK_PAGES) {
+    state.SkipWithError("medium resize setup failed");
+    return;
+  }
+  std::uintptr_t address = 0U;
+  const std::size_t grown_size =
+      static_cast<std::size_t>(grown_pages) * layout_.page_size;
+  if (nalloc_medium_allocate(&medium_runtime_, &owner_.domain, 0U, 0U, size_,
+                             &address)
+              .outcome != NALLOC_MEDIUM_OK ||
+      nalloc_medium_resize_in_place(&medium_runtime_, &owner_.domain, address,
+                                    grown_size)
+              .outcome != NALLOC_MEDIUM_OK ||
+      nalloc_medium_resize_in_place(&medium_runtime_, &owner_.domain, address,
+                                    size_)
+              .outcome != NALLOC_MEDIUM_OK) {
+    state.SkipWithError("medium resize warmup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    const nalloc_medium_result grown = nalloc_medium_resize_in_place(
+        &medium_runtime_, &owner_.domain, address, grown_size);
+    const nalloc_medium_result shrunk = nalloc_medium_resize_in_place(
+        &medium_runtime_, &owner_.domain, address, size_);
+    benchmark::DoNotOptimize(address);
+    if (grown.outcome != NALLOC_MEDIUM_OK ||
+        shrunk.outcome != NALLOC_MEDIUM_OK) {
+      state.SkipWithError("medium resize lifecycle failed");
+      break;
+    }
+  }
+  benchmark::DoNotOptimize(
+      nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, address));
+  state.SetItemsProcessed(state.iterations() * 2);
+}
+
+BENCHMARK_REGISTER_F(MediumRuntimeFixture, resize_grow_shrink_retained)
+    ->Args({9, 16})
+    ->Args({9, 32})
+    ->Args({64, 128})
+    ->Args({128, 256});
+
 BENCHMARK_DEFINE_F(MediumRuntimeFixture, abandon_live_remote_return_reclaim)
 (benchmark::State &state) {
   if (!ready_) {

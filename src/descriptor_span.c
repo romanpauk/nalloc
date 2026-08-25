@@ -280,6 +280,56 @@ bool nalloc_descriptor_span_retire_checked(const nalloc_geometry_layout *layout,
   return true;
 }
 
+bool nalloc_descriptor_span_resize_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t old_page_count, nalloc_page_descriptor old_descriptor,
+    uint16_t new_page_count, nalloc_page_descriptor new_descriptor) {
+  nalloc_descriptor_span_location old_location;
+  nalloc_descriptor_span_location new_location;
+  if (nalloc_page_descriptor_kind(old_descriptor) !=
+          NALLOC_PAGE_KIND_PAGE_RUN ||
+      nalloc_page_descriptor_kind(new_descriptor) !=
+          NALLOC_PAGE_KIND_PAGE_RUN ||
+      !nalloc_descriptor_span_location_checked(layout, first_page,
+                                               old_page_count, &old_location) ||
+      !nalloc_descriptor_span_location_checked(layout, first_page,
+                                               new_page_count, &new_location) ||
+      !nalloc_descriptor_span_descriptor_matches(
+          &old_location, first_page, old_page_count, old_descriptor) ||
+      !nalloc_descriptor_span_descriptor_matches(
+          &new_location, first_page, new_page_count, new_descriptor) ||
+      old_location.first != new_location.first) {
+    return false;
+  }
+
+  for (uint16_t page = 0U; page < old_page_count; ++page) {
+    if (nalloc_page_descriptor_raw(old_location.first[page]) !=
+        nalloc_page_descriptor_raw(old_descriptor)) {
+      return false;
+    }
+  }
+  for (uint16_t page = old_page_count; page < new_page_count; ++page) {
+    if (!nalloc_page_descriptor_is_free(old_location.first[page])) {
+      return false;
+    }
+  }
+
+  for (uint16_t page = 0U; page < new_page_count; ++page) {
+    old_location.first[page] = new_descriptor;
+  }
+  if (new_page_count < old_page_count) {
+    const nalloc_page_descriptor replacement =
+        (nalloc_page_descriptor_span_flags(old_descriptor) &
+         NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) != 0U
+            ? nalloc_page_descriptor_retained()
+            : nalloc_page_descriptor_unused();
+    for (uint16_t page = new_page_count; page < old_page_count; ++page) {
+      old_location.first[page] = replacement;
+    }
+  }
+  return true;
+}
+
 bool nalloc_descriptor_span_quarantine_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count) {

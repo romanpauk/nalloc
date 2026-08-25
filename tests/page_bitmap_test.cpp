@@ -147,6 +147,32 @@ TEST(PageBitmap, SplitsCoalescesAndFindsCrossWordRuns) {
   EXPECT_TRUE(nalloc_chunk_page_bitmap_is_canonical(&bitmap));
 }
 
+TEST(PageBitmap, ExactRangeClaimIsBoundedAndFailureAtomic) {
+  nalloc_chunk_page_bitmap bitmap{};
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_initialize(&bitmap, 130U, true));
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_claim_run_checked(
+      &bitmap, nalloc_chunk_page_id_make(60U), 10U));
+  EXPECT_TRUE(nalloc_chunk_page_bitmap_run_is_allocated(
+      &bitmap, nalloc_chunk_page_id_make(60U), 10U));
+  EXPECT_EQ(nalloc_chunk_page_bitmap_available(&bitmap), 120U);
+  EXPECT_TRUE(nalloc_chunk_page_bitmap_is_canonical(&bitmap));
+
+  const nalloc_chunk_page_bitmap before = bitmap;
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_claim_run_checked(
+      &bitmap, nalloc_chunk_page_id_make(59U), 2U));
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_claim_run_checked(
+      &bitmap, nalloc_chunk_page_id_make(129U), 2U));
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_claim_run_checked(
+      &bitmap, nalloc_chunk_page_id_invalid(), 1U));
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_claim_run_checked(
+      &bitmap, nalloc_chunk_page_id_make(0U), 0U));
+  EXPECT_EQ(std::memcmp(&bitmap, &before, sizeof(bitmap)), 0);
+
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+      &bitmap, nalloc_chunk_page_id_make(60U), 10U));
+  EXPECT_EQ(nalloc_chunk_page_bitmap_available(&bitmap), 130U);
+}
+
 TEST(PageBitmap, PreservesStateWhenCheckedReleaseIsInvalid) {
   nalloc_chunk_page_bitmap bitmap{};
   ASSERT_TRUE(nalloc_chunk_page_bitmap_initialize(&bitmap, 130U, true));
