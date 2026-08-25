@@ -1,0 +1,20 @@
+#ifndef NALLOC_INTERNAL_GENERATED_LARGE_ZONES_H
+#define NALLOC_INTERNAL_GENERATED_LARGE_ZONES_H
+
+#include <stdint.h>
+
+#define NALLOC_LARGE_ZONE_COUNT UINT8_C(@NALLOC_LARGE_ZONE_COUNT@)
+#define NALLOC_LARGE_ZONE_PAGE_BYTES                                         \
+  UINT32_C(@NALLOC_LARGE_ZONE_PAGE_BYTES@)
+#define NALLOC_LARGE_ZONE_PAGE_SHIFT                                         \
+  UINT32_C(@NALLOC_LARGE_ZONE_PAGE_SHIFT@)
+#define NALLOC_LARGE_ZONE_CHUNK_PAGES                                        \
+  UINT16_C(@NALLOC_LARGE_ZONE_CHUNK_PAGES@)
+#define NALLOC_LARGE_ZONE_MIN_BYTES                                          \
+  UINT32_C(@NALLOC_LARGE_ZONE_MIN_BYTES@)
+#define NALLOC_LARGE_ZONE_MAX_BYTES                                          \
+  UINT32_C(@NALLOC_LARGE_ZONE_MAX_BYTES@)
+#define NALLOC_LARGE_ZONE_RECORD_BYTES                                       \
+  UINT8_C(@NALLOC_LARGE_ZONE_RECORD_BYTES@)
+
+#endif

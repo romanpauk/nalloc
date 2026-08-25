@@ -1,8 +1,8 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context medium
-allocation/free, external retained-payload state, medium-aware abandoned
-reaping, and generated regime/alignment routing, 2026-08-25
+allocation/free and generated large-zone geometry/whole-extent claiming,
+2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -80,8 +80,11 @@ reaping now classifies `LIVE`, `RETURNING`, and `RETURNED` run heads, drains
 exact returned snapshots, republishes domains with live runs, and closes them
 after final return without accessing payload. Generated regime/alignment
 routing now selects the 32-KiB small boundary and carries both large-cutover
-candidates. Large extents, in-place resize, realloc/calloc, and public C
-semantics remain.
+candidates. A generated 25-record large-zone table and reusable lock-free
+whole-slot claim mechanism now map 256-KiB..1-GiB size/alignment classes and
+claim one complete chunk-rounded extent with one bit. Geometry partitioning,
+large external heads/descriptors, VM composition, requests above 1 GiB,
+in-place resize, realloc/calloc, and public C semantics remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -420,7 +423,9 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   native-page-aligned 2..512-page checkpoint, retained commit state, and
   abandoned-owner composition are implemented; public dispatch remains.
 - Size-segregated fixed-geometry large-extent zones with one-bit atomic claim
-  per complete extent; no piecemeal multiword reservation.
+  per complete extent; no piecemeal multiword reservation. The generated table,
+  arithmetic anchor mapping, and 256-extent lock-free leaf group are
+  implemented; geometry/VM/runtime composition remains.
 - Experimental regime thresholds.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking is implemented for slab/medium page lifetimes;
@@ -456,8 +461,13 @@ logical reservation; retained reuse skips the OS call, while fresh/mixed reuse
 commits before publication. Medium descriptors now participate in
 abandoned-domain reaping. Generated routing selects the measured 32-KiB small
 boundary, proves compatible C40 alignment through one 4-KiB page, and retains
-explicit 256-KiB/1-MiB medium candidates. The next checkpoint implements
-fixed-geometry large extent zones and compares those candidates.
+explicit 256-KiB/1-MiB medium candidates. Generated large-zone records now
+cover 25 candidates from 256 KiB through 1 GiB, and one cache-line group
+atomically claims up to 256 complete extents using the same authoritative-leaf/
+advisory-summary mechanism as chunk claiming. The next checkpoint partitions
+the reserved geometry into zone groups, adds external large-head/descriptor
+publication and VM commit rollback, then compares the two cutovers with
+complete lifecycle and fragmentation data.
 
 ## 9. Phase 6: density and reclamation policy
 

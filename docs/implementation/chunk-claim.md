@@ -2,7 +2,8 @@
 
 Date: 2026-08-24
 
-Status: implemented production leaf mechanism; top-level advisory selection and
+Status: implemented production leaf mechanism, now backed by the reusable
+atomic-slot claim core shared with large zones; top-level advisory selection and
 the owner-local page arena are implemented separately; no NUMA placement policy
 
 ## Scope and ownership
@@ -36,7 +37,9 @@ equivalent.
 
 ## Claim and release
 
-One means available. Claim starts at a caller-selected local hint, searches to
+One means available. The chunk wrapper validates chunk-domain geometry and
+tail-calls the shared mapped atomic-slot mechanism with base `first_chunk` and
+stride one. Claim starts at a caller-selected local hint, searches to
 the end, wraps once, and uses `ctz` plus weak CAS to clear one authoritative
 leaf bit. The CAS is acquire on success and relaxed on failure. A failure means
 that another successful claimant changed the observed word, so retry preserves
@@ -93,7 +96,8 @@ The required 32- and 64-bit atomics are lock-free on the measured AArch64 host.
 
 ## Release benchmark and footprint
 
-Seven-repetition optimized WSL2 AArch64 CPU medians are:
+The original standalone Phase 2 seven-repetition optimized WSL2 AArch64 CPU
+medians were:
 
 | Operation | GCC 16.2 | Clang 22.1 |
 |---|---:|---:|
@@ -116,11 +120,14 @@ near single-thread cost; production group selection must preserve that spatial
 distribution. The stale-summary measurement includes its leaf-only release
 preparation inside timing.
 
-The production object contributes 2,032 bytes of `.text` with GCC and 2,244
-bytes with Clang. The complete production archive is 20,710 and 22,069 bytes,
-respectively. Claim/release and validation reside in cold text. Generic AArch64
-uses its standard outlined acquire-CAS and release-OR helpers; no sequentially
-consistent instruction is emitted.
+At that checkpoint the production object contributed 2,032 bytes of `.text`
+with GCC and 2,244 bytes with Clang. The Phase 5 large-zone checkpoint factors
+the protocol into a shared core and retains a tail branch from the chunk
+wrapper. Its current 9.25/10.2-ns GCC/Clang claim+release regression check and
+combined footprint are recorded in
+[large-zone.md](large-zone.md). Claim/release and validation remain cold. Generic
+AArch64 uses its standard outlined acquire-CAS and release-OR helpers; no
+sequentially consistent instruction is emitted.
 
 Raw commands and results are in
 [`benchmark-results/2026-08-24-production-chunk-claim-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-production-chunk-claim-wsl2-aarch64.txt).

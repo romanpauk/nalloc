@@ -1,0 +1,127 @@
+# Phase 5 generated large-zone claim mechanism
+
+Date: 2026-08-25
+
+Status: generated geometry, arithmetic anchor mapping, and whole-extent atomic
+claim implemented; fixed-window partitioning, external large heads/descriptors,
+VM composition, and public dispatch remain
+
+## Contract and boundary
+
+This checkpoint implements the smallest independently useful large-allocation
+mechanism. A generated immutable record maps a requested size and power-of-two
+alignment to a chunk-rounded extent stride. A separately placed atomic group
+claims one complete extent before later code commits payload or publishes
+descriptors. It never reserves a multiword run piecemeal.
+
+The mechanism accepts a compact zone ID, first chunk ID, extent count, and
+generated stride. It returns a 16-bit group-local extent ID and a 32-bit anchor
+page ID. All address arithmetic stays unsigned; the checked initializer proves
+that the final extent fits the 32-bit page-ID geometry before any shift or
+multiplication. No payload address is dereferenced, and no allocator state or
+pointer is stored in payload.
+
+Initialization is exclusive. Claim and release may be concurrent. A successful
+claim exclusively owns the complete extent but does not imply committed payload
+or a live allocation. Release is legal only after later runtime code has
+retired the external large head and all page descriptors; its release RMW
+publishes that retirement to the next acquire claim.
+
+## Generated candidate geometry
+
+The 4-KiB-page baseline contains 25 monotonically increasing usable capacities:
+
+```text
+256K, 384K, 512K, 768K,
+1M, 1.5M, 2M, 3M,
+4M, 6M, 8M, 12M, ... 1G
+```
+
+Each immutable record is eight bytes: a 32-bit usable page count, 16-bit stride
+in 2-MiB chunks, and a reserved 16-bit zero. The complete table is 200 bytes.
+Stride rounds capacity upward to complete chunks, so every slot begins on a
+chunk boundary and virtual tail waste is less than one chunk. The extent bit
+owns this complete virtual cell, but the future runtime will commit only the
+native-page-rounded requested range. Unused class capacity and the chunk tail
+remain uncommitted unless a later operation explicitly grows into them.
+First-fit mapping additionally requires stride bytes to be divisible by the
+requested alignment. Geometry bootstrap must align the overall user base and
+each zone base consistently before exposing aligned allocation.
+
+These 25 records are candidates, not a selected distribution of the reserved
+window. The 1-GiB ceiling is explicit. Larger requests and the number of groups
+per class remain policy work rather than an implicit direct-map escape hatch.
+
+## Shared atomic-slot mechanism
+
+Chunk claims and large extent claims now call one C17 atomic-slot primitive
+after domain-specific validation. Its mapped result is `base + slot * stride`,
+allowing a chunk wrapper to tail-call the shared mechanism and a large wrapper
+to derive both the extent and anchor IDs. The primitive governs at most 256
+slots:
+
+| State | Bytes |
+|---|---:|
+| four authoritative `_Atomic uint64_t` leaves | 32 |
+| advisory `_Atomic uint32_t` nonempty-word mask | 4 |
+| domain geometry and compact IDs | 12 |
+| explicit padding | 16 |
+
+The resulting large-zone group is one cache line. One means available. Claim
+searches circularly from a hint and acquire-CAS clears one bit. Release performs
+a release `fetch_or`; duplicate release is reported. Advisory summary mutation
+is relaxed. A complete leaf fallback makes a releaser paused between leaf and
+summary publication unable to hide capacity. Failed CAS means another claimant
+made progress; there is no lock, spin on owner state, allocation, OS call, or
+payload access.
+
+The cache line is deliberately shared cold state. Independent groups scale,
+while directing every thread to one group is expected to contend. Later zone
+selection must shard/group requests; it must not place this line in thread-local
+hot state or pretend the adversarial shared-group result is avoidable through
+padding.
+
+## Verification and measured cost
+
+Nine GoogleTests cover the exact table and line sizes, candidate-capacity and
+chunk-tail bounds, independent 50,000-case size/alignment mapping,
+1/63/64/65/255/256 extent boundaries, 50,000 randomized claim/release
+operations against an independent model, exact anchor arithmetic, stalled
+negative and positive summary publication, eight-thread unique claims and
+cross-thread returns, page-ID overflow, alignment, exhaustion, duplicate
+release, corrupt records, and unchanged failure outputs. The pre-existing
+chunk claim tests exercise the same shared atomic protocol independently.
+
+On WSL2 AArch64, seven-repetition Release medians are:
+
+| Operation | GCC 16.2 | Clang 22.1 |
+|---|---:|---:|
+| cycling sizes, 4-KiB-aligned map | 10.7 ns | 10.8 ns |
+| claim + release | 12.8 ns | 14.0 ns |
+| independent groups, 1 thread | 12.5 ns | 13.9 ns |
+| independent groups, 2 threads | 13.1 ns | 14.2 ns |
+| independent groups, 4 threads | 13.9 ns | 15.0 ns |
+| independent groups, 8 threads | 15.1 ns | 16.6 ns |
+| one shared group, 2 threads | 81.9 ns | 87.0 ns |
+| one shared group, 4 threads | 304 ns | 339 ns |
+| one shared group, 8 threads | 902 ns | 912 ns |
+
+These timings contain claim and immediate release only, not descriptor work,
+payload commit, page faults, or a public allocation call. Shared-group numbers
+are an adversarial contention baseline. The reusable core, chunk wrapper, and
+large wrapper/table occupy 5,204 bytes of GCC object `.text` and 5,520 bytes
+with Clang. Relative to the preceding checkpoint, the complete core archive
+grows by 3,060 and 3,144 bytes respectively; part of the shared core replaces
+the former standalone chunk algorithm.
+
+Raw commands and measurements are in
+[`benchmark-results/2026-08-25-large-zone-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-large-zone-wsl2-aarch64.txt).
+
+## Next boundary
+
+The next checkpoint generates a profile-specific immutable division of the
+reserved user window into non-overlapping ordinary node-pool and large-zone
+group ranges. It then adds a compact external large-head lifecycle, descriptor-
+last publication, payload commit rollback/quarantine, arithmetic free routing,
+and protected-payload tests. Only complete allocation/free lifecycle data and
+internal/virtual/RSS fragmentation can choose the 256-KiB versus 1-MiB cutover.

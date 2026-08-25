@@ -15,6 +15,7 @@ include(cmake/allocation-policy.cmake)
 include(cmake/binary-analysis.cmake)
 include(cmake/dependencies.cmake)
 include(cmake/descriptor-layout.cmake)
+include(cmake/large-zones.cmake)
 include(cmake/quality.cmake)
 include(cmake/sanitizers.cmake)
 include(cmake/size-classes.cmake)
@@ -100,12 +101,14 @@ endif()
 set(nalloc_generated_include_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
 nalloc_generate_allocation_policy("${nalloc_generated_include_dir}")
 nalloc_generate_descriptor_layout("${nalloc_generated_include_dir}")
+nalloc_generate_large_zones("${nalloc_generated_include_dir}")
 nalloc_generate_size_classes("${nalloc_generated_include_dir}")
 
 add_library(
   nalloc_core
   STATIC
     include/nalloc/internal/allocation_policy.h
+    include/nalloc/internal/atomic_slot_claim.h
     include/nalloc/internal/abandoned_set.h
     include/nalloc/internal/active_slab.h
     include/nalloc/internal/base.h
@@ -121,6 +124,7 @@ add_library(
     include/nalloc/internal/geometry_bootstrap.h
     include/nalloc/internal/hierarchical_bitmap.h
     include/nalloc/internal/id.h
+    include/nalloc/internal/large_zone.h
     include/nalloc/internal/manifest_plane.h
     include/nalloc/internal/medium_runtime.h
     include/nalloc/internal/metadata_commit.h
@@ -148,6 +152,7 @@ add_library(
     include/nalloc/internal/vm.h
     src/abandoned_set.c
     src/allocation_policy.c
+    src/atomic_slot_claim.c
     src/active_slab.c
     src/bitmap.c
     src/chunk_claim.c
@@ -159,6 +164,7 @@ add_library(
     src/geometry.c
     src/geometry_bootstrap.c
     src/hierarchical_bitmap.c
+    src/large_zone.c
     src/manifest_plane.c
     src/medium_runtime.c
     src/metadata_commit.c
@@ -255,6 +261,21 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   )
   target_link_libraries(
     nalloc_metadata_commit_fixture
+    PRIVATE nalloc_project_options_c nalloc_core
+  )
+
+  add_library(
+    nalloc_large_zone_fixture
+    STATIC
+      test-support/large_zone_groups.c
+      test-support/large_zone_groups.h
+  )
+  target_include_directories(
+    nalloc_large_zone_fixture
+    PUBLIC ${PROJECT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    nalloc_large_zone_fixture
     PRIVATE nalloc_project_options_c nalloc_core
   )
 

@@ -5,9 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if !defined(__cplusplus)
-#include <stdatomic.h>
-#endif
+#include "nalloc/internal/atomic_slot_claim.h"
 
 #include "nalloc/internal/base.h"
 #include "nalloc/internal/id.h"
@@ -16,15 +14,15 @@
 extern "C" {
 #endif
 
-#define NALLOC_CHUNK_CLAIM_CAPACITY UINT16_C(256)
-#define NALLOC_CHUNK_CLAIM_WORDS UINT8_C(4)
+#define NALLOC_CHUNK_CLAIM_CAPACITY NALLOC_ATOMIC_SLOT_CLAIM_CAPACITY
+#define NALLOC_CHUNK_CLAIM_WORDS NALLOC_ATOMIC_SLOT_CLAIM_WORDS
 #define NALLOC_CHUNK_CLAIM_GROUP_BYTES ((size_t)UINT32_C(64))
 
 #if defined(__cplusplus)
 typedef struct nalloc_chunk_claim_group nalloc_chunk_claim_group;
 #else
-typedef _Atomic uint64_t nalloc_chunk_claim_atomic_word;
-typedef _Atomic uint32_t nalloc_chunk_claim_atomic_summary;
+typedef nalloc_atomic_slot_claim_word nalloc_chunk_claim_atomic_word;
+typedef nalloc_atomic_slot_claim_summary nalloc_chunk_claim_atomic_summary;
 
 typedef struct nalloc_chunk_claim_group {
   NALLOC_ALIGNAS(64)

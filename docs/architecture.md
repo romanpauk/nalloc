@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 medium runtime, retained-payload state, and
-medium-aware abandoned reaping implemented, 2026-08-25
+Status: Phase 4 complete; Phase 5 medium runtime and generated large-zone claim
+mechanism implemented, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -1133,12 +1133,36 @@ See [implementation/medium-runtime.md](implementation/medium-runtime.md) and
 the transaction, failure boundaries, benchmark scope, and remaining work.
 
 Large requests initially use size-segregated fixed-geometry extent zones. Each
-zone is an array of equal-size, naturally aligned extents, so one authoritative
-atomic bit claims the whole multi-chunk extent and the VM backend commits its
-payload afterward. A compact generated table maps requested size/alignment to a
-zone; the address identifies the zone on free, and external descriptors still
-provide ordinary arithmetic routing. Extent spacing, zone count, maximum
-supported request, and virtual-space division are Phase 5 measurements.
+zone is an array of equal-stride chunk-aligned extents, so one authoritative
+atomic bit claims the whole multi-chunk virtual cell. The VM transaction later
+commits only the native-page-rounded requested range; unused class capacity and
+the stride tail remain uncommitted. The implemented candidate table contains
+25 immutable eight-byte records from 256 KiB through 1 GiB, using alternating
+1.5x and 2x usable-size progression. A stride is the usable page count rounded
+to complete 2-MiB chunks; the gap is virtual and is never committed as allocator
+metadata. The checked mapper selects the first adequate stride compatible with
+the requested power-of-two alignment.
+
+One 64-byte claim group represents up to 256 complete extents with four
+authoritative atomic leaf words and one advisory summary. It stores compact
+zone, first-chunk, stride, and extent IDs but no pointers. Chunk acquisition and
+large-extent acquisition share one unchecked atomic-slot mechanism after their
+domain-specific checked boundaries. Claim uses acquire CAS; release uses a
+release OR only after external descriptor/head retirement. A stale-negative
+summary cannot hide an extent because claim falls back to all four leaves and
+repairs the summary. The shared line is large-allocation acquisition state, not
+owner-local malloc state; geometry policy must distribute independent groups
+instead of directing threads to one contended line.
+
+This checkpoint deliberately does not yet divide a geometry profile among
+zones, commit payload, publish large descriptors/heads, or select the
+256-KiB/1-MiB cutover. The initial one-group representation caps one materialized
+group at 256 extents; a future immutable zone directory may compose multiple
+groups without changing the leaf protocol. Requests above 1 GiB remain
+unsupported until measured profile division establishes a larger-zone policy.
+The address will identify the zone on free, and external descriptors will keep
+ordinary arithmetic routing. See
+[implementation/large-zone.md](implementation/large-zone.md).
 
 This deliberately trades some large-allocation internal and virtual-space
 fragmentation for a single-word claim protocol. Lock-free arbitrary best-fit
@@ -1213,10 +1237,13 @@ Large allocations claim one slot from a size-segregated extent zone in a
 dedicated portion of the same geometry and commit through the VM backend. Every
 slot is chunk-aligned and one atomic availability bit represents the complete
 extent; allocation never reserves a multiword run piecemeal. Very large details
-live in the external head record. The 256-KiB and 1-MiB cutovers stay candidates
-until the implemented large zones provide comparative latency, contention, and
-fragmentation data; medium-only scaling cannot select the winner. Geometry or
-zone exhaustion returns `ENOMEM`; an opaque outside-window map is not baseline.
+live in the external head record. The implemented 256-KiB..1-GiB table and
+one-cache-line claim group establish the policy/mechanism boundary, but are not
+yet composed with geometry or VM state. The 256-KiB and 1-MiB cutovers stay
+candidates until integrated large allocation provides comparative lifecycle
+latency, contention, and fragmentation data; claim-only scaling cannot select
+the winner. Geometry or zone exhaustion returns `ENOMEM`; an opaque
+outside-window map is not baseline.
 
 ## 12. VM lifecycle
 
@@ -1303,6 +1330,7 @@ Stable mechanisms:
 - thread-owned slab primitive;
 - remote-return bitmap/drain;
 - atomic chunk claim plane and lifecycle publication;
+- reusable atomic whole-slot claim/return and generated large-zone geometry;
 - owner-local chunk page arena;
 - stable-owner versioned return queue, level-triggered abandoned set, and
   immutable owned-chunk manifest;
