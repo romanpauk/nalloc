@@ -19,6 +19,7 @@ add_executable(
   geometry_arithmetic_test.cpp
   id_test.cpp
   large_partition_test.cpp
+  large_pool_test.cpp
   large_zone_test.cpp
   manifest_plane_test.cpp
   medium_runtime_test.cpp

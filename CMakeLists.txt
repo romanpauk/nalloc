@@ -125,6 +125,7 @@ add_library(
     include/nalloc/internal/hierarchical_bitmap.h
     include/nalloc/internal/id.h
     include/nalloc/internal/large_partition.h
+    include/nalloc/internal/large_pool.h
     include/nalloc/internal/large_zone.h
     include/nalloc/internal/manifest_plane.h
     include/nalloc/internal/medium_runtime.h
@@ -166,6 +167,7 @@ add_library(
     src/geometry_bootstrap.c
     src/hierarchical_bitmap.c
     src/large_partition.c
+    src/large_pool.c
     src/large_zone.c
     src/manifest_plane.c
     src/medium_runtime.c

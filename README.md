@@ -61,9 +61,13 @@ first explicit-context medium path now handles native-page-aligned runs of 2
 through 512 pages. It composes the owner arena, guarded run shadow, descriptor
 span, owner registry, and returned-run reclaimer without adding thread state or
 payload metadata. Local and remote free remain metadata-only, including with
-protected payload pages. Retained commitment/fresh-zero state, abandoned-owner
-medium integration, regime thresholds, large extents, and the public allocation
-API remain later Phase 5 work. No public allocation API exists yet.
+protected payload pages. Retained commitment/fresh-zero state and abandoned-
+owner medium reconciliation are now integrated. Generated large zones reserve
+the final geometry eighth, exclude it from ordinary node pools, and materialize
+all atomic extent groups in a guarded external metadata pool with a page-
+separated immutable directory. Large heads, descriptor/VM composition, final
+regime thresholds, and the public allocation API remain later Phase 5 work. No
+public allocation API exists yet.
 
 Start with:
 

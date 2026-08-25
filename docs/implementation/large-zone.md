@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: generated geometry, fixed-window partition/routing, arithmetic anchor
-mapping, and whole-extent atomic claim implemented; external large
-heads/descriptors, VM composition, and public dispatch remain
+Status: generated geometry, fixed-window partition/routing, guarded group pool,
+arithmetic anchor mapping, and whole-extent atomic claim implemented; external
+large heads/descriptors, VM composition, and public dispatch remain
 
 ## Contract and boundary
 
@@ -122,10 +122,12 @@ the former standalone chunk algorithm.
 Raw commands and measurements are in
 [`benchmark-results/2026-08-25-large-zone-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-large-zone-wsl2-aarch64.txt).
 
-## Next boundary
+## Materialized pool and next boundary
 
-The next checkpoint materializes zone groups and adds a compact external
-large-head lifecycle, descriptor-last publication, payload commit
-rollback/quarantine, arithmetic free routing, and protected-payload tests. Only
-complete allocation/free lifecycle data and internal/virtual/RSS fragmentation
-can choose the 256-KiB versus 1-MiB cutover.
+The [guarded large pool](large-pool.md) now materializes every generated group
+in separately mapped metadata, with an immutable page-separated directory and
+bounded cross-group selection. The next checkpoint adds a compact external
+large-head lifecycle, descriptor-last publication, payload commit rollback or
+quarantine, arithmetic free routing, and protected-payload tests. Only complete
+allocation/free lifecycle data and internal/virtual/RSS fragmentation can
+choose the 256-KiB versus 1-MiB cutover.

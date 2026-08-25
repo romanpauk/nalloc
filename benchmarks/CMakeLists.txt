@@ -15,6 +15,7 @@ add_executable(
   geometry_benchmark.cpp
   production_manifest_plane_benchmark.cpp
   production_large_partition_benchmark.cpp
+  production_large_pool_benchmark.cpp
   production_large_zone_benchmark.cpp
   production_medium_runtime_benchmark.cpp
   production_metadata_commit_benchmark.cpp

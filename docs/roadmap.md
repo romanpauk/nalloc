@@ -1,8 +1,7 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context medium
-allocation/free and fixed-partition large-zone geometry/whole-extent claiming,
-2026-08-25
+allocation/free and a guarded fixed-partition large-zone group pool, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -428,7 +427,9 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   per complete extent; no piecemeal multiword reservation. The generated table,
   arithmetic anchor mapping, and 256-extent lock-free leaf group are
   implemented. The generated fixed partition, compact route/group config, and
-  ordinary-pool boundary are also implemented; VM/runtime composition remains.
+  ordinary-pool boundary are also implemented. A guarded external metadata pool
+  now materializes every generated group behind a page-separated immutable
+  directory; large-head/descriptor and payload VM composition remain.
 - Experimental regime thresholds.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking is implemented for slab/medium page lifetimes;
@@ -470,10 +471,15 @@ atomically claims up to 256 complete extents using the same authoritative-leaf/
 advisory-summary mechanism as chunk claiming. The final one-eighth of every
 4-KiB geometry profile is now divided into immutable stride-aligned zone spans;
 compact arithmetic routes reconstruct zone/group/extent IDs, and node-pool
-bootstrap cannot cross the ordinary prefix. The next checkpoint materializes
-the generated zone groups, adds external large-head/descriptor publication and
-VM commit rollback, then compares the two cutovers with complete lifecycle and
-fragmentation data.
+bootstrap cannot cross the ordinary prefix. A separately mapped guarded pool
+now eagerly commits the fixed 12--100-KiB metadata working set and materializes
+all profile groups. Its immutable 25-zone directory occupies its own page;
+every shared atomic group occupies an independent cache line. Circular claim
+selection is lock-free, scans at most 11/41/164 groups for G1/G4/G16, and never
+accesses payload. The next checkpoint adds external large-head/descriptor
+publication, VM commit rollback, and complete-subrange huge-page preference for
+dense large payloads, then compares the two cutovers with complete lifecycle
+and fragmentation data.
 
 ## 9. Phase 6: density and reclamation policy
 

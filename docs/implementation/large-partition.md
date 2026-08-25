@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: immutable 4-KiB profile partition, checked chunk routing, and ordinary
-node-pool exclusion implemented; large-head publication and payload VM lifecycle
-remain
+Status: immutable 4-KiB profile partition, checked chunk routing, ordinary
+node-pool exclusion, and guarded group materialization implemented; large-head
+publication and payload VM lifecycle remain
 
 ## Contract
 
@@ -99,8 +99,9 @@ The complete development and ASan+UBSan suites, dependency-aware clang-tidy,
 clang-format, dependency-free Release build, and MinGW Windows x64 cross-build
 also pass.
 
-The next checkpoint must materialize separately mapped large groups and an
-external large head, then perform this transaction:
+The separately mapped [large pool](large-pool.md) now materializes all generated
+groups behind an immutable page-separated directory. The next checkpoint adds
+an external large head and performs this transaction:
 
 1. claim one complete extent;
 2. prepare all external metadata pages;

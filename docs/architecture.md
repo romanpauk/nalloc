@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 medium runtime and fixed-partition large-zone
-claim mechanism implemented, 2026-08-25
+Status: Phase 4 complete; Phase 5 medium runtime and guarded fixed-partition
+large-zone group pool implemented, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -1161,6 +1161,19 @@ offset. Zones compose as many 256-extent groups as needed. The geometry layout
 publishes the ordinary-prefix boundary and node pools cannot claim across it.
 Its 4-KiB payload base is 1-GiB aligned, so a stride-compatible power-of-two
 alignment remains valid after address reconstruction.
+
+A dedicated guarded metadata reservation now materializes all generated groups.
+Its immutable 128-byte zone directory occupies a complete 4-KiB page, leaving
+an independent future read-only/MPK protection boundary, and each mutable
+atomic group occupies one isolated 64-byte shared line beginning on the next
+page. G16/G4/G1 commit 100/32/12 KiB and contain 1,510/386/112 groups. Claim
+selection circularly scans at most the selected zone's 164/41/11 groups; hints
+and cursor distribution remain replaceable policy. Bootstrap validates and
+initializes before publishing `READY`, while failed OS cleanup preserves an
+exact cleanup-only reservation handle. Normal claim/release performs no lock,
+OS call, stored-pointer traversal, or payload access. See
+[implementation/large-pool.md](implementation/large-pool.md).
+
 Non-4-KiB profiles remain wholly ordinary until they receive page-size-specific
 large geometry. Payload commit, large descriptor/head publication, and the
 256-KiB/1-MiB cutover remain incomplete. Requests above 1 GiB remain
