@@ -138,5 +138,6 @@ Raw commands, variability, sizes, and assembly notes are in
 Phase 2 has a complete production path from guarded node bootstrap through
 owner registration, owned chunks/page runs, abandonment/recovery, and final
 slot reuse. Phase 3 now consumes this mechanism in the
-[explicit small-runtime engine](small-runtime.md). Phase 4's remote-free and
-thread-abandonment lifecycle is next.
+[explicit small-runtime engine](small-runtime.md). Phase 4 now connects its
+remote-free and thread-abandonment lifecycle in
+[abandoned-slab.md](abandoned-slab.md).

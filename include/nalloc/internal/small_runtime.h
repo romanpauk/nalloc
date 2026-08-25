@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 #define NALLOC_SMALL_THREAD_BYTES ((size_t)UINT16_C(416))
+#define NALLOC_SMALL_REAPER_BYTES ((size_t)UINT8_C(88))
 #define NALLOC_SMALL_RUNTIME_BYTES                                             \
   (sizeof(void *) * (size_t)UINT8_C(4) + (size_t)UINT8_C(8))
 
@@ -17,6 +18,11 @@ typedef uint8_t nalloc_small_thread_state;
 #define NALLOC_SMALL_THREAD_UNINITIALIZED UINT8_C(0)
 #define NALLOC_SMALL_THREAD_INACTIVE UINT8_C(1)
 #define NALLOC_SMALL_THREAD_REGISTERED UINT8_C(2)
+
+typedef uint8_t nalloc_small_reaper_state;
+
+#define NALLOC_SMALL_REAPER_INACTIVE UINT8_C(0)
+#define NALLOC_SMALL_REAPER_CLAIMED UINT8_C(1)
 
 typedef uint8_t nalloc_small_outcome;
 
@@ -57,10 +63,20 @@ typedef struct {
   uint8_t reserved;
 } nalloc_small_thread;
 
+/* Cold caller-owned progress state. A reaper that encounters a closing domain
+ * with an outstanding publisher retains its exact arena/token here so a later
+ * call can resume without global waiting or hidden allocation. */
+typedef struct {
+  nalloc_owner_domain domain;
+  nalloc_small_reaper_state state;
+  uint8_t reserved[7];
+} nalloc_small_reaper;
+
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_small_result) == 2U);
 static_assert(sizeof(nalloc_small_runtime) == NALLOC_SMALL_RUNTIME_BYTES);
 static_assert(sizeof(nalloc_small_thread) == NALLOC_SMALL_THREAD_BYTES);
+static_assert(sizeof(nalloc_small_reaper) == NALLOC_SMALL_REAPER_BYTES);
 static_assert(offsetof(nalloc_small_thread, active) == 0U);
 #else
 _Static_assert(sizeof(nalloc_small_result) == 2U,
@@ -69,6 +85,8 @@ _Static_assert(sizeof(nalloc_small_runtime) == NALLOC_SMALL_RUNTIME_BYTES,
                "runtime context contains four pointers and two words");
 _Static_assert(sizeof(nalloc_small_thread) == NALLOC_SMALL_THREAD_BYTES,
                "small thread state has a fixed 416-byte footprint");
+_Static_assert(sizeof(nalloc_small_reaper) == NALLOC_SMALL_REAPER_BYTES,
+               "small reaper retains one compact owner domain");
 _Static_assert(offsetof(nalloc_small_thread, active) == 0U,
                "active IDs remain first for the hot allocation path");
 #endif
@@ -147,6 +165,26 @@ nalloc_small_deallocate_checked(const nalloc_small_runtime *runtime,
  * the owner-domain slot. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_thread_close(
     const nalloc_small_runtime *runtime, nalloc_small_thread *thread);
+
+/* The caller has made this registered thread quiescent. Slabs and chunks stay
+ * under the immutable stable token; successful abandonment discards only the
+ * private 416-byte thread view and remains discoverable even if hint signaling
+ * was interrupted. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_thread_abandon(
+    const nalloc_small_runtime *runtime, nalloc_small_thread *thread);
+
+bool nalloc_small_reaper_initialize(nalloc_small_reaper *reaper);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_small_reaper_is_canonical(const nalloc_small_runtime *runtime,
+                                 const nalloc_small_reaper *reaper);
+
+/* Claims at most one abandoned stable domain. Live slabs are drained but never
+ * made allocatable by the reaper: the domain is republished ABANDONED until all
+ * objects have returned. Proved-empty slabs/chunks are retired and the slot is
+ * closed. RETRYABLE preserves CLAIMED progress for a later call. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_reaper_try_reclaim(
+    const nalloc_small_runtime *runtime, nalloc_small_reaper *reaper,
+    uint8_t start_group, uint8_t group_budget);
 
 #ifdef __cplusplus
 } // extern "C"

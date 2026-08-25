@@ -198,7 +198,8 @@ Raw environment, commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-The first Phase 4 remote-free/drain checkpoint is complete in
-[remote-active-slab.md](remote-active-slab.md). Older-full-slab discovery and
-abandoned-owner reclamation are next. Normal-signature C allocation, process
-bootstrap, TLS selection, and optional interposition remain Phase 7.
+Phase 4 remote-free/drain is complete in
+[remote-active-slab.md](remote-active-slab.md), older-full-slab discovery in
+[remote-polling.md](remote-polling.md), and stable-domain empty-only reclamation
+in [abandoned-slab.md](abandoned-slab.md). Normal-signature C allocation,
+process bootstrap, TLS selection, and optional interposition remain Phase 7.

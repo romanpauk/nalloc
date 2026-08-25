@@ -45,14 +45,16 @@ close proves publishers and returned runs quiescent. Phase 3 now composes these
 pieces with every generated C40 slab class in an explicit-context small-runtime
 engine: an exact 416-byte pointer-free owner state, bounded automatic chunk
 refill, arithmetic same-owner free routing, density policy, and complete close.
-The complete remote/thread lifecycle and normal-signature allocation/TLS
-bootstrap remain later work. The first Phase 4 checkpoint routes cross-owner
+Normal-signature allocation/TLS bootstrap remains later work. Phase 4 routes cross-owner
 frees to one release RMW in the isolated remote slab shadow, acquire-drains the
 active slab on exhaustion, and drains every slab during final close without
 adding metadata. Bounded owner-side metadata polling now discovers non-active
 remote returns without adding a second remote-free atomic or growing the
-416-byte thread state. Abandoned-owner slab reclamation remains the next Phase
-4 boundary. No public allocation API exists yet.
+416-byte thread state. Quiescent threads now publish their stable domain to an
+88-byte caller-owned reaper, which drains but never allocates from live slabs,
+reabandons them, and retires only proved-empty slabs/chunks after the final
+remote return. Phase 4 mechanism work is complete; cold-payload and cache-line
+counter evidence remains before Phase 5. No public allocation API exists yet.
 
 Start with:
 

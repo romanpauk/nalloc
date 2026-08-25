@@ -2,8 +2,8 @@
 
 Date: 2026-08-25
 
-Status: implemented first Phase 4 checkpoint; bounded non-active discovery is
-now implemented separately and abandoned-owner reclamation remains
+Status: implemented first Phase 4 checkpoint; bounded non-active discovery and
+abandoned-owner reclamation are implemented separately
 
 ## Boundary and ownership
 
@@ -97,10 +97,10 @@ older returns through the one-RMW-preserving owner cursor in
 [remote-polling.md](remote-polling.md); no owner-wide notification atomic was
 added.
 
-Abandoned-domain adoption already preserves the external slab records and
-immutable descriptor owner token, but its reaper does not yet drain/reclassify
-slabs. Final remote return enabling abandoned reclamation remains a required
-Phase 4 gate.
+Abandoned-domain adoption preserves the external slab records and immutable
+descriptor owner token. Its integrated reaper now drains and reclassifies slabs
+without allocating from live domains; see
+[abandoned-slab.md](abandoned-slab.md).
 
 ## Verification and measured cost
 
@@ -147,5 +147,6 @@ Raw commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-Connect the same external drain and empty proof to abandoned-domain adoption
-and reclamation while preserving empty-only lifetime transfer.
+The external drain and empty proof are now connected to abandoned-domain
+reclamation in [abandoned-slab.md](abandoned-slab.md). Cold-payload residency
+and HITM/cache-line measurements remain the Phase 4 evidence boundary.

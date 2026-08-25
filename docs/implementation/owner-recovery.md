@@ -9,6 +9,9 @@ transaction. It revives an abandoned ownership domain under its original
 compact token. It now drains and reconciles one acquire-detached returned-run
 chain through the guarded production run plane. Manifest publication and
 resolution now use the guarded production plane rather than injected storage.
+Range-aware entry points map a node-local record array and abandoned bitmap
+onto nonzero global token/manifest slots; the small-slab reaper consumes them in
+[abandoned-slab.md](abandoned-slab.md).
 
 ## Contract and boundary
 
@@ -167,4 +170,5 @@ directory, and claim groups and prepares its complete registry range.
 [Production owner-domain registration](owner-domain.md) now replaces fixture
 records for fresh activation and final close. The Phase 3 small allocator can
 consume the recovered or freshly registered 80-byte arena through the same
-owner-local representation.
+owner-local representation. Phase 4 now uses that representation only for
+exclusive reaper maintenance and never allocates from a recovered live slab.

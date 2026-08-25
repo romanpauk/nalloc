@@ -1,8 +1,9 @@
 # nalloc implementation roadmap
 
-Status: Phase 4 in progress, 2026-08-25
+Status: Phase 4 measurement in progress, 2026-08-25
 
-Implementation status: Phases 0 through 3 are complete; Phase 4 is in progress.
+Implementation status: Phases 0 through 3 are complete; Phase 4 mechanisms are
+complete and its final platform-counter evidence is in progress.
 Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
 slot-index, and Linux discard/refault results; cross-platform runtime probes
@@ -55,8 +56,11 @@ owner acquire-drains the active slab only after local exhaustion, and final
 close drains every described slab. Four-thread integrated fan-in, the existing
 OR/exchange race model, Release assembly, and footprint evidence are recorded.
 Bounded owner-side polling now discovers older full slabs during continued
-allocation without changing remote free. Abandoned-owner slab reclamation
-remains.
+allocation without changing remote free. Stable-domain thread abandonment and
+range-aware reaper adoption now drain external remote records, reabandon live
+slabs without allocating from them, retire only exact-empty slabs/chunks, and
+retain resumable close state around paused publishers. Cold-payload residency
+and HITM/cache-line counter evidence remain before Phase 5.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -346,7 +350,10 @@ bounded final-close drain are implemented in
 The implementation adds no metadata bytes and preserves the local fast path.
 Bounded one-RMW-preserving discovery for older full slabs is implemented in
 [implementation/remote-polling.md](implementation/remote-polling.md).
-Adopter-side slab reclamation remains before Phase 4 is complete.
+Stable-owner, empty-only abandoned slab reclamation is implemented in
+[implementation/abandoned-slab.md](implementation/abandoned-slab.md). All
+mechanism deliverables are complete. Cold-payload residency/page-fault and
+cache-line invalidation/HITM measurements remain where supported.
 
 ### Deliverables
 
@@ -581,7 +588,10 @@ flags, allocator revision, affinity, page size, and THP state.
 14. **Active remote return:** immutable descriptor routing, one release bitmap
     RMW, exhaustion-triggered owner drain, routed small-runtime free, bounded
     non-active polling, and final close drain are implemented without new
-    persistent metadata. Abandoned-owner slab reclamation remains Phase 4 work.
+    persistent metadata. Stable-domain abandonment, range-aware one-winner
+    reaping, live reabandonment, exact-empty slab/chunk retirement, final remote
+    return progress, and resumable close use an 88-byte caller-owned cold
+    handle without growing the 416-byte owner state.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.
@@ -604,7 +614,7 @@ GoogleTest/Benchmark and sanitizer processes independent during validation.
 | Density thresholds | unset per-class policy | Phase 6 |
 | Remote drain | low/empty local bits | Phase 4 |
 | Live-owner stealing | disabled | invariant |
-| Abandoned-owner adoption | CAS by one adopter | Phase 4 |
+| Abandoned-owner adoption | one-reaper CAS; empty-only reuse implemented | Phase 4 |
 | Multi-chunk runs | fixed-size extent zones; helping only if justified | Phase 5 |
 | Discard mode/delay | adaptive retained cache | Phase 6 |
 | Fully inlined classes | measured subset | Phase 7 |

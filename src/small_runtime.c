@@ -1,5 +1,7 @@
 #include "nalloc/internal/small_runtime.h"
 
+#include "nalloc/internal/owner_recovery.h"
+
 static nalloc_small_result
 nalloc_small_result_make(nalloc_small_outcome outcome,
                          nalloc_vm_status operation_status) {
@@ -438,6 +440,233 @@ nalloc_small_thread_close(const nalloc_small_runtime *runtime,
        !nalloc_owner_domain_is_registered(&thread->domain)) &&
       !nalloc_small_thread_initialize(thread)) {
     return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+  }
+  return result;
+}
+
+static nalloc_small_result
+nalloc_small_recovery_result(nalloc_owner_recovery_result result) {
+  switch (result) {
+  case NALLOC_OWNER_RECOVERY_OK:
+  case NALLOC_OWNER_RECOVERY_UNSIGNALED:
+    return nalloc_small_result_make(NALLOC_SMALL_OK, NALLOC_VM_OK);
+  case NALLOC_OWNER_RECOVERY_NONE:
+    return nalloc_small_result_make(NALLOC_SMALL_UNAVAILABLE, NALLOC_VM_OK);
+  case NALLOC_OWNER_RECOVERY_REJECTED:
+  case NALLOC_OWNER_RECOVERY_STATE_MISMATCH:
+  case NALLOC_OWNER_RECOVERY_METADATA_UNAVAILABLE:
+    return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE, NALLOC_VM_OK);
+  case NALLOC_OWNER_RECOVERY_QUARANTINED:
+  case NALLOC_OWNER_RECOVERY_STRANDED:
+    return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+  default:
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    NALLOC_VM_INVALID_ARGUMENT);
+  }
+}
+
+nalloc_small_result
+nalloc_small_thread_abandon(const nalloc_small_runtime *runtime,
+                            nalloc_small_thread *thread) {
+  nalloc_node_pool_components components;
+  if (!nalloc_small_thread_is_canonical(runtime, thread) ||
+      thread->state != NALLOC_SMALL_THREAD_REGISTERED ||
+      !nalloc_node_pool_resolve(runtime->pool, runtime->layout, &components)) {
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    NALLOC_VM_INVALID_ARGUMENT);
+  }
+  const nalloc_owner_recovery_result abandoned =
+      nalloc_owner_recovery_abandon_range(
+          components.abandoned, components.registry_records,
+          components.first_slot, components.slot_count, &thread->domain.arena,
+          runtime->layout, runtime->backend, thread->domain.arena.owner);
+  const nalloc_small_result result = nalloc_small_recovery_result(abandoned);
+  if (result.outcome == NALLOC_SMALL_OK &&
+      !nalloc_small_thread_initialize(thread)) {
+    return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+  }
+  return result;
+}
+
+bool nalloc_small_reaper_initialize(nalloc_small_reaper *reaper) {
+  if (reaper == NULL || !nalloc_owner_domain_initialize(&reaper->domain)) {
+    return false;
+  }
+  reaper->state = NALLOC_SMALL_REAPER_INACTIVE;
+  for (size_t index = 0U; index < sizeof(reaper->reserved); ++index) {
+    reaper->reserved[index] = 0U;
+  }
+  return true;
+}
+
+static bool
+nalloc_small_reaper_reserved_is_zero(const nalloc_small_reaper *reaper) {
+  for (size_t index = 0U; index < sizeof(reaper->reserved); ++index) {
+    if (reaper->reserved[index] != 0U) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool nalloc_small_reaper_is_canonical(const nalloc_small_runtime *runtime,
+                                      const nalloc_small_reaper *reaper) {
+  if (!nalloc_small_runtime_is_canonical(runtime) || reaper == NULL ||
+      !nalloc_small_reaper_reserved_is_zero(reaper) ||
+      !nalloc_owner_domain_is_canonical(&reaper->domain, runtime->pool,
+                                        runtime->layout)) {
+    return false;
+  }
+  if (reaper->state == NALLOC_SMALL_REAPER_INACTIVE) {
+    return !nalloc_owner_domain_is_registered(&reaper->domain);
+  }
+  return reaper->state == NALLOC_SMALL_REAPER_CLAIMED &&
+         nalloc_owner_domain_is_registered(&reaper->domain);
+}
+
+static nalloc_small_result
+nalloc_small_reaper_scan_slabs(const nalloc_small_runtime *runtime,
+                               nalloc_small_reaper *reaper, bool *has_live) {
+  nalloc_page_arena *const arena = &reaper->domain.arena;
+  bool live = false;
+  for (uint8_t entry = 0U; entry < arena->chunk_count; ++entry) {
+    if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U) {
+      continue;
+    }
+    const uint32_t first = arena->entries[entry].chunk.value
+                           << NALLOC_CHUNK_PAGE_SHIFT;
+    const uint32_t remaining = runtime->layout->geometry.page_count - first;
+    const uint16_t page_count = remaining < NALLOC_CHUNK_PAGES
+                                    ? (uint16_t)remaining
+                                    : (uint16_t)NALLOC_CHUNK_PAGES;
+    for (uint16_t local = 0U; local < page_count; ++local) {
+      nalloc_slab_snapshot snapshot;
+      nalloc_slab_probe_outcome outcome = nalloc_slab_snapshot_checked(
+          runtime->layout, arena->owner, nalloc_page_id_make(first + local),
+          &snapshot);
+      if (outcome == NALLOC_SLAB_PROBE_NOT_TARGET) {
+        continue;
+      }
+      if (outcome != NALLOC_SLAB_PROBE_READY) {
+        return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+      }
+      nalloc_bitmap_drain_result drained;
+      if (!nalloc_slab_drain_remote_checked(runtime->layout, arena->owner,
+                                            snapshot.size_class,
+                                            snapshot.anchor, &drained) ||
+          drained.overlap_with_local) {
+        return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+      }
+      outcome = nalloc_slab_snapshot_checked(runtime->layout, arena->owner,
+                                             snapshot.anchor, &snapshot);
+      if (outcome != NALLOC_SLAB_PROBE_READY) {
+        return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+      }
+      const nalloc_size_class_record *const record =
+          nalloc_size_class_record_for(snapshot.size_class);
+      if (snapshot.available != nalloc_size_class_slot_count(record) ||
+          snapshot.remote_pending != 0U) {
+        live = true;
+        continue;
+      }
+      if (!nalloc_slab_retire_empty(arena, runtime->layout, snapshot.size_class,
+                                    snapshot.anchor)) {
+        return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+      }
+    }
+  }
+  *has_live = live;
+  return nalloc_small_result_make(NALLOC_SMALL_OK, NALLOC_VM_OK);
+}
+
+static nalloc_small_result nalloc_small_reaper_release_chunks(
+    const nalloc_small_runtime *runtime, nalloc_small_reaper *reaper,
+    const nalloc_node_pool_components *components) {
+  while (reaper->domain.arena.chunk_count != 0U) {
+    const uint8_t entry =
+        (uint8_t)(reaper->domain.arena.chunk_count - UINT8_C(1));
+    const nalloc_small_result result =
+        nalloc_small_arena_result(nalloc_page_arena_retire_empty(
+            &reaper->domain.arena, entry, components->claim_directory,
+            components->claim_groups, components->group_count,
+            runtime->layout));
+    if (result.outcome != NALLOC_SMALL_OK) {
+      return result;
+    }
+  }
+  return nalloc_small_result_make(NALLOC_SMALL_OK, NALLOC_VM_OK);
+}
+
+nalloc_small_result
+nalloc_small_reaper_try_reclaim(const nalloc_small_runtime *runtime,
+                                nalloc_small_reaper *reaper,
+                                uint8_t start_group, uint8_t group_budget) {
+  nalloc_node_pool_components components;
+  if (!nalloc_small_reaper_is_canonical(runtime, reaper) ||
+      !nalloc_node_pool_resolve(runtime->pool, runtime->layout, &components)) {
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    NALLOC_VM_INVALID_ARGUMENT);
+  }
+  const uint8_t abandoned_group_count =
+      (uint8_t)((components.slot_count + NALLOC_ABANDONED_SET_GROUP_BITS -
+                 UINT16_C(1)) /
+                NALLOC_ABANDONED_SET_GROUP_BITS);
+  if (start_group >= abandoned_group_count || group_budget == 0U ||
+      group_budget > abandoned_group_count) {
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    NALLOC_VM_INVALID_ARGUMENT);
+  }
+
+  if (reaper->state == NALLOC_SMALL_REAPER_INACTIVE) {
+    nalloc_owner_token token = nalloc_owner_token_invalid();
+    const nalloc_owner_recovery_result adopted =
+        nalloc_owner_recovery_try_adopt_range(
+            components.abandoned, components.registry_records,
+            components.first_slot, components.slot_count, runtime->layout,
+            start_group, group_budget, &reaper->domain.arena, &token);
+    const nalloc_small_result result = nalloc_small_recovery_result(adopted);
+    if (result.outcome != NALLOC_SMALL_OK) {
+      return result;
+    }
+    if (!nalloc_owner_token_equal(token, reaper->domain.arena.owner)) {
+      return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+    }
+    reaper->state = NALLOC_SMALL_REAPER_CLAIMED;
+  }
+
+  bool has_live = false;
+  nalloc_small_result result =
+      nalloc_small_reaper_scan_slabs(runtime, reaper, &has_live);
+  if (result.outcome != NALLOC_SMALL_OK) {
+    return result;
+  }
+  if (has_live) {
+    const nalloc_owner_recovery_result abandoned =
+        nalloc_owner_recovery_abandon_range(
+            components.abandoned, components.registry_records,
+            components.first_slot, components.slot_count, &reaper->domain.arena,
+            runtime->layout, runtime->backend, reaper->domain.arena.owner);
+    result = nalloc_small_recovery_result(abandoned);
+    if (result.outcome != NALLOC_SMALL_OK) {
+      return result;
+    }
+    if (!nalloc_small_reaper_initialize(reaper)) {
+      return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+    }
+    return nalloc_small_result_make(NALLOC_SMALL_NOT_EMPTY, NALLOC_VM_OK);
+  }
+
+  result = nalloc_small_reaper_release_chunks(runtime, reaper, &components);
+  if (result.outcome != NALLOC_SMALL_OK) {
+    return result;
+  }
+  result = nalloc_small_domain_result(nalloc_owner_domain_close(
+      runtime->pool, runtime->layout, &reaper->domain));
+  if (result.outcome == NALLOC_SMALL_OK ||
+      !nalloc_owner_domain_is_registered(&reaper->domain)) {
+    if (!nalloc_small_reaper_initialize(reaper)) {
+      return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+    }
   }
   return result;
 }

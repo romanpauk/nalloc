@@ -1,6 +1,6 @@
 # nalloc architecture
 
-Status: Phase 4 in progress, 2026-08-25
+Status: Phase 4 measurement in progress, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -12,7 +12,8 @@ At initial design time the repository contained one commit and a two-line
 README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
 foundation, isolated Phase 0A experiments, the complete Phase 1 and Phase 2
-production mechanisms, and the Phase 3 explicit-context small-runtime engine.
+production mechanisms, the Phase 3 explicit-context small-runtime engine, and
+the complete Phase 4 remote-free/thread-lifecycle mechanisms.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -715,16 +716,23 @@ OWNED -------------> EMPTY -> OWNED (new lifetime)
 Remote pending is bitmap state, not redundant lifecycle state. Full/dense/sparse
 are owner-local policy categories.
 
-At thread exit the owner stops allocation, drains, publishes nonempty slabs to
-the node abandoned set, then release-marks them abandoned. Remote frees continue
-to permanent remote records. A node reaper drains until empty, then returns
-pages.
+At thread exit the owner stops allocation, publishes its exact arena manifest,
+release-marks the stable domain abandoned, signals the node-local set, and
+discards only its private view. Remote frees continue to permanent remote
+records. One reaper restores exclusive maintenance permission under the
+unchanged token, drains external records, and retires exact-empty slabs. If any
+object remains live it republishes the reduced domain as abandoned; it never
+puts those slabs into an allocation table. An 88-byte caller-owned reaper
+handle retains a zero-chunk closing domain when a publisher is paused, so the
+call returns instead of waiting and can resume later.
 
 An abandoned live slab is not adopted for allocation. Empty reuse begins a new
 lifetime after no legitimate old free can exist; descriptors/owner are
 republished and state reset. Live adoption is a future experimental protocol,
 not baseline complexity. Stable ownership also tends to place different
 threads' objects on different cache lines, reducing application false sharing.
+The integrated protocol and its remote-free/retirement ordering argument are in
+[implementation/abandoned-slab.md](implementation/abandoned-slab.md).
 
 ## 9. Density and fragmentation policy
 
@@ -1205,6 +1213,8 @@ Stable mechanisms:
 - compact node-backed owner registration and nonblocking final slot reuse;
 - stable-domain abandonment, validated recovery, returned-run reconciliation,
   rejection rollback, and exact-domain quarantine;
+- empty-only abandoned-slab drain/reabandon/reclamation with resumable cold
+  reaper state;
 - hierarchical page/run allocation;
 - generated size-class mapper interface;
 - zero-cost-when-disabled statistics primitives.

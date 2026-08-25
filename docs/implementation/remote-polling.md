@@ -3,7 +3,7 @@
 Date: 2026-08-25
 
 Status: implemented Phase 4 owner-side discovery; abandoned-owner reclamation
-remains
+is implemented separately
 
 ## Decision and ownership
 
@@ -90,6 +90,7 @@ Raw commands and variability are in
 
 ## Next boundary
 
-Connect external slab drain/empty classification to abandoned-domain adoption
-and reclamation. Keep live slabs non-adoptable and transfer only proved-empty
-storage into a new lifetime.
+External drain/empty classification is now connected to stable-domain
+abandonment and empty-only reclamation in
+[abandoned-slab.md](abandoned-slab.md). Remaining Phase 4 work is platform
+evidence for cold-payload frees and cache-line invalidation counters.

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -14,6 +15,7 @@
 namespace {
 
 constexpr std::uint32_t runtime_group_count = 2U;
+constexpr std::uint16_t runtime_first_slot = 65U;
 constexpr std::uint16_t runtime_slot_count = 8U;
 
 class SmallRuntimePlatform : public ::testing::Test {
@@ -27,7 +29,8 @@ protected:
     }
     if (nalloc_node_pool_bootstrap(
             backend_, &layout_,
-            {0U, runtime_group_count, 0U, runtime_slot_count}, &pool_)
+            {0U, runtime_group_count, runtime_first_slot, runtime_slot_count},
+            &pool_)
             .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY) {
       return;
     }
@@ -88,6 +91,8 @@ protected:
 TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
   EXPECT_EQ(sizeof(nalloc_small_thread), NALLOC_SMALL_THREAD_BYTES);
   EXPECT_EQ(sizeof(nalloc_small_thread), 416U);
+  EXPECT_EQ(sizeof(nalloc_small_reaper), NALLOC_SMALL_REAPER_BYTES);
+  EXPECT_EQ(sizeof(nalloc_small_reaper), 88U);
   EXPECT_EQ(offsetof(nalloc_small_thread, active), 0U);
   EXPECT_EQ(offsetof(nalloc_small_thread, domain), 328U);
   EXPECT_EQ(sizeof(nalloc_small_result), 2U);
@@ -476,6 +481,185 @@ TEST_F(SmallRuntimePlatform, RandomOperationsMatchIndependentLiveSet) {
   }
   EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
             NALLOC_SMALL_OK);
+}
+
+TEST_F(SmallRuntimePlatform,
+       AbandonedEmptySlabIsReclaimedAndRegistrySlotCanBeReused) {
+  require_runtime();
+  const std::uintptr_t address = allocate(64U);
+  const nalloc_owner_token old_owner = thread_.domain.arena.owner;
+  std::uint16_t old_slot = 0U;
+  std::uint32_t old_generation = 0U;
+  ASSERT_TRUE(nalloc_owner_registry_token_decode(old_owner, &old_slot,
+                                                 &old_generation));
+  EXPECT_EQ(old_slot, runtime_first_slot);
+  nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+
+  nalloc_small_reaper reaper{};
+  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
+  ASSERT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(thread_.state, NALLOC_SMALL_THREAD_INACTIVE);
+  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
+
+  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 0U, &thread_).outcome,
+            NALLOC_SMALL_OK);
+  std::uint16_t new_slot = 0U;
+  std::uint32_t new_generation = 0U;
+  ASSERT_TRUE(nalloc_owner_registry_token_decode(thread_.domain.arena.owner,
+                                                 &new_slot, &new_generation));
+  EXPECT_EQ(new_slot, old_slot);
+  EXPECT_GT(new_generation, old_generation);
+  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_OK);
+}
+
+TEST_F(SmallRuntimePlatform,
+       LiveAbandonedSlabIsRepublishedUntilFinalRemoteReturn) {
+  require_runtime();
+  nalloc_small_thread peer{};
+  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+            NALLOC_SMALL_OK);
+  const std::uintptr_t address = allocate(64U);
+  // The test acts as the user; abandonment, reaping, and remote free must not
+  // use the payload for allocator bookkeeping.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  *reinterpret_cast<std::uint8_t *>(address) = UINT8_C(0xa7);
+  // NOLINTEND(performance-no-int-to-ptr)
+  const nalloc_owner_token owner = thread_.domain.arena.owner;
+
+  nalloc_small_reaper reaper{};
+  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
+  ASSERT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
+            NALLOC_SMALL_NOT_EMPTY);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  EXPECT_EQ(*reinterpret_cast<const std::uint8_t *>(address), UINT8_C(0xa7));
+  // NOLINTEND(performance-no-int-to-ptr)
+
+  nalloc_owner_registry_record *record = nullptr;
+  ASSERT_TRUE(nalloc_registry_plane_resolve_token(&layout_, owner, &record));
+  nalloc_owner_registry_snapshot snapshot{};
+  ASSERT_TRUE(nalloc_owner_registry_snapshot_read(record, &snapshot));
+  EXPECT_EQ(snapshot.state, NALLOC_OWNER_REGISTRY_ABANDONED);
+
+  nalloc_small_deallocate_routed_unchecked(&peer, &layout_, address);
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  EXPECT_EQ(*reinterpret_cast<const std::uint8_t *>(address), UINT8_C(0xa7));
+  // NOLINTEND(performance-no-int-to-ptr)
+  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
+  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
+            NALLOC_SMALL_OK);
+}
+
+TEST_F(SmallRuntimePlatform,
+       ReaperRetainsClosingDomainUntilPausedPublisherReleases) {
+  require_runtime();
+  const std::uintptr_t address = allocate(64U);
+  nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+  const nalloc_owner_token owner = thread_.domain.arena.owner;
+  nalloc_owner_registry_record *record = nullptr;
+  ASSERT_TRUE(nalloc_registry_plane_resolve_token(&layout_, owner, &record));
+  ASSERT_EQ(nalloc_owner_registry_publisher_acquire(record, owner),
+            NALLOC_OWNER_REGISTRY_OK);
+
+  nalloc_small_reaper reaper{};
+  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
+  ASSERT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
+            NALLOC_SMALL_RETRYABLE);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_CLAIMED);
+  EXPECT_EQ(reaper.domain.arena.chunk_count, 0U);
+  EXPECT_TRUE(nalloc_small_reaper_is_canonical(&runtime_, &reaper));
+
+  ASSERT_EQ(nalloc_owner_registry_publisher_release(record, owner),
+            NALLOC_OWNER_REGISTRY_OK);
+  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
+}
+
+TEST_F(SmallRuntimePlatform,
+       ConcurrentFinalRemoteReturnsRaceWithReaperWithoutLoss) {
+  require_runtime();
+  constexpr std::size_t peer_count = 4U;
+  const nalloc_class_id size_class = nalloc_class_id_make(0U);
+  const std::size_t size =
+      nalloc_size_class_size(nalloc_size_class_record_for(size_class));
+  const std::size_t slot_count =
+      nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class));
+  std::vector<std::uintptr_t> objects;
+  objects.reserve(slot_count);
+  for (std::size_t slot = 0U; slot < slot_count; ++slot) {
+    objects.push_back(allocate(size));
+  }
+
+  std::array<nalloc_small_thread, peer_count> peers{};
+  std::array<std::thread, peer_count> workers;
+  for (std::size_t peer = 0U; peer < peer_count; ++peer) {
+    ASSERT_TRUE(nalloc_small_thread_initialize(&peers[peer]));
+    ASSERT_EQ(
+        nalloc_small_thread_register(
+            &runtime_, static_cast<std::uint16_t>(peer + 1U), &peers[peer])
+            .outcome,
+        NALLOC_SMALL_OK);
+  }
+  nalloc_small_reaper reaper{};
+  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
+  ASSERT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_OK);
+
+  std::atomic<bool> start{false};
+  for (std::size_t peer = 0U; peer < peer_count; ++peer) {
+    workers[peer] = std::thread([&, peer] {
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      for (std::size_t slot = peer; slot < objects.size(); slot += peer_count) {
+        nalloc_small_deallocate_routed_unchecked(&peers[peer], &layout_,
+                                                 objects[slot]);
+      }
+    });
+  }
+  start.store(true, std::memory_order_release);
+
+  bool reclaimed = false;
+  for (std::size_t attempt = 0U; attempt < 10000U && !reclaimed; ++attempt) {
+    const nalloc_small_result result =
+        nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U);
+    if (result.outcome != NALLOC_SMALL_NOT_EMPTY &&
+        result.outcome != NALLOC_SMALL_OK) {
+      ADD_FAILURE() << "unexpected reaper outcome "
+                    << static_cast<unsigned>(result.outcome);
+      break;
+    }
+    reclaimed = result.outcome == NALLOC_SMALL_OK;
+    if (!reclaimed) {
+      std::this_thread::yield();
+    }
+  }
+  for (auto &worker : workers) {
+    worker.join();
+  }
+  if (!reclaimed) {
+    reclaimed =
+        nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome ==
+        NALLOC_SMALL_OK;
+  }
+  EXPECT_TRUE(reclaimed);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
+  for (auto &peer : peers) {
+    EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
+              NALLOC_SMALL_OK);
+  }
 }
 
 } // namespace

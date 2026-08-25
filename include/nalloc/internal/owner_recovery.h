@@ -35,6 +35,17 @@ nalloc_owner_recovery_abandon(nalloc_abandoned_set *set,
                               const nalloc_vm_backend *backend,
                               nalloc_owner_token token);
 
+/* Node-local form. Records and abandoned bits are indexed from first_slot,
+ * while the stable token and guarded manifest retain their global slot. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_owner_recovery_result
+nalloc_owner_recovery_abandon_range(nalloc_abandoned_set *set,
+                                    nalloc_owner_registry_record *records,
+                                    uint16_t first_slot, uint16_t record_count,
+                                    const nalloc_page_arena *arena,
+                                    const nalloc_geometry_layout *layout,
+                                    const nalloc_vm_backend *backend,
+                                    nalloc_owner_token token);
+
 /* Selects one abandoned domain, restores its private arena under the same
  * stable token, proves every referenced metadata page committed, validates the
  * exact external arena state, acquire-detaches and reconciles one returned-run
@@ -49,6 +60,16 @@ nalloc_owner_recovery_try_adopt(nalloc_abandoned_set *set,
                                 uint8_t start_group, uint8_t group_budget,
                                 nalloc_page_arena *arena,
                                 nalloc_owner_token *adopted_token);
+
+NALLOC_NOINLINE NALLOC_COLD nalloc_owner_recovery_result
+nalloc_owner_recovery_try_adopt_range(nalloc_abandoned_set *set,
+                                      nalloc_owner_registry_record *records,
+                                      uint16_t first_slot,
+                                      uint16_t record_count,
+                                      const nalloc_geometry_layout *layout,
+                                      uint8_t start_group, uint8_t group_budget,
+                                      nalloc_page_arena *arena,
+                                      nalloc_owner_token *adopted_token);
 
 #ifdef __cplusplus
 } // extern "C"

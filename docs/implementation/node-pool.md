@@ -127,5 +127,6 @@ Raw commands, variability, sizes, and assembly notes are in
 
 Production owner registration and final close now consume this node in
 [owner-domain.md](owner-domain.md), and Phase 3 composes that domain with every
-C40 slab class in [small-runtime.md](small-runtime.md). Phase 4's remote-free
-and thread-abandonment lifecycle is next.
+C40 slab class in [small-runtime.md](small-runtime.md). Phase 4's range-aware
+thread abandonment and reaper now consume the same node components in
+[abandoned-slab.md](abandoned-slab.md).
