@@ -89,7 +89,12 @@ TEST(LargeHead, PublishesRetiresAndReusesRetainedPhysicalState) {
   ASSERT_EQ(nalloc_large_head_finish_retire(record, retiring,
                                             retained(actual.committed_pages)),
             NALLOC_LARGE_HEAD_OK);
-  EXPECT_EQ(snapshot_of(record).state, NALLOC_LARGE_HEAD_AVAILABLE);
+  const nalloc_large_head_snapshot available = snapshot_of(record);
+  EXPECT_EQ(available.state, NALLOC_LARGE_HEAD_AVAILABLE);
+  nalloc_large_head_physical physical{};
+  ASSERT_TRUE(nalloc_large_head_physical_read(record, available, &physical));
+  EXPECT_EQ(physical.committed_pages, actual.committed_pages);
+  EXPECT_EQ(physical.flags, NALLOC_LARGE_HEAD_FLAG_COMMITTED);
 
   nalloc_large_head_physical observed{};
   nalloc_large_head_stamp second{};
@@ -104,6 +109,10 @@ TEST(LargeHead, PublishesRetiresAndReusesRetainedPhysicalState) {
   smaller.committed_pages = observed.committed_pages;
   ASSERT_EQ(nalloc_large_head_publish_live(record, second, smaller),
             NALLOC_LARGE_HEAD_OK);
+  physical = {99U, 99U, 99U, 99U};
+  EXPECT_FALSE(
+      nalloc_large_head_physical_read(record, snapshot_of(record), &physical));
+  EXPECT_EQ(physical.committed_pages, 99U);
   ASSERT_EQ(nalloc_large_head_begin_retire(record, &actual, &retiring),
             NALLOC_LARGE_HEAD_OK);
   EXPECT_EQ(actual.requested_size, NALLOC_LARGE_ZONE_PAGE_BYTES);

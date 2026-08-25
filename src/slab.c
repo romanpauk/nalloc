@@ -266,13 +266,17 @@ nalloc_slab_snapshot_checked(const nalloc_geometry_layout *layout,
       records.local->slot_count != nalloc_size_class_slot_count(size_record)) {
     return nalloc_slab_probe_invalid();
   }
+  nalloc_bitmap_snapshot bitmap;
+  if (!nalloc_bitmap_snapshot_checked(records.local, records.remote, &bitmap)) {
+    return nalloc_slab_probe_invalid();
+  }
   const nalloc_slab_snapshot candidate = {
       .anchor = anchor,
       .size_class = size_class,
       .reserved = 0U,
-      .available = nalloc_local_bitmap_available(records.local),
-      .remote_pending = nalloc_remote_bitmap_pending(records.remote,
-                                                     records.local->word_count),
+      .available = bitmap.available,
+      .remote_pending = bitmap.remote_pending,
+      .live = bitmap.live,
   };
   *snapshot = candidate;
   return NALLOC_SLAB_PROBE_READY;

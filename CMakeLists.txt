@@ -108,6 +108,7 @@ add_library(
   nalloc_core
   STATIC
     include/nalloc/internal/allocation_runtime.h
+    include/nalloc/internal/allocation_statistics.h
     include/nalloc/internal/allocation_policy.h
     include/nalloc/internal/atomic_slot_claim.h
     include/nalloc/internal/abandoned_set.h
@@ -159,6 +160,7 @@ add_library(
     include/nalloc/internal/vm.h
     src/abandoned_set.c
     src/allocation_runtime.c
+    src/allocation_statistics.c
     src/allocation_policy.c
     src/atomic_slot_claim.c
     src/active_slab.c

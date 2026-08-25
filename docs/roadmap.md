@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 4 complete; Phase 5 in progress with explicit-context C allocation
-semantics, a measured 1-MiB cutover, and medium in-place resize, 2026-08-25
+Status: Phase 5 explicit-context allocation/inspection scope complete; Phase 6
+density and reclamation policy next, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -94,10 +94,13 @@ dispatch and checked usable-size lookup access only external metadata. Checked
 multiplication/zeroing and metadata-derived `realloc` now provide retained-zero,
 in-capacity, moving-content, and failure-preservation semantics without headers.
 Distinct C/POSIX aligned rules now share that routing without headers. Requests
-above 1 GiB, large-extent in-place growth, statistics, normal-signature C
-symbols, implicit process bootstrap, and TLS remain. Same-owner medium realloc
-now uses a versioned external shape transaction to exact-claim or return an
-adjacent owner-local suffix without payload bookkeeping or metadata growth.
+above 1 GiB and large-extent in-place growth remain deliberate constraints;
+normal-signature C symbols, implicit process bootstrap, and TLS remain Phase 7.
+Same-owner medium realloc uses a versioned external shape transaction to
+exact-claim or return an adjacent owner-local suffix without payload
+bookkeeping or metadata growth. Exact owner and global-large statistics now
+derive live, remote-pending, retained, committed, quarantined, and unresolved
+state without persistent counters or payload access.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -458,7 +461,9 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   physical lifetimes. Same-owner medium in-place grow/shrink is implemented;
   large extent resize remains deferred.
 - Prefixed usable-size/statistics test APIs. Metadata-only usable size is
-  implemented for exact slab, medium, and large bases; statistics remain.
+  implemented for exact slab, medium, and large bases. Exact quiescent
+  owner/global-large snapshots derive state from existing metadata without
+  allocation/free counters; RSS and pressure telemetry remain Phase 6.
 
 ### Verification
 
@@ -557,6 +562,16 @@ adds no metadata, and leaves ordinary allocation/free unchanged. Retained
 grow+shrink pairs measure 214--557 ns with GCC and 228--584 ns with Clang over
 9-to-256-page samples. See
 [implementation/medium-runtime.md](implementation/medium-runtime.md).
+
+Counter-free statistics complete the Phase 5 inspection boundary. The
+128-byte owner output scans at most eight chunks and the 96-byte large output
+scans the fixed partition's generated extent capacity. Remote returns are
+reported separately from live allocations; committed physical state is not
+guessed for quarantined or unresolved units. The current G1 one-chunk owner
+scan measures 1.28--1.34 microseconds and its complete 112-group/24,004-extent
+large scan measures 290--310 microseconds. No runtime or allocator metadata
+layout grows. See
+[implementation/allocation-statistics.md](implementation/allocation-statistics.md).
 
 ## 9. Phase 6: density and reclamation policy
 

@@ -434,6 +434,27 @@ bool nalloc_large_head_fields_read(const nalloc_large_head_record *record,
          nalloc_large_head_record_reserved_is_zero(record);
 }
 
+bool nalloc_large_head_physical_read(
+    const nalloc_large_head_record *record,
+    nalloc_large_head_snapshot expected_snapshot,
+    nalloc_large_head_physical *physical) {
+  if (record == NULL || physical == NULL ||
+      expected_snapshot.state != NALLOC_LARGE_HEAD_AVAILABLE ||
+      atomic_load_explicit(&record->word, memory_order_acquire) !=
+          expected_snapshot.raw) {
+    return false;
+  }
+  const nalloc_large_head_physical candidate =
+      nalloc_large_head_record_physical(record);
+  if (record->requested_size != 0U || record->alignment_shift != 0U ||
+      !nalloc_large_head_record_reserved_is_zero(record) ||
+      !nalloc_large_head_physical_is_valid(record->zone, candidate)) {
+    return false;
+  }
+  *physical = candidate;
+  return true;
+}
+
 static bool nalloc_large_head_available_is_canonical(
     const nalloc_large_head_record *record) {
   return record->requested_size == 0U && record->alignment_shift == 0U &&

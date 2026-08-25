@@ -160,6 +160,42 @@ uint16_t nalloc_remote_bitmap_pending(const nalloc_remote_bitmap *bitmap,
   return pending;
 }
 
+bool nalloc_bitmap_snapshot_checked(const nalloc_local_bitmap *local,
+                                    const nalloc_remote_bitmap *remote,
+                                    nalloc_bitmap_snapshot *snapshot) {
+  if (!nalloc_local_bitmap_is_canonical(local) || remote == NULL ||
+      snapshot == NULL) {
+    return false;
+  }
+  nalloc_bitmap_snapshot candidate = {0U, 0U, 0U};
+  for (uint8_t word_index = 0U; word_index < NALLOC_BITMAP_MAX_WORDS;
+       ++word_index) {
+    const uint64_t valid =
+        nalloc_bitmap_valid_word(local->slot_count, word_index);
+    const uint64_t returned = atomic_load_explicit(
+        &remote->returned_words[word_index], memory_order_relaxed);
+    if ((returned & ~valid) != 0U ||
+        (returned & local->free_words[word_index]) != 0U) {
+      return false;
+    }
+    candidate.available =
+        (uint16_t)(candidate.available +
+                   nalloc_u64_population_count(local->free_words[word_index]));
+    candidate.remote_pending =
+        (uint16_t)(candidate.remote_pending +
+                   nalloc_u64_population_count(returned));
+  }
+  for (size_t index = 0U; index < sizeof(remote->padding); ++index) {
+    if (remote->padding[index] != 0U) {
+      return false;
+    }
+  }
+  candidate.live = (uint16_t)(local->slot_count - candidate.available -
+                              candidate.remote_pending);
+  *snapshot = candidate;
+  return true;
+}
+
 bool nalloc_remote_bitmap_atomics_are_lock_free(
     const nalloc_remote_bitmap *bitmap) {
   return bitmap != NULL && atomic_is_lock_free(&bitmap->returned_words[0]);

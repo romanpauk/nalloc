@@ -200,6 +200,31 @@ TEST(Bitmap, RemoteDuplicateAndOwnerOverlapAreReported) {
   EXPECT_TRUE(second.overlap_with_local);
 }
 
+TEST(Bitmap, ColdSnapshotDerivesDisjointLiveAndReturnedState) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(7U, 65U, true));
+  nalloc_local_bitmap *local = nalloc_test_local_bitmap(7U);
+  nalloc_remote_bitmap *remote = nalloc_test_remote_bitmap(7U);
+  nalloc_slot_id first = nalloc_slot_id_invalid();
+  nalloc_slot_id second = nalloc_slot_id_invalid();
+  ASSERT_TRUE(nalloc_local_bitmap_allocate(local, &first));
+  ASSERT_TRUE(nalloc_local_bitmap_allocate(local, &second));
+  ASSERT_TRUE(nalloc_remote_bitmap_return_checked(remote, 65U, second));
+
+  nalloc_bitmap_snapshot snapshot{};
+  ASSERT_TRUE(nalloc_bitmap_snapshot_checked(local, remote, &snapshot));
+  EXPECT_EQ(snapshot.available, 63U);
+  EXPECT_EQ(snapshot.remote_pending, 1U);
+  EXPECT_EQ(snapshot.live, 1U);
+
+  ASSERT_TRUE(nalloc_local_bitmap_return_checked(local, second));
+  const nalloc_bitmap_snapshot unchanged{7U, 8U, 9U};
+  snapshot = unchanged;
+  EXPECT_FALSE(nalloc_bitmap_snapshot_checked(local, remote, &snapshot));
+  EXPECT_EQ(snapshot.available, unchanged.available);
+  EXPECT_EQ(snapshot.remote_pending, unchanged.remote_pending);
+  EXPECT_EQ(snapshot.live, unchanged.live);
+}
+
 TEST(Bitmap, RemoteFastPathDrainsAcrossAllWords) {
   ASSERT_TRUE(nalloc_test_bitmap_records_reset(2U, 256U, false));
   nalloc_local_bitmap *local = nalloc_test_local_bitmap(2U);

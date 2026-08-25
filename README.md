@@ -78,8 +78,11 @@ regimes with overflow checks, external fresh-zero proofs, capacity reuse, and
 failure-preserving moves. Same-owner medium realloc can now exact-claim or
 return an adjacent page suffix through a versioned external shape transaction;
 busy adjacency falls back to moving without changing ordinary malloc/free.
-Distinct explicit-context `aligned_alloc` and POSIX
-rules now route exact alignments through the same mechanisms without headers.
+Cold owner and global-large statistics now derive live, remote-pending,
+retained, committed, quarantined, and unresolved state from existing external
+metadata without hot-path counters. Distinct explicit-context `aligned_alloc`
+and POSIX rules route exact alignments through the same mechanisms without
+headers.
 The public normal-signature allocation API remains later work. No public
 allocation API exists yet.
 

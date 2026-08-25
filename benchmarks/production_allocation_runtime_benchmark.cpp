@@ -5,6 +5,7 @@
 #include <benchmark/benchmark.h>
 
 #include "nalloc/internal/allocation_runtime.h"
+#include "nalloc/internal/allocation_statistics.h"
 
 namespace {
 
@@ -142,6 +143,58 @@ BENCHMARK_DEFINE_F(AllocationRuntimeFixture, usable_size_metadata_only)
 BENCHMARK_REGISTER_F(AllocationRuntimeFixture, usable_size_metadata_only)
     ->Arg(64)
     ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1)
+    ->Arg((1 << 20) + 1);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, owner_statistics_snapshot)
+(benchmark::State &state) {
+  if (!ready_ ||
+      size_ > nalloc_allocation_policy_medium_limit(runtime_.policy)) {
+    state.SkipWithError("allocation owner-statistics setup failed");
+    return;
+  }
+  nalloc_allocation_owner_statistics statistics{};
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    const bool captured = nalloc_allocation_owner_statistics_snapshot_checked(
+        &runtime_, &thread_.domain, &statistics);
+    benchmark::DoNotOptimize(statistics);
+    if (!captured) {
+      state.SkipWithError("allocation owner-statistics snapshot failed");
+      break;
+    }
+  }
+  state.counters["chunks"] = static_cast<double>(statistics.chunk_count);
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, owner_statistics_snapshot)
+    ->Arg(64)
+    ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_statistics_snapshot)
+(benchmark::State &state) {
+  if (!ready_ ||
+      size_ <= nalloc_allocation_policy_medium_limit(runtime_.policy)) {
+    state.SkipWithError("allocation large-statistics setup failed");
+    return;
+  }
+  nalloc_allocation_large_statistics statistics{};
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    const bool captured = nalloc_allocation_large_statistics_snapshot_checked(
+        &runtime_, &statistics);
+    benchmark::DoNotOptimize(statistics);
+    if (!captured) {
+      state.SkipWithError("allocation large-statistics snapshot failed");
+      break;
+    }
+  }
+  state.counters["extents"] = static_cast<double>(statistics.extent_capacity);
+  state.counters["groups"] = static_cast<double>(statistics.group_count);
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, large_statistics_snapshot)
     ->Arg((1 << 20) + 1);
 
 BENCHMARK_DEFINE_F(AllocationRuntimeFixture, calloc_retained_lifecycle)

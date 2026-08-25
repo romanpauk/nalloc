@@ -3,8 +3,9 @@
 Date: 2026-08-25
 
 Status: three-regime allocation/free/calloc/realloc/aligned dispatch,
-owner-local medium in-place resize, and metadata-only usable-size lookup
-implemented; normal-signature symbols and implicit TLS remain deferred
+owner-local medium in-place resize, metadata-only usable-size lookup, and
+counter-free statistics implemented; normal-signature symbols and implicit TLS
+remain deferred
 
 ## Boundary
 
@@ -262,12 +263,14 @@ Aligned-operation results are in
 [`benchmark-results/2026-08-25-aligned-allocation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-aligned-allocation-wsl2-aarch64.txt).
 Medium-resize results are in
 [`benchmark-results/2026-08-25-medium-resize-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-medium-resize-wsl2-aarch64.txt).
+The separate cold statistics scopes and costs are in
+[allocation-statistics.md](allocation-statistics.md).
 
 ## Next boundary
 
-Design and implement a cold prefixed statistics/snapshot boundary derived from
-external metadata and owner-local state without adding counters to allocation
-or free. Keep normal-signature symbols, implicit process bootstrap, and TLS in
-Phase 7. Large fixed-zone allocations continue to reuse only their already
-committed/requested capacity until a separately justified head resize protocol
-exists.
+Begin Phase 6 with replaceable retained-page thresholds and empty chunk/page
+cache policy, using exact snapshots as validation rather than adding mandatory
+operation counters. Keep normal-signature symbols, implicit process bootstrap,
+and TLS in Phase 7. Large fixed-zone allocations continue to reuse only their
+already committed/requested capacity until a separately justified head resize
+protocol exists.

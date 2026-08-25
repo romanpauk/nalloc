@@ -40,6 +40,7 @@ typedef struct {
   uint8_t reserved;
   uint16_t available;
   uint16_t remote_pending;
+  uint16_t live;
 } nalloc_slab_snapshot;
 
 typedef uint8_t nalloc_slab_probe_outcome;

@@ -47,9 +47,16 @@ typedef struct {
   bool overlap_with_local;
 } nalloc_bitmap_drain_result;
 
+typedef struct {
+  uint16_t available;
+  uint16_t remote_pending;
+  uint16_t live;
+} nalloc_bitmap_snapshot;
+
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_local_bitmap) == NALLOC_CACHE_LINE_BYTES);
 static_assert(alignof(nalloc_local_bitmap) == NALLOC_CACHE_LINE_BYTES);
+static_assert(sizeof(nalloc_bitmap_snapshot) == 6U);
 #else
 _Static_assert(sizeof(nalloc_local_bitmap) == NALLOC_CACHE_LINE_BYTES,
                "local bitmap must occupy one cache line");
@@ -61,6 +68,8 @@ _Static_assert(_Alignof(nalloc_remote_bitmap) == NALLOC_CACHE_LINE_BYTES,
                "remote bitmap must be cache-line aligned");
 _Static_assert(sizeof(nalloc_atomic_bitmap_word) == sizeof(uint64_t),
                "atomic bitmap words must remain compact");
+_Static_assert(sizeof(nalloc_bitmap_snapshot) == 6U,
+               "derived bitmap snapshots remain compact");
 #endif
 
 static inline uint8_t nalloc_bitmap_word_count(uint16_t slot_count) {
@@ -152,6 +161,13 @@ nalloc_remote_bitmap_drain_checked(nalloc_local_bitmap *local,
 
 NALLOC_NOINLINE NALLOC_COLD uint16_t nalloc_remote_bitmap_pending(
     const nalloc_remote_bitmap *bitmap, uint8_t word_count);
+/* Non-mutating exact inspection requires owner quiescence. Remote words are
+ * still atomic so a diagnostic weak snapshot cannot create a data race; an
+ * overlap or out-of-shape remote bit is rejected. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_bitmap_snapshot_checked(const nalloc_local_bitmap *local,
+                               const nalloc_remote_bitmap *remote,
+                               nalloc_bitmap_snapshot *snapshot);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_remote_bitmap_atomics_are_lock_free(const nalloc_remote_bitmap *bitmap);
 

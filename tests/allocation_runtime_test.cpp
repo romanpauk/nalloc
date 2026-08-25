@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "nalloc/internal/allocation_runtime.h"
+#include "nalloc/internal/allocation_statistics.h"
 
 namespace {
 
@@ -144,6 +145,23 @@ TEST(AllocationRuntime, FreezesCompactCompositionAndOutcomes) {
   EXPECT_FALSE(nalloc_allocation_runtime_is_canonical(nullptr));
 }
 
+TEST(AllocationStatistics, UsesOnlyCallerOwnedColdOutput) {
+  EXPECT_EQ(sizeof(nalloc_allocation_owner_statistics),
+            NALLOC_ALLOCATION_OWNER_STATISTICS_BYTES);
+  EXPECT_EQ(sizeof(nalloc_allocation_large_statistics),
+            NALLOC_ALLOCATION_LARGE_STATISTICS_BYTES);
+  nalloc_allocation_owner_statistics owner{};
+  nalloc_allocation_large_statistics large{};
+  owner.chunk_count = 1U;
+  large.group_count = 1U;
+  EXPECT_FALSE(nalloc_allocation_owner_statistics_snapshot_checked(
+      nullptr, nullptr, &owner));
+  EXPECT_FALSE(
+      nalloc_allocation_large_statistics_snapshot_checked(nullptr, &large));
+  EXPECT_EQ(owner.chunk_count, 1U);
+  EXPECT_EQ(large.group_count, 1U);
+}
+
 TEST_F(AllocationRuntimePlatform, DispatchesAllRegimesAndReportsUsableSize) {
   require_runtime();
   const std::size_t medium_limit =
@@ -169,6 +187,166 @@ TEST_F(AllocationRuntimePlatform, DispatchesAllRegimesAndReportsUsableSize) {
     EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, address)
                   .outcome,
               NALLOC_DISPATCH_OK);
+  }
+}
+
+TEST_F(AllocationRuntimePlatform,
+       StatisticsDeriveMixedLiveReturnedAndRetainedStateWithoutPayloadAccess) {
+  require_runtime(true);
+  const std::size_t small_size = 64U;
+  const std::size_t medium_size = layout_.page_size * 9U - 1U;
+  const std::size_t large_size =
+      nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U;
+  const std::uintptr_t small_live = allocate(small_size);
+  const std::uintptr_t small_returned = allocate(small_size);
+  const std::uintptr_t medium = allocate(medium_size);
+  const std::uintptr_t large = allocate(large_size);
+  ASSERT_EQ(
+      nalloc_allocation_deallocate_checked(&runtime_, &peer_, small_returned)
+          .outcome,
+      NALLOC_DISPATCH_OK);
+
+  const nalloc_class_id small_class = nalloc_size_class_map_small(small_size);
+  const nalloc_size_class_record *const small_record =
+      nalloc_size_class_record_for(small_class);
+  const nalloc_page_id small_page =
+      nalloc_geometry_page_id_unchecked(&layout_.geometry, small_live);
+  const std::uintptr_t small_descriptor_address =
+      nalloc_geometry_descriptor_unchecked(&layout_.geometry, small_page);
+  // Test deliberately inspects separately mapped descriptor metadata.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor small_descriptor =
+      *reinterpret_cast<const nalloc_page_descriptor *>(
+          small_descriptor_address);
+  // NOLINTEND(performance-no-int-to-ptr)
+  const nalloc_page_id small_anchor =
+      nalloc_geometry_page_id_in_same_chunk_unchecked(
+          small_page, nalloc_page_descriptor_slab_anchor(small_descriptor));
+  const std::uintptr_t small_payload =
+      nalloc_geometry_page_address_unchecked(&layout_.geometry, small_anchor);
+  const std::size_t small_span = nalloc_size_class_slab_bytes(small_record);
+  std::size_t large_usable = 0U;
+  ASSERT_TRUE(
+      nalloc_allocation_usable_size_checked(&runtime_, large, &large_usable));
+  ASSERT_EQ(nalloc_vm_protect(backend_, small_payload, small_span,
+                              NALLOC_VM_ACCESS_NONE),
+            NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_vm_protect(backend_, medium, layout_.page_size * 9U,
+                              NALLOC_VM_ACCESS_NONE),
+            NALLOC_VM_OK);
+  ASSERT_EQ(
+      nalloc_vm_protect(backend_, large, large_usable, NALLOC_VM_ACCESS_NONE),
+      NALLOC_VM_OK);
+
+  nalloc_allocation_owner_statistics owner{};
+  ASSERT_TRUE(nalloc_allocation_owner_statistics_snapshot_checked(
+      &runtime_, &thread_.domain, &owner));
+  EXPECT_EQ(owner.chunk_count, 1U);
+  EXPECT_EQ(owner.small_slab_count, 1U);
+  EXPECT_EQ(owner.small_live_objects, 1U);
+  EXPECT_EQ(owner.small_remote_pending_objects, 1U);
+  EXPECT_EQ(owner.small_live_usable_bytes, small_size);
+  EXPECT_EQ(owner.medium_live_runs, 1U);
+  EXPECT_EQ(owner.medium_remote_pending_runs, 0U);
+  EXPECT_EQ(owner.medium_live_requested_bytes, medium_size);
+  EXPECT_EQ(owner.medium_live_usable_bytes, layout_.page_size * 9U);
+  EXPECT_EQ(owner.described_payload_pages,
+            static_cast<std::uint64_t>(small_record->slab_pages) + 9U);
+  EXPECT_EQ(owner.committed_payload_pages, owner.described_payload_pages);
+  EXPECT_EQ(owner.ordinary_available_pages,
+            NALLOC_CHUNK_PAGES - owner.described_payload_pages);
+  EXPECT_EQ(owner.ordinary_retained_pages, 0U);
+  EXPECT_EQ(owner.ordinary_quarantined_pages, 0U);
+  EXPECT_EQ(owner.ordinary_unresolved_pages, 0U);
+
+  nalloc_allocation_large_statistics large_statistics{};
+  ASSERT_TRUE(nalloc_allocation_large_statistics_snapshot_checked(
+      &runtime_, &large_statistics));
+  EXPECT_EQ(large_statistics.live_extents, 1U);
+  EXPECT_EQ(large_statistics.live_requested_bytes, large_size);
+  EXPECT_EQ(large_statistics.live_usable_bytes, large_usable);
+  EXPECT_EQ(large_statistics.described_payload_pages,
+            large_usable / layout_.page_size);
+  EXPECT_EQ(large_statistics.committed_payload_pages,
+            large_statistics.described_payload_pages);
+  EXPECT_EQ(large_statistics.available_extents + 1U,
+            large_statistics.extent_capacity);
+
+  ASSERT_EQ(
+      nalloc_allocation_deallocate_checked(&runtime_, &peer_, medium).outcome,
+      NALLOC_DISPATCH_OK);
+  ASSERT_TRUE(nalloc_allocation_owner_statistics_snapshot_checked(
+      &runtime_, &thread_.domain, &owner));
+  EXPECT_EQ(owner.medium_live_runs, 0U);
+  EXPECT_EQ(owner.medium_remote_pending_runs, 1U);
+  EXPECT_EQ(owner.medium_live_requested_bytes, 0U);
+  EXPECT_EQ(owner.medium_live_usable_bytes, 0U);
+
+  ASSERT_EQ(nalloc_vm_protect(backend_, small_payload, small_span,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_vm_protect(backend_, medium, layout_.page_size * 9U,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_vm_protect(backend_, large, large_usable,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+  EXPECT_EQ(
+      nalloc_allocation_deallocate_checked(&runtime_, &thread_, small_live)
+          .outcome,
+      NALLOC_DISPATCH_OK);
+  EXPECT_EQ(nalloc_medium_drain_returned(&medium_, &thread_.domain).outcome,
+            NALLOC_MEDIUM_OK);
+  EXPECT_EQ(
+      nalloc_allocation_deallocate_checked(&runtime_, &thread_, large).outcome,
+      NALLOC_DISPATCH_OK);
+
+  ASSERT_TRUE(nalloc_allocation_large_statistics_snapshot_checked(
+      &runtime_, &large_statistics));
+  EXPECT_EQ(large_statistics.live_extents, 0U);
+  EXPECT_EQ(large_statistics.retained_extents, 1U);
+  EXPECT_EQ(large_statistics.retained_payload_pages,
+            large_usable / layout_.page_size);
+  EXPECT_EQ(large_statistics.committed_payload_pages,
+            large_statistics.retained_payload_pages);
+  EXPECT_EQ(large_statistics.available_extents,
+            large_statistics.extent_capacity);
+}
+
+TEST_F(AllocationRuntimePlatform,
+       OwnerStatisticsCoversEightChunkProductionCeiling) {
+  require_runtime();
+  constexpr std::size_t run_count = NALLOC_PAGE_ARENA_CHUNK_CAPACITY;
+  const std::size_t run_bytes = layout_.page_size * NALLOC_CHUNK_PAGES;
+  std::array<std::uintptr_t, run_count> runs{};
+  for (std::uintptr_t &run : runs) {
+    ASSERT_EQ(nalloc_medium_allocate(&medium_, &thread_.domain, 0U, 0U,
+                                     run_bytes, &run)
+                  .outcome,
+              NALLOC_MEDIUM_OK);
+    ASSERT_EQ(
+        nalloc_vm_protect(backend_, run, run_bytes, NALLOC_VM_ACCESS_NONE),
+        NALLOC_VM_OK);
+  }
+
+  nalloc_allocation_owner_statistics statistics{};
+  ASSERT_TRUE(nalloc_allocation_owner_statistics_snapshot_checked(
+      &runtime_, &thread_.domain, &statistics));
+  EXPECT_EQ(statistics.chunk_count, run_count);
+  EXPECT_EQ(statistics.medium_live_runs, run_count);
+  EXPECT_EQ(statistics.medium_live_requested_bytes, run_count * run_bytes);
+  EXPECT_EQ(statistics.medium_live_usable_bytes, run_count * run_bytes);
+  EXPECT_EQ(statistics.described_payload_pages, run_count * NALLOC_CHUNK_PAGES);
+  EXPECT_EQ(statistics.committed_payload_pages,
+            statistics.described_payload_pages);
+  EXPECT_EQ(statistics.ordinary_available_pages, 0U);
+
+  for (const std::uintptr_t run : runs) {
+    ASSERT_EQ(nalloc_vm_protect(backend_, run, run_bytes,
+                                NALLOC_VM_ACCESS_READ_WRITE),
+              NALLOC_VM_OK);
+    EXPECT_EQ(nalloc_medium_deallocate(&medium_, &thread_.domain, run).outcome,
+              NALLOC_MEDIUM_OK);
   }
 }
 

@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 explicit-context C allocation semantics,
-measured 1-MiB cutover, and medium in-place resize implemented, 2026-08-25
+Status: Phase 5 explicit-context allocation/inspection scope complete; Phase 6
+density and reclamation policy next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -119,7 +119,9 @@ by a paused thread is not permitted. A thread encountering an initializing or
 retiring unit skips it and searches elsewhere. A paused thread may temporarily
 strand its exclusively owned capacity, but cannot block use of other capacity.
 Debug snapshots are quiescent or explicitly weakly consistent and are not part
-of the allocation progress guarantee.
+of the allocation progress guarantee. The implemented Phase 5 statistics calls
+choose exact quiescent scopes: one registered owner for ordinary chunks and the
+complete fixed large partition for large extents.
 
 ## 3. Non-negotiable invariants
 
@@ -809,6 +811,11 @@ metadata density     = resident metadata bytes / live requested MiB
 
 Reports separate payload RSS, metadata RSS, retained dirty, lazy reclaimable,
 eagerly discarded, unbacked reserved, absolute values, and high-water marks.
+The implemented counter-free snapshot foundation already derives live usable,
+known requested, described, committed, retained, quarantined, unresolved, and
+remote-pending state. Small requested bytes remain workload knowledge because
+the allocator deliberately stores no per-object requested size. RSS/residency,
+pressure, decay, and high-water telemetry remain Phase 6 policy and OS work.
 
 ## 10. Page/chunk allocation and NUMA
 
@@ -1460,7 +1467,7 @@ Stable mechanisms:
   reaper state;
 - hierarchical page/run allocation;
 - generated size-class mapper interface;
-- zero-cost-when-disabled statistics primitives.
+- counter-free exact owner/global-large statistics snapshots.
 
 Replaceable policies:
 
@@ -1545,6 +1552,10 @@ nalloc_allocation_posix_memalign_unchecked(runtime, thread, alignment, size,
                                            &address);
 nalloc_allocation_posix_memalign_checked(runtime, thread, alignment, size,
                                          &address);
+nalloc_allocation_owner_statistics_snapshot_checked(runtime, owner,
+                                                     &owner_statistics);
+nalloc_allocation_large_statistics_snapshot_checked(runtime,
+                                                     &large_statistics);
 ```
 
 The 32-byte context contains four immutable pointers and adds no allocator
@@ -1554,6 +1565,12 @@ owns one generic C copy of that machinery, while the header inline remains
 available for later fixed-class C++ specialization. Free derives the dense
 descriptor kind arithmetically. Usable-size lookup returns slab stride or the
 committed page-rounded medium/large span using only external metadata.
+Statistics add no state to that context. One call scans a supplied quiescent
+owner's at-most-eight ordinary chunks; the other scans the complete quiescent
+fixed large partition. Splitting the scopes avoids adding a global pointer list
+for owner-local arenas. Outputs are caller-owned and failures leave them
+unchanged. See
+[implementation/allocation-statistics.md](implementation/allocation-statistics.md).
 
 Calloc checks multiplication on both boundaries and zeroes caller-visible bytes
 without changing allocation bookkeeping. It may skip a medium/large clear only

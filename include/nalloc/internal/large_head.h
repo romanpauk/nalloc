@@ -170,6 +170,12 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_large_head_fields_read(const nalloc_large_head_record *record,
                               nalloc_large_head_snapshot expected_snapshot,
                               nalloc_large_head_fields *fields);
+/* AVAILABLE retains only physical-prefix state. Exact inspection requires
+ * external quiescence, matching the complete canonical-inspection contract. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_large_head_physical_read(const nalloc_large_head_record *record,
+                                nalloc_large_head_snapshot expected_snapshot,
+                                nalloc_large_head_physical *physical);
 /* Complete canonical inspection requires external quiescence. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_large_head_is_canonical(const nalloc_large_head_record *record);
