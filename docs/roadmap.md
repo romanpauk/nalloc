@@ -1,8 +1,8 @@
 # nalloc implementation roadmap
 
-Status: Phase 6 explicit owner reclamation hook, initial workload matrix, and
-targeted pageout evidence complete; node-budget planner and process scheduling
-next, 2026-08-25
+Status: first constrained Phase 7 Linux `libnalloc.so` preload checkpoint
+implemented; loader/TLS compatibility expansion and Phase 6 node scheduling
+remain, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -49,8 +49,9 @@ full-to-partial hints, exact overflow repair, and randomized density model are
 implemented. The explicit-context small-runtime engine now composes that table
 with the owner domain, bounded chunk refill, generic local-free routing, and
 complete close in an exact 416-byte owner-thread state. Normal-signature C
-allocation symbols, implicit process bootstrap, and TLS placement deliberately
-remain Phase 7 work so validation executables cannot interpose themselves.
+allocation symbols, implicit process bootstrap, and TLS placement were
+deliberately deferred to Phase 7 so validation executables could not interpose
+themselves; the constrained Phase 7 target remains isolated below.
 The first Phase 4 checkpoint now routes cross-owner slab frees through the
 immutable descriptor to one release RMW in the isolated remote bitmap. The
 owner acquire-drains the active slab only after local exhaustion, and final
@@ -96,7 +97,8 @@ multiplication/zeroing and metadata-derived `realloc` now provide retained-zero,
 in-capacity, moving-content, and failure-preservation semantics without headers.
 Distinct C/POSIX aligned rules now share that routing without headers. Requests
 above 1 GiB and large-extent in-place growth remain deliberate constraints;
-normal-signature C symbols, implicit process bootstrap, and TLS remain Phase 7.
+normal-signature C symbols, implicit process bootstrap, and TLS have now entered
+the constrained Phase 7 checkpoint described below.
 Same-owner medium realloc uses a versioned external shape transaction to
 exact-claim or return an adjacent owner-local suffix without payload
 bookkeeping or metadata growth. Exact owner and global-large statistics now
@@ -670,9 +672,26 @@ malloc/free overhead.
 
 ## 10. Phase 7: interposition and C++
 
+Status: constrained Linux C preload and separate-process local workload are
+implemented; general interposition compatibility and C++ remain.
+
+The exact `libnalloc.so` target exports prefixed and normal malloc-family names
+from one implementation, bootstraps a 1,024-byte process composition root
+without public allocation, and registers the existing 416-byte owner state in
+initial-exec TLS. Singleton publication is one-writer release/acquire; a
+contender never spins, while a registered thread performs no singleton atomic
+on ordinary malloc/free. A real CTest child not linked to nalloc reaches the DSO
+through `LD_PRELOAD`, covers C allocation semantics, and exercises remote free
+plus owner drain across pthreads. This preview is for dedicated child-process
+measurements: automatic TLS teardown/reaping, bootstrap contention fallback,
+foreign-allocator forwarding, `fork()`, and arbitrary loader/unload order remain
+gates before general interposition. The contract and evidence are in
+[implementation/preload.md](implementation/preload.md).
+
 ### Deliverables
 
-- Optional C symbol interposition and allocation-free bootstrap.
+- Optional C symbol interposition and allocation-free bootstrap. The initial
+  startup-preload-only Linux checkpoint is implemented as `libnalloc.so`.
 - Full scalar/array, sized, aligned, and nothrow new/delete matrix.
 - Isolated exception-enabled new-handler/throwing adapter.
 - Fixed/class/typed helpers and optional `nalloc::allocator<T>`.
@@ -828,8 +847,10 @@ flags, allocator revision, affinity, page size, and THP state.
     versioned descriptor/head replacement, same-owner grow/shrink, and realloc
     move fallback are complete without metadata growth.
 
-No package introduces public malloc interposition before Phase 7. This keeps
-GoogleTest/Benchmark and sanitizer processes independent during validation.
+Only the dedicated Phase 7 shared target introduces public malloc
+interposition. Core, GoogleTest, Google Benchmark, and sanitizer executables
+remain non-interposing unless a child is explicitly launched with
+`LD_PRELOAD=libnalloc.so`.
 
 ## 15. Open decisions
 

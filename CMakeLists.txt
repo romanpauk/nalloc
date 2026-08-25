@@ -146,6 +146,7 @@ add_library(
     include/nalloc/internal/page_bitmap.h
     include/nalloc/internal/page_arena.h
     include/nalloc/internal/page_pool.h
+    include/nalloc/internal/process_runtime.h
     include/nalloc/internal/registry_plane.h
     include/nalloc/internal/registry_slot_pool.h
     include/nalloc/internal/retention_policy.h
@@ -195,6 +196,7 @@ add_library(
     src/page_bitmap.c
     src/page_arena.c
     src/page_pool.c
+    src/process_runtime.c
     src/registry_plane.c
     src/registry_slot_pool.c
     src/retention_policy.c
@@ -210,6 +212,12 @@ add_library(
     src/vm_platform.c
 )
 add_library(nalloc::core ALIAS nalloc_core)
+set_target_properties(
+  nalloc_core
+  PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden
+)
 target_include_directories(
   nalloc_core
   PUBLIC
@@ -219,6 +227,48 @@ target_include_directories(
 target_link_libraries(nalloc_core PUBLIC nalloc_project_options_c)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(nalloc_core PRIVATE _DEFAULT_SOURCE)
+
+  add_library(
+    nalloc
+    SHARED
+      include/nalloc/nalloc.h
+      src/preload.c
+  )
+  add_library(nalloc::nalloc ALIAS nalloc)
+  target_compile_definitions(nalloc PRIVATE NALLOC_BUILD_SHARED)
+  target_include_directories(
+    nalloc
+    PUBLIC
+      $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
+  )
+  target_link_libraries(
+    nalloc
+    PRIVATE
+      nalloc_project_options_c
+      nalloc_core
+  )
+  set_target_properties(
+    nalloc
+    PROPERTIES
+      C_VISIBILITY_PRESET hidden
+      OUTPUT_NAME nalloc
+  )
+
+  if(BUILD_TESTING)
+    add_library(nalloc_preload_test_adapter STATIC src/preload.c)
+    target_compile_definitions(
+      nalloc_preload_test_adapter
+      PRIVATE NALLOC_BUILD_SHARED NALLOC_NO_INTERPOSE
+    )
+    target_include_directories(
+      nalloc_preload_test_adapter
+      PUBLIC ${PROJECT_SOURCE_DIR}/include
+    )
+    target_link_libraries(
+      nalloc_preload_test_adapter
+      PRIVATE nalloc_project_options_c nalloc_core
+    )
+  endif()
 endif()
 
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
@@ -374,7 +424,18 @@ nalloc_binary_analysis_init()
 nalloc_binary_analysis_enable(TARGET nalloc_core)
 nalloc_binary_analysis_enable(TARGET nalloc_environment_report)
 
+if(TARGET nalloc)
+  nalloc_binary_analysis_enable(TARGET nalloc)
+endif()
+
 set(nalloc_quality_targets nalloc_core nalloc_environment_report)
+
+if(TARGET nalloc)
+  list(APPEND nalloc_quality_targets nalloc)
+endif()
+if(TARGET nalloc_preload_test_adapter)
+  list(APPEND nalloc_quality_targets nalloc_preload_test_adapter)
+endif()
 
 if(TARGET nalloc_bitmap_record_fixture)
   list(APPEND nalloc_quality_targets nalloc_bitmap_record_fixture)
@@ -432,6 +493,9 @@ if(BUILD_TESTING)
     nalloc_tests
     nalloc_throwing_adapter_compile_test
   )
+  if(TARGET nalloc_preload_smoke)
+    list(APPEND nalloc_quality_targets nalloc_preload_smoke)
+  endif()
   nalloc_binary_analysis_enable(TARGET nalloc_tests)
 endif()
 
@@ -439,6 +503,10 @@ if(NALLOC_BUILD_BENCHMARKS)
   nalloc_provide_benchmark()
   add_subdirectory(benchmarks)
   list(APPEND nalloc_quality_targets nalloc_benchmarks)
+  if(TARGET nalloc_preload_workload)
+    list(APPEND nalloc_quality_targets nalloc_preload_workload)
+    nalloc_binary_analysis_enable(TARGET nalloc_preload_workload)
+  endif()
   nalloc_binary_analysis_enable(TARGET nalloc_benchmarks)
 endif()
 

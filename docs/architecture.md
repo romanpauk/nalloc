@@ -1570,7 +1570,8 @@ Compact configuration tables let benchmarks link variants without source edits.
 
 ### 14.1 C
 
-Prefixed symbols come first:
+The initial Linux Phase 7 DSO now exposes the prefixed symbols from
+`libnalloc.so`:
 
 ```c
 void *nalloc_malloc(size_t size);
@@ -1581,8 +1582,31 @@ void *nalloc_aligned_alloc(size_t alignment, size_t size);
 int   nalloc_posix_memalign(void **out, size_t alignment, size_t size);
 ```
 
-Optional interposition exports platform names only after bootstrap, recursion,
-fork, TLS teardown, and loader tests pass.
+The same translation unit exports `malloc`, `calloc`, `realloc`, `free`,
+`aligned_alloc`, and `posix_memalign` as exact aliases, so the prefixed and ELF
+interposition names do not clone semantic or hot-path code. This first target
+is a constrained startup-preload measurement preview, not yet arbitrary-process
+compatibility. Bootstrap recursion fails promptly, foreign frees are ignored,
+foreign realloc fails, and automatic TLS teardown, `fork()`, `dlopen()`/unload,
+and bootstrap-contention fallback remain explicit gates. See
+[implementation/preload.md](implementation/preload.md).
+
+The reusable bootstrap mechanism is independent of ELF symbols:
+
+```c
+nalloc_process_runtime_bootstrap(backend, preferred_profile, process);
+nalloc_process_runtime_is_ready(process);
+nalloc_process_runtime_release(process);
+```
+
+On the 64-bit target, the nonmovable 1,024-byte process root composes one
+geometry, ordinary node pool, large pool, forty compact density values, and the
+small/medium/large/allocation contexts. It lives in allocator-private data;
+mutable node and allocation metadata remains in separately guarded mappings.
+The DSO CAS-elects one bootstrap owner and release-publishes only a canonical
+root. Registered threads use the existing 416-byte state in initial-exec TLS.
+The relaxed global slot-hint RMW occurs once per thread, while ordinary local
+malloc/free after registration does not read the singleton publication word.
 
 ```c
 void *nalloc_allocate_runtime(size_t size, size_t alignment, unsigned flags);
@@ -1599,8 +1623,8 @@ clearing. `realloc` uses descriptor-derived usable size, never a header.
 of pointer size. The latter returns `EINVAL` for a malformed alignment and
 `ENOMEM` for allocation failure without changing its output pointer.
 
-Before those normal-signature symbols and process/TLS bootstrap are introduced,
-the internal engine exposes explicit ownership and lifetime:
+The internal engine continues to expose explicit ownership and lifetime for
+tests, mechanisms, and non-interposing benchmark binaries:
 
 ```c
 nalloc_small_thread_register(runtime, start_slot, thread);
@@ -1683,8 +1707,9 @@ size/alignment, and (for free/realloc) a valid live allocation base. Calloc
 still checks multiplication because overflow is part of its semantic contract.
 Aligned operations similarly check their public alignment/size relationships.
 Checked cold boundaries validate context and exact pointer state. The explicit
-API is not a second public allocator API; Phase 7 will own bootstrap, TLS,
-recursion, teardown, and normal C ABI semantics.
+API is not a second public allocator API; the Phase 7 adapter owns bootstrap,
+TLS, recursion, teardown, and normal C ABI semantics. The initial adapter has
+not yet completed every compatibility gate listed above.
 
 ### 14.2 C++
 

@@ -45,12 +45,12 @@ close proves publishers and returned runs quiescent. Phase 3 now composes these
 pieces with every generated C40 slab class in an explicit-context small-runtime
 engine: an exact 416-byte pointer-free owner state, bounded automatic chunk
 refill, arithmetic same-owner free routing, density policy, and complete close.
-Normal-signature allocation/TLS bootstrap remains later work. Phase 4 routes cross-owner
-frees to one release RMW in the isolated remote slab shadow, acquire-drains the
-active slab on exhaustion, and drains every slab during final close without
-adding metadata. Bounded owner-side metadata polling now discovers non-active
-remote returns without adding a second remote-free atomic or growing the
-416-byte thread state. Quiescent threads now publish their stable domain to an
+Normal-signature allocation/TLS bootstrap was deferred to Phase 7. Phase 4
+routes cross-owner frees to one release RMW in the isolated remote slab shadow,
+acquire-drains the active slab on exhaustion, and drains every slab during final
+close without adding metadata. Bounded owner-side metadata polling discovers
+non-active remote returns without adding a second remote-free atomic or growing
+the 416-byte thread state. Quiescent threads now publish their stable domain to an
 88-byte caller-owned reaper, which drains but never allocates from live slabs,
 reabandons them, and retires only proved-empty slabs/chunks after the final
 remote return. Protected-page tests and an optimized discard/residency probe
@@ -107,8 +107,14 @@ of RSS/huge backing and saves one immediate huge-page refill fault. Targeted
 `MADV_PAGEOUT` measurements now bound the other side: reclaimed lazy pages
 become fresh-zero/refault state, while reclaimed retained-dirty pages preserve
 content but still fault and may lose huge backing.
-The public normal-signature allocation API remains later work. No public
-allocation API exists yet.
+Phase 7 now has its first constrained public C checkpoint. Linux builds produce
+exactly `libnalloc.so`; a startup-preloaded dedicated child can use the prefixed
+or normal malloc-family symbols through allocation-free lazy process bootstrap
+and initial-exec owner TLS. A real CTest child covers the C operations and
+cross-thread remote free. This is a measurement preview rather than arbitrary
+application compatibility: automatic TLS teardown, bootstrap contention
+fallback, foreign-allocator handoff, `fork()`, and loader/unload ordering remain
+open. See [the preload contract](docs/implementation/preload.md).
 
 Start with:
 
@@ -128,6 +134,16 @@ and `tidy`. GoogleTest and Google Benchmark are pinned and fetched only when
 their targets are enabled. The `format`, `check`, `environment-report`,
 `size-report`, and `assembly-report` targets provide the initial quality and
 measurement tooling.
+
+Build and run the separate-process Release workload with either allocator:
+
+```sh
+cmake --preset benchmark
+cmake --build --preset benchmark --target nalloc nalloc_preload_workload
+build/benchmark/benchmarks/nalloc_preload_workload
+LD_PRELOAD="$PWD/build/benchmark/libnalloc.so" \
+  build/benchmark/benchmarks/nalloc_preload_workload
+```
 
 Architecture probes use the `experiment` preset. For example:
 

@@ -125,7 +125,12 @@
     {
       "name": "benchmark",
       "configurePreset": "benchmark",
-      "targets": ["nalloc_benchmarks", "environment-report"]
+      "targets": [
+        "nalloc",
+        "nalloc_benchmarks",
+        "nalloc_preload_workload",
+        "environment-report"
+      ]
     },
     {
       "name": "experiment",

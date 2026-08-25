@@ -1,0 +1,79 @@
+#ifndef NALLOC_INTERNAL_PROCESS_RUNTIME_H
+#define NALLOC_INTERNAL_PROCESS_RUNTIME_H
+
+#include "nalloc/internal/allocation_runtime.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NALLOC_PROCESS_RUNTIME_BYTES ((size_t)UINT16_C(1024))
+#define NALLOC_PROCESS_CLAIM_ATTEMPT_BUDGET UINT32_C(2)
+
+typedef uint8_t nalloc_process_outcome;
+
+#define NALLOC_PROCESS_BOOTSTRAP_READY UINT8_C(0)
+#define NALLOC_PROCESS_BOOTSTRAP_FAILED UINT8_C(1)
+#define NALLOC_PROCESS_BOOTSTRAP_CLEANUP_REQUIRED UINT8_C(2)
+#define NALLOC_PROCESS_BOOTSTRAP_INVALID UINT8_C(3)
+
+typedef struct {
+  nalloc_process_outcome outcome;
+  nalloc_vm_status operation_status;
+} nalloc_process_result;
+
+/* Caller-owned, nonmovable composition root. Bootstrap and release require
+ * exclusive access. Once release-published by a coordinator, every pointer in
+ * the four immutable contexts refers back into this exact object. Mutable node
+ * and large-pool metadata remains in separately guarded mappings. */
+typedef struct {
+  NALLOC_ALIGNAS(64) nalloc_node_pool node_pool;
+  nalloc_large_pool large_pool;
+  nalloc_geometry_layout layout;
+  nalloc_slab_density_policy density[NALLOC_SIZE_CLASS_COUNT];
+  nalloc_small_runtime small;
+  nalloc_medium_runtime medium;
+  nalloc_large_runtime large;
+  nalloc_allocation_runtime allocation;
+  const nalloc_vm_backend *backend;
+} nalloc_process_runtime;
+
+#if UINTPTR_MAX == UINT64_MAX && SIZE_MAX == UINT64_MAX
+#if defined(__cplusplus)
+static_assert(sizeof(nalloc_process_result) == 2U);
+static_assert(sizeof(nalloc_process_runtime) == NALLOC_PROCESS_RUNTIME_BYTES);
+static_assert(alignof(nalloc_process_runtime) == NALLOC_CACHE_LINE_BYTES);
+#else
+_Static_assert(sizeof(nalloc_process_result) == 2U,
+               "process results remain compact");
+_Static_assert(sizeof(nalloc_process_runtime) == NALLOC_PROCESS_RUNTIME_BYTES,
+               "64-bit process composition remains exactly one KiB");
+_Static_assert(_Alignof(nalloc_process_runtime) == NALLOC_CACHE_LINE_BYTES,
+               "process composition begins on a cache-line boundary");
+#endif
+#endif
+
+/* Initializes fresh zeroed caller storage without calling a public allocator.
+ * The selected profile may fall back according to geometry-bootstrap policy.
+ * Failure releases every resource acquired by this transaction unless an OS
+ * release itself fails, in which case the exact cleanup handles are retained.
+ */
+NALLOC_NOINLINE NALLOC_COLD nalloc_process_result
+nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
+                                 nalloc_geometry_profile preferred_profile,
+                                 nalloc_process_runtime *runtime);
+
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_process_runtime_is_ready(const nalloc_process_runtime *runtime);
+
+/* Requires quiescence of every registered thread. All independent resources
+ * are offered for release even if one release fails. Successful completion
+ * restores the exact all-zero reusable representation. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status
+nalloc_process_runtime_release(nalloc_process_runtime *runtime);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif
+
+#endif

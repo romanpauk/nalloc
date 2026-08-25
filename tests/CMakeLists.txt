@@ -37,6 +37,7 @@ add_executable(
   page_bitmap_test.cpp
   page_arena_test.cpp
   page_pool_test.cpp
+  process_runtime_test.cpp
   owner_registry_test.cpp
   registry_plane_test.cpp
   registry_slot_pool_test.cpp
@@ -74,6 +75,10 @@ target_link_libraries(
     nalloc_size_class_experiment_model
     GTest::gtest_main
 )
+if(TARGET nalloc_preload_test_adapter)
+  target_sources(nalloc_tests PRIVATE preload_api_test.cpp)
+  target_link_libraries(nalloc_tests PRIVATE nalloc_preload_test_adapter)
+endif()
 gtest_discover_tests(nalloc_tests)
 
 add_library(
@@ -88,3 +93,19 @@ target_link_libraries(
     nalloc_cxx_throw_options
 )
 add_dependencies(nalloc_tests nalloc_throwing_adapter_compile_test)
+
+if(TARGET nalloc AND NALLOC_SANITIZER STREQUAL "none")
+  find_package(Threads REQUIRED)
+  add_executable(nalloc_preload_smoke preload_smoke.c)
+  target_compile_definitions(nalloc_preload_smoke PRIVATE _POSIX_C_SOURCE=200112L)
+  target_link_libraries(
+    nalloc_preload_smoke
+    PRIVATE nalloc_project_options_c Threads::Threads
+  )
+  add_test(
+    NAME nalloc_preload_smoke
+    COMMAND
+      ${CMAKE_COMMAND} -E env "LD_PRELOAD=$<TARGET_FILE:nalloc>"
+      $<TARGET_FILE:nalloc_preload_smoke>
+  )
+endif()

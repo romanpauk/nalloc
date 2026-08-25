@@ -33,6 +33,7 @@ add_executable(
   production_page_bitmap_benchmark.cpp
   production_page_arena_benchmark.cpp
   production_page_pool_benchmark.cpp
+  production_process_runtime_benchmark.cpp
   production_registry_plane_benchmark.cpp
   production_registry_slot_pool_benchmark.cpp
   production_run_head_benchmark.cpp
@@ -66,3 +67,15 @@ target_link_libraries(
     nalloc_size_class_experiment_model
     benchmark::benchmark_main
 )
+
+if(TARGET nalloc)
+  add_executable(nalloc_preload_workload preload_workload.c)
+  target_compile_definitions(
+    nalloc_preload_workload
+    PRIVATE _POSIX_C_SOURCE=200809L
+  )
+  target_link_libraries(
+    nalloc_preload_workload
+    PRIVATE nalloc_project_options_c
+  )
+endif()
