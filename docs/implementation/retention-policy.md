@@ -126,9 +126,10 @@ The final repository gates and raw benchmark/footprint evidence are recorded in
 ## Next boundary
 
 The explicit allocation-runtime composition is now documented in
-[runtime-reclamation.md](runtime-reclamation.md). Next measure retained,
-committed, and resident bytes plus minor faults under sparse survivors, rapid
-reuse, pressure, and huge-page-hole workloads. Use those results to select
-profiles or a default; do not infer one from syscall-only latency. A
+[runtime-reclamation.md](runtime-reclamation.md), and the initial retained,
+committed, RSS, refault, and huge-page-hole measurements are in
+[retention-workloads.md](../experiments/retention-workloads.md). They support
+the existing whole-chunk priority but do not select a default. Next measure
+reuse delay, induced pressure, phase changes, and delayed huge-page collapse. A
 process-wide trigger must remain nonblocking for allocator threads, and large
 retained-prefix shrink remains a separate shared-head transaction.

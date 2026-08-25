@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 6 explicit owner reclamation hook implemented; RSS/pressure
-workloads and process scheduling next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook and initial RSS/refault/THP
+workloads complete; pressure/age policy and process scheduling next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -18,7 +18,8 @@ the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the Phase 5
 explicit-context three-regime runtime through checked allocation, `calloc`,
 `realloc`, medium in-place resize, `aligned_alloc`, and POSIX-alignment
 semantics, followed by the first Phase 6 owner-exclusive eager payload
-reclamation transaction and bounded retention-selection policy.
+reclamation transaction, bounded retention-selection policy, and initial
+real-runtime RSS/refault/THP workload evidence.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1479,11 +1480,16 @@ is a preference rather than proof of physical backing, and advice failure does
 not fail allocation. Details and measurements are in
 [implementation/huge-page.md](implementation/huge-page.md).
 
-Reclaiming 4 KiB holes can split a huge page, so huge-page benefit remains
-policy input. Sparse-hole demotion/discard is still gated on TLB, fault, and RSS
-measurements. Explicit huge pages remain specialized large-allocation work.
-Whole-range discard/refault was much cheaper for dense THP-backed mappings in
-the initial probe.
+The initial real-runtime workload confirms that reclaiming 4-KiB holes can
+split a huge page. Keeping one 256-KiB survivor and decommitting 448 pages
+reduced RSS from 2 MiB to 256 KiB, but immediate refill incurred 448 minor
+faults and had not regained huge backing at the immediate observation. A whole
+empty chunk fell from 2 MiB RSS to zero and its immediate dense refill incurred
+one fault and regained huge backing. Whole chunks therefore receive initial
+selection priority; sparse-hole policy still requires pressure, age, refault,
+delayed-collapse, and TLB measurements. See
+[experiments/retention-workloads.md](experiments/retention-workloads.md).
+Explicit huge pages remain specialized large-allocation work.
 
 ## 13. Mechanism versus policy
 

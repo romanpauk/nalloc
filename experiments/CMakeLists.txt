@@ -133,4 +133,23 @@ if(NALLOC_BUILD_EXPERIMENTS)
     nalloc_cold_payload_probe
     PRIVATE nalloc_core nalloc_discard_experiment_model
   )
+
+  add_executable(
+    nalloc_retention_workload_probe
+    vm/retention_workload_probe.c
+  )
+  target_include_directories(
+    nalloc_retention_workload_probe
+    PRIVATE ${PROJECT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    nalloc_retention_workload_probe
+    PRIVATE nalloc_core nalloc_discard_experiment_model
+  )
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_compile_definitions(
+      nalloc_retention_workload_probe
+      PRIVATE _POSIX_C_SOURCE=200809L
+    )
+  endif()
 endif()

@@ -411,12 +411,14 @@ if(NALLOC_BUILD_EXPERIMENTS)
     nalloc_quality_targets
     nalloc_geometry_probe
     nalloc_bitmap_probe
+    nalloc_retention_workload_probe
     nalloc_discard_probe
     nalloc_reciprocal_probe
     nalloc_size_class_probe
   )
   nalloc_binary_analysis_enable(TARGET nalloc_geometry_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_bitmap_probe)
+  nalloc_binary_analysis_enable(TARGET nalloc_retention_workload_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_discard_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_reciprocal_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_size_class_probe)

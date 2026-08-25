@@ -2,8 +2,9 @@
 
 Date: 2026-08-25
 
-Status: Phase 6 checked quiescent-owner maintenance boundary implemented;
-process scheduling and RSS/pressure policy remain open
+Status: Phase 6 checked quiescent-owner maintenance boundary and initial
+RSS/refault/THP workloads complete; process scheduling and pressure/age policy
+remain open
 
 ## Boundary
 
@@ -100,8 +101,15 @@ Raw commands, variability, and object accounting are in
 
 ## Next boundary
 
-Add controlled sparse-survivor, rapid-reuse, and huge-page-hole workloads that
-record live/retained/committed bytes, RSS, and minor faults before reclamation,
-after reclamation, and after reuse. Those measurements should determine
-retention profiles and whether a trusted batch form is warranted. Process-wide
-coordination must skip active owners rather than wait for them.
+The first controlled real-runtime workloads are complete in
+[retention-workloads.md](../experiments/retention-workloads.md). Whole-chunk
+reclaim removed 2 MiB and dense refill used one huge-page fault. Reclaiming 448
+pages around a 256-KiB survivor removed 1.75 MiB, but split huge backing and
+made immediate refill take 448 native-page faults. This supports the existing
+whole-chunk-first selector while leaving automatic thresholds unset.
+
+Next add reuse-delay, retained-byte ceiling, induced-pressure, and phase-change
+profiles, including observation after delayed THP collapse. Use their refault
+and RSS curves to select pressure/age policies and decide whether a trusted
+batch form is warranted. Process-wide coordination must skip active owners
+rather than wait for them.

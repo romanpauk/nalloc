@@ -119,8 +119,10 @@ Commands, variability, footprint, and symbol-size evidence are in
 ## Next boundary
 
 The compact replaceable retention record and bounded owner scan are now in
-[retention-policy.md](retention-policy.md). Next compose a manual owner purge
-and measure retained/committed/RSS/refault behavior under reuse and pressure.
-Lazy discard needs an explicit externally represented physical state before it
-can join allocation reuse; large retained-prefix shrink remains a separate
-shared-head transaction.
+[retention-policy.md](retention-policy.md), its checked manual owner boundary is
+in [runtime-reclamation.md](runtime-reclamation.md), and the first real-runtime
+RSS/refault measurements are in
+[retention-workloads.md](../experiments/retention-workloads.md). Next add
+pressure and reuse-delay profiles. Lazy discard needs an explicit externally
+represented physical state before it can join allocation reuse; large
+retained-prefix shrink remains a separate shared-head transaction.

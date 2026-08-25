@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 6 explicit owner reclamation hook implemented; RSS/pressure
-workloads and process scheduling next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook and initial RSS/refault/THP
+workloads complete; pressure/age policy and process scheduling next, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -112,6 +112,10 @@ metadata or default automatic reclamation threshold.
 The explicit allocation runtime now provides a checked quiescent-owner hook
 over that policy. It affects only already-retained ordinary pages and does not
 hide remote draining, slab retirement, shared-large reclamation, or scheduling.
+Initial real-runtime workloads now compare immediate retained and reclaimed
+reuse for one whole 2-MiB chunk and for 448 holes around a 256-KiB survivor.
+Whole reclaim refills with one huge-page fault; sparse reclaim saves 1.75 MiB
+but refills with 448 base-page faults and no immediate huge collapse.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -622,6 +626,13 @@ layout grows. See
 - Improve target sparse-survivor RSS/page density within a recorded throughput
   budget.
 - Avoid pathological discard/refault loops and bound metadata RSS under churn.
+
+The initial immediate-reuse and huge-page-hole workload is complete; see
+[experiments/retention-workloads.md](experiments/retention-workloads.md). It
+validates exact logical/committed/RSS accounting and preserves the existing
+whole-retained-chunk selection priority. Reuse-delay, induced-pressure,
+phase-change, delayed-collapse, and cross-platform runs remain before an
+automatic policy can be selected.
 
 The first checkpoint freezes the policy-neutral inverse payload transaction,
 not a discard threshold. On the measured WSL2 AArch64 host, a complete

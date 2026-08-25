@@ -3,7 +3,8 @@
 Date: 2026-08-25
 
 Status: initial production mechanism and conservative slab, medium, and large
-policies implemented; sparse-hole reclamation and adaptive policy remain
+policies implemented; initial sparse-hole lifecycle measured, adaptive policy
+remains
 
 ## Decision
 
@@ -119,13 +120,29 @@ allocate/free functions contain no branch or reference to huge-page advice.
 Raw commands and results are in
 [`benchmark-results/2026-08-25-huge-page-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-huge-page-wsl2-aarch64.txt).
 
+## Sparse-hole workload
+
+The real allocator workload in
+[retention-workloads.md](../experiments/retention-workloads.md) filled one
+2-MiB chunk with eight medium runs, retained one 256-KiB survivor, and reclaimed
+the other 448 pages through the explicit owner hook. On the measured host this
+reduced RSS from 2 MiB to 256 KiB and `AnonHugePages` from 2 MiB to zero.
+Immediate dense refill incurred 448 minor faults and remained base-page-backed
+at the immediate observation despite renewed `PREFER` advice.
+
+The paired whole-chunk path reduced RSS from 2 MiB to zero, then incurred one
+minor fault and immediately regained 2 MiB of huge backing on dense refill.
+Retaining either shape caused zero reuse faults. These results favor reclaiming
+complete empty chunks and imposing a stronger pressure/age threshold on holes
+around a survivor. They do not yet select that threshold.
+
 ## Remaining policy work
 
 The success bit records VMA policy, not current physical backing. Phase 6 still
-needs telemetry from `/proc/self/smaps` or platform equivalents, collapse and
-split counters where available, and end-to-end TLB/RSS measurements. Before
-advising less-than-full chunks, benchmarks must compare live density, collapse
-rate, page faults, and the cost of reclaiming 4-KiB holes from a huge page.
+needs portable telemetry, collapse/split counters where available, delayed
+collapse observation, and end-to-end TLB measurements. Before advising
+less-than-full chunks, benchmarks must compare live density, collapse rate,
+page faults, and expected reuse interval.
 
 Reclamation policy should normally retain the preference for a dense chunk.
 When a chunk becomes persistently sparse and hole reclamation is worthwhile, a

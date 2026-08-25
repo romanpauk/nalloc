@@ -93,8 +93,12 @@ retained chunks, and delegates each selected span to that exact transaction.
 It adds no persistent metadata, hot-path operation, or automatic discard
 threshold. The explicit allocation runtime now exposes this as an opt-in
 checked owner-maintenance call without draining remote returns or touching
-shared large extents; RSS/reuse/refault workloads must choose the eventual
-defaults and scheduling.
+shared large extents. Real-runtime workloads now show the central tradeoff on
+the measured host: whole-chunk reclaim removes 2 MiB and refills with one
+huge-page fault, while reclaiming 448 pages around a 256-KiB survivor removes
+1.75 MiB but splits huge backing and incurs 448 faults on immediate refill.
+This supports whole-chunk-first selection but does not yet choose automatic
+thresholds or scheduling.
 The public normal-signature allocation API remains later work. No public
 allocation API exists yet.
 
@@ -128,11 +132,13 @@ build/experiment/experiments/nalloc_bitmap_probe
 build/experiment/experiments/nalloc_reciprocal_probe
 build/experiment/experiments/nalloc_discard_probe --bytes-mib=32 --iterations=3
 build/experiment/experiments/nalloc_cold_payload_probe
+build/experiment/experiments/nalloc_retention_workload_probe --iterations=11
 ```
 
 Recorded experiment reports live under [docs/experiments](docs/experiments/).
 The current packages cover geometry, size classes/slab shapes, bitmap remote
-returns, reciprocal slot indexing, and OS page discard/refault behavior.
+returns, reciprocal slot indexing, OS page discard/refault behavior, and real
+allocator retention/reclamation workloads.
 Production mechanism notes live under
 [docs/implementation](docs/implementation/).
 
