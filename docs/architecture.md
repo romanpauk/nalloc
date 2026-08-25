@@ -1,6 +1,6 @@
 # nalloc architecture
 
-Status: Phase 4 measurement in progress, 2026-08-25
+Status: Phase 4 complete; Phase 5 medium-path integration next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -733,6 +733,16 @@ not baseline complexity. Stable ownership also tends to place different
 threads' objects on different cache lines, reducing application false sharing.
 The integrated protocol and its remote-free/retirement ordering argument are in
 [implementation/abandoned-slab.md](implementation/abandoned-slab.md).
+
+The metadata-only property is also tested dynamically. With all eight payload
+pages of a C39 slab inaccessible, remote return, owner drain/reuse,
+abandonment, and empty reaping complete successfully. After eager discard, ten
+optimized runs observe zero payload pages resident and zero page faults across
+remote return and owner drain; an immediate payload-write control faults and
+re-residents all eight pages. See
+[implementation/cold-payload.md](implementation/cold-payload.md). The current
+WSL2 AArch64 PMU has no HITM/cache-to-cache event, so that hardware counter is a
+documented portability rerun rather than an inferred result.
 
 ## 9. Density and fragmentation policy
 

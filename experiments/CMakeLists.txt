@@ -120,4 +120,17 @@ if(NALLOC_BUILD_EXPERIMENTS)
       PRIVATE _POSIX_C_SOURCE=200809L
     )
   endif()
+
+  add_executable(
+    nalloc_cold_payload_probe
+    vm/cold_payload_probe.c
+  )
+  target_include_directories(
+    nalloc_cold_payload_probe
+    PRIVATE ${PROJECT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    nalloc_cold_payload_probe
+    PRIVATE nalloc_core nalloc_discard_experiment_model
+  )
 endif()

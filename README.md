@@ -53,8 +53,11 @@ remote returns without adding a second remote-free atomic or growing the
 416-byte thread state. Quiescent threads now publish their stable domain to an
 88-byte caller-owned reaper, which drains but never allocates from live slabs,
 reabandons them, and retires only proved-empty slabs/chunks after the final
-remote return. Phase 4 mechanism work is complete; cold-payload and cache-line
-counter evidence remains before Phase 5. No public allocation API exists yet.
+remote return. Protected-page tests and an optimized discard/residency probe
+now show that remote free, owner drain, and abandoned-slab reaping do not touch
+or re-resident cold payload pages. Phase 4 is complete; cache-to-cache counters
+remain a portability measurement for hardware that exposes them. Phase 5's
+medium allocation path is next. No public allocation API exists yet.
 
 Start with:
 
@@ -85,6 +88,7 @@ build/experiment/experiments/nalloc_size_class_probe
 build/experiment/experiments/nalloc_bitmap_probe
 build/experiment/experiments/nalloc_reciprocal_probe
 build/experiment/experiments/nalloc_discard_probe --bytes-mib=32 --iterations=3
+build/experiment/experiments/nalloc_cold_payload_probe
 ```
 
 Recorded experiment reports live under [docs/experiments](docs/experiments/).

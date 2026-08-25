@@ -1,9 +1,8 @@
 # nalloc implementation roadmap
 
-Status: Phase 4 measurement in progress, 2026-08-25
+Status: Phase 4 complete; Phase 5 medium-path integration next, 2026-08-25
 
-Implementation status: Phases 0 through 3 are complete; Phase 4 mechanisms are
-complete and its final platform-counter evidence is in progress.
+Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
 slot-index, and Linux discard/refault results; cross-platform runtime probes
@@ -59,8 +58,12 @@ Bounded owner-side polling now discovers older full slabs during continued
 allocation without changing remote free. Stable-domain thread abandonment and
 range-aware reaper adoption now drain external remote records, reabandon live
 slabs without allocating from them, retire only exact-empty slabs/chunks, and
-retain resumable close state around paused publishers. Cold-payload residency
-and HITM/cache-line counter evidence remain before Phase 5.
+retain resumable close state around paused publishers. Protected-page tests and
+ten optimized discard/residency runs now prove that remote return, owner drain,
+and reaping do not access or re-resident cold C39 payload pages. The current
+WSL2 AArch64 PMU exposes no HITM/cache-to-cache event; that counter remains a
+portability rerun on capable hardware rather than a proxy measurement. Phase 5
+medium-path integration is next.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -352,8 +355,10 @@ Bounded one-RMW-preserving discovery for older full slabs is implemented in
 [implementation/remote-polling.md](implementation/remote-polling.md).
 Stable-owner, empty-only abandoned slab reclamation is implemented in
 [implementation/abandoned-slab.md](implementation/abandoned-slab.md). All
-mechanism deliverables are complete. Cold-payload residency/page-fault and
-cache-line invalidation/HITM measurements remain where supported.
+mechanism deliverables are complete. Cold-payload residency/page-fault evidence
+and the current host's cache-counter capability boundary are recorded in
+[implementation/cold-payload.md](implementation/cold-payload.md). HITM or an
+equivalent cache-to-cache event remains a portability rerun where supported.
 
 ### Deliverables
 

@@ -214,6 +214,103 @@ TEST_F(SmallRuntimePlatform, CrossOwnerReturnDrainsOnActiveExhaustion) {
             NALLOC_SMALL_OK);
 }
 
+TEST_F(SmallRuntimePlatform,
+       RemoteReturnAndOwnerDrainDoNotAccessProtectedPayloadPages) {
+  require_runtime();
+  nalloc_small_thread peer{};
+  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+            NALLOC_SMALL_OK);
+
+  const std::uintptr_t object = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
+  ASSERT_NE(object, 0U);
+  const nalloc_page_id page =
+      nalloc_geometry_page_id_unchecked(&layout_.geometry, object);
+  const std::uintptr_t descriptor_address =
+      nalloc_geometry_descriptor_unchecked(&layout_.geometry, page);
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor descriptor =
+      *reinterpret_cast<const nalloc_page_descriptor *>(descriptor_address);
+  // NOLINTEND(performance-no-int-to-ptr)
+  const nalloc_class_id size_class =
+      nalloc_page_descriptor_slab_class(descriptor);
+  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
+      page, nalloc_page_descriptor_slab_anchor(descriptor));
+  const std::uintptr_t slab_base =
+      nalloc_geometry_page_address_unchecked(&layout_.geometry, anchor);
+  const std::size_t slab_bytes =
+      nalloc_size_class_slab_bytes(nalloc_size_class_record_for(size_class));
+
+  ASSERT_EQ(size_class.value, NALLOC_SIZE_CLASS_COUNT - 1U);
+  ASSERT_EQ(object, slab_base);
+  ASSERT_EQ(
+      nalloc_vm_protect(backend_, slab_base, slab_bytes, NALLOC_VM_ACCESS_NONE),
+      NALLOC_VM_OK);
+
+  nalloc_small_deallocate_routed_unchecked(&peer, &layout_, object);
+  std::uintptr_t reused = 0U;
+  const nalloc_small_result refill = nalloc_small_allocate_refill_unchecked(
+      &runtime_, &thread_, NALLOC_SIZE_CLASS_SMALL_LIMIT, &reused);
+
+  ASSERT_EQ(nalloc_vm_protect(backend_, slab_base, slab_bytes,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+  ASSERT_EQ(refill.outcome, NALLOC_SMALL_OK);
+  EXPECT_EQ(reused, object);
+  nalloc_small_deallocate_unchecked(&thread_, &layout_, reused);
+  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_OK);
+}
+
+TEST_F(SmallRuntimePlatform,
+       AbandonRemoteReturnAndReaperDoNotAccessProtectedPayloadPages) {
+  require_runtime();
+  nalloc_small_thread peer{};
+  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+            NALLOC_SMALL_OK);
+
+  const std::uintptr_t object = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
+  ASSERT_NE(object, 0U);
+  const nalloc_page_id page =
+      nalloc_geometry_page_id_unchecked(&layout_.geometry, object);
+  const std::uintptr_t descriptor_address =
+      nalloc_geometry_descriptor_unchecked(&layout_.geometry, page);
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor descriptor =
+      *reinterpret_cast<const nalloc_page_descriptor *>(descriptor_address);
+  // NOLINTEND(performance-no-int-to-ptr)
+  const nalloc_class_id size_class =
+      nalloc_page_descriptor_slab_class(descriptor);
+  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
+      page, nalloc_page_descriptor_slab_anchor(descriptor));
+  const std::uintptr_t slab_base =
+      nalloc_geometry_page_address_unchecked(&layout_.geometry, anchor);
+  const std::size_t slab_bytes =
+      nalloc_size_class_slab_bytes(nalloc_size_class_record_for(size_class));
+  ASSERT_EQ(
+      nalloc_vm_protect(backend_, slab_base, slab_bytes, NALLOC_VM_ACCESS_NONE),
+      NALLOC_VM_OK);
+
+  nalloc_small_reaper reaper{};
+  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
+  EXPECT_EQ(nalloc_small_thread_abandon(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
+            NALLOC_SMALL_NOT_EMPTY);
+  nalloc_small_deallocate_routed_unchecked(&peer, &layout_, object);
+  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
+            NALLOC_SMALL_OK);
+
+  ASSERT_EQ(nalloc_vm_protect(backend_, slab_base, slab_bytes,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
+            NALLOC_SMALL_OK);
+}
+
 TEST_F(SmallRuntimePlatform, ConcurrentRemoteFanInReturnsEveryActiveSlot) {
   require_runtime();
   constexpr std::size_t peer_count = 4U;

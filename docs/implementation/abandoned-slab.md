@@ -2,8 +2,7 @@
 
 Date: 2026-08-25
 
-Status: implemented Phase 4 mechanism; hardware-counter and cold-payload
-validation remain
+Status: implemented and cold-payload validated; Phase 4 complete
 
 ## Stable-domain decision
 
@@ -110,7 +109,8 @@ Raw commands and variability are in
 
 ## Next boundary
 
-Complete the remaining Phase 4 platform evidence: cold-payload remote-free
-residency/page-fault behavior and cache-line invalidation/HITM counters on a
-host that exposes them. Then begin Phase 5 with the already external run-head
-mechanism as the basis for the normal medium allocation/free path.
+Cold-payload residency/page-fault behavior is now measured in
+[cold-payload.md](cold-payload.md). The current host exposes no suitable
+cache-to-cache counter, which remains a portability rerun. Begin Phase 5 with
+the already external run-head mechanism as the basis for the normal medium
+allocation/free path.

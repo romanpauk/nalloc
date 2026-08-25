@@ -148,5 +148,7 @@ Raw commands, variability, sizes, and assembly notes are in
 ## Next boundary
 
 The external drain and empty proof are now connected to abandoned-domain
-reclamation in [abandoned-slab.md](abandoned-slab.md). Cold-payload residency
-and HITM/cache-line measurements remain the Phase 4 evidence boundary.
+reclamation in [abandoned-slab.md](abandoned-slab.md). Protected-page and
+discard/residency evidence is recorded in
+[cold-payload.md](cold-payload.md). Phase 5 medium allocation/free integration
+is next.

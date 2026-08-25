@@ -90,7 +90,7 @@ Raw commands and variability are in
 
 ## Next boundary
 
-External drain/empty classification is now connected to stable-domain
-abandonment and empty-only reclamation in
-[abandoned-slab.md](abandoned-slab.md). Remaining Phase 4 work is platform
-evidence for cold-payload frees and cache-line invalidation counters.
+External drain/empty classification is connected to stable-domain abandonment
+and empty-only reclamation in [abandoned-slab.md](abandoned-slab.md).
+[cold-payload.md](cold-payload.md) completes the available Phase 4 platform
+evidence. Phase 5 medium allocation/free integration is next.

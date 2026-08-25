@@ -114,6 +114,7 @@
       "targets": [
         "nalloc_geometry_probe",
         "nalloc_bitmap_probe",
+        "nalloc_cold_payload_probe",
         "nalloc_discard_probe",
         "nalloc_reciprocal_probe",
         "nalloc_size_class_probe",
@@ -131,6 +132,7 @@
       "targets": [
         "nalloc_geometry_probe",
         "nalloc_bitmap_probe",
+        "nalloc_cold_payload_probe",
         "nalloc_discard_probe",
         "nalloc_reciprocal_probe",
         "nalloc_size_class_probe",
