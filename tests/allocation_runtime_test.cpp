@@ -1,6 +1,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 
 #include <gtest/gtest.h>
 
@@ -101,6 +103,27 @@ protected:
     return nalloc_page_descriptor_kind(descriptor);
   }
 
+  // Payload test helpers deliberately retain address/size/value ordering.
+  // NOLINTBEGIN(bugprone-easily-swappable-parameters)
+  static void fill(std::uintptr_t address, std::size_t bytes,
+                   std::uint8_t value) {
+    // Tests deliberately exercise caller-visible payload contents.
+    // NOLINTBEGIN(performance-no-int-to-ptr)
+    std::memset(reinterpret_cast<void *>(address), value, bytes);
+    // NOLINTEND(performance-no-int-to-ptr)
+  }
+
+  static void expect_bytes(std::uintptr_t address, std::size_t bytes,
+                           std::uint8_t value) {
+    // NOLINTBEGIN(performance-no-int-to-ptr)
+    const auto *const payload = reinterpret_cast<const std::uint8_t *>(address);
+    // NOLINTEND(performance-no-int-to-ptr)
+    for (std::size_t index = 0U; index < bytes; ++index) {
+      ASSERT_EQ(payload[index], value) << "payload offset " << index;
+    }
+  }
+  // NOLINTEND(bugprone-easily-swappable-parameters)
+
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool pool_{};
@@ -176,6 +199,16 @@ TEST_F(AllocationRuntimePlatform, NormalizesZeroAndHonorsSmallAlignment) {
 TEST_F(AllocationRuntimePlatform, RejectsMalformedAndInteriorPointers) {
   require_runtime();
   std::uintptr_t unchanged = std::uintptr_t{0x1234};
+  EXPECT_EQ(
+      nalloc_allocation_calloc_checked(nullptr, &thread_, 1U, 64U, &unchanged)
+          .outcome,
+      NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
+  EXPECT_EQ(nalloc_allocation_reallocate_checked(nullptr, &thread_, 0U, 64U,
+                                                 &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
   EXPECT_EQ(nalloc_allocation_allocate_checked(&runtime_, &thread_, 64U, 24U,
                                                &unchanged)
                 .outcome,
@@ -197,6 +230,11 @@ TEST_F(AllocationRuntimePlatform, RejectsMalformedAndInteriorPointers) {
       nalloc_allocation_deallocate_checked(&runtime_, &thread_, address + 1U)
           .outcome,
       NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_,
+                                                 address + 1U, 128U, &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
   EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, address)
                 .outcome,
             NALLOC_DISPATCH_OK);
@@ -214,6 +252,184 @@ TEST_F(AllocationRuntimePlatform, RoutesCrossThreadFreesWithoutPayloadAccess) {
       NALLOC_DISPATCH_OK);
   EXPECT_EQ(nalloc_medium_drain_returned(&medium_, &thread_.domain).outcome,
             NALLOC_MEDIUM_OK);
+}
+
+TEST_F(AllocationRuntimePlatform, CallocChecksOverflowAndZeroesEveryRegime) {
+  require_runtime();
+  const std::array<std::size_t, 3U> requests{
+      64U, NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U,
+      nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U};
+  for (const std::size_t request : requests) {
+    std::uintptr_t first = 0U;
+    ASSERT_EQ(nalloc_allocation_calloc_checked(&runtime_, &thread_, 1U, request,
+                                               &first)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+    expect_bytes(first, request, 0U);
+    fill(first, request, UINT8_C(0xa5));
+    ASSERT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, first)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+
+    std::uintptr_t reused = 0U;
+    ASSERT_EQ(nalloc_allocation_calloc_checked(&runtime_, &thread_, request, 1U,
+                                               &reused)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+    expect_bytes(reused, request, 0U);
+    EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, reused)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+  }
+
+  std::uintptr_t unchanged = std::uintptr_t{0x1234};
+  EXPECT_EQ(nalloc_allocation_calloc_checked(
+                &runtime_, &thread_, std::numeric_limits<std::size_t>::max(),
+                2U, &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_UNSUPPORTED);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
+
+  std::uintptr_t zero = 0U;
+  ASSERT_EQ(
+      nalloc_allocation_calloc_checked(&runtime_, &thread_, 0U, 99U, &zero)
+          .outcome,
+      NALLOC_DISPATCH_OK);
+  expect_bytes(zero, 1U, 0U);
+  EXPECT_EQ(
+      nalloc_allocation_deallocate_checked(&runtime_, &thread_, zero).outcome,
+      NALLOC_DISPATCH_OK);
+}
+
+TEST_F(AllocationRuntimePlatform, ReallocMovesAcrossRegimesAndPreservesData) {
+  require_runtime();
+  std::uintptr_t current = allocate(64U);
+  fill(current, 64U, UINT8_C(0x5a));
+
+  std::uintptr_t moved = 0U;
+  const std::size_t medium_size = NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U;
+  ASSERT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_, current,
+                                                 medium_size, &moved)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  ASSERT_NE(moved, current);
+  EXPECT_EQ(kind_of(moved), NALLOC_PAGE_KIND_PAGE_RUN);
+  expect_bytes(moved, 64U, UINT8_C(0x5a));
+  fill(moved, 256U, UINT8_C(0x3c));
+
+  current = moved;
+  const std::size_t large_size =
+      nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U;
+  ASSERT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_, current,
+                                                 large_size, &moved)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  ASSERT_NE(moved, current);
+  EXPECT_EQ(kind_of(moved), NALLOC_PAGE_KIND_LARGE);
+  expect_bytes(moved, 256U, UINT8_C(0x3c));
+  EXPECT_EQ(
+      nalloc_allocation_deallocate_checked(&runtime_, &thread_, moved).outcome,
+      NALLOC_DISPATCH_OK);
+}
+
+TEST_F(AllocationRuntimePlatform, ReallocReusesCapacityAndImplementsZeroSize) {
+  require_runtime();
+  const std::array<std::size_t, 3U> requests{
+      65U, NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U,
+      nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U};
+  for (const std::size_t request : requests) {
+    const std::uintptr_t original = allocate(request);
+    fill(original, request, UINT8_C(0x69));
+    std::size_t usable = 0U;
+    ASSERT_TRUE(
+        nalloc_allocation_usable_size_checked(&runtime_, original, &usable));
+    ASSERT_GE(usable, request);
+    std::uintptr_t resized = 0U;
+    ASSERT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_,
+                                                   original, usable, &resized)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+    EXPECT_EQ(resized, original);
+    expect_bytes(resized, request, UINT8_C(0x69));
+    EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, resized)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+  }
+
+  std::uintptr_t from_null = 0U;
+  ASSERT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_, 0U, 64U,
+                                                 &from_null)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  std::uintptr_t released = std::uintptr_t{0x1234};
+  ASSERT_EQ(nalloc_allocation_reallocate_checked(&runtime_, &thread_, from_null,
+                                                 0U, &released)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_EQ(released, 0U);
+  EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, from_null)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+}
+
+TEST_F(AllocationRuntimePlatform, ReallocFailurePreservesOldObjectAndOutput) {
+  require_runtime();
+  const std::uintptr_t original = allocate(64U);
+  fill(original, 64U, UINT8_C(0xc3));
+  std::uintptr_t unchanged = std::uintptr_t{0x1234};
+  EXPECT_EQ(nalloc_allocation_reallocate_checked(
+                &runtime_, &thread_, original, NALLOC_LARGE_ZONE_MAX_BYTES + 1U,
+                &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_UNSUPPORTED);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
+  expect_bytes(original, 64U, UINT8_C(0xc3));
+  EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, original)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+}
+
+TEST_F(AllocationRuntimePlatform,
+       TrustedCallocAndReallocHonorRegisteredThreadContract) {
+  require_runtime();
+  std::uintptr_t original = 0U;
+  ASSERT_EQ(nalloc_allocation_calloc_unchecked(&runtime_, &thread_, 4U, 16U,
+                                               &original)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  expect_bytes(original, 64U, 0U);
+  fill(original, 64U, UINT8_C(0x7d));
+
+  std::uintptr_t moved = 0U;
+  ASSERT_EQ(nalloc_allocation_reallocate_unchecked(
+                &runtime_, &thread_, original,
+                NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U, &moved)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  ASSERT_NE(moved, original);
+  EXPECT_EQ(kind_of(moved), NALLOC_PAGE_KIND_PAGE_RUN);
+  expect_bytes(moved, 64U, UINT8_C(0x7d));
+
+  std::size_t usable = 0U;
+  ASSERT_TRUE(nalloc_allocation_usable_size_checked(&runtime_, moved, &usable));
+  std::uintptr_t same = 0U;
+  ASSERT_EQ(nalloc_allocation_reallocate_unchecked(&runtime_, &thread_, moved,
+                                                   usable, &same)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_EQ(same, moved);
+  expect_bytes(same, 64U, UINT8_C(0x7d));
+
+  std::uintptr_t unchanged = std::uintptr_t{0x1234};
+  EXPECT_EQ(nalloc_allocation_calloc_unchecked(
+                &runtime_, &thread_, std::numeric_limits<std::size_t>::max(),
+                2U, &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_UNSUPPORTED);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
+  EXPECT_EQ(
+      nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, same).outcome,
+      NALLOC_DISPATCH_OK);
 }
 
 } // namespace

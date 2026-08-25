@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 three-regime explicit-context runtime
-implemented with a measured 1-MiB cutover, 2026-08-25
+Status: Phase 4 complete; Phase 5 explicit-context allocation/free/calloc/realloc
+runtime implemented with a measured 1-MiB cutover, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -15,7 +15,8 @@ The repository now has the Phase 0 CMake, quality, test, benchmark, and reportin
 foundation, isolated Phase 0A experiments, the complete Phase 1 and Phase 2
 production mechanisms, the Phase 3 explicit-context small-runtime engine, and
 the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the Phase 5
-explicit-context medium-run engine through abandoned-owner reconciliation.
+explicit-context three-regime runtime through checked `calloc`/`realloc`
+semantics.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1503,26 +1504,46 @@ Phase 5 adds an immutable composition boundary over those same mechanisms:
 ```c
 nalloc_allocation_allocate_unchecked(runtime, thread, size, alignment,
                                      &address);
+nalloc_allocation_allocate_registered(runtime, thread, size, alignment,
+                                      &address);
 nalloc_allocation_allocate_checked(runtime, thread, size, alignment,
                                    &address);
 nalloc_allocation_deallocate_unchecked(runtime, thread, address);
 nalloc_allocation_deallocate_checked(runtime, thread, address);
 nalloc_allocation_usable_size_checked(runtime, address, &usable_size);
+nalloc_allocation_calloc_unchecked(runtime, thread, count, size, &address);
+nalloc_allocation_calloc_checked(runtime, thread, count, size, &address);
+nalloc_allocation_reallocate_unchecked(runtime, thread, old_address, size,
+                                      &address);
+nalloc_allocation_reallocate_checked(runtime, thread, old_address, size,
+                                    &address);
 ```
 
 The 32-byte context contains four immutable pointers and adds no allocator
 state. Trusted allocation maps policy once and inlines the active-slab hit;
-slow refill and non-small regimes share out-of-line code. Free derives the
-dense descriptor kind arithmetically. Usable-size lookup returns slab stride or
-the committed page-rounded medium/large span using only external metadata.
-Checked zero-size normalization belongs here, while `aligned_alloc`, `calloc`,
-and `realloc` impose their additional API rules in the next Phase 5 boundary.
+slow refill and non-small regimes share out-of-line code. The registered symbol
+owns one generic C copy of that machinery, while the header inline remains
+available for later fixed-class C++ specialization. Free derives the dense
+descriptor kind arithmetically. Usable-size lookup returns slab stride or the
+committed page-rounded medium/large span using only external metadata.
 
-Unchecked operations require a canonical registered owner thread, a supported
-small size, and (for free) a valid live same-owner slab object start. Checked
-cold boundaries validate those preconditions. The explicit API is not a second
-public allocator API; Phase 7 will own bootstrap, TLS, recursion, teardown, and
-normal C ABI semantics.
+Calloc checks multiplication on both boundaries and zeroes caller-visible bytes
+without changing allocation bookkeeping. It may skip a medium/large clear only
+immediately after complete publication, while an external descriptor proves
+that allocation's complete physical lifetime fresh and zeroed. Slab slot reuse
+always clears, and retirement conservatively removes a live span's zero proof.
+Realloc reuses existing class/page capacity without payload access; otherwise
+it allocates, copies metadata-derived capacity, and retires the old object only
+after allocation succeeds. Replacement-allocation failure preserves the old
+object and output address. `aligned_alloc` and `posix_memalign` remain the next
+Phase 5 semantic boundary.
+
+Unchecked operations require a canonical registered owner thread, supported
+size/alignment, and (for free/realloc) a valid live allocation base. Calloc
+still checks multiplication because overflow is part of its semantic contract.
+Checked cold boundaries validate context and exact pointer state. The explicit
+API is not a second public allocator API; Phase 7 will own bootstrap, TLS,
+recursion, teardown, and normal C ABI semantics.
 
 ### 14.2 C++
 

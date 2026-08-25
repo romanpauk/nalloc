@@ -144,4 +144,118 @@ BENCHMARK_REGISTER_F(AllocationRuntimeFixture, usable_size_metadata_only)
     ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1)
     ->Arg((1 << 20) + 1);
 
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, calloc_retained_lifecycle)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("allocation-runtime calloc setup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::uintptr_t address = 0U;
+    const nalloc_allocation_result allocated =
+        nalloc_allocation_calloc_unchecked(&runtime_, &thread_, 1U, size_,
+                                           &address);
+    benchmark::DoNotOptimize(address);
+    benchmark::ClobberMemory();
+    const nalloc_allocation_result freed =
+        nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, address);
+    if (allocated.outcome != NALLOC_DISPATCH_OK ||
+        freed.outcome != NALLOC_DISPATCH_OK) {
+      state.SkipWithError("allocation-runtime calloc lifecycle failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+  state.SetBytesProcessed(state.iterations() *
+                          static_cast<std::int64_t>(size_));
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, calloc_retained_lifecycle)
+    ->Arg(64)
+    ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1)
+    ->Arg((1 << 20) + 1);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, realloc_within_capacity)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("allocation-runtime realloc setup failed");
+    return;
+  }
+  std::uintptr_t address = 0U;
+  std::size_t usable = 0U;
+  if (nalloc_allocation_allocate_checked(&runtime_, &thread_, size_, 16U,
+                                         &address)
+              .outcome != NALLOC_DISPATCH_OK ||
+      !nalloc_allocation_usable_size_checked(&runtime_, address, &usable)) {
+    state.SkipWithError("allocation-runtime initial allocation failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::uintptr_t resized = 0U;
+    const nalloc_allocation_result result =
+        nalloc_allocation_reallocate_unchecked(&runtime_, &thread_, address,
+                                               usable, &resized);
+    benchmark::DoNotOptimize(resized);
+    if (result.outcome != NALLOC_DISPATCH_OK || resized != address) {
+      state.SkipWithError("allocation-runtime in-place realloc failed");
+      break;
+    }
+  }
+  benchmark::DoNotOptimize(
+      nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, address));
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, realloc_within_capacity)
+    ->Arg(65)
+    ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1)
+    ->Arg((1 << 20) + 1);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, realloc_move_from_64)
+(benchmark::State &state) {
+  if (!ready_ || size_ <= 64U) {
+    state.SkipWithError("allocation-runtime moving realloc setup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::uintptr_t old_address = 0U;
+    if (nalloc_allocation_allocate_checked(&runtime_, &thread_, 64U, 16U,
+                                           &old_address)
+            .outcome != NALLOC_DISPATCH_OK) {
+      state.SkipWithError("allocation-runtime old allocation failed");
+      break;
+    }
+    // Timed user content makes the realloc copy observable.
+    // NOLINTBEGIN(performance-no-int-to-ptr)
+    *(volatile std::uint8_t *)old_address = UINT8_C(0x5a);
+    // NOLINTEND(performance-no-int-to-ptr)
+    std::uintptr_t resized = 0U;
+    const nalloc_allocation_result moved =
+        nalloc_allocation_reallocate_unchecked(&runtime_, &thread_, old_address,
+                                               size_, &resized);
+    benchmark::DoNotOptimize(resized);
+    if (moved.outcome != NALLOC_DISPATCH_OK) {
+      benchmark::DoNotOptimize(nalloc_allocation_deallocate_unchecked(
+          &runtime_, &thread_, old_address));
+      state.SkipWithError("allocation-runtime moving realloc failed");
+      break;
+    }
+    const nalloc_allocation_result freed =
+        nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, resized);
+    if (freed.outcome != NALLOC_DISPATCH_OK) {
+      state.SkipWithError("allocation-runtime moving realloc free failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, realloc_move_from_64)
+    ->Arg(1024)
+    ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1)
+    ->Arg((1 << 20) + 1);
+
 } // namespace

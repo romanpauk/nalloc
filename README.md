@@ -73,8 +73,10 @@ reuse, metadata-only cross-thread free, and complete-subrange huge-page
 preference through the 1-GiB ceiling. Mixed-phase retained-residency and contention
 measurements now select a 1-MiB medium/large cutover for the 4-KiB profile while
 retaining both generated candidates for experiments. Prefixed C dispatch and
-the public allocation API remain later Phase 5 work. No public allocation API
-exists yet.
+checked/trusted explicit-context `calloc` and `realloc` now compose all three
+regimes with overflow checks, external fresh-zero proofs, capacity reuse, and
+failure-preserving moves. Aligned API rules and the public normal-signature
+allocation API remain later work. No public allocation API exists yet.
 
 Start with:
 

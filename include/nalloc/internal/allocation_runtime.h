@@ -76,6 +76,13 @@ nalloc_allocation_allocate_unchecked(const nalloc_allocation_runtime *runtime,
                                          alignment, address);
 }
 
+/* Shared registered-thread C path. This keeps the class-specialized inline
+ * helper available to C++ while preventing semantic wrappers from cloning the
+ * complete allocation dispatch machinery. */
+NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_registered(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t size, size_t alignment, uintptr_t *address);
+
 /* Defensive explicit-context boundary. A zero request is normalized to one
  * byte; malformed alignment or context is rejected without changing output. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
@@ -100,6 +107,31 @@ nalloc_allocation_deallocate_checked(const nalloc_allocation_runtime *runtime,
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_allocation_usable_size_checked(const nalloc_allocation_runtime *runtime,
                                       uintptr_t address, size_t *usable_size);
+
+/* C-semantic trusted-runtime operations. Calloc still checks count
+ * multiplication because it is part of the API contract, then zeroes only
+ * user-visible bytes unless immediate medium/large publication proves the
+ * complete fresh lifetime zero. Reallocate preserves output and the old
+ * allocation when replacement allocation fails; capacity-contained changes
+ * return the same address without payload access. */
+NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_calloc_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t count, size_t size, uintptr_t *address);
+NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_reallocate_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    uintptr_t old_address, size_t size, uintptr_t *address);
+
+/* Defensive variants additionally validate complete runtime/thread and old
+ * pointer state. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
+nalloc_allocation_calloc_checked(const nalloc_allocation_runtime *runtime,
+                                 nalloc_small_thread *thread, size_t count,
+                                 size_t size, uintptr_t *address);
+NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
+nalloc_allocation_reallocate_checked(const nalloc_allocation_runtime *runtime,
+                                     nalloc_small_thread *thread,
+                                     uintptr_t old_address, size_t size,
+                                     uintptr_t *address);
 
 #ifdef __cplusplus
 } // extern "C"

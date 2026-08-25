@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context
-three-regime dispatch and a measured 1-MiB cutover, 2026-08-25
+allocation/free/calloc/realloc and a measured 1-MiB cutover, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -90,9 +90,12 @@ complete-subrange huge-page preference once per physical-prefix growth, and
 performs metadata-only free from any thread. A 32-byte immutable allocation
 runtime now composes the generated policy with all three regime contexts. Its
 trusted hot entry maps once and inlines active-slab allocation; arithmetic free
-dispatch and checked usable-size lookup access only external metadata. Requests
-above 1 GiB, in-place resize, realloc/calloc, statistics, normal-signature C
-symbols, implicit process bootstrap, and TLS remain.
+dispatch and checked usable-size lookup access only external metadata. Checked
+multiplication/zeroing and metadata-derived `realloc` now provide retained-zero,
+in-capacity, moving-content, and failure-preservation semantics without headers.
+Requests above 1 GiB, physical in-place run/extent growth, aligned API rules,
+statistics, normal-signature C symbols, implicit process bootstrap, and TLS
+remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -445,9 +448,11 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   exact extent release.
 - Experimental regime thresholds. The 4-KiB profile now selects the measured
   1-MiB medium ceiling while retaining the 256-KiB candidate for comparison.
-- `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
-- External fresh-zero tracking is implemented for slab/medium page lifetimes;
-  in-place medium resize remains.
+- `calloc` and `realloc` are implemented at the explicit-context boundary with
+  checked and trusted registered-thread variants; normal signatures remain.
+  `aligned_alloc` and `posix_memalign` remain.
+- External fresh-zero tracking is implemented for slab, medium, and large
+  physical lifetimes; in-place medium resize remains.
 - Prefixed usable-size/statistics test APIs. Metadata-only usable size is
   implemented for exact slab, medium, and large bases; statistics remain.
 
@@ -521,8 +526,16 @@ stable owner token and composes all three mechanisms. Small active hits map
 once and remain inline; free uses one arithmetic descriptor load before regime
 dispatch. Checked zero/alignment semantics, all-boundary integration tests,
 cross-thread return, and page-rounded metadata-only usable size are covered.
-Release small lifecycle medians are 12.9--14.3 ns with GCC, and the dispatcher
-adds 2,180/2,284 bytes of GCC/Clang `.text`, mostly cold validation. See
+Calloc now checks multiplication, uses only just-published external fresh-zero
+state to skip a medium/large clear, and conservatively clears slab/retained
+storage. Realloc reuses class/page capacity without payload access, otherwise
+allocates before copying and preserves the old object/output if replacement
+allocation fails. One noinline registered allocator prevents the semantic
+wrappers from cloning generic dispatch while preserving the header inline for
+later C++ fixed-class paths. Release medians and assembly cover retained
+zeroing, in-capacity lookup, and moving resize. The complete runtime object is
+3,548/3,736 bytes of GCC/Clang executable sections, a 1,368/1,452-byte delta
+for the semantic boundary with no metadata growth. See
 [implementation/allocation-runtime.md](implementation/allocation-runtime.md).
 
 ## 9. Phase 6: density and reclamation policy

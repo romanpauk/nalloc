@@ -2,8 +2,9 @@
 
 Date: 2026-08-25
 
-Status: three-regime allocation/free dispatch and metadata-only usable-size
-lookup implemented; normal-signature C symbols and implicit TLS remain deferred
+Status: three-regime allocation/free/calloc/realloc dispatch and metadata-only
+usable-size lookup implemented; aligned C semantics, normal-signature symbols,
+and implicit TLS remain deferred
 
 ## Boundary
 
@@ -41,6 +42,13 @@ The class-routed slab helper avoids repeating size-to-class mapping after the
 policy has already selected the aligned class. It is also the mechanism needed
 by a later fixed-class C++ path. Failed active allocation, medium allocation,
 and large allocation call shared out-of-line code.
+
+The header retains that inline trusted helper for future fixed-class C++ use.
+Generic C-semantic wrappers instead call one noinline registered-thread symbol,
+so `calloc` and both `realloc` allocation edges do not clone the complete
+policy/active-slab machinery. The checked allocator validates context once and
+then calls the same symbol. This is an explicit code-size choice, not an added
+policy layer.
 
 Medium requests reuse the thread's existing ordinary-chunk claim cursor. Large
 requests map to a generated zone, distribute stable owner tokens across that
@@ -84,6 +92,46 @@ failure. Slab liveness is a caller contract because reading an owner-local
 bitmap from an unrelated thread would violate the one-writer design merely to
 diagnose an otherwise invalid query.
 
+## `calloc` and `realloc`
+
+Both semantic operations have a trusted registered-thread path and a cold
+checked path. The checked path proves the complete runtime/thread context and,
+for a nonnull `realloc` input, the exact live allocation base before entering
+trusted arithmetic. Failure never changes the caller's output address.
+
+`calloc` checks `count * size` even on the trusted path because multiplication
+overflow is a C API property, not merely input hardening. A zero product is
+normalized to one byte. After complete allocation publication, one arithmetic
+descriptor load determines physical zero state:
+
+- a slab allocation always clears the requested user-visible bytes because a
+  page-level zero fact cannot describe reuse of an individual slot;
+- a newly published medium or large allocation may skip clearing only while
+  its external live descriptor proves the complete allocation lifetime fresh
+  and zeroed;
+- retained medium/large storage has the zero bit cleared during retirement, so
+  later `calloc` clears it even if the previous caller happened not to write.
+
+The zero bit is therefore a temporal publication proof, not a promise that
+live user memory remains zero. No normal allocation/free operation accesses
+payload; `memset` is performed solely for caller-visible `calloc` behavior.
+
+`realloc(NULL, size)` delegates to registered allocation, and a zero new size
+logically frees the old object and publishes null only after successful free.
+An exact live allocation whose new size fits its class/page capacity returns
+the same address without touching payload. Otherwise it allocates first,
+copies the old metadata-derived usable capacity, and only then frees the old
+allocation. Allocation failure leaves the old allocation and output unchanged.
+If retiring the old allocation fails, the new unpublished allocation is rolled
+back; an uncertain rollback reports its stronger cleanup outcome instead of
+publishing either address.
+
+Small/medium trusted capacity lookup is one dense descriptor load plus class
+stride or page-count arithmetic. The large path deliberately reuses the
+versioned large-head validator because large operations are cold and the head
+contains the requested physical prefix. No allocation header or per-slot
+requested-size metadata is introduced.
+
 ## Ownership and progress
 
 The dispatcher adds no lock, spin loop, atomic counter, cache line, pointer in
@@ -104,7 +152,9 @@ user address only after complete publication.
 ## Verification and footprint
 
 GoogleTest integration covers all three generated regimes, zero normalization,
-aligned small requests, unchanged output on malformed input, null free,
+aligned small requests, multiplication overflow, fresh and retained zeroing,
+in-capacity and cross-regime moving resize, content preservation, failed-resize
+old-object preservation, null/zero realloc behavior, malformed contexts and
 interior pointers, page-rounded usable size, and cross-thread small/medium
 free. Existing regime tests retain the protected-payload, transaction-failure,
 contention, abandonment, and randomized model coverage below the dispatcher.
@@ -121,19 +171,38 @@ Checked metadata-only usable-size medians were 109/155/170 ns with GCC and
 include complete context validation; they are not a proposed hot unchecked
 `malloc_usable_size` cost.
 
-The new dispatcher object contributes 548 bytes of normal and 1,632 bytes of
-cold `.text` with GCC, or 1,336 bytes of normal and 948 bytes of cold `.text`
-with Clang. GCC emits a 164-byte unchecked free dispatcher. AArch64 inspection
-shows one arithmetic descriptor load and a compact kind branch before the
-existing regime call; the benchmark object inlines policy mapping and active
-bitmap allocation before its out-of-line refill edge.
+The earlier allocation/free dispatcher object contributed 2,180 bytes of GCC
+or 2,284 bytes of Clang executable sections. With shared registered allocation,
+`calloc`, `realloc`, and their checked boundaries, it now contributes 3,548
+bytes with GCC and 3,736 bytes with Clang: deltas of 1,368 and 1,452 bytes. No
+metadata or context grows. Sharing one allocation copy removed 1,124 GCC
+executable bytes from the first correct but mechanically duplicated version.
+
+On the same Release host, GCC medians for trusted retained `calloc` were 12.3
+ns at 64 bytes, 469 ns at 32,769 bytes, and 10,127 ns at 1,048,577 bytes.
+In-capacity `realloc` measured 1.54/1.56 ns for slab/medium and 53.7 ns for the
+large versioned-head path. Moving a 64-byte allocation to 1,024/32,769/1,048,577
+bytes measured 883/1,094/1,464 ns. Clang medians were 12.9/581/10,100 ns,
+1.93/1.88/42.5 ns, and 983/1,188/1,596 ns respectively. These are
+explicit-context mechanism numbers, not public-ABI or competing-allocator
+results.
+
+AArch64 inspection shows small/medium in-capacity resize doing the arithmetic
+descriptor load, kind classification, class-stride or page-count derivation,
+comparison, and unchanged-address publication without an atomic, lock, OS
+call, payload access, tree, or hash lookup. The shared registered allocation
+symbol contains the only generic C copy of policy mapping and active-bitmap
+allocation before its out-of-line refill edge.
 
 Commands and raw observations are in
 [`benchmark-results/2026-08-25-allocation-runtime-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-allocation-runtime-wsl2-aarch64.txt).
+The semantic-operation results and footprint delta are in
+[`benchmark-results/2026-08-25-calloc-realloc-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-calloc-realloc-wsl2-aarch64.txt).
 
 ## Next boundary
 
-Compose checked multiplication/zeroing for `calloc` and metadata-derived
-`realloc`, including in-place capacity reuse and failure-preserving content
-tests. Keep normal-signature symbols, implicit process bootstrap, and TLS in
-Phase 7.
+Add distinct `aligned_alloc` and `posix_memalign` validation/output semantics
+above the existing alignment-aware dispatch. Keep normal-signature symbols,
+implicit process bootstrap, and TLS in Phase 7. In-place physical medium/large
+growth remains a separate policy/mechanism boundary; current `realloc` already
+reuses capacity within the published allocation.
