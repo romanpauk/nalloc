@@ -3,8 +3,8 @@
 Date: 2026-08-25
 
 Status: Phase 6 checked quiescent-owner maintenance boundary plus immediate,
-delayed, phase-churn, and THP-collapse workloads complete; process scheduling
-and pressure policy remain open
+delayed, phase-churn, THP-collapse, and full retained-ceiling workloads
+complete; process scheduling and pressure policy remain open
 
 ## Boundary
 
@@ -115,7 +115,12 @@ change retained or reclaimed physical state through one second; each sparse
 reclaim repeated 448 faults, while dense refill regained huge backing only
 asynchronously in the 30-second observation.
 
-Next add multi-chunk retained-byte ceilings and induced pressure. Use their RSS
-and refault curves to select pressure/age policies and decide whether a trusted
-batch form is warranted. Process-wide coordination must skip active owners
-rather than wait for them.
+The full owner-arena ceiling profile is now recorded in
+[retention-ceiling.md](../experiments/retention-ceiling.md). Targets from zero
+through eight retained chunks produce exact 2-MiB RSS/huge-page and one-fault
+increments without policy drift.
+
+Next add isolated induced pressure and aggregate node-level budgets. Use their
+RSS and refault curves to select pressure/age policies and decide whether a
+trusted batch form is warranted. Process-wide coordination must skip active
+owners rather than wait for them.

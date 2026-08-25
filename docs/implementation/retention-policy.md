@@ -131,7 +131,10 @@ committed, RSS, refault, and huge-page-hole measurements are in
 [retention-workloads.md](../experiments/retention-workloads.md). They support
 the existing whole-chunk priority but do not select a default. Initial reuse
 delay, eight-cycle churn, and delayed huge-page collapse are now measured in
-[retention-delay.md](../experiments/retention-delay.md). Next measure
-multi-chunk retained ceilings and induced pressure. A process-wide trigger must
-remain nonblocking for allocator threads, and large retained-prefix shrink
-remains a separate shared-head transaction.
+[retention-delay.md](../experiments/retention-delay.md). The complete owner
+ceiling is measured in
+[retention-ceiling.md](../experiments/retention-ceiling.md): every retained
+chunk preserves exactly 2 MiB and saves one refill fault. Next measure induced
+pressure and aggregate node budgets. A process-wide trigger must remain
+nonblocking for allocator threads, and large retained-prefix shrink remains a
+separate shared-head transaction.

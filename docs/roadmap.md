@@ -1,8 +1,8 @@
 # nalloc implementation roadmap
 
-Status: Phase 6 explicit owner reclamation hook plus initial immediate, delayed,
-phase-churn, and THP-collapse workloads complete; pressure policy and process
-scheduling next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook plus immediate, delayed,
+phase-churn, THP-collapse, and full retained-ceiling workloads complete;
+pressure policy and process scheduling next, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -121,6 +121,9 @@ Delay and phase-churn profiles now show unchanged physical state through one
 second without pressure, repeat those refault counts for eight consecutive
 reclamation cycles, and observe eventual sparse-refill THP collapse after 30
 seconds on the measured host.
+The full eight-chunk owner workload now validates exact 0..16-MiB retained
+ceilings in whole-chunk steps: every retained chunk preserves 2 MiB of RSS and
+huge backing and saves one immediate refill fault.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -632,13 +635,14 @@ layout grows. See
   budget.
 - Avoid pathological discard/refault loops and bound metadata RSS under churn.
 
-The initial immediate-reuse, reuse-delay, phase-change, and huge-page-hole
-workloads are complete; see
+The initial immediate-reuse, reuse-delay, phase-change, huge-page-hole, and
+full-owner retained-ceiling workloads are complete; see
 [experiments/retention-workloads.md](experiments/retention-workloads.md) and
-[experiments/retention-delay.md](experiments/retention-delay.md). They validate
-exact logical/committed/RSS accounting and preserve the existing
-whole-retained-chunk selection priority. Multi-chunk retained ceilings,
-induced-pressure, broader phase distributions, TLB counters, and cross-platform
+[experiments/retention-delay.md](experiments/retention-delay.md), and
+[experiments/retention-ceiling.md](experiments/retention-ceiling.md). They
+validate exact logical/committed/RSS accounting and preserve the existing
+whole-retained-chunk selection priority. Isolated induced pressure, aggregate
+node budgets, broader phase distributions, TLB counters, and cross-platform
 runs remain before an automatic policy can be selected.
 
 The first checkpoint freezes the policy-neutral inverse payload transaction,

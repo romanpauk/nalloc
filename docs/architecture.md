@@ -1,8 +1,8 @@
 # nalloc architecture
 
-Status: Phase 6 explicit owner reclamation hook plus initial immediate, delayed,
-phase-churn, and THP-collapse workloads complete; pressure policy and process
-scheduling next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook plus immediate, delayed,
+phase-churn, THP-collapse, and full retained-ceiling workloads complete;
+pressure policy and process scheduling next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -20,8 +20,8 @@ explicit-context three-regime runtime through checked allocation, `calloc`,
 `realloc`, medium in-place resize, `aligned_alloc`, and POSIX-alignment
 semantics, followed by the first Phase 6 owner-exclusive eager payload
 reclamation transaction, bounded retention-selection policy, and initial
-real-runtime immediate/delayed RSS, refault, phase-churn, and THP-collapse
-evidence.
+real-runtime immediate/delayed RSS, refault, phase-churn, THP-collapse, and
+full-owner retained-ceiling evidence.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1497,6 +1497,14 @@ huge backing after a measured 30-second wait, but only after the application
 had paid the base-page faults. See
 [experiments/retention-workloads.md](experiments/retention-workloads.md) and
 [experiments/retention-delay.md](experiments/retention-delay.md).
+
+The full eight-chunk owner workload demonstrates exact whole-chunk ceiling
+control: retaining N chunks leaves exactly N * 2 MiB of RSS and huge backing,
+while immediate dense refill takes exactly 8 - N huge-page faults. This proves
+the existing compact policy can enforce a caller-supplied owner budget without
+new metadata, but it does not choose how a process/node budget is apportioned
+among owners. See
+[experiments/retention-ceiling.md](experiments/retention-ceiling.md).
 Explicit huge pages remain specialized large-allocation work.
 
 ## 13. Mechanism versus policy

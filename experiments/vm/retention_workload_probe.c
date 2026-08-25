@@ -57,7 +57,15 @@ typedef struct {
   uint32_t cycles;
   uint32_t reuse_delay_ms;
   uint32_t collapse_delay_ms;
+  uint32_t retained_chunks;
 } nalloc_probe_profile;
+
+typedef struct {
+  nalloc_retention_policy policy;
+  uint16_t expected_pages;
+  uint8_t expected_runs;
+  nalloc_retention_outcome expected_outcome;
+} nalloc_probe_reclamation;
 
 static uint64_t nalloc_probe_monotonic_nanoseconds(void) {
 #if defined(_WIN32)
@@ -370,7 +378,7 @@ static bool nalloc_probe_same_address_set(
 
 static bool nalloc_probe_reclaim(nalloc_probe_runtime *runtime,
                                  const char *scenario, nalloc_probe_point point,
-                                 nalloc_retention_policy policy) {
+                                 nalloc_probe_reclamation reclamation) {
   nalloc_fault_count before = {0};
   nalloc_fault_count after = {0};
   nalloc_fault_count faults = {0};
@@ -379,8 +387,8 @@ static bool nalloc_probe_reclaim(nalloc_probe_runtime *runtime,
   }
   const uint64_t begin = nalloc_probe_monotonic_nanoseconds();
   const nalloc_retention_result result =
-      nalloc_allocation_reclaim_owner_checked(&runtime->allocation,
-                                              &runtime->thread, &policy);
+      nalloc_allocation_reclaim_owner_checked(
+          &runtime->allocation, &runtime->thread, &reclamation.policy);
   const uint64_t end = nalloc_probe_monotonic_nanoseconds();
   if (!nalloc_fault_count_read(&after) ||
       !nalloc_fault_count_delta(after, before, &faults)) {
@@ -398,8 +406,10 @@ static bool nalloc_probe_reclaim(nalloc_probe_runtime *runtime,
          (unsigned int)result.reclaimed_pages,
          (unsigned int)result.attempted_runs,
          (unsigned int)result.reclaimed_runs);
-  return result.outcome == NALLOC_RETENTION_OK &&
-         result.reclaimed_pages == policy.maximum_pages_per_pass;
+  return result.outcome == reclamation.expected_outcome &&
+         result.operation_status == NALLOC_VM_OK &&
+         result.reclaimed_pages == reclamation.expected_pages &&
+         result.reclaimed_runs == reclamation.expected_runs;
 }
 
 static bool nalloc_probe_whole_chunk(uint32_t sample,
@@ -454,10 +464,13 @@ static bool nalloc_probe_whole_chunk(uint32_t sample,
                                     "retained_refilled", original,
                                     chunk_bytes) ||
         !nalloc_probe_deallocate_runs(&runtime, live, 1U) ||
-        !nalloc_probe_reclaim(&runtime, "whole", point,
-                              (nalloc_retention_policy){0U, NALLOC_CHUNK_PAGES,
-                                                        NALLOC_CHUNK_PAGES, 1U,
-                                                        0U}) ||
+        !nalloc_probe_reclaim(
+            &runtime, "whole", point,
+            (nalloc_probe_reclamation){
+                {0U, NALLOC_CHUNK_PAGES, NALLOC_CHUNK_PAGES, 1U, 0U},
+                NALLOC_CHUNK_PAGES,
+                1U,
+                NALLOC_RETENTION_OK}) ||
         !nalloc_probe_observe_stage(&runtime, "whole", point, "reclaimed",
                                     original, chunk_bytes) ||
         !nalloc_probe_observe_after_delay(&runtime, profile.reuse_delay_ms,
@@ -603,10 +616,12 @@ static bool nalloc_probe_sparse_chunk(uint32_t sample,
         !nalloc_probe_deallocate_runs(&runtime, refill, freed_count) ||
         !nalloc_probe_reclaim(
             &runtime, "sparse", point,
-            (nalloc_retention_policy){
-                0U, (uint16_t)(NALLOC_CHUNK_PAGES - NALLOC_PROBE_RUN_PAGES),
-                NALLOC_PROBE_RUN_PAGES, NALLOC_PAGE_ARENA_CHUNK_CAPACITY,
-                0U}) ||
+            (nalloc_probe_reclamation){
+                {0U, (uint16_t)(NALLOC_CHUNK_PAGES - NALLOC_PROBE_RUN_PAGES),
+                 NALLOC_PROBE_RUN_PAGES, NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U},
+                (uint16_t)(NALLOC_CHUNK_PAGES - NALLOC_PROBE_RUN_PAGES),
+                2U,
+                NALLOC_RETENTION_OK}) ||
         !nalloc_probe_observe_stage(&runtime, "sparse", point,
                                     "sparse_reclaimed", chunk_base,
                                     chunk_bytes) ||
@@ -661,11 +676,140 @@ cleanup:
   return nalloc_probe_runtime_destroy(&runtime) && success;
 }
 
+static bool nalloc_probe_multichunk_range_is_canonical(
+    nalloc_probe_runtime *runtime,
+    const uintptr_t addresses[NALLOC_PROBE_RUN_COUNT], uintptr_t *range_base) {
+  if (runtime == NULL || addresses == NULL || range_base == NULL) {
+    return false;
+  }
+  const nalloc_page_id first = nalloc_geometry_page_id_unchecked(
+      &runtime->layout.geometry, addresses[0]);
+  const nalloc_chunk_id first_chunk = nalloc_geometry_chunk_id_unchecked(first);
+  if (first_chunk.value >
+      UINT32_MAX - (uint32_t)(NALLOC_PROBE_RUN_COUNT - 1U)) {
+    return false;
+  }
+  for (size_t index = 0U; index < NALLOC_PROBE_RUN_COUNT; ++index) {
+    const nalloc_page_id page = nalloc_geometry_page_id_unchecked(
+        &runtime->layout.geometry, addresses[index]);
+    const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(page);
+    if (nalloc_geometry_page_in_chunk_unchecked(page).value != 0U ||
+        chunk.value != first_chunk.value + (uint32_t)index) {
+      return false;
+    }
+  }
+  *range_base = addresses[0];
+  return true;
+}
+
+static bool nalloc_probe_retained_ceiling(uint32_t sample,
+                                          nalloc_probe_profile profile) {
+  nalloc_probe_runtime runtime = {0};
+  uintptr_t live[NALLOC_PROBE_RUN_COUNT] = {0};
+  uintptr_t expected[NALLOC_PROBE_RUN_COUNT] = {0};
+  uintptr_t range_base = 0U;
+  bool success = nalloc_probe_runtime_initialize(&runtime);
+  if (!success) {
+    fprintf(stderr, "retained-ceiling runtime bootstrap failed\n");
+    goto cleanup;
+  }
+  const size_t chunk_bytes = runtime.layout.page_size * NALLOC_CHUNK_PAGES;
+  const size_t range_bytes = chunk_bytes * NALLOC_PROBE_RUN_COUNT;
+  const uint16_t retained_pages =
+      (uint16_t)(profile.retained_chunks * NALLOC_CHUNK_PAGES);
+  const uint16_t reclaimed_pages =
+      (uint16_t)(NALLOC_RETENTION_OWNER_PAGE_CAPACITY - retained_pages);
+  const uint8_t reclaimed_runs =
+      (uint8_t)(NALLOC_PROBE_RUN_COUNT - profile.retained_chunks);
+  const uint16_t page_budget =
+      reclaimed_pages == 0U ? NALLOC_CHUNK_PAGES : reclaimed_pages;
+  const nalloc_retention_outcome expected_outcome =
+      reclaimed_pages == 0U ? NALLOC_RETENTION_NO_WORK : NALLOC_RETENTION_OK;
+
+  for (uint32_t cycle = 0U; cycle < profile.cycles; ++cycle) {
+    const nalloc_probe_point point = {sample, cycle};
+    nalloc_probe_operation initial = {0};
+    success = nalloc_probe_allocate_and_touch(
+        &runtime,
+        (nalloc_probe_allocation){NALLOC_PROBE_RUN_COUNT, chunk_bytes,
+                                  NALLOC_DISCARD_PATTERN},
+        live, &initial);
+    const bool canonical =
+        success &&
+        nalloc_probe_multichunk_range_is_canonical(&runtime, live, &range_base);
+    bool initial_same = canonical;
+    if (canonical && expected[0] == 0U) {
+      memcpy(expected, live, sizeof(expected));
+    } else if (canonical) {
+      initial_same = nalloc_probe_same_address_set(
+          expected, NALLOC_PROBE_RUN_COUNT, live, NALLOC_PROBE_RUN_COUNT);
+    }
+    nalloc_probe_print_operation("ceiling", point, "cycle_fill", initial,
+                                 initial_same);
+    if (!success || !initial_same ||
+        !nalloc_probe_observe_stage(&runtime, "ceiling", point, "dense_live",
+                                    range_base, range_bytes) ||
+        !nalloc_probe_deallocate_runs(&runtime, live, NALLOC_PROBE_RUN_COUNT) ||
+        !nalloc_probe_observe_stage(&runtime, "ceiling", point, "retained",
+                                    range_base, range_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.reuse_delay_ms,
+                                          range_base, range_bytes, "ceiling",
+                                          point, "retained_delayed") ||
+        !nalloc_probe_reclaim(
+            &runtime, "ceiling", point,
+            (nalloc_probe_reclamation){{retained_pages, page_budget,
+                                        NALLOC_CHUNK_PAGES,
+                                        NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U},
+                                       reclaimed_pages,
+                                       reclaimed_runs,
+                                       expected_outcome}) ||
+        !nalloc_probe_observe_stage(&runtime, "ceiling", point,
+                                    "ceiling_reclaimed", range_base,
+                                    range_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.reuse_delay_ms,
+                                          range_base, range_bytes, "ceiling",
+                                          point, "ceiling_reclaimed_delayed")) {
+      success = false;
+      goto cleanup;
+    }
+
+    nalloc_probe_operation refill = {0};
+    success = nalloc_probe_allocate_and_touch(
+        &runtime,
+        (nalloc_probe_allocation){NALLOC_PROBE_RUN_COUNT, chunk_bytes,
+                                  NALLOC_DISCARD_RETOUCH_PATTERN},
+        live, &refill);
+    const bool refill_same = success && nalloc_probe_same_address_set(
+                                            expected, NALLOC_PROBE_RUN_COUNT,
+                                            live, NALLOC_PROBE_RUN_COUNT);
+    nalloc_probe_print_operation("ceiling", point, "ceiling_refill", refill,
+                                 refill_same);
+    if (!success || !refill_same ||
+        !nalloc_probe_observe_stage(&runtime, "ceiling", point,
+                                    "dense_refilled", range_base,
+                                    range_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.collapse_delay_ms,
+                                          range_base, range_bytes, "ceiling",
+                                          point, "dense_refilled_delayed") ||
+        !nalloc_probe_deallocate_runs(&runtime, live, NALLOC_PROBE_RUN_COUNT)) {
+      success = false;
+      goto cleanup;
+    }
+  }
+
+cleanup:
+  success =
+      nalloc_probe_deallocate_runs(&runtime, live, NALLOC_PROBE_RUN_COUNT) &&
+      success;
+  return nalloc_probe_runtime_destroy(&runtime) && success;
+}
+
 int main(int argument_count, char **arguments) {
   uint32_t iterations = 1U;
-  nalloc_probe_profile profile = {1U, 0U, 0U};
+  nalloc_probe_profile profile = {1U, 0U, 0U, 4U};
   bool run_whole = true;
   bool run_sparse = true;
+  bool run_ceiling = true;
   for (int index = 1; index < argument_count; ++index) {
     if (strncmp(arguments[index], "--iterations=", 13U) == 0) {
       if (!nalloc_probe_parse_positive(arguments[index] + 13U, &iterations)) {
@@ -686,13 +830,22 @@ int main(int argument_count, char **arguments) {
                                     &profile.collapse_delay_ms)) {
         return 2;
       }
+    } else if (strncmp(arguments[index], "--retained-chunks=", 18U) == 0) {
+      uint32_t retained_chunks = 0U;
+      if (!nalloc_probe_parse_delay(arguments[index] + 18U, &retained_chunks) ||
+          retained_chunks > NALLOC_PAGE_ARENA_CHUNK_CAPACITY) {
+        return 2;
+      }
+      profile.retained_chunks = retained_chunks;
     } else if (strncmp(arguments[index], "--scenario=", 11U) == 0) {
       const char *const scenario = arguments[index] + 11U;
       run_whole =
           strcmp(scenario, "whole") == 0 || strcmp(scenario, "all") == 0;
       run_sparse =
           strcmp(scenario, "sparse") == 0 || strcmp(scenario, "all") == 0;
-      if (!run_whole && !run_sparse) {
+      run_ceiling =
+          strcmp(scenario, "ceiling") == 0 || strcmp(scenario, "all") == 0;
+      if (!run_whole && !run_sparse && !run_ceiling) {
         return 2;
       }
     } else {
@@ -700,7 +853,8 @@ int main(int argument_count, char **arguments) {
               "usage: %s [--iterations=N] "
               "[--cycles=N] [--reuse-delay-ms=N] "
               "[--collapse-delay-ms=N] "
-              "[--scenario=whole|sparse|all]\n",
+              "[--retained-chunks=0..8] "
+              "[--scenario=whole|sparse|ceiling|all]\n",
               arguments[0]);
       return 2;
     }
@@ -718,14 +872,17 @@ int main(int argument_count, char **arguments) {
   }
   printf("configuration,page_size=%zu,huge_page_size=%zu,capabilities=%" PRIu32
          ",iterations=%" PRIu32 ",cycles=%" PRIu32 ",reuse_delay_ms=%" PRIu32
-         ",collapse_delay_ms=%" PRIu32 ",whole=%u,sparse=%u\n",
+         ",collapse_delay_ms=%" PRIu32 ",retained_chunks=%" PRIu32
+         ",whole=%u,sparse=%u,ceiling=%u\n",
          information.page_size, information.huge_page_size,
          information.capabilities, iterations, profile.cycles,
-         profile.reuse_delay_ms, profile.collapse_delay_ms, run_whole ? 1U : 0U,
-         run_sparse ? 1U : 0U);
+         profile.reuse_delay_ms, profile.collapse_delay_ms,
+         profile.retained_chunks, run_whole ? 1U : 0U, run_sparse ? 1U : 0U,
+         run_ceiling ? 1U : 0U);
   for (uint32_t sample = 0U; sample < iterations; ++sample) {
     if ((run_whole && !nalloc_probe_whole_chunk(sample, profile)) ||
-        (run_sparse && !nalloc_probe_sparse_chunk(sample, profile))) {
+        (run_sparse && !nalloc_probe_sparse_chunk(sample, profile)) ||
+        (run_ceiling && !nalloc_probe_retained_ceiling(sample, profile))) {
       return 1;
     }
   }

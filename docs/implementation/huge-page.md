@@ -143,6 +143,11 @@ seconds on this host. That asynchronous recovery occurred after the immediate
 448 faults and is not a portable latency guarantee. Eight churn cycles repeated
 the 448 faults every time sparse holes were reclaimed.
 
+The [full retained-ceiling workload](../experiments/retention-ceiling.md)
+confirms the favorable whole-chunk case across eight chunks: retaining N chunks
+preserves exactly N huge pages, while each reclaimed full chunk immediately
+refills with one huge-page fault and regains huge backing.
+
 ## Remaining policy work
 
 The success bit records VMA policy, not current physical backing. Phase 6 still

@@ -101,7 +101,9 @@ This supports whole-chunk-first selection but does not yet choose automatic
 thresholds or scheduling. Bounded delay and eight-cycle phase profiles further
 show that time alone does not release retained RSS, every sparse reclamation
 repeats 448 faults under churn, and a refilled sparse chunk may take tens of
-seconds to regain huge backing asynchronously.
+seconds to regain huge backing asynchronously. A full eight-chunk owner
+workload now shows exact retained ceilings: each retained chunk preserves 2 MiB
+of RSS/huge backing and saves one immediate huge-page refill fault.
 The public normal-signature allocation API remains later work. No public
 allocation API exists yet.
 
@@ -140,6 +142,8 @@ build/experiment/experiments/nalloc_retention_workload_probe \
   --reuse-delay-ms=1000 --scenario=all
 build/experiment/experiments/nalloc_retention_workload_probe \
   --collapse-delay-ms=30000 --scenario=sparse
+build/experiment/experiments/nalloc_retention_workload_probe \
+  --scenario=ceiling --retained-chunks=4
 ```
 
 Recorded experiment reports live under [docs/experiments](docs/experiments/).

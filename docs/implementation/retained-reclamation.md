@@ -125,6 +125,7 @@ RSS/refault measurements are in
 [retention-workloads.md](../experiments/retention-workloads.md).
 The [retention-delay experiment](../experiments/retention-delay.md) records the
 initial reuse-delay, churn, and delayed-collapse profiles. Next add induced
-pressure and multi-chunk retained ceilings. Lazy discard needs an explicit
-externally represented physical state before it can join allocation reuse;
-large retained prefix shrink remains a separate shared-head transaction.
+pressure. The full ordinary-owner retained ceiling is measured separately in
+[retention-ceiling.md](../experiments/retention-ceiling.md). Lazy discard needs
+an explicit externally represented physical state before it can join allocation
+reuse; large retained prefix shrink remains a separate shared-head transaction.
