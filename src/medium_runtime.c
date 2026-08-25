@@ -7,6 +7,12 @@
 #include "nalloc/internal/returned_run.h"
 #include "nalloc/internal/run_plane.h"
 
+_Static_assert(NALLOC_RUN_HEAD_FLAG_COMMITTED ==
+                       NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED &&
+                   NALLOC_RUN_HEAD_FLAG_ZEROED ==
+                       NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED,
+               "run-head and descriptor payload flags must agree");
+
 typedef struct {
   nalloc_page_id anchor;
   uint16_t page_count;
@@ -199,19 +205,17 @@ static nalloc_medium_result nalloc_medium_abort_reserved(
 
 static nalloc_medium_result
 nalloc_medium_abort_live(nalloc_run_head_record *record,
-                         nalloc_run_head_stamp stamp,
+                         nalloc_run_head_stamp stamp, nalloc_page_arena *arena,
+                         const nalloc_geometry_layout *layout,
+                         nalloc_page_id page, uint16_t page_count,
                          nalloc_page_arena_result publication) {
   if (nalloc_run_head_begin_retire(record, stamp, NALLOC_RUN_HEAD_LIVE) !=
       NALLOC_RUN_HEAD_OK) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      0U);
   }
-  if (publication.outcome == NALLOC_PAGE_ARENA_SKIPPED ||
-      publication.outcome == NALLOC_PAGE_ARENA_RETRYABLE) {
-    if (nalloc_run_head_finish_retire(record, stamp) == NALLOC_RUN_HEAD_OK) {
-      return nalloc_medium_arena_result(publication);
-    }
-  }
+  (void)nalloc_page_arena_quarantine_reserved_run(arena, layout, page,
+                                                  page_count);
   (void)nalloc_run_head_quarantine(record, stamp, NALLOC_RUN_HEAD_RETIRING);
   return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
                                    publication.operation_status, 0U);
@@ -261,48 +265,79 @@ nalloc_medium_allocate(const nalloc_medium_runtime *runtime,
         nalloc_medium_metadata_result(prepared));
   }
 
+  nalloc_descriptor_span_free_state payload_state =
+      NALLOC_DESCRIPTOR_SPAN_FRESH;
+  const nalloc_page_arena_result payload_prepared =
+      nalloc_page_arena_prepare_reserved_run(&owner->arena, runtime->layout,
+                                             runtime->backend, page, page_count,
+                                             &payload_state);
+  if (payload_prepared.outcome != NALLOC_PAGE_ARENA_OK) {
+    const nalloc_medium_result failure =
+        nalloc_medium_arena_result(payload_prepared);
+    if (payload_prepared.outcome == NALLOC_PAGE_ARENA_SKIPPED ||
+        payload_prepared.outcome == NALLOC_PAGE_ARENA_RETRYABLE) {
+      return nalloc_medium_abort_reserved(owner, runtime->layout, page,
+                                          page_count, failure);
+    }
+    return failure;
+  }
+
   const uintptr_t payload =
       nalloc_geometry_page_address_unchecked(&runtime->layout->geometry, page);
-  const nalloc_vm_status committed =
-      nalloc_vm_commit(runtime->backend, payload, span_bytes);
-  if (committed != NALLOC_VM_OK) {
-    return nalloc_medium_abort_reserved(
-        owner, runtime->layout, page, page_count,
-        nalloc_medium_result_make(NALLOC_MEDIUM_FAILED, committed, 0U));
+  if (payload_state != NALLOC_DESCRIPTOR_SPAN_RETAINED) {
+    const nalloc_vm_status committed =
+        nalloc_vm_commit(runtime->backend, payload, span_bytes);
+    if (committed != NALLOC_VM_OK) {
+      return nalloc_page_arena_quarantine_reserved_run(
+                 &owner->arena, runtime->layout, page, page_count)
+                 ? nalloc_medium_result_make(NALLOC_MEDIUM_FAILED, committed,
+                                             0U)
+                 : nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
+                                             committed, 0U);
+    }
   }
 
   nalloc_run_head_stamp stamp = {0};
+  const uint8_t payload_flags =
+      (uint8_t)(NALLOC_RUN_HEAD_FLAG_COMMITTED |
+                (payload_state == NALLOC_DESCRIPTOR_SPAN_FRESH
+                     ? NALLOC_RUN_HEAD_FLAG_ZEROED
+                     : 0U));
   const nalloc_run_head_fields fields = {
       .usable_size = (uint32_t)size,
       .page_count = page_count,
       .returned_offset = 0U,
       .numa_node = 0U,
       .alignment_shift = (uint8_t)runtime->layout->geometry.page_shift,
-      .flags = NALLOC_RUN_HEAD_FLAG_COMMITTED,
+      .flags = payload_flags,
   };
   if (record == NULL ||
       nalloc_run_head_activate(record, owner->arena.owner, fields, &stamp) !=
           NALLOC_RUN_HEAD_OK) {
     /* A terminal or unexpectedly occupied head cannot be selected again by
      * this owner. Retain its logical run rather than recycling it. */
+    (void)nalloc_page_arena_quarantine_reserved_run(
+        &owner->arena, runtime->layout, page, page_count);
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      0U);
   }
 
   nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
   if (!nalloc_page_descriptor_make_page_run(
-          (nalloc_span_descriptor_fields){page, page_count, 0U}, &descriptor)) {
+          (nalloc_span_descriptor_fields){page, page_count, payload_flags},
+          &descriptor)) {
     return nalloc_medium_abort_live(
-        record, stamp,
+        record, stamp, &owner->arena, runtime->layout, page, page_count,
         (nalloc_page_arena_result){NALLOC_PAGE_ARENA_INVALID,
                                    NALLOC_VM_INVALID_ARGUMENT});
   }
   const nalloc_page_arena_result published =
-      nalloc_page_arena_publish_reserved_run(&owner->arena, runtime->layout,
-                                             runtime->backend, page, page_count,
-                                             descriptor);
+      nalloc_page_arena_publish_prepared_run(&owner->arena, runtime->layout,
+                                             page, page_count, descriptor);
   if (published.outcome != NALLOC_PAGE_ARENA_OK) {
-    return nalloc_medium_abort_live(record, stamp, published);
+    return nalloc_medium_abort_live(record, stamp, &owner->arena,
+                                    runtime->layout, page, page_count,
+                                    published);
   }
   *address = payload;
   return nalloc_medium_result_make(NALLOC_MEDIUM_OK, NALLOC_VM_OK,
@@ -346,7 +381,8 @@ static bool nalloc_medium_live_run_read(const nalloc_medium_runtime *runtime,
       nalloc_page_descriptor_span_page_count(descriptor);
   if (descriptor_pages < NALLOC_RUN_HEAD_MIN_PAGES ||
       descriptor_pages > NALLOC_CHUNK_PAGES ||
-      nalloc_page_descriptor_span_flags(descriptor) != 0U ||
+      (nalloc_page_descriptor_span_flags(descriptor) &
+       (uint8_t)~NALLOC_RUN_HEAD_FLAG_MASK) != 0U ||
       !nalloc_run_plane_resolve((void *)runtime->layout, run->anchor,
                                 &run->record) ||
       !nalloc_run_head_snapshot_read(run->record, &snapshot) ||
@@ -362,7 +398,8 @@ static bool nalloc_medium_live_run_read(const nalloc_medium_runtime *runtime,
                                     runtime->layout->page_size, &span_bytes) ||
       (size_t)run->fields.usable_size > span_bytes ||
       run->fields.alignment_shift != runtime->layout->geometry.page_shift ||
-      run->fields.flags != NALLOC_RUN_HEAD_FLAG_COMMITTED ||
+      run->fields.flags != nalloc_page_descriptor_span_flags(descriptor) ||
+      (run->fields.flags & NALLOC_RUN_HEAD_FLAG_COMMITTED) == 0U ||
       !nalloc_geometry_page_address_checked(&runtime->layout->geometry,
                                             run->anchor, &expected_address) ||
       expected_address != address) {

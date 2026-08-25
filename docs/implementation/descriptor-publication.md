@@ -32,20 +32,24 @@ Publication is:
 1. reserve an owner-local page run;
 2. construct and validate the complete descriptor value;
 3. ensure the one descriptor metadata page;
-4. verify every target record is `UNUSED`;
+4. verify every target record is canonical `UNUSED` or `RETAINED`;
 5. write the complete span;
 6. publish the user pointer later in allocation policy.
 
-`SKIPPED`, retryable, or quarantined metadata preparation occurs before any
-descriptor write and returns the logical run to the same owner. Invalid or
-already-live descriptor contents are treated as corruption: the run remains
-unavailable rather than clearing state whose ownership is uncertain.
+`SKIPPED` or retryable metadata preparation occurs before any descriptor write
+and can return the logical run to the same owner. Quarantined/uncertain
+preparation retains the exact logical run. Invalid or already-live descriptor
+contents are treated as corruption: the run remains unavailable rather than
+clearing state whose ownership is uncertain.
 
 Retirement validates the complete span against its anchor descriptor and the
-owner-local bitmap before mutation. It then clears every descriptor and only
-afterward returns the logical pages. An unexpected bitmap failure restores the
-descriptor span. A chunk that has ever published descriptors cannot retire
-until its complete chunk descriptor block is `UNUSED`.
+owner-local bitmap before mutation. It then replaces every descriptor with
+`RETAINED` when the immutable live flags record committed payload, otherwise
+with `UNUSED`, and only afterward returns the logical pages. An unexpected
+bitmap failure restores the descriptor span. A chunk that has ever published
+descriptors cannot retire
+until its complete chunk descriptor block is inactive (`UNUSED` or
+`RETAINED`). Terminally `QUARANTINED` pages remain unavailable.
 
 ## Cost contract
 
@@ -69,12 +73,13 @@ descriptor-before-bitmap retirement, empty-chunk gating, and a deterministic
 random model. Optimized benchmarks cover 1, 8, 32, and 512 descriptor records;
 GCC and Clang assembly and `.text` growth are explicit acceptance evidence.
 
-The complete 172-test development suite covers those cases. In particular,
-injected descriptor state-page and target-page commit failures return the
-logical run, a stalled descriptor initializer cannot block publication on an
-independent native page, and 5,000 deterministic mixed operations reconcile
-descriptors with an independent availability model. ASan+UBSan, TSan,
-clang-tidy, clang-format, the dependency-free build, and MinGW x64 all pass.
+The original 172-test development suite covered those cases. Current
+integration additionally retains exact logical ownership after uncertain
+descriptor commitment and tests fresh/retained/mixed/quarantined records. A
+stalled descriptor initializer still cannot block publication on an independent
+native page, and 5,000 deterministic mixed operations reconcile descriptors
+with an independent availability model. See
+[payload-state.md](payload-state.md) for current evidence.
 
 ## Benchmark and footprint
 

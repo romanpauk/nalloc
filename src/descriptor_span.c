@@ -154,8 +154,7 @@ bool nalloc_descriptor_span_publish_checked(
     return false;
   }
   for (uint16_t page = 0U; page < page_count; ++page) {
-    if (nalloc_page_descriptor_raw(location.first[page]) !=
-        NALLOC_PAGE_KIND_UNUSED) {
+    if (!nalloc_page_descriptor_is_free(location.first[page])) {
       return false;
     }
   }
@@ -163,6 +162,82 @@ bool nalloc_descriptor_span_publish_checked(
     location.first[page] = descriptor;
   }
   return true;
+}
+
+bool nalloc_descriptor_span_free_state_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t page_count, nalloc_descriptor_span_free_state *state) {
+  nalloc_descriptor_span_location location;
+  if (state == NULL || !nalloc_descriptor_span_location_checked(
+                           layout, first_page, page_count, &location)) {
+    return false;
+  }
+  const uint64_t first_bits = nalloc_page_descriptor_raw(location.first[0]);
+  if (first_bits != NALLOC_PAGE_KIND_UNUSED &&
+      first_bits != NALLOC_PAGE_KIND_RETAINED) {
+    return false;
+  }
+  const size_t count = page_count;
+  uint64_t differences = 0U;
+  size_t page = 1U;
+  for (; page + 8U <= count; page += 8U) {
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page]) ^ first_bits;
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page + 1U]) ^ first_bits;
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page + 2U]) ^ first_bits;
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page + 3U]) ^ first_bits;
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page + 4U]) ^ first_bits;
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page + 5U]) ^ first_bits;
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page + 6U]) ^ first_bits;
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page + 7U]) ^ first_bits;
+  }
+  for (; page < count; ++page) {
+    differences |=
+        nalloc_page_descriptor_raw(location.first[page]) ^ first_bits;
+  }
+  if (differences == 0U) {
+    *state = first_bits == NALLOC_PAGE_KIND_RETAINED
+                 ? NALLOC_DESCRIPTOR_SPAN_RETAINED
+                 : NALLOC_DESCRIPTOR_SPAN_FRESH;
+    return true;
+  }
+
+  bool has_fresh = false;
+  bool has_retained = false;
+  for (size_t page = 0U; page < count; ++page) {
+    const uint64_t bits = nalloc_page_descriptor_raw(location.first[page]);
+    if (bits == NALLOC_PAGE_KIND_UNUSED) {
+      has_fresh = true;
+    } else if (bits == NALLOC_PAGE_KIND_RETAINED) {
+      has_retained = true;
+    } else {
+      return false;
+    }
+  }
+  *state = has_fresh && has_retained
+               ? NALLOC_DESCRIPTOR_SPAN_MIXED
+               : (has_retained ? NALLOC_DESCRIPTOR_SPAN_RETAINED
+                               : NALLOC_DESCRIPTOR_SPAN_FRESH);
+  return true;
+}
+
+static uint8_t nalloc_descriptor_live_flags(nalloc_page_descriptor descriptor) {
+  switch (nalloc_page_descriptor_kind(descriptor)) {
+  case NALLOC_PAGE_KIND_SLAB:
+    return nalloc_page_descriptor_slab_flags(descriptor);
+  case NALLOC_PAGE_KIND_PAGE_RUN:
+  case NALLOC_PAGE_KIND_LARGE:
+    return nalloc_page_descriptor_span_flags(descriptor);
+  default:
+    return 0U;
+  }
 }
 
 bool nalloc_descriptor_span_retire_checked(const nalloc_geometry_layout *layout,
@@ -182,8 +257,44 @@ bool nalloc_descriptor_span_retire_checked(const nalloc_geometry_layout *layout,
       return false;
     }
   }
+  const nalloc_page_descriptor replacement =
+      (nalloc_descriptor_live_flags(expected) &
+       NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) != 0U
+          ? nalloc_page_descriptor_retained()
+          : nalloc_page_descriptor_unused();
+  uint16_t page = 0U;
+  for (; (uint16_t)(page_count - page) >= UINT16_C(8);
+       page = (uint16_t)(page + UINT16_C(8))) {
+    location.first[page] = replacement;
+    location.first[page + UINT16_C(1)] = replacement;
+    location.first[page + UINT16_C(2)] = replacement;
+    location.first[page + UINT16_C(3)] = replacement;
+    location.first[page + UINT16_C(4)] = replacement;
+    location.first[page + UINT16_C(5)] = replacement;
+    location.first[page + UINT16_C(6)] = replacement;
+    location.first[page + UINT16_C(7)] = replacement;
+  }
+  for (; page < page_count; ++page) {
+    location.first[page] = replacement;
+  }
+  return true;
+}
+
+bool nalloc_descriptor_span_quarantine_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t page_count) {
+  nalloc_descriptor_span_location location;
+  if (!nalloc_descriptor_span_location_checked(layout, first_page, page_count,
+                                               &location)) {
+    return false;
+  }
   for (uint16_t page = 0U; page < page_count; ++page) {
-    location.first[page] = nalloc_page_descriptor_unused();
+    if (!nalloc_page_descriptor_is_free(location.first[page])) {
+      return false;
+    }
+  }
+  for (uint16_t page = 0U; page < page_count; ++page) {
+    location.first[page] = nalloc_page_descriptor_quarantined();
   }
   return true;
 }
@@ -216,6 +327,20 @@ bool nalloc_descriptor_chunk_is_unused(const nalloc_geometry_layout *layout,
   return true;
 }
 
+bool nalloc_descriptor_chunk_is_inactive(const nalloc_geometry_layout *layout,
+                                         nalloc_chunk_id chunk) {
+  nalloc_descriptor_span_location location;
+  if (!nalloc_descriptor_chunk_location_checked(layout, chunk, &location)) {
+    return false;
+  }
+  for (uint16_t page = 0U; page < location.valid_chunk_pages; ++page) {
+    if (!nalloc_page_descriptor_is_free(location.first[page])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool nalloc_descriptor_chunk_is_canonical(const nalloc_geometry_layout *layout,
                                           nalloc_chunk_id chunk) {
   nalloc_descriptor_span_location location;
@@ -230,6 +355,8 @@ bool nalloc_descriptor_chunk_is_canonical(const nalloc_geometry_layout *layout,
     }
     switch (nalloc_page_descriptor_kind(descriptor)) {
     case NALLOC_PAGE_KIND_UNUSED:
+    case NALLOC_PAGE_KIND_RETAINED:
+    case NALLOC_PAGE_KIND_QUARANTINED:
       break;
     case NALLOC_PAGE_KIND_SLAB: {
       const uint16_t anchor =

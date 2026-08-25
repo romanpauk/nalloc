@@ -80,9 +80,30 @@ bool nalloc_page_arena_release_run_checked(nalloc_page_arena *arena,
                                            nalloc_page_id first_page,
                                            uint16_t page_count);
 
-/* Publishes one immutable descriptor value over an already reserved
- * owner-local run. Metadata preparation failure returns the logical run to the
- * same arena before reporting the outcome. */
+/* Prepares the external descriptor page and captures the physical state of an
+ * exclusively reserved logical run. It never returns the logical pages or
+ * performs payload VM work. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
+nalloc_page_arena_prepare_reserved_run(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    const nalloc_vm_backend *backend, nalloc_page_id first_page,
+    uint16_t page_count, nalloc_descriptor_span_free_state *state);
+
+/* The matching prepare operation has returned OK. These owner-only operations
+ * either publish a complete live descriptor span or terminally mark the exact
+ * logical reservation unavailable after uncertain payload VM work. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
+nalloc_page_arena_publish_prepared_run(nalloc_page_arena *arena,
+                                       const nalloc_geometry_layout *layout,
+                                       nalloc_page_id first_page,
+                                       uint16_t page_count,
+                                       nalloc_page_descriptor descriptor);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_quarantine_reserved_run(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count);
+
+/* Compatibility composition of prepare plus publish. Retryable preparation
+ * failure returns the logical run; uncertain/terminal failure retains it. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
 nalloc_page_arena_publish_reserved_run(nalloc_page_arena *arena,
                                        const nalloc_geometry_layout *layout,

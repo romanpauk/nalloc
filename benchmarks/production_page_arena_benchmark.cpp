@@ -194,6 +194,39 @@ BENCHMARK_DEFINE_F(PageArenaFixture, descriptor_span_publish_retire)
   state.SetItemsProcessed(state.iterations() * page_count);
 }
 
+BENCHMARK_DEFINE_F(PageArenaFixture, retained_span_state_capture)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform arena setup failed");
+    return;
+  }
+  const auto page_count = static_cast<std::uint16_t>(state.range(0));
+  const nalloc_page_id first = nalloc_page_id_make(0U);
+  nalloc_page_descriptor descriptor{};
+  if (!nalloc_page_descriptor_make_page_run(
+          {first, page_count, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
+          &descriptor) ||
+      !nalloc_descriptor_span_publish_checked(&layout_, first, page_count,
+                                              descriptor) ||
+      !nalloc_descriptor_span_retire_checked(&layout_, first, page_count,
+                                             descriptor)) {
+    state.SkipWithError("retained descriptor setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    nalloc_descriptor_span_free_state free_state = NALLOC_DESCRIPTOR_SPAN_FRESH;
+    const bool captured = nalloc_descriptor_span_free_state_checked(
+        &layout_, first, page_count, &free_state);
+    benchmark::DoNotOptimize(free_state);
+    if (!captured || free_state != NALLOC_DESCRIPTOR_SPAN_RETAINED) {
+      state.SkipWithError("retained descriptor capture failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() * page_count);
+}
+
 BENCHMARK_DEFINE_F(PageArenaFixture, described_run_allocate_release)
 (benchmark::State &state) {
   if (!ready_) {
@@ -232,6 +265,11 @@ BENCHMARK(claim_directory_ceiling_empty);
 BENCHMARK_REGISTER_F(PageArenaFixture, local_page_allocate_release);
 BENCHMARK_REGISTER_F(PageArenaFixture, local_run_32_allocate_release);
 BENCHMARK_REGISTER_F(PageArenaFixture, descriptor_span_publish_retire)
+    ->Arg(1)
+    ->Arg(8)
+    ->Arg(32)
+    ->Arg(NALLOC_CHUNK_PAGES);
+BENCHMARK_REGISTER_F(PageArenaFixture, retained_span_state_capture)
     ->Arg(1)
     ->Arg(8)
     ->Arg(32)

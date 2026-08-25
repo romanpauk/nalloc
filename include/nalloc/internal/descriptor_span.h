@@ -37,21 +37,33 @@ nalloc_descriptor_span_prepare(const nalloc_geometry_layout *layout,
                                nalloc_owner_token owner,
                                nalloc_page_id first_page, uint16_t page_count);
 
-/* Prepare must have returned READY. The owner is the only writer of this
- * span. Publish requires all records UNUSED; retire requires an exact match
- * and is failure-atomic with respect to descriptor contents. */
+/* Prepare must have returned READY and the logical span must be reserved by
+ * this owner. State capture accepts only fresh/unused and retained pages.
+ * Publish replaces either free state. Retire requires an exact live match and
+ * derives fresh versus retained from the live descriptor's COMMITTED flag.
+ * Each transition validates the complete span before mutation. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_free_state_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t page_count, nalloc_descriptor_span_free_state *state);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_publish_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count, nalloc_page_descriptor descriptor);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_retire_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count, nalloc_page_descriptor expected);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_span_quarantine_checked(const nalloc_geometry_layout *layout,
+                                          nalloc_page_id first_page,
+                                          uint16_t page_count);
 
 /* The caller establishes that this chunk's descriptor metadata page is
  * committed and remains accessible. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_descriptor_chunk_is_unused(const nalloc_geometry_layout *layout,
                                   nalloc_chunk_id chunk);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_chunk_is_inactive(const nalloc_geometry_layout *layout,
+                                    nalloc_chunk_id chunk);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_descriptor_chunk_is_canonical(const nalloc_geometry_layout *layout,
                                      nalloc_chunk_id chunk);

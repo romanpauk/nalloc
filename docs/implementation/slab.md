@@ -90,21 +90,24 @@ bytes per live slab. No state or pointer resides in payload.
 4. prepare the local and remote guarded record pages;
 5. initialize the local bitmap with every valid slot free and the remote
    bitmap empty;
-6. commit the payload run without reading or writing payload bytes;
-7. prepare the descriptor page and publish the complete descriptor span last;
-8. return the anchor only after publication succeeds.
+6. prepare the descriptor page and capture fresh/retained payload state;
+7. skip payload commit for retained pages, otherwise commit without reading or
+   writing payload bytes;
+8. publish the complete descriptor span last;
+9. return the anchor only after publication succeeds.
 
-A metadata or payload failure before descriptor publication returns the
-logical pages to the same owner. Already committed private metadata or payload
-pages remain retained for reuse; logical free and physical reclamation are
-separate. A failure after an uncertain destructive/publication boundary
-quarantines the exact reservation instead of guessing rollback. Output remains
-unchanged unless the operation succeeds.
+A known-safe skipped/retryable metadata failure before payload VM work returns
+logical pages to the same owner. An uncertain metadata or payload commit keeps
+the logical reservation; an accessible descriptor span is marked
+`QUARANTINED`. Already committed private metadata and payload pages otherwise
+remain retained for reuse. Logical free and physical reclamation are separate.
+Output remains unchanged unless the operation succeeds.
 
 Empty retirement checks the exact owner, class, shape, anchor, local bitmap,
-and zero remote pending state. It clears the complete descriptor span before
-returning logical pages to the arena. Payload remains committed under the
-current retention policy.
+and zero remote pending state. It replaces the complete descriptor span with
+external `RETAINED` state before returning logical pages to the arena. Payload
+remains committed under the current retention policy. The reusable transition
+is recorded in [payload-state.md](payload-state.md).
 
 ## Local operations
 

@@ -116,6 +116,47 @@ TEST_F(DescriptorSpan, CoversWordAndWholeChunkBoundaries) {
       &layout_, first, NALLOC_CHUNK_PAGES, descriptor));
 }
 
+TEST_F(DescriptorSpan, TracksFreshRetainedMixedAndQuarantinedPagesExternally) {
+  configure(4096U, NALLOC_CHUNK_PAGES);
+  const nalloc_page_id first = nalloc_page_id_make(64U);
+  constexpr std::uint16_t count = 16U;
+  nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_MIXED;
+  ASSERT_TRUE(nalloc_descriptor_span_free_state_checked(&layout_, first, count,
+                                                        &state));
+  EXPECT_EQ(state, NALLOC_DESCRIPTOR_SPAN_FRESH);
+
+  const nalloc_page_descriptor committed =
+      page_run(first.value, count, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
+  ASSERT_TRUE(nalloc_descriptor_span_publish_checked(&layout_, first, count,
+                                                     committed));
+  ASSERT_TRUE(
+      nalloc_descriptor_span_retire_checked(&layout_, first, count, committed));
+  ASSERT_TRUE(nalloc_descriptor_span_free_state_checked(&layout_, first, count,
+                                                        &state));
+  EXPECT_EQ(state, NALLOC_DESCRIPTOR_SPAN_RETAINED);
+  EXPECT_FALSE(
+      nalloc_descriptor_chunk_is_unused(&layout_, nalloc_chunk_id_make(0U)));
+  EXPECT_TRUE(
+      nalloc_descriptor_chunk_is_inactive(&layout_, nalloc_chunk_id_make(0U)));
+
+  const std::uintptr_t mixed = nalloc_geometry_descriptor_unchecked(
+      &layout_.geometry, nalloc_page_id_make(first.value + 3U));
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  *reinterpret_cast<nalloc_page_descriptor *>(mixed) =
+      nalloc_page_descriptor_unused();
+  ASSERT_TRUE(nalloc_descriptor_span_free_state_checked(&layout_, first, count,
+                                                        &state));
+  EXPECT_EQ(state, NALLOC_DESCRIPTOR_SPAN_MIXED);
+  ASSERT_TRUE(
+      nalloc_descriptor_span_quarantine_checked(&layout_, first, count));
+  EXPECT_FALSE(nalloc_descriptor_span_free_state_checked(&layout_, first, count,
+                                                         &state));
+  EXPECT_FALSE(
+      nalloc_descriptor_chunk_is_inactive(&layout_, nalloc_chunk_id_make(0U)));
+  EXPECT_TRUE(
+      nalloc_descriptor_chunk_is_canonical(&layout_, nalloc_chunk_id_make(0U)));
+}
+
 TEST_F(DescriptorSpan, SupportsLargeNativeMetadataPagesAndFinalChunks) {
   configure(std::size_t{64U} * 1024U, 700U);
   const nalloc_page_id first = nalloc_page_id_make(512U);

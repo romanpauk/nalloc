@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -202,6 +203,8 @@ TEST_F(MediumRuntimePlatform,
                                           NALLOC_RUN_HEAD_LIVE, &fields));
   EXPECT_EQ(fields.usable_size, requested);
   EXPECT_EQ(fields.page_count, 25U);
+  EXPECT_EQ(fields.flags,
+            NALLOC_RUN_HEAD_FLAG_COMMITTED | NALLOC_RUN_HEAD_FLAG_ZEROED);
 
   const std::size_t span_bytes =
       static_cast<std::size_t>(fields.page_count) * layout_.page_size;
@@ -352,6 +355,45 @@ TEST_F(MediumRuntimePlatform, SlabsAndMediumRunsShareOneStableOwnerDomain) {
 }
 
 TEST_F(MediumRuntimePlatform,
+       MixedSlabAndFreshPagesCommitWithoutClaimingWholeSpanZero) {
+  require_runtime();
+  const nalloc_class_id size_class = nalloc_class_id_make(3U);
+  const nalloc_page_id chunk_first = acquire_empty_chunk();
+  nalloc_page_id slab = nalloc_page_id_invalid();
+  ASSERT_EQ(nalloc_slab_create(&owner_.domain.arena, &layout_, backend_,
+                               size_class, 0U, &slab)
+                .outcome,
+            NALLOC_SLAB_OK);
+  ASSERT_EQ(slab.value, chunk_first.value);
+  const std::uintptr_t slab_payload =
+      nalloc_geometry_page_address_unchecked(&layout_.geometry, slab);
+  // User-visible content, not allocator bookkeeping.
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  *reinterpret_cast<std::uint8_t *>(slab_payload) = UINT8_C(0xa7);
+  ASSERT_TRUE(nalloc_slab_retire_empty(&owner_.domain.arena, &layout_,
+                                       size_class, slab));
+
+  constexpr std::size_t request = 65537U;
+  const std::uintptr_t medium = allocate(request);
+  EXPECT_EQ(medium, slab_payload);
+  // Same-range commit is idempotent for the retained prefix.
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  EXPECT_EQ(*reinterpret_cast<const std::uint8_t *>(medium), UINT8_C(0xa7));
+  nalloc_run_head_record *record = nullptr;
+  ASSERT_TRUE(nalloc_run_plane_resolve(&layout_, slab, &record));
+  nalloc_run_head_snapshot snapshot{};
+  ASSERT_TRUE(nalloc_run_head_snapshot_read(record, &snapshot));
+  nalloc_run_head_fields fields{};
+  ASSERT_TRUE(nalloc_run_head_fields_read(record,
+                                          {snapshot.owner, snapshot.generation},
+                                          NALLOC_RUN_HEAD_LIVE, &fields));
+  EXPECT_EQ(fields.flags, NALLOC_RUN_HEAD_FLAG_COMMITTED);
+  EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, medium)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+}
+
+TEST_F(MediumRuntimePlatform,
        RunPlaneCommitFailureRetainsExactUncertainLogicalRun) {
   require_runtime();
   const nalloc_page_id expected = acquire_empty_chunk();
@@ -377,15 +419,65 @@ TEST_F(MediumRuntimePlatform,
       static_cast<std::uint16_t>(NALLOC_CHUNK_PAGES - failed_pages)));
 }
 
-TEST_F(MediumRuntimePlatform, PayloadCommitFailureLeavesRunHeadReusable) {
+TEST_F(MediumRuntimePlatform, RetainedPayloadReuseSkipsCommit) {
+  require_runtime();
+  constexpr std::size_t requested = 65537U;
+  const std::uintptr_t first = allocate(requested);
+  ASSERT_EQ(
+      nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, first).outcome,
+      NALLOC_MEDIUM_OK);
+
+  FailingCommitBackend counter{backend_, 0U,
+                               std::numeric_limits<std::size_t>::max()};
+  nalloc_vm_backend wrapper{};
+  nalloc_medium_runtime counted = failing_runtime(&counter, &wrapper);
+  std::uintptr_t reused = 0U;
+  ASSERT_EQ(nalloc_medium_allocate(&counted, &owner_.domain, 0U, 0U, requested,
+                                   &reused)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  EXPECT_EQ(reused, first);
+  EXPECT_EQ(counter.calls, 0U);
+
+  const nalloc_page_id page =
+      nalloc_geometry_page_id_unchecked(&layout_.geometry, reused);
+  nalloc_run_head_record *record = nullptr;
+  ASSERT_TRUE(nalloc_run_plane_resolve(&layout_, page, &record));
+  nalloc_run_head_snapshot snapshot{};
+  ASSERT_TRUE(nalloc_run_head_snapshot_read(record, &snapshot));
+  nalloc_run_head_fields fields{};
+  ASSERT_TRUE(nalloc_run_head_fields_read(record,
+                                          {snapshot.owner, snapshot.generation},
+                                          NALLOC_RUN_HEAD_LIVE, &fields));
+  EXPECT_EQ(fields.flags, NALLOC_RUN_HEAD_FLAG_COMMITTED);
+  EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, reused)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+}
+
+TEST_F(MediumRuntimePlatform, PayloadCommitFailureQuarantinesExactLogicalRun) {
   require_runtime();
   const nalloc_page_id expected = acquire_empty_chunk();
+  constexpr std::uint16_t failed_pages = 17U;
   nalloc_run_head_record *record = nullptr;
   ASSERT_EQ(nalloc_run_plane_prepare(&layout_, expected,
                                      owner_.domain.arena.owner, backend_,
                                      &record)
                 .outcome,
             NALLOC_METADATA_TRANSACTION_READY);
+  nalloc_page_id warmed = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&owner_.domain.arena, &layout_, 0U,
+                                             failed_pages, &warmed));
+  ASSERT_EQ(warmed.value, expected.value);
+  nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_MIXED;
+  ASSERT_EQ(nalloc_page_arena_prepare_reserved_run(&owner_.domain.arena,
+                                                   &layout_, backend_, warmed,
+                                                   failed_pages, &state)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  ASSERT_EQ(state, NALLOC_DESCRIPTOR_SPAN_FRESH);
+  ASSERT_TRUE(nalloc_page_arena_release_run_checked(
+      &owner_.domain.arena, &layout_, warmed, failed_pages));
   FailingCommitBackend failure{backend_, 0U, 0U};
   nalloc_vm_backend wrapper{};
   nalloc_medium_runtime failing = failing_runtime(&failure, &wrapper);
@@ -395,17 +487,27 @@ TEST_F(MediumRuntimePlatform, PayloadCommitFailureLeavesRunHeadReusable) {
                 .outcome,
             NALLOC_MEDIUM_FAILED);
   EXPECT_EQ(unchanged, std::uintptr_t{0x6363});
-
-  const std::uintptr_t retried = allocate(65537U);
-  EXPECT_EQ(nalloc_geometry_page_id_unchecked(&layout_.geometry, retried).value,
-            expected.value);
-  EXPECT_EQ(nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, retried)
-                .outcome,
-            NALLOC_MEDIUM_OK);
+  uintptr_t descriptor_address = 0U;
+  ASSERT_TRUE(nalloc_geometry_descriptor_checked(&layout_.geometry, expected,
+                                                 &descriptor_address));
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  EXPECT_EQ(
+      nalloc_page_descriptor_kind(
+          *reinterpret_cast<nalloc_page_descriptor *>(descriptor_address)),
+      NALLOC_PAGE_KIND_QUARANTINED);
+  nalloc_page_id remainder = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(
+      &owner_.domain.arena, &layout_, 0U,
+      static_cast<std::uint16_t>(NALLOC_CHUNK_PAGES - failed_pages),
+      &remainder));
+  EXPECT_EQ(remainder.value, expected.value + failed_pages);
+  EXPECT_TRUE(nalloc_page_arena_release_run_checked(
+      &owner_.domain.arena, &layout_, remainder,
+      static_cast<std::uint16_t>(NALLOC_CHUNK_PAGES - failed_pages)));
 }
 
 TEST_F(MediumRuntimePlatform,
-       DescriptorCommitFailureQuarantinesUnpublishedLiveHead) {
+       DescriptorCommitFailureRetainsExactUnpublishedRun) {
   require_runtime();
   const nalloc_page_id expected = acquire_empty_chunk();
   nalloc_run_head_record *record = nullptr;
@@ -425,11 +527,11 @@ TEST_F(MediumRuntimePlatform,
   EXPECT_EQ(unchanged, std::uintptr_t{0x6464});
   nalloc_run_head_snapshot snapshot{};
   ASSERT_TRUE(nalloc_run_head_snapshot_read(record, &snapshot));
-  EXPECT_EQ(snapshot.state, NALLOC_RUN_HEAD_QUARANTINED);
+  EXPECT_EQ(snapshot.state, NALLOC_RUN_HEAD_UNINITIALIZED);
   nalloc_page_id recycled = nalloc_page_id_invalid();
   ASSERT_TRUE(nalloc_page_arena_allocate_run(&owner_.domain.arena, &layout_, 0U,
                                              17U, &recycled));
-  EXPECT_EQ(recycled.value, expected.value);
+  EXPECT_EQ(recycled.value, expected.value + 17U);
   EXPECT_TRUE(nalloc_page_arena_release_run_checked(&owner_.domain.arena,
                                                     &layout_, recycled, 17U));
 }

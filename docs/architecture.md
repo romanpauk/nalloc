@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; first Phase 5 medium-runtime checkpoint implemented,
-2026-08-25
+Status: Phase 4 complete; Phase 5 medium runtime and retained-payload state
+implemented, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -163,6 +163,10 @@ not touch payload for bookkeeping.
 - Decommitting payload never removes external management information.
 - Logical free, retained, committed, and resident memory are distinct states
   and statistics.
+- A logically selectable `UNUSED` payload page is inaccessible/fresh-zero;
+  `RETAINED` is committed and immediately reusable. Uncertain payload VM work
+  remains logically reserved and is marked `QUARANTINED` when its descriptor
+  page is accessible.
 
 Release builds may treat invalid pointers and double frees as language-level
 undefined behavior. Debug/hardened builds check bounds, alignment, kind, class,
@@ -310,8 +314,12 @@ referencing page. A medium page run carries its exact count up to `2^20 - 1`
 pages. A large extent always uses an external head record as the size authority,
 so its inline count must be zero. Initial kind values are `UNUSED=0`, `SLAB=1`,
 `PAGE_RUN=2`, `LARGE=3`, and `INTERNAL_GUARD=4`; zero therefore represents an
-untouched descriptor page. Descriptors route and classify; shape and flag bits
-are immutable for a descriptor lifetime and never hold occupancy counters.
+untouched descriptor page. `RETAINED=5` and `QUARANTINED=6` use only the kind
+nibble. Live slab/run flags record `COMMITTED`; a newly committed all-fresh run
+also records `ZEROED`. Retirement uses `COMMITTED` to select `RETAINED` instead
+of `UNUSED` without consulting payload. Descriptors route and classify; shape
+and flag bits are immutable for a descriptor lifetime and never hold occupancy
+counters.
 
 Checked constructors reject out-of-domain values without modifying their
 output. Inline field extraction assumes the caller has already dispatched on
@@ -1055,32 +1063,38 @@ The implemented descriptor-span mechanism publishes one immutable slab or
 page-run descriptor across an already reserved owner-local run of at most 512
 pages. Such a run occupies at most one native descriptor page. The existing
 metadata hierarchy makes that page accessible before ordinary descriptor
-writes; a skipped, retryable, or quarantined preparation returns the
-unpublished logical pages to the same arena. Retirement validates and clears
-the complete span before returning page-bitmap bits. One byte in the unchanged
+writes. A skipped/retryable preparation can return the unpublished logical
+pages; an uncertain/quarantined preparation retains them. Retirement validates
+and replaces the complete span with fresh or retained state before returning
+page-bitmap bits. One byte in the unchanged
 80-byte arena records which of its eight entries has observed a descriptor
-page, so empty chunk retirement refuses availability until every descriptor in
-that chunk is `UNUSED`.
+page. Empty chunk retirement accepts only inactive `UNUSED` or `RETAINED`
+descriptors; any live or `QUARANTINED` page keeps the exact chunk unavailable.
 
 The first Phase 5 integration composes those mechanisms into an allocation-
 free `nalloc_medium_runtime`. A caller supplies the existing stable owner
 domain and selection hints; the read-only runtime adds no per-owner state.
 Supported requests round to 2 through 512 native pages and stay inside one
 chunk. Allocation reserves owner-local bitmap bits, prepares the external run
-record, commits payload, activates the run lifetime, and publishes the external
-descriptor last. Same-owner free validates the exact base through descriptor
-and run-head metadata before directly retiring the span. Cross-owner free
-publishes only the external run head and registry stack; owner drain restores
-the local page bits. Neither free path reads or writes payload pages.
+record and descriptor page, captures fresh/retained state, commits payload only
+when at least one page is fresh, activates the run lifetime, and publishes the
+external descriptor last. A mixed span uses one idempotent whole-range commit:
+fresh pages become accessible/zero while already committed pages retain their
+bytes, so the run is not advertised as wholly zeroed. Same-owner free validates
+the exact base through descriptor and run-head metadata before retiring the
+span to `RETAINED`. Cross-owner free publishes only the external run head and
+registry stack; owner drain performs the same external retirement. Neither free
+path reads or writes payload pages or calls the OS.
 
-The current allocation transaction calls payload commit for every run
-lifetime. Logical free intentionally does not decommit. This is correct for
-the reserve/commit backends but does not yet distinguish retained committed
-pages from fresh-zero pages; external commitment/fresh-zero state is the next
-VM-lifecycle policy boundary. Native-page alignment is the only supported
-alignment at this checkpoint. Public small/medium thresholds, over-aligned
-routing, C allocation semantics, and multi-chunk extents remain above this
-mechanism.
+The same descriptor-state mechanism guards slab creation. This is required for
+cross-regime safety: slabs and medium runs may reuse the same pages, so neither
+may return uncertain payload-commit state as selectable `RETAINED` storage. A
+failed/uncertain commit keeps the ordinary page bits reserved and replaces the
+complete free descriptor span with `QUARANTINED`. Retained slab or medium reuse
+skips `commit`; fresh and mixed spans call it. Logical free still does not
+discard or decommit. Native-page alignment is the only supported medium
+alignment at this checkpoint. Public thresholds, over-aligned routing, C
+allocation semantics, and multi-chunk extents remain above this mechanism.
 
 Owner drain first validates the private arena, then acquire-detaches the
 registry stack. Any failure after detachment terminally changes the exact
@@ -1211,6 +1225,17 @@ thresholds, age, reuse/refault rate, manual purge, memory pressure, and 2 MiB
 chunk/huge-page density. It does not immediately decommit every empty page.
 Metadata persists until lifecycle marks a chunk unused; descriptor pages can be
 discarded only when the described chunk is inactive.
+
+The implemented baseline records physical payload state in the already-dense
+eight-byte descriptor rather than reserving another one-bit-per-page shadow.
+An owner captures at most 512 descriptors while holding the matching logical
+page bits. `UNUSED`, `RETAINED`, and `QUARANTINED` therefore remain available
+when payload is inaccessible. This adds zero metadata bytes and no geometry
+region. A future decommit transaction must first remove the run from logical
+selection, decommit it, and only after success publish `UNUSED`; failed or
+uncertain decommit retains the reservation and publishes `QUARANTINED` where
+possible. Reclamation may never decommit a free/selectable `RETAINED` page in
+place.
 
 Logical retirement publishes reclaim work through a lock-free external queue
 and completes without waiting for a VM operation. A caller or maintenance

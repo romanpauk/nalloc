@@ -379,7 +379,7 @@ TEST_F(PageArenaPlatform, PublishesAndRetiresSlabAndRunDescriptorsExternally) {
                                                               slab_first, 8U));
   EXPECT_TRUE(nalloc_page_arena_release_described_run_checked(&arena, &layout_,
                                                               run_first, 32U));
-  EXPECT_TRUE(nalloc_descriptor_chunk_is_unused(&layout_, chunk));
+  EXPECT_TRUE(nalloc_descriptor_chunk_is_inactive(&layout_, chunk));
   EXPECT_EQ(nalloc_page_arena_retire_empty(
                 &arena, 0U, nalloc_test_chunk_claim_directory(),
                 nalloc_test_chunk_claim_groups(), group_count, &layout_)
@@ -490,7 +490,7 @@ TEST_F(PageArenaPlatform,
       &arena, &layout_, independent_page, 5U));
 }
 
-TEST_F(PageArenaPlatform, DescriptorStateCommitFailureReturnsLogicalRun) {
+TEST_F(PageArenaPlatform, DescriptorStateCommitFailureRetainsLogicalRun) {
   require_layout();
   nalloc_page_arena arena{};
   ASSERT_TRUE(nalloc_page_arena_initialize(
@@ -511,12 +511,12 @@ TEST_F(PageArenaPlatform, DescriptorStateCommitFailureReturnsLogicalRun) {
   nalloc_page_id returned = nalloc_page_id_invalid();
   ASSERT_TRUE(
       nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 3U, &returned));
-  EXPECT_EQ(returned.value, first.value);
+  EXPECT_EQ(returned.value, first.value + 3U);
   EXPECT_TRUE(
       nalloc_page_arena_release_run_checked(&arena, &layout_, returned, 3U));
 }
 
-TEST_F(PageArenaPlatform, DescriptorTargetCommitFailureReturnsLogicalRun) {
+TEST_F(PageArenaPlatform, DescriptorTargetCommitFailureRetainsLogicalRun) {
   require_layout();
   nalloc_page_arena arena{};
   ASSERT_TRUE(nalloc_page_arena_initialize(
@@ -538,7 +538,7 @@ TEST_F(PageArenaPlatform, DescriptorTargetCommitFailureReturnsLogicalRun) {
   nalloc_page_id returned = nalloc_page_id_invalid();
   ASSERT_TRUE(
       nalloc_page_arena_allocate_run(&arena, &layout_, 0U, 9U, &returned));
-  EXPECT_EQ(returned.value, first.value);
+  EXPECT_EQ(returned.value, first.value + 9U);
   EXPECT_TRUE(
       nalloc_page_arena_release_run_checked(&arena, &layout_, returned, 9U));
 }
@@ -640,7 +640,7 @@ TEST_F(PageArenaPlatform, MatchesRandomDescribedRunModel) {
     ASSERT_TRUE(nalloc_page_arena_release_described_run_checked(
         &arena, &layout_, run.page, run.count));
   }
-  EXPECT_TRUE(nalloc_descriptor_chunk_is_unused(&layout_, chunk));
+  EXPECT_TRUE(nalloc_descriptor_chunk_is_inactive(&layout_, chunk));
 }
 
 TEST_F(PageArenaPlatform, RejectsIncompleteBackendBeforeConsumingClaim) {

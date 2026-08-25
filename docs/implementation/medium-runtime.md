@@ -2,7 +2,8 @@
 
 Date: 2026-08-25
 
-Status: first Phase 5 checkpoint implemented; not a public allocator API
+Status: retained-payload Phase 5 checkpoint implemented; not a public allocator
+API
 
 ## Boundary
 
@@ -29,26 +30,33 @@ The owner-only path performs these ordered steps:
    then claim and initialize one chunk through the existing bounded node pool.
 4. Prepare the arithmetic external run-head record through the guarded
    three-level run plane.
-5. Commit the payload span through the injected VM backend.
-6. Release-activate the run head with the stable owner token, exact page count,
-   usable size, native alignment, and committed flag.
-7. Prepare and publish the immutable external page-run descriptor span last.
-8. Return the arithmetically reconstructed payload base.
+5. Prepare the dense descriptor page and capture whether the reserved pages are
+   all fresh, all retained, or mixed.
+6. Skip the VM call for an all-retained span; otherwise commit the complete span
+   through the injected backend.
+7. Release-activate the run head with the stable owner token, exact page count,
+   usable size, native alignment, and committed/whole-span-zero flags.
+8. Publish the immutable external page-run descriptor span last.
+9. Return the arithmetically reconstructed payload base.
 
 The caller's output address is unchanged on every failure. A fallible step
 before run-head activation returns only the resources acquired by this
 transaction when their state is known. An uncertain run-plane unit retains its
 exact reserved logical run rather than selecting that inaccessible head again.
-Payload-commit failure returns the raw logical run. Descriptor preparation
-failure retires or terminally quarantines the already-live external run head;
-the descriptor is never partly published as a successful allocation.
+Descriptor preparation occurs before payload VM work, while ordinary page bits
+give the owner exclusive access to the span. A skipped/retryable metadata
+preparation can return known-safe logical pages. An uncertain metadata unit
+retains them. Payload-commit failure writes `QUARANTINED` over the complete free
+descriptor span and retains the logical bits; neither slab nor medium policy can
+later mistake uncertain accessibility for retained storage. The descriptor is
+never partly published as a successful allocation.
 
-Allocation currently invokes `commit` for every run lifetime, including reuse
-of logically free pages retained by the process. Logical free does not
-decommit. This keeps commitment and reclamation distinct but lacks external
-committed/fresh-zero state, so the benchmark deliberately measures redundant
-VM commit overhead. Adding compact external commitment state and batching VM
-work is the next checkpoint, before thresholds are tuned.
+Logical free does not decommit. A successful live descriptor carries the
+`COMMITTED` flag, so retirement replaces it with canonical `RETAINED` records.
+An all-fresh successful run additionally carries `ZEROED`; mixed and retained
+runs do not. The flags are duplicated in the run head only for exact lifetime
+validation and future `calloc` routing, not as operation counters. See
+[payload-state.md](payload-state.md) for the reusable transition.
 
 ## Local and remote return
 
@@ -58,9 +66,10 @@ record agree on anchor, count, owner generation, native alignment, usable
 size, committed flag, and `LIVE` state. Checked multiplication proves that the
 recorded usable size fits the span. Interior and duplicate pointers reject.
 
-A same-owner free performs `LIVE -> RETIRING`, clears the complete descriptor
-span, restores ordinary owner-local page bits, and release-publishes
-`AVAILABLE`. It uses no atomic on owner-local bitmap state, VM call, global
+A same-owner free performs `LIVE -> RETIRING`, replaces the complete descriptor
+span with `RETAINED`, restores ordinary owner-local page bits, and
+release-publishes `AVAILABLE`. It uses no atomic on owner-local bitmap state,
+VM call, global
 structure, or payload access. The run-head lifecycle CAS is cold medium
 metadata, not shared owner-hot slab state.
 
@@ -97,11 +106,11 @@ and no transition waits for a state owned by a paused thread. VM commit may
 block in the OS and is reported separately from that guarantee.
 
 The 32-byte runtime is read-only. Run records, descriptors, arena bitmaps, and
-registry records were existing external metadata, so this composition adds no
-per-run or per-owner metadata. The new production object contributes 2,780
-GCC / 3,344 Clang text bytes. Including the active-owner quarantine addition,
-the complete archive grows by 3,032 / 3,676 bytes relative to the Phase 4
-checkpoint.
+registry records were existing external metadata, so retained-state integration
+adds no per-page, per-run, or per-owner metadata. Updated production `.text`
+cost is recorded with the optimized benchmark below: the complete archive is
+74,592/84,283 bytes with GCC/Clang, a 1,852/1,900-byte increase over this
+document's first checkpoint.
 
 ## Verification and measured baseline
 
@@ -110,7 +119,7 @@ and remote lifecycle with the complete payload protected, full-chunk automatic
 drain/reuse, shared slab/run ownership, failure at run-plane/payload/descriptor
 commit boundaries, interior and duplicate pointer rejection, corrupt detached
 chain quarantine, quarantine with a paused publisher lease, and four-publisher
-fan-in racing bounded owner drains. The complete 317-test development,
+fan-in racing bounded owner drains. The complete 321-test development,
 ASan+UBSan, and TSan suites pass. Clang-format, dependency-aware clang-tidy,
 dependency-free Release, and MinGW Windows x64 cross-compilation also pass.
 
@@ -125,22 +134,18 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 | remote free + drain + reuse, 32 pages | 419 ns | 420 ns |
 | remote free + drain + reuse, 512 pages | 902 ns | 909 ns |
 
-Every row includes payload `commit` on each allocation. These are integrated
-mechanism/VM-policy baselines, not public `malloc` results and not a claim of
-steady-state allocator performance. The 512-page case additionally pays full
-descriptor-span publication/retirement and bitmap work. Assembly inspection
-confirms VM calls occur on allocation, while local and remote bookkeeping free
-paths contain no payload load or store.
+These historical rows include payload `commit` on every allocation. They are
+the before-state baseline for the retained checkpoint, not public `malloc`
+results. Current retained-reuse measurements and footprint deltas are recorded
+in [payload-state.md](payload-state.md).
 
 Raw commands, variability, footprint, and assembly notes are in
 [`benchmark-results/2026-08-25-medium-runtime-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-medium-runtime-wsl2-aarch64.txt).
 
 ## Next boundary
 
-1. Add external committed/fresh-zero state and prove retained reuse skips
-   unnecessary OS work without accessing payload.
-2. Extend abandoned-domain reaping to classify and reconcile live medium run
+1. Extend abandoned-domain reaping to classify and reconcile live medium run
    descriptors alongside slabs before a domain can close.
-3. Generate and benchmark small/medium/large and alignment thresholds.
-4. Add fixed-geometry large extent zones and only then compose public C
+2. Generate and benchmark small/medium/large and alignment thresholds.
+3. Add fixed-geometry large extent zones and only then compose public C
    allocation semantics, usable-size queries, `calloc`, and `realloc`.

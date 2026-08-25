@@ -19,10 +19,23 @@ typedef uint8_t nalloc_page_kind;
 #define NALLOC_PAGE_KIND_PAGE_RUN UINT8_C(2)
 #define NALLOC_PAGE_KIND_LARGE UINT8_C(3)
 #define NALLOC_PAGE_KIND_INTERNAL_GUARD UINT8_C(4)
+#define NALLOC_PAGE_KIND_RETAINED UINT8_C(5)
+#define NALLOC_PAGE_KIND_QUARANTINED UINT8_C(6)
+
+/* Live descriptors carry the physical state that retirement must preserve.
+ * The bit positions are common to slab and span flag fields. */
+#define NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED UINT8_C(1)
+#define NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED UINT8_C(2)
 
 typedef struct {
   uint64_t bits;
 } nalloc_page_descriptor;
+
+typedef uint8_t nalloc_descriptor_span_free_state;
+
+#define NALLOC_DESCRIPTOR_SPAN_FRESH UINT8_C(0)
+#define NALLOC_DESCRIPTOR_SPAN_RETAINED UINT8_C(1)
+#define NALLOC_DESCRIPTOR_SPAN_MIXED UINT8_C(2)
 
 typedef struct {
   nalloc_owner_token owner;
@@ -121,6 +134,14 @@ nalloc_page_descriptor_internal_guard(void) {
   return nalloc_page_descriptor_from_raw(NALLOC_PAGE_KIND_INTERNAL_GUARD);
 }
 
+static inline nalloc_page_descriptor nalloc_page_descriptor_retained(void) {
+  return nalloc_page_descriptor_from_raw(NALLOC_PAGE_KIND_RETAINED);
+}
+
+static inline nalloc_page_descriptor nalloc_page_descriptor_quarantined(void) {
+  return nalloc_page_descriptor_from_raw(NALLOC_PAGE_KIND_QUARANTINED);
+}
+
 static inline uint64_t
 nalloc_page_descriptor_raw(nalloc_page_descriptor descriptor) {
   return descriptor.bits;
@@ -130,6 +151,12 @@ static inline nalloc_page_kind
 nalloc_page_descriptor_kind(nalloc_page_descriptor descriptor) {
   return (nalloc_page_kind)((descriptor.bits >> NALLOC_DESCRIPTOR_KIND_SHIFT) &
                             NALLOC_DESCRIPTOR_KIND_VALUE_MASK);
+}
+
+static inline bool
+nalloc_page_descriptor_is_free(nalloc_page_descriptor descriptor) {
+  return descriptor.bits == NALLOC_PAGE_KIND_UNUSED ||
+         descriptor.bits == NALLOC_PAGE_KIND_RETAINED;
 }
 
 static inline nalloc_class_id

@@ -83,6 +83,10 @@ bool nalloc_page_descriptor_is_canonical(nalloc_page_descriptor descriptor) {
            nalloc_page_descriptor_span_page_count(descriptor) == 0U;
   case NALLOC_PAGE_KIND_INTERNAL_GUARD:
     return descriptor.bits == NALLOC_PAGE_KIND_INTERNAL_GUARD;
+  case NALLOC_PAGE_KIND_RETAINED:
+    return descriptor.bits == NALLOC_PAGE_KIND_RETAINED;
+  case NALLOC_PAGE_KIND_QUARANTINED:
+    return descriptor.bits == NALLOC_PAGE_KIND_QUARANTINED;
   default:
     return false;
   }

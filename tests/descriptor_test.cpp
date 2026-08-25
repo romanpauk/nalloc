@@ -192,12 +192,21 @@ TEST(PageDescriptor, AcceptsOnlyCanonicalKindRepresentations) {
       nalloc_page_descriptor_is_canonical(nalloc_page_descriptor_unused()));
   EXPECT_TRUE(nalloc_page_descriptor_is_canonical(
       nalloc_page_descriptor_internal_guard()));
+  EXPECT_TRUE(
+      nalloc_page_descriptor_is_canonical(nalloc_page_descriptor_retained()));
+  EXPECT_TRUE(nalloc_page_descriptor_is_canonical(
+      nalloc_page_descriptor_quarantined()));
+  EXPECT_TRUE(nalloc_page_descriptor_is_free(nalloc_page_descriptor_unused()));
+  EXPECT_TRUE(
+      nalloc_page_descriptor_is_free(nalloc_page_descriptor_retained()));
+  EXPECT_FALSE(
+      nalloc_page_descriptor_is_free(nalloc_page_descriptor_quarantined()));
   EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
       nalloc_page_descriptor_from_raw(UINT64_C(0x10))));
   EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
       nalloc_page_descriptor_from_raw(UINT64_C(0x14))));
 
-  for (std::uint8_t kind = 5U; kind < 16U; ++kind) {
+  for (std::uint8_t kind = 7U; kind < 16U; ++kind) {
     EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
         nalloc_page_descriptor_from_raw(kind)));
   }

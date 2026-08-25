@@ -160,20 +160,16 @@ static bool nalloc_page_arena_find_run(
   return false;
 }
 
-nalloc_page_arena_result nalloc_page_arena_publish_reserved_run(
+nalloc_page_arena_result nalloc_page_arena_prepare_reserved_run(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     const nalloc_vm_backend *backend, nalloc_page_id first_page,
-    uint16_t page_count, nalloc_page_descriptor descriptor) {
+    uint16_t page_count, nalloc_descriptor_span_free_state *state) {
   uint8_t entry = 0U;
   nalloc_chunk_page_id local = nalloc_chunk_page_id_invalid();
   nalloc_chunk_page_bitmap *bitmap = NULL;
-  if (!nalloc_descriptor_span_is_valid(layout, first_page, page_count,
-                                       descriptor) ||
+  if (state == NULL ||
       !nalloc_page_arena_find_run(arena, layout, first_page, page_count, &entry,
                                   &local, &bitmap) ||
-      (nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_SLAB &&
-       !nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
-                                 arena->owner)) ||
       !nalloc_chunk_page_bitmap_run_is_allocated(bitmap, local, page_count)) {
     return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_INVALID,
                                          NALLOC_VM_INVALID_ARGUMENT);
@@ -183,20 +179,80 @@ nalloc_page_arena_result nalloc_page_arena_publish_reserved_run(
       nalloc_descriptor_span_prepare(layout, backend, arena->owner, first_page,
                                      page_count);
   if (metadata.outcome != NALLOC_METADATA_TRANSACTION_READY) {
-    if (!nalloc_chunk_page_bitmap_release_run_checked(bitmap, local,
-                                                      page_count)) {
-      return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_INVALID,
-                                           metadata.operation_status);
-    }
     return nalloc_page_arena_metadata_result(metadata);
   }
   arena->described_chunk_mask |= (uint8_t)(UINT8_C(1) << entry);
+  if (!nalloc_descriptor_span_free_state_checked(layout, first_page, page_count,
+                                                 state)) {
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
+                                         NALLOC_VM_OK);
+  }
+  return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_OK, NALLOC_VM_OK);
+}
+
+nalloc_page_arena_result nalloc_page_arena_publish_prepared_run(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count,
+    nalloc_page_descriptor descriptor) {
+  uint8_t entry = 0U;
+  nalloc_chunk_page_id local = nalloc_chunk_page_id_invalid();
+  nalloc_chunk_page_bitmap *bitmap = NULL;
+  if (!nalloc_descriptor_span_is_valid(layout, first_page, page_count,
+                                       descriptor) ||
+      !nalloc_page_arena_find_run(arena, layout, first_page, page_count, &entry,
+                                  &local, &bitmap) ||
+      (arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U ||
+      (nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_SLAB &&
+       !nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
+                                 arena->owner)) ||
+      !nalloc_chunk_page_bitmap_run_is_allocated(bitmap, local, page_count)) {
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_INVALID,
+                                         NALLOC_VM_INVALID_ARGUMENT);
+  }
   if (!nalloc_descriptor_span_publish_checked(layout, first_page, page_count,
                                               descriptor)) {
     return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
                                          NALLOC_VM_OK);
   }
   return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_OK, NALLOC_VM_OK);
+}
+
+bool nalloc_page_arena_quarantine_reserved_run(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    nalloc_page_id first_page, uint16_t page_count) {
+  uint8_t entry = 0U;
+  nalloc_chunk_page_id local = nalloc_chunk_page_id_invalid();
+  nalloc_chunk_page_bitmap *bitmap = NULL;
+  return nalloc_page_arena_find_run(arena, layout, first_page, page_count,
+                                    &entry, &local, &bitmap) &&
+         (arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) != 0U &&
+         nalloc_chunk_page_bitmap_run_is_allocated(bitmap, local, page_count) &&
+         nalloc_descriptor_span_quarantine_checked(layout, first_page,
+                                                   page_count);
+}
+
+nalloc_page_arena_result nalloc_page_arena_publish_reserved_run(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    const nalloc_vm_backend *backend, nalloc_page_id first_page,
+    uint16_t page_count, nalloc_page_descriptor descriptor) {
+  nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_FRESH;
+  const nalloc_page_arena_result prepared =
+      nalloc_page_arena_prepare_reserved_run(arena, layout, backend, first_page,
+                                             page_count, &state);
+  (void)state;
+  if (prepared.outcome != NALLOC_PAGE_ARENA_OK) {
+    if (prepared.outcome == NALLOC_PAGE_ARENA_SKIPPED ||
+        prepared.outcome == NALLOC_PAGE_ARENA_RETRYABLE) {
+      if (!nalloc_page_arena_release_run_checked(arena, layout, first_page,
+                                                 page_count)) {
+        return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_INVALID,
+                                             prepared.operation_status);
+      }
+    }
+    return prepared;
+  }
+  return nalloc_page_arena_publish_prepared_run(arena, layout, first_page,
+                                                page_count, descriptor);
 }
 
 bool nalloc_page_arena_release_described_run_checked(
@@ -481,7 +537,7 @@ nalloc_page_arena_result nalloc_page_arena_retire_empty(
   }
   if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry_index)) !=
           0U &&
-      !nalloc_descriptor_chunk_is_unused(layout, entry.chunk)) {
+      !nalloc_descriptor_chunk_is_inactive(layout, entry.chunk)) {
     return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_UNAVAILABLE,
                                          NALLOC_VM_OK);
   }

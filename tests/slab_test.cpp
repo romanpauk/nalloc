@@ -21,6 +21,7 @@ struct FailingCommitBackend {
   const nalloc_vm_backend *inner{};
   unsigned int commit_calls{};
   unsigned int failed_commit_call{};
+  std::uintptr_t failed_address{};
 };
 
 nalloc_vm_status forwarding_query(void *context, nalloc_vm_info *info) {
@@ -40,7 +41,9 @@ nalloc_vm_status failing_commit(void *context, std::uintptr_t address,
                                 std::size_t bytes) {
   auto &failing = *static_cast<FailingCommitBackend *>(context);
   ++failing.commit_calls;
-  if (failing.commit_calls == failing.failed_commit_call) {
+  if ((failing.failed_commit_call != 0U &&
+       failing.commit_calls == failing.failed_commit_call) ||
+      (failing.failed_address != 0U && address == failing.failed_address)) {
     return NALLOC_VM_OUT_OF_MEMORY;
   }
   return failing.inner->commit(failing.inner->context, address, bytes);
@@ -329,7 +332,7 @@ TEST_F(SlabPlatform, RemoteReturnStaysExternalUntilOwnerDrain) {
   EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
 }
 
-TEST_F(SlabPlatform, PayloadCommitFailureReturnsLogicalPages) {
+TEST_F(SlabPlatform, RetainedPayloadReuseSkipsCommit) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);
   nalloc_page_id warmed = nalloc_page_id_invalid();
@@ -339,23 +342,43 @@ TEST_F(SlabPlatform, PayloadCommitFailureReturnsLogicalPages) {
       NALLOC_SLAB_OK);
   ASSERT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, warmed));
 
-  FailingCommitBackend failing{backend_, 0U, 1U};
+  FailingCommitBackend failing{backend_, 0U, 1U, 0U};
+  const nalloc_vm_backend failing_backend = make_failing_backend(failing);
+  nalloc_page_id output = nalloc_page_id_make(123U);
+  const nalloc_slab_result failed = nalloc_slab_create(
+      &arena_, &layout_, &failing_backend, size_class, 0U, &output);
+  EXPECT_EQ(failed.outcome, NALLOC_SLAB_OK);
+  EXPECT_EQ(failed.operation_status, NALLOC_VM_OK);
+  EXPECT_EQ(failing.commit_calls, 0U);
+  EXPECT_EQ(output.value, warmed.value);
+  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena_, &layout_));
+
+  EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, output));
+}
+
+TEST_F(SlabPlatform, FreshPayloadCommitFailureQuarantinesLogicalPages) {
+  require_arena();
+  const nalloc_class_id size_class = nalloc_class_id_make(3U);
+  const nalloc_size_class_record *record =
+      nalloc_size_class_record_checked(size_class);
+  ASSERT_NE(record, nullptr);
+  const std::uintptr_t payload = layout_.geometry.user_base;
+  FailingCommitBackend failing{backend_, 0U, 0U, payload};
   const nalloc_vm_backend failing_backend = make_failing_backend(failing);
   nalloc_page_id output = nalloc_page_id_make(123U);
   const nalloc_slab_result failed = nalloc_slab_create(
       &arena_, &layout_, &failing_backend, size_class, 0U, &output);
   EXPECT_EQ(failed.outcome, NALLOC_SLAB_FAILED);
   EXPECT_EQ(failed.operation_status, NALLOC_VM_OUT_OF_MEMORY);
-  EXPECT_EQ(failing.commit_calls, 1U);
+  EXPECT_GT(failing.commit_calls, 0U);
   EXPECT_EQ(output.value, 123U);
-  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena_, &layout_));
 
   nalloc_page_id recovered = nalloc_page_id_invalid();
   ASSERT_EQ(nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U,
                                &recovered)
                 .outcome,
             NALLOC_SLAB_OK);
-  EXPECT_EQ(recovered.value, warmed.value);
+  EXPECT_EQ(recovered.value, record->slab_pages);
   EXPECT_TRUE(
       nalloc_slab_retire_empty(&arena_, &layout_, size_class, recovered));
 }

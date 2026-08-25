@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context medium
-allocation/free, 2026-08-25
+allocation/free and external retained-payload state, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -70,9 +70,13 @@ local retirement, registry remote return, and bounded owner drain in an
 explicit-context medium engine. It supports native-page-aligned 2..512-page
 runs within one chunk and shares the existing stable domain with the small
 engine without adding thread state. Protected-payload, VM failure, corruption,
-remote-return, and full-chunk reuse tests cover the boundary. External
-commit/fresh-zero tracking, medium-aware abandoned-owner reaping, regime and
-alignment policy, large extents, realloc/calloc, and public C semantics remain.
+remote-return, and full-chunk reuse tests cover the boundary. Dense descriptors
+now distinguish fresh, retained, live committed/zeroed, and terminally
+quarantined payload pages without another shadow region. Slab and medium
+retirement publish retained state, retained reuse skips payload commit, and
+uncertain VM work keeps exact logical ownership. Medium-aware abandoned-owner
+reaping, regime and alignment policy, large extents, in-place resize,
+realloc/calloc, and public C semantics remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -408,13 +412,14 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 ### Deliverables
 
 - Medium owner-local page-run allocation/free. The explicit-context,
-  native-page-aligned 2..512-page checkpoint is implemented; retained commit
-  state, abandoned-owner composition, and public dispatch remain.
+  native-page-aligned 2..512-page checkpoint and retained commit state are
+  implemented; abandoned-owner composition and public dispatch remain.
 - Size-segregated fixed-geometry large-extent zones with one-bit atomic claim
   per complete extent; no piecemeal multiword reservation.
 - Experimental regime thresholds.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
-- External fresh-zero tracking and in-place medium resize.
+- External fresh-zero tracking is implemented for slab/medium page lifetimes;
+  in-place medium resize remains.
 - Prefixed usable-size/statistics test APIs.
 
 ### Verification
@@ -439,13 +444,12 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 The implemented medium mechanism is deliberately narrower than Phase 5's
 complete regime. It proves descriptor-last allocation, exact arithmetic free,
 metadata-only remote publication and drain, full-chunk reuse, and terminal
-cleanup ownership after a corrupt detached chain. Its optimized benchmark
-includes an OS commit call on every allocation lifetime, so the recorded
-roughly 0.3-microsecond local lifecycle is a VM-policy baseline rather than a
-target steady-state allocator result. The next checkpoint must add external
-payload commit/fresh-zero state so retained reuse can skip redundant VM work,
-then connect medium descriptors to abandoned-domain reaping before selecting
-public regime thresholds.
+cleanup ownership after corrupt return or uncertain VM work. The dense
+descriptor now owns fresh/retained/quarantined physical state at zero added
+metadata bytes. Slab and medium allocation capture that state only after
+logical reservation; retained reuse skips the OS call, while fresh/mixed reuse
+commits before publication. The next checkpoint connects medium descriptors to
+abandoned-domain reaping before selecting public regime thresholds.
 
 ## 9. Phase 6: density and reclamation policy
 
