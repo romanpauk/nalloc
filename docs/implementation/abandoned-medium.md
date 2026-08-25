@@ -112,5 +112,6 @@ variability, assembly notes, and final verification are in
 
 ## Next boundary
 
-Generate and benchmark small/medium/large regime and alignment thresholds.
-Large fixed-geometry extent zones follow only after those policy measurements.
+Generated regime/alignment routing and its threshold evidence are recorded in
+[allocation-policy.md](allocation-policy.md). Implement fixed-geometry large
+extent zones next, then compare the two generated medium/large cutovers.

@@ -1,8 +1,8 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context medium
-allocation/free, external retained-payload state, and medium-aware abandoned
-reaping, 2026-08-25
+allocation/free, external retained-payload state, medium-aware abandoned
+reaping, and generated regime/alignment routing, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -78,8 +78,10 @@ retirement publish retained state, retained reuse skips payload commit, and
 uncertain VM work keeps exact logical ownership. Medium-aware abandoned-owner
 reaping now classifies `LIVE`, `RETURNING`, and `RETURNED` run heads, drains
 exact returned snapshots, republishes domains with live runs, and closes them
-after final return without accessing payload. Regime and alignment policy,
-large extents, in-place resize, realloc/calloc, and public C semantics remain.
+after final return without accessing payload. Generated regime/alignment
+routing now selects the 32-KiB small boundary and carries both large-cutover
+candidates. Large extents, in-place resize, realloc/calloc, and public C
+semantics remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -452,8 +454,10 @@ descriptor now owns fresh/retained/quarantined physical state at zero added
 metadata bytes. Slab and medium allocation capture that state only after
 logical reservation; retained reuse skips the OS call, while fresh/mixed reuse
 commits before publication. Medium descriptors now participate in
-abandoned-domain reaping. The next checkpoint generates and measures regime and
-alignment policy before large-zone implementation.
+abandoned-domain reaping. Generated routing selects the measured 32-KiB small
+boundary, proves compatible C40 alignment through one 4-KiB page, and retains
+explicit 256-KiB/1-MiB medium candidates. The next checkpoint implements
+fixed-geometry large extent zones and compares those candidates.
 
 ## 9. Phase 6: density and reclamation policy
 
@@ -629,6 +633,11 @@ flags, allocator revision, affinity, page size, and THP state.
     reaping, live reabandonment, exact-empty slab/chunk retirement, final remote
     return progress, and resumable close use an 88-byte caller-owned cold
     handle without growing the 416-byte owner state.
+15. **Medium and regime policy:** explicit 2..512-page owner-local runs,
+    retained payload state, remote return/drain, abandoned reconciliation, and
+    generated size/alignment routing are complete. The measured 32-KiB small
+    boundary is selected; 256-KiB and 1-MiB large cutovers remain generated
+    candidates until the large-zone mechanism can be compared.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.
@@ -643,8 +652,8 @@ GoogleTest/Benchmark and sanitizer processes independent during validation.
 | Classes | 40 plus 44/48 competitors | Phase 0A |
 | Slots/slab | at most 256 | Phase 0A |
 | Max slab | 128 KiB | Phase 0A |
-| Small threshold | 32 KiB candidate | Phase 0A/5 |
-| Large threshold | 256 KiB and 1 MiB candidates | Phase 5 |
+| Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
+| Large threshold | generated 256 KiB and 1 MiB candidates | Phase 5 compare after large zones |
 | Extra partial hints | one 32-bit ID/class plus 64-bit repair/cursor word | Phase 4 polling complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |

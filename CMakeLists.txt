@@ -11,6 +11,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 include(CTest)
+include(cmake/allocation-policy.cmake)
 include(cmake/binary-analysis.cmake)
 include(cmake/dependencies.cmake)
 include(cmake/descriptor-layout.cmake)
@@ -97,12 +98,14 @@ else()
 endif()
 
 set(nalloc_generated_include_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
+nalloc_generate_allocation_policy("${nalloc_generated_include_dir}")
 nalloc_generate_descriptor_layout("${nalloc_generated_include_dir}")
 nalloc_generate_size_classes("${nalloc_generated_include_dir}")
 
 add_library(
   nalloc_core
   STATIC
+    include/nalloc/internal/allocation_policy.h
     include/nalloc/internal/abandoned_set.h
     include/nalloc/internal/active_slab.h
     include/nalloc/internal/base.h
@@ -144,6 +147,7 @@ add_library(
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
     src/abandoned_set.c
+    src/allocation_policy.c
     src/active_slab.c
     src/bitmap.c
     src/chunk_claim.c

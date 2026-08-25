@@ -101,8 +101,13 @@ BENCHMARK_DEFINE_F(MediumRuntimeFixture, allocate_local_free)
 }
 
 BENCHMARK_REGISTER_F(MediumRuntimeFixture, allocate_local_free)
+    ->Arg(2)
+    ->Arg(4)
+    ->Arg(8)
     ->Arg(9)
     ->Arg(32)
+    ->Arg(64)
+    ->Arg(256)
     ->Arg(512);
 
 BENCHMARK_DEFINE_F(MediumRuntimeFixture, remote_free_drain_reuse)
@@ -140,8 +145,13 @@ BENCHMARK_DEFINE_F(MediumRuntimeFixture, remote_free_drain_reuse)
 }
 
 BENCHMARK_REGISTER_F(MediumRuntimeFixture, remote_free_drain_reuse)
+    ->Arg(2)
+    ->Arg(4)
+    ->Arg(8)
     ->Arg(9)
     ->Arg(32)
+    ->Arg(64)
+    ->Arg(256)
     ->Arg(512);
 
 BENCHMARK_DEFINE_F(MediumRuntimeFixture, abandon_live_remote_return_reclaim)

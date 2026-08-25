@@ -146,9 +146,11 @@ Raw commands, variability, footprint, and assembly notes are in
 
 ## Next boundary
 
-1. Generate and benchmark small/medium/large and alignment thresholds.
-2. Add fixed-geometry large extent zones and only then compose public C
-   allocation semantics, usable-size queries, `calloc`, and `realloc`.
+Generated regime/alignment routing and the selected 32-KiB small boundary are
+recorded in [allocation-policy.md](allocation-policy.md). Add fixed-geometry
+large extent zones, compare the generated 256-KiB and 1-MiB cutovers, and only
+then compose public C allocation semantics, usable-size queries, `calloc`, and
+`realloc`.
 
 Abandoned-owner composition is complete and recorded in
 [abandoned-medium.md](abandoned-medium.md).

@@ -1,0 +1,112 @@
+# Generated allocation regime and alignment policy
+
+Date: 2026-08-25
+
+Status: small threshold selected; medium/large candidates generated pending the
+large-zone mechanism
+
+## Boundary
+
+This package is a read-only policy layer over the existing C40 slab and
+one-chunk medium mechanisms. It does not allocate, publish metadata, call the
+OS, or introduce a public allocation API. Given a nonzero size and power-of-two
+alignment, it returns one compact four-byte route:
+
+```text
+uint16_t page_count
+uint8_t  size_class
+uint8_t  regime
+```
+
+Small routes carry a class ID, medium routes carry a page count, and large
+routes deliberately carry neither until the fixed-geometry large zones define
+their own generated zone ID. Invalid checked inputs have a distinct route.
+
+The generated immutable policy record contains only a 16-bit medium-page
+ceiling. Two records occupy four bytes:
+
+```text
+candidate 0:  64 pages = 256 KiB
+candidate 1: 256 pages =   1 MiB
+```
+
+The 32-KiB small ceiling, 4-KiB page geometry, and 16-byte fundamental
+alignment are derived from the generated size-class profile and checked with
+compile-time assertions instead of being repeated per record.
+
+## Routing
+
+The checked boundary requires the current production 4-KiB page profile,
+nonzero size, a power-of-two alignment, and a canonical policy. Public
+zero-size and `aligned_alloc` conformance remain above this internal mechanism.
+
+The unchecked mapper, after those preconditions, performs:
+
+1. For requests through 32 KiB and alignment through 4 KiB, round size up to
+   `max(alignment, 16)` and map that value through C40.
+2. Otherwise, route requests through the selected 64- or 256-page ceiling with
+   alignment at most 4 KiB to medium and return the rounded page count.
+3. Route larger sizes or alignment above 4 KiB to the future large zone.
+
+Every slab starts on a native-page boundary. Exhaustive testing over every
+small size and power-of-two alignment from 1 through 4,096 proves that the
+selected class size is at least the request and divisible by the effective
+alignment. Thus every slot address satisfies the requested alignment without a
+payload prefix, per-object offset, alternate slab shape, or lookup table.
+Alignment above one page cannot rely on an arbitrary slab/page-run anchor and
+therefore does not enter small or the current native-page-aligned medium
+mechanism.
+
+The bounded small-size check proves the unchecked alignment addition cannot
+overflow. The generated medium ceilings prove page rounding cannot overflow
+and page count fits 16 bits. The checked path rejects a non-4-KiB profile rather
+than silently applying an incompatible generated policy.
+
+## Ownership and cost
+
+All policy bytes are immutable/read-only. There is no mutable cache line,
+atomic, lock, OS call, allocation, or payload access. The inline path uses
+arithmetic and the existing `clz` C40 mapper. Slow validation is out of line.
+
+The production object is 460 bytes with GCC and 436 bytes with Clang, including
+the four-byte candidate table and three checked/cold functions. The complete
+core archive grows by exactly that object: 75,924 to 76,384 bytes with GCC and
+86,331 to 86,767 bytes with Clang. No per-thread, per-page, or per-allocation
+state grows.
+
+## Decision evidence
+
+The 32-KiB small ceiling is selected for the current C40/4-KiB profile. In
+optimized steady-state measurements, exact 8-, 16-, and 32-KiB slab
+allocate/local-return operations take 8.19--8.26 ns with GCC and 9.73--9.83 ns
+with Clang. Equivalent 2-, 4-, and 8-page medium lifecycles take 174--179 ns and
+185--193 ns. At 32 KiB, small remote-return/drain/reuse takes 108/113 ns versus
+305/315 ns for the medium path. This measures the implemented mechanisms and
+does not claim public `malloc` latency.
+
+For a uniform 1..32,768 request sweep, C40 class bytes/request remain 8.33% at
+16-byte alignment and rise to 12.50% at 4-KiB alignment. The incremental C40
+rounding over alignment-rounded bytes falls from 8.28% to zero over that range;
+alignment inflation is explicit, not hidden in metadata.
+
+The inlined mapper costs 1.01/1.05 ns for randomized small requests and
+1.78/1.56 ns for randomized small alignments with GCC/Clang. Constant 64-byte
+and constant over-aligned routes fold to about 0.22 ns benchmark-loop overhead.
+Mixed-regime routing is below 1.1 ns. GCC removes unreachable medium/large work
+from the bounded random-small loop; both compilers fold fixed routes.
+
+The 256-KiB and 1-MiB cutovers remain candidates, not a selection. Current
+medium local lifecycle grows from 223/264 ns at 256 KiB to 448/581 ns at 1 MiB,
+but there is no large-zone latency, contention, or fragmentation result to
+compare yet. Selecting either now would turn an incomplete comparison into
+policy.
+
+Raw environment, commands, variability, alignment sweeps, assembly, and
+footprint are in
+[`benchmark-results/2026-08-25-allocation-policy-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-allocation-policy-wsl2-aarch64.txt).
+
+## Next boundary
+
+Implement size-segregated fixed-geometry large extent zones, benchmark both
+generated cutovers against medium, and select one profile before public C
+dispatch is composed.

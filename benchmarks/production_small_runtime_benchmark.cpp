@@ -99,6 +99,9 @@ BENCHMARK_REGISTER_F(SmallRuntimeFixture, allocate_return_unchecked)
     ->Arg(0)
     ->Arg(3)
     ->Arg(15)
+    ->Arg(27)
+    ->Arg(31)
+    ->Arg(35)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
 BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return_routed)
@@ -124,6 +127,9 @@ BENCHMARK_REGISTER_F(SmallRuntimeFixture, allocate_return_routed)
     ->Arg(0)
     ->Arg(3)
     ->Arg(15)
+    ->Arg(27)
+    ->Arg(31)
+    ->Arg(35)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
 BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_return_routed_contended)

@@ -526,6 +526,16 @@ measurements are recorded in
 - Constant C++ sizes: constexpr selection disappears at compile time.
 - No long branch chain or large request-indexed table.
 
+The generated allocation-policy layer additionally accepts alignment. For the
+4-KiB-page C40 profile, it rounds the requested size to
+`max(alignment, 16)` and then uses the same mapper. Exhaustive tests prove that
+every power-of-two alignment through one page selects a class whose stride is
+divisible by that alignment. The slab anchor is page-aligned, so no
+per-allocation offset or header is needed. The compact result is a class ID for
+small, page count for medium, or a large-regime tag. Details and measurements
+are in
+[implementation/allocation-policy.md](implementation/allocation-policy.md).
+
 Alternatives are judged on latency, branches, table/text bytes, and x86-64 plus
 AArch64 assembly.
 
@@ -541,7 +551,9 @@ cross pages remains a future search input because it trades tail waste against
 fault/TLB behavior.
 
 Normal malloc alignment is at least `alignof(max_align_t)`. Over-alignment up to
-a page may choose a compatible shape; wasteful/larger alignment uses a page run.
+a page uses the alignment-rounded compatible C40 class while the request stays
+within 32 KiB. Larger alignment routes to the future large zone because neither
+an arbitrary slab anchor nor the current medium page run guarantees it.
 External descriptors/run records retain free information, never a prefix.
 
 ### 7.4 Slot arithmetic
@@ -1176,8 +1188,11 @@ Remote free never touches/migrates payload.
 
 ### Small
 
-Candidate requests through 32 KiB use generated slabs. The threshold is a build
-experiment; a poor shape may route to medium even if a class exists.
+Requests through 32 KiB use generated slabs for the current 4-KiB C40 profile,
+including power-of-two alignment through one page. Optimized overlap
+measurements select this boundary: the owner-local slab lifecycle remains far
+cheaper than the medium run lifecycle through the largest one-object class.
+The boundary remains generated profile data rather than ABI.
 
 ### Medium
 
@@ -1186,9 +1201,11 @@ routes to a head page. The arithmetically addressed external record derives the
 run start from its own page ID and stores count, returned offset, usable size,
 alignment, commit/zero state, and node. Allocation uses hierarchical run
 bitmaps; logical free and physical discard are separate. Baseline runs remain
-within one owner-local chunk. In-place `realloc` can shrink or grow only when
-the owning page arena can reserve the adjacent range without shared
-synchronization; other cases move.
+within one owner-local chunk. The generated policy carries two explicit
+upper-bound candidates, 64 pages (256 KiB) and 256 pages (1 MiB), for comparison
+with large zones. In-place `realloc` can shrink or grow only when the owning
+page arena can reserve the adjacent range without shared synchronization; other
+cases move.
 
 ### Large
 
@@ -1196,10 +1213,10 @@ Large allocations claim one slot from a size-segregated extent zone in a
 dedicated portion of the same geometry and commit through the VM backend. Every
 slot is chunk-aligned and one atomic availability bit represents the complete
 extent; allocation never reserves a multiword run piecemeal. Very large details
-live in the external head record. Medium/large boundary candidates start at
-256 KiB and 1 MiB but are benchmarked, as are geometric zone spacings. Geometry
-or zone exhaustion returns `ENOMEM`; an opaque outside-window map is not
-baseline.
+live in the external head record. The 256-KiB and 1-MiB cutovers stay candidates
+until the implemented large zones provide comparative latency, contention, and
+fragmentation data; medium-only scaling cannot select the winner. Geometry or
+zone exhaustion returns `ENOMEM`; an opaque outside-window map is not baseline.
 
 ## 12. VM lifecycle
 
