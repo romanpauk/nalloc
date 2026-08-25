@@ -1,0 +1,147 @@
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+#include <benchmark/benchmark.h>
+
+#include "nalloc/internal/allocation_runtime.h"
+
+namespace {
+
+class AllocationRuntimeFixture : public benchmark::Fixture {
+public:
+  void SetUp(const benchmark::State &state) override {
+    size_ = static_cast<std::size_t>(state.range(0));
+    backend_ = nalloc_vm_platform_backend();
+    if (backend_ == nullptr || size_ == 0U ||
+        nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
+                                         &layout_) != NALLOC_VM_OK ||
+        nalloc_node_pool_bootstrap(
+            backend_, &layout_,
+            {0U, 1U, 0U, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX}, &node_pool_)
+                .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY ||
+        nalloc_large_pool_bootstrap(backend_, &layout_, &large_pool_).outcome !=
+            NALLOC_LARGE_POOL_BOOTSTRAP_READY) {
+      return;
+    }
+    for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
+      const auto *const record =
+          nalloc_size_class_record_for(nalloc_class_id_make(value));
+      density_[value] = {
+          static_cast<std::uint16_t>(
+              (nalloc_size_class_slot_count(record) * 3U + 3U) / 4U),
+          false, 0U};
+    }
+    small_ = {&layout_, &node_pool_, backend_, density_.data(), 1U, 0U};
+    medium_ = {&layout_, &node_pool_, backend_, 1U, 0U};
+    large_ = {&layout_, &large_pool_, backend_};
+    runtime_ = {&small_, &medium_, &large_, nalloc_allocation_policy_default()};
+    std::uintptr_t warm = 0U;
+    ready_ = nalloc_small_thread_initialize(&thread_) &&
+             nalloc_small_thread_register(&small_, 0U, &thread_).outcome ==
+                 NALLOC_SMALL_OK &&
+             nalloc_allocation_runtime_is_canonical(&runtime_) &&
+             nalloc_allocation_allocate_checked(&runtime_, &thread_, size_, 16U,
+                                                &warm)
+                     .outcome == NALLOC_DISPATCH_OK;
+    if (ready_) {
+      ready_ = nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, warm)
+                   .outcome == NALLOC_DISPATCH_OK;
+    }
+  }
+
+  void TearDown(const benchmark::State &) override {
+    if (thread_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+      benchmark::DoNotOptimize(
+          nalloc_medium_drain_returned(&medium_, &thread_.domain));
+      benchmark::DoNotOptimize(nalloc_small_thread_close(&small_, &thread_));
+    }
+    if (nalloc_large_pool_has_reservation(&large_pool_)) {
+      benchmark::DoNotOptimize(
+          nalloc_large_pool_release(backend_, &large_pool_));
+    }
+    if (nalloc_node_pool_has_reservation(&node_pool_)) {
+      benchmark::DoNotOptimize(nalloc_node_pool_release(backend_, &node_pool_));
+    }
+    if (nalloc_geometry_layout_has_reservations(&layout_)) {
+      benchmark::DoNotOptimize(
+          nalloc_geometry_layout_release(backend_, &layout_));
+    }
+  }
+
+protected:
+  const nalloc_vm_backend *backend_{};
+  nalloc_geometry_layout layout_{};
+  nalloc_node_pool node_pool_{};
+  nalloc_large_pool large_pool_{};
+  std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
+  nalloc_small_runtime small_{};
+  nalloc_medium_runtime medium_{};
+  nalloc_large_runtime large_{};
+  nalloc_allocation_runtime runtime_{};
+  nalloc_small_thread thread_{};
+  std::size_t size_{};
+  bool ready_{};
+};
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, small_allocate_free_unchecked)
+(benchmark::State &state) {
+  if (!ready_ || size_ > NALLOC_SIZE_CLASS_SMALL_LIMIT) {
+    state.SkipWithError("allocation-runtime small setup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::uintptr_t address = 0U;
+    const nalloc_allocation_result allocated =
+        nalloc_allocation_allocate_unchecked(&runtime_, &thread_, size_, 16U,
+                                             &address);
+    benchmark::DoNotOptimize(address);
+    const nalloc_allocation_result freed =
+        nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, address);
+    if (allocated.outcome != NALLOC_DISPATCH_OK ||
+        freed.outcome != NALLOC_DISPATCH_OK) {
+      state.SkipWithError("allocation-runtime small lifecycle failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, small_allocate_free_unchecked)
+    ->Arg(16)
+    ->Arg(64)
+    ->Arg(1024)
+    ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, usable_size_metadata_only)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("allocation-runtime usable-size setup failed");
+    return;
+  }
+  std::uintptr_t address = 0U;
+  if (nalloc_allocation_allocate_checked(&runtime_, &thread_, size_, 16U,
+                                         &address)
+          .outcome != NALLOC_DISPATCH_OK) {
+    state.SkipWithError("allocation-runtime allocation failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::size_t usable = 0U;
+    benchmark::DoNotOptimize(
+        nalloc_allocation_usable_size_checked(&runtime_, address, &usable));
+    benchmark::DoNotOptimize(usable);
+  }
+  benchmark::DoNotOptimize(
+      nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, address));
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, usable_size_metadata_only)
+    ->Arg(64)
+    ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1)
+    ->Arg((1 << 20) + 1);
+
+} // namespace

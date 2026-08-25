@@ -143,6 +143,9 @@ and the final cutover evidence is in
 
 ## Next boundary
 
-Compose prefixed C allocation/free dispatch over the selected policy and the
-three explicit runtimes. Keep zero-size and alignment conformance at that
-checked boundary; do not copy the candidate decision into runtime mechanisms.
+Completed by
+[`allocation-runtime.md`](allocation-runtime.md): the immutable dispatcher
+composes all three explicit runtimes, normalizes zero at its checked boundary,
+and keeps the generated candidate decision out of runtime mechanisms. The next
+boundary is checked `calloc` multiplication/zeroing and metadata-derived
+`realloc` over that dispatcher.

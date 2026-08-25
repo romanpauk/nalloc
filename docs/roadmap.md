@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 4 complete; Phase 5 in progress with explicit-context medium and
-large allocation/free plus a measured 1-MiB cutover, 2026-08-25
+Status: Phase 4 complete; Phase 5 in progress with explicit-context
+three-regime dispatch and a measured 1-MiB cutover, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -87,8 +87,12 @@ excluded from ordinary node-pool claims. Large external heads, descriptors, and
 VM composition now join in a 24-byte explicit-context runtime. It commits only
 growth above an exact retained prefix, publishes descriptors/head last, applies
 complete-subrange huge-page preference once per physical-prefix growth, and
-performs metadata-only free from any thread. Requests above 1 GiB, in-place
-resize, realloc/calloc, threshold selection, and public C semantics remain.
+performs metadata-only free from any thread. A 32-byte immutable allocation
+runtime now composes the generated policy with all three regime contexts. Its
+trusted hot entry maps once and inlines active-slab allocation; arithmetic free
+dispatch and checked usable-size lookup access only external metadata. Requests
+above 1 GiB, in-place resize, realloc/calloc, statistics, normal-signature C
+symbols, implicit process bootstrap, and TLS remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -425,7 +429,8 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 
 - Medium owner-local page-run allocation/free. The explicit-context,
   native-page-aligned 2..512-page checkpoint, retained commit state, and
-  abandoned-owner composition are implemented; public dispatch remains.
+  abandoned-owner composition and three-regime internal dispatch are
+  implemented; normal-signature public dispatch remains.
 - Size-segregated fixed-geometry large-extent zones with one-bit atomic claim
   per complete extent; no piecemeal multiword reservation. The generated table,
   arithmetic anchor mapping, and 256-extent lock-free leaf group are
@@ -443,7 +448,8 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking is implemented for slab/medium page lifetimes;
   in-place medium resize remains.
-- Prefixed usable-size/statistics test APIs.
+- Prefixed usable-size/statistics test APIs. Metadata-only usable size is
+  implemented for exact slab, medium, and large bases; statistics remain.
 
 ### Verification
 
@@ -509,7 +515,15 @@ to 256/320 and improving both GCC and Clang lifecycle time. Shared-group claim
 contention still scales poorly at one deliberately shared line, so public
 cursor policy must distribute groups. Both generated records remain available
 for experiments, but the generated default is frozen. See
-[implementation/large-runtime.md](implementation/large-runtime.md).
+[implementation/large-runtime.md](implementation/large-runtime.md). The new
+immutable 32-byte allocation runtime supplies that distribution policy from the
+stable owner token and composes all three mechanisms. Small active hits map
+once and remain inline; free uses one arithmetic descriptor load before regime
+dispatch. Checked zero/alignment semantics, all-boundary integration tests,
+cross-thread return, and page-rounded metadata-only usable size are covered.
+Release small lifecycle medians are 12.9--14.3 ns with GCC, and the dispatcher
+adds 2,180/2,284 bytes of GCC/Clang `.text`, mostly cold validation. See
+[implementation/allocation-runtime.md](implementation/allocation-runtime.md).
 
 ## 9. Phase 6: density and reclamation policy
 

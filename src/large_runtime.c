@@ -296,6 +296,40 @@ static bool nalloc_large_live_fields_match(
                                                 *requested_pages, *expected);
 }
 
+bool nalloc_large_usable_size(const nalloc_large_runtime *runtime,
+                              uintptr_t address, size_t *usable_size) {
+  nalloc_page_id page = nalloc_page_id_invalid();
+  nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
+  if (usable_size == NULL || !nalloc_large_runtime_is_canonical(runtime) ||
+      !nalloc_geometry_page_id_checked(&runtime->layout->geometry, address,
+                                       &page) ||
+      !nalloc_large_descriptor_resolve_live(runtime->layout, page,
+                                            &descriptor)) {
+    return false;
+  }
+  const nalloc_page_id anchor = nalloc_page_descriptor_span_anchor(descriptor);
+  nalloc_large_partition_route route;
+  nalloc_large_head_record *head = NULL;
+  nalloc_large_head_snapshot snapshot;
+  nalloc_large_head_fields fields;
+  uint32_t requested_pages = 0U;
+  nalloc_page_descriptor expected = nalloc_page_descriptor_unused();
+  if (nalloc_large_partition_classify_checked(
+          runtime->layout->geometry.profile,
+          nalloc_geometry_chunk_id_unchecked(anchor),
+          &route) != NALLOC_LARGE_PARTITION_CHUNK_LARGE ||
+      !nalloc_large_plane_resolve(runtime->layout, anchor, &head) ||
+      !nalloc_large_head_snapshot_read(head, &snapshot) ||
+      !nalloc_large_head_fields_read(head, snapshot, &fields) ||
+      !nalloc_large_live_fields_match(runtime, address, anchor, route,
+                                      descriptor, fields, &requested_pages,
+                                      &expected)) {
+    return false;
+  }
+  *usable_size = (size_t)requested_pages * NALLOC_LARGE_ZONE_PAGE_BYTES;
+  return true;
+}
+
 nalloc_large_result nalloc_large_deallocate(const nalloc_large_runtime *runtime,
                                             uintptr_t address) {
   nalloc_page_id page = nalloc_page_id_invalid();

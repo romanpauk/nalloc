@@ -277,6 +277,13 @@ nalloc_small_allocate_refill_unchecked(const nalloc_small_runtime *runtime,
       runtime, thread, nalloc_size_class_map_small(size), address);
 }
 
+nalloc_small_result nalloc_small_allocate_refill_class_unchecked(
+    const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
+    nalloc_class_id size_class, uintptr_t *address) {
+  return nalloc_small_allocate_refill_class(runtime, thread, size_class,
+                                            address);
+}
+
 void nalloc_small_deallocate_routed_unchecked(
     nalloc_small_thread *thread, const nalloc_geometry_layout *layout,
     uintptr_t address) {

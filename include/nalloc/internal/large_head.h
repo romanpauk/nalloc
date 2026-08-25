@@ -166,6 +166,10 @@ nalloc_large_head_quarantine(nalloc_large_head_record *record,
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_large_head_snapshot_read(const nalloc_large_head_record *record,
                                 nalloc_large_head_snapshot *snapshot);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_large_head_fields_read(const nalloc_large_head_record *record,
+                              nalloc_large_head_snapshot expected_snapshot,
+                              nalloc_large_head_fields *fields);
 /* Complete canonical inspection requires external quiescence. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_large_head_is_canonical(const nalloc_large_head_record *record);

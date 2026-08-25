@@ -65,6 +65,12 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result
 nalloc_medium_deallocate(const nalloc_medium_runtime *runtime,
                          nalloc_owner_domain *current_owner, uintptr_t address);
 
+/* Exact live allocation-base lookup through descriptor/run-head metadata.
+ * Requires lifecycle synchronization with deallocation. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_medium_usable_size(const nalloc_medium_runtime *runtime,
+                          uintptr_t address, size_t *usable_size);
+
 /* The stable owner acquire-detaches and reconciles its complete current stack.
  * Empty is OK with reclaimed_count zero. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result nalloc_medium_drain_returned(

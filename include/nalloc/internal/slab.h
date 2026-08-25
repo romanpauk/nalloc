@@ -171,6 +171,12 @@ nalloc_slab_snapshot_checked(const nalloc_geometry_layout *layout,
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_slab_return_local_checked(const nalloc_geometry_layout *layout,
                                  nalloc_owner_token owner, uintptr_t address);
+/* Exact object-base validation within a published slab and class-stride
+ * lookup. The caller supplies a live allocation synchronized with deallocation;
+ * this reads external descriptor/class metadata only. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_slab_usable_size_checked(const nalloc_geometry_layout *layout,
+                                uintptr_t address, size_t *usable_size);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_return_local_routed_checked(
     const nalloc_geometry_layout *layout, nalloc_owner_token owner,
     uintptr_t address, nalloc_slab_local_return *returned);

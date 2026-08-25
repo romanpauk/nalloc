@@ -1,6 +1,6 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 medium and large explicit-context runtimes
+Status: Phase 4 complete; Phase 5 three-regime explicit-context runtime
 implemented with a measured 1-MiB cutover, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
@@ -1430,6 +1430,7 @@ Stable mechanisms:
 - remote-return bitmap/drain;
 - atomic chunk claim plane and lifecycle publication;
 - reusable atomic whole-slot claim/return and generated large-zone geometry;
+- immutable policy-driven small/medium/large runtime composition;
 - owner-local chunk page arena;
 - stable-owner versioned return queue, level-triggered abandoned set, and
   immutable owned-chunk manifest;
@@ -1487,7 +1488,7 @@ public allocation. `calloc` checks multiplication; fresh-zero state may avoid
 clearing. `realloc` uses descriptor-derived usable size, never a header.
 
 Before those normal-signature symbols and process/TLS bootstrap are introduced,
-the Phase 3 internal engine exposes explicit ownership and lifetime:
+the internal engine exposes explicit ownership and lifetime:
 
 ```c
 nalloc_small_thread_register(runtime, start_slot, thread);
@@ -1496,6 +1497,26 @@ nalloc_small_allocate_slow(runtime, thread, size, &address);
 nalloc_small_deallocate_unchecked(thread, layout, address);
 nalloc_small_thread_close(runtime, thread);
 ```
+
+Phase 5 adds an immutable composition boundary over those same mechanisms:
+
+```c
+nalloc_allocation_allocate_unchecked(runtime, thread, size, alignment,
+                                     &address);
+nalloc_allocation_allocate_checked(runtime, thread, size, alignment,
+                                   &address);
+nalloc_allocation_deallocate_unchecked(runtime, thread, address);
+nalloc_allocation_deallocate_checked(runtime, thread, address);
+nalloc_allocation_usable_size_checked(runtime, address, &usable_size);
+```
+
+The 32-byte context contains four immutable pointers and adds no allocator
+state. Trusted allocation maps policy once and inlines the active-slab hit;
+slow refill and non-small regimes share out-of-line code. Free derives the
+dense descriptor kind arithmetically. Usable-size lookup returns slab stride or
+the committed page-rounded medium/large span using only external metadata.
+Checked zero-size normalization belongs here, while `aligned_alloc`, `calloc`,
+and `realloc` impose their additional API rules in the next Phase 5 boundary.
 
 Unchecked operations require a canonical registered owner thread, a supported
 small size, and (for free) a valid live same-owner slab object start. Checked

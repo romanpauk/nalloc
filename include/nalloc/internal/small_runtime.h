@@ -113,6 +113,15 @@ nalloc_small_allocate_unchecked(nalloc_small_thread *thread,
       &thread->active, layout, nalloc_size_class_map_small(size), address);
 }
 
+/* Canonical-class variant used by policy dispatch and the future fixed-class
+ * C++ path. It avoids mapping an already classified request a second time. */
+static inline bool nalloc_small_allocate_class_unchecked(
+    nalloc_small_thread *thread, const nalloc_geometry_layout *layout,
+    nalloc_class_id size_class, uintptr_t *address) {
+  return nalloc_active_slab_allocate_unchecked(&thread->active, layout,
+                                               size_class, address);
+}
+
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_allocate_slow(
     const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
     size_t size, uintptr_t *address);
@@ -124,6 +133,10 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_allocate_slow(
 NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_refill_unchecked(
     const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
     size_t size, uintptr_t *address);
+NALLOC_NOINLINE nalloc_small_result
+nalloc_small_allocate_refill_class_unchecked(
+    const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
+    nalloc_class_id size_class, uintptr_t *address);
 
 /* Valid live same-owner slab pointer contract. All routing and bookkeeping
  * remain in external metadata; no payload byte is accessed. */

@@ -420,6 +420,20 @@ bool nalloc_large_head_snapshot_read(const nalloc_large_head_record *record,
   return true;
 }
 
+bool nalloc_large_head_fields_read(const nalloc_large_head_record *record,
+                                   nalloc_large_head_snapshot expected_snapshot,
+                                   nalloc_large_head_fields *fields) {
+  if (record == NULL || fields == NULL ||
+      expected_snapshot.state != NALLOC_LARGE_HEAD_LIVE ||
+      atomic_load_explicit(&record->word, memory_order_acquire) !=
+          expected_snapshot.raw) {
+    return false;
+  }
+  *fields = nalloc_large_head_record_fields(record);
+  return nalloc_large_head_fields_are_valid(*fields) &&
+         nalloc_large_head_record_reserved_is_zero(record);
+}
+
 static bool nalloc_large_head_available_is_canonical(
     const nalloc_large_head_record *record) {
   return record->requested_size == 0U && record->alignment_shift == 0U &&

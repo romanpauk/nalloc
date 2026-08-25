@@ -527,6 +527,17 @@ static bool nalloc_medium_live_run_read(const nalloc_medium_runtime *runtime,
   return true;
 }
 
+bool nalloc_medium_usable_size(const nalloc_medium_runtime *runtime,
+                               uintptr_t address, size_t *usable_size) {
+  nalloc_medium_live_run run;
+  if (usable_size == NULL || !nalloc_medium_runtime_is_canonical(runtime) ||
+      !nalloc_medium_live_run_read(runtime, address, &run)) {
+    return false;
+  }
+  *usable_size = (size_t)run.page_count * (size_t)runtime->layout->page_size;
+  return true;
+}
+
 static nalloc_medium_result
 nalloc_medium_retire_local(const nalloc_medium_runtime *runtime,
                            nalloc_owner_domain *owner,

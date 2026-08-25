@@ -58,6 +58,12 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_large_result nalloc_large_allocate(
 NALLOC_NOINLINE NALLOC_COLD nalloc_large_result
 nalloc_large_deallocate(const nalloc_large_runtime *runtime, uintptr_t address);
 
+/* Exact live allocation-base lookup through descriptor/head metadata.
+ * Requires lifecycle synchronization with deallocation. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_large_usable_size(const nalloc_large_runtime *runtime, uintptr_t address,
+                         size_t *usable_size);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

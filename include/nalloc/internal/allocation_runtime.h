@@ -1,0 +1,108 @@
+#ifndef NALLOC_INTERNAL_ALLOCATION_RUNTIME_H
+#define NALLOC_INTERNAL_ALLOCATION_RUNTIME_H
+
+#include "nalloc/internal/allocation_policy.h"
+#include "nalloc/internal/large_runtime.h"
+#include "nalloc/internal/medium_runtime.h"
+#include "nalloc/internal/small_runtime.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NALLOC_ALLOCATION_RUNTIME_BYTES (sizeof(void *) * (size_t)UINT8_C(4))
+
+typedef uint8_t nalloc_allocation_outcome;
+
+#define NALLOC_DISPATCH_OK UINT8_C(0)
+#define NALLOC_DISPATCH_UNSUPPORTED UINT8_C(1)
+#define NALLOC_DISPATCH_UNAVAILABLE UINT8_C(2)
+#define NALLOC_DISPATCH_RETRYABLE UINT8_C(3)
+#define NALLOC_DISPATCH_QUARANTINED UINT8_C(4)
+#define NALLOC_DISPATCH_FAILED UINT8_C(5)
+#define NALLOC_DISPATCH_INVALID UINT8_C(6)
+
+typedef struct {
+  nalloc_allocation_outcome outcome;
+  nalloc_vm_status operation_status;
+} nalloc_allocation_result;
+
+/* Immutable composition root. The three mechanism contexts share one geometry
+ * and backend; small and medium also share one ordinary-chunk pool. */
+typedef struct {
+  const nalloc_small_runtime *small;
+  const nalloc_medium_runtime *medium;
+  const nalloc_large_runtime *large;
+  const nalloc_allocation_policy_record *policy;
+} nalloc_allocation_runtime;
+
+#if defined(__cplusplus)
+static_assert(sizeof(nalloc_allocation_result) == 2U);
+static_assert(sizeof(nalloc_allocation_runtime) ==
+              NALLOC_ALLOCATION_RUNTIME_BYTES);
+#else
+_Static_assert(sizeof(nalloc_allocation_result) == 2U,
+               "allocation results remain compact");
+_Static_assert(sizeof(nalloc_allocation_runtime) ==
+                   NALLOC_ALLOCATION_RUNTIME_BYTES,
+               "allocation runtime contains only four immutable pointers");
+#endif
+
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_allocation_runtime_is_canonical(
+    const nalloc_allocation_runtime *runtime);
+
+NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_slow(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    nalloc_allocation_route route, size_t size, size_t alignment,
+    uintptr_t *address);
+
+/* Trusted registered-thread boundary. Size is nonzero, alignment is a
+ * power-of-two, and output is nonnull. The active-slab hit is completely
+ * inline and has no atomic operation. */
+static inline nalloc_allocation_result
+nalloc_allocation_allocate_unchecked(const nalloc_allocation_runtime *runtime,
+                                     nalloc_small_thread *thread, size_t size,
+                                     size_t alignment, uintptr_t *address) {
+  const nalloc_allocation_route route =
+      nalloc_allocation_policy_route_unchecked(runtime->policy, size,
+                                               alignment);
+  if (route.regime == NALLOC_ALLOCATION_SMALL &&
+      nalloc_small_allocate_class_unchecked(thread, runtime->small->layout,
+                                            route.size_class, address)) {
+    const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
+    return result;
+  }
+  return nalloc_allocation_allocate_slow(runtime, thread, route, size,
+                                         alignment, address);
+}
+
+/* Defensive explicit-context boundary. A zero request is normalized to one
+ * byte; malformed alignment or context is rejected without changing output. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
+nalloc_allocation_allocate_checked(const nalloc_allocation_runtime *runtime,
+                                   nalloc_small_thread *thread, size_t size,
+                                   size_t alignment, uintptr_t *address);
+
+/* Valid live pointer contract. Null is an OK no-op. The small route reads one
+ * dense descriptor then modifies only owner-local or isolated remote state. */
+nalloc_allocation_result
+nalloc_allocation_deallocate_unchecked(const nalloc_allocation_runtime *runtime,
+                                       nalloc_small_thread *thread,
+                                       uintptr_t address);
+NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
+nalloc_allocation_deallocate_checked(const nalloc_allocation_runtime *runtime,
+                                     nalloc_small_thread *thread,
+                                     uintptr_t address);
+
+/* Exact live allocation base; output is class stride for slabs and the
+ * committed page-rounded span for medium/large allocations. No payload byte
+ * is accessed. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_allocation_usable_size_checked(const nalloc_allocation_runtime *runtime,
+                                      uintptr_t address, size_t *usable_size);
+
+#ifdef __cplusplus
+} // extern "C"
+#endif
+
+#endif

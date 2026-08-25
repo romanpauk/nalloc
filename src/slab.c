@@ -380,6 +380,40 @@ bool nalloc_slab_return_local_checked(const nalloc_geometry_layout *layout,
                                                  &returned);
 }
 
+bool nalloc_slab_usable_size_checked(const nalloc_geometry_layout *layout,
+                                     uintptr_t address, size_t *usable_size) {
+  nalloc_page_id page = nalloc_page_id_invalid();
+  nalloc_page_id anchor = nalloc_page_id_invalid();
+  nalloc_slot_id slot = nalloc_slot_id_invalid();
+  nalloc_page_descriptor descriptor;
+  if (usable_size == NULL || !nalloc_slab_page_geometry_is_supported(layout) ||
+      !nalloc_geometry_page_id_checked(&layout->geometry, address, &page) ||
+      !nalloc_slab_descriptor_read(layout, page, &descriptor) ||
+      nalloc_page_descriptor_kind(descriptor) != NALLOC_PAGE_KIND_SLAB) {
+    return false;
+  }
+  const nalloc_class_id size_class =
+      nalloc_page_descriptor_slab_class(descriptor);
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_checked(size_class);
+  if (record == NULL ||
+      nalloc_page_descriptor_slab_shape(descriptor) !=
+          nalloc_size_class_shape_id(size_class) ||
+      nalloc_page_descriptor_slab_flags(descriptor) !=
+          NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED ||
+      !nalloc_geometry_page_id_in_same_chunk_checked(
+          &layout->geometry, page,
+          nalloc_page_descriptor_slab_anchor(descriptor), &anchor) ||
+      !nalloc_size_class_slot_checked(
+          size_class,
+          nalloc_geometry_page_address_unchecked(&layout->geometry, anchor),
+          address, &slot)) {
+    return false;
+  }
+  *usable_size = nalloc_size_class_size(record);
+  return true;
+}
+
 bool nalloc_slab_return_remote_checked(const nalloc_geometry_layout *layout,
                                        nalloc_owner_token current_owner,
                                        uintptr_t address) {
