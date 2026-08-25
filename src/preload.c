@@ -102,8 +102,8 @@ static nalloc_small_thread *nalloc_preload_thread(void) {
 
 static bool
 nalloc_preload_pointer_owned_by(const nalloc_process_runtime *runtime,
-                                const void *pointer) {
-  if (runtime == NULL || pointer == NULL) {
+                                const void *pointer, nalloc_page_id *page) {
+  if (runtime == NULL || pointer == NULL || page == NULL) {
     return false;
   }
   // The public pointer boundary intentionally converts representation to the
@@ -111,9 +111,8 @@ nalloc_preload_pointer_owned_by(const nalloc_process_runtime *runtime,
   // NOLINTBEGIN(performance-no-int-to-ptr)
   const uintptr_t address = (uintptr_t)pointer;
   // NOLINTEND(performance-no-int-to-ptr)
-  nalloc_page_id page = nalloc_page_id_invalid();
   return nalloc_geometry_page_id_checked(&runtime->layout.geometry, address,
-                                         &page);
+                                         page);
 }
 
 static nalloc_process_runtime *nalloc_preload_ready_process(void) {
@@ -131,7 +130,7 @@ static void *nalloc_preload_allocate(size_t size) {
   }
   const size_t effective_size = size == 0U ? 1U : size;
   uintptr_t address = 0U;
-  const nalloc_allocation_result result = nalloc_allocation_allocate_registered(
+  const nalloc_allocation_result result = nalloc_allocation_allocate_unchecked(
       &nalloc_preload_runtime.allocation, thread, effective_size,
       NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address);
   if (result.outcome != NALLOC_DISPATCH_OK) {
@@ -148,22 +147,26 @@ static void nalloc_preload_deallocate(void *pointer) {
   if (pointer == NULL) {
     return;
   }
+  nalloc_small_thread *thread = &nalloc_preload_thread_state;
   nalloc_process_runtime *runtime = &nalloc_preload_runtime;
-  if (nalloc_preload_thread_state.state != NALLOC_SMALL_THREAD_REGISTERED) {
+  if (thread->state != NALLOC_SMALL_THREAD_REGISTERED) {
     runtime = nalloc_preload_ready_process();
   }
-  if (!nalloc_preload_pointer_owned_by(runtime, pointer)) {
+  nalloc_page_id page = nalloc_page_id_invalid();
+  if (!nalloc_preload_pointer_owned_by(runtime, pointer, &page)) {
     return;
   }
-  nalloc_small_thread *thread = nalloc_preload_thread();
-  if (thread == NULL) {
-    return;
+  if (thread->state != NALLOC_SMALL_THREAD_REGISTERED) {
+    thread = nalloc_preload_thread();
+    if (thread == NULL) {
+      return;
+    }
   }
   // Ownership validation above establishes the fixed-window precondition. The
   // C free contract supplies an exact live allocation base.
   // NOLINTBEGIN(performance-no-int-to-ptr)
-  (void)nalloc_allocation_deallocate_unchecked(&runtime->allocation, thread,
-                                               (uintptr_t)pointer);
+  (void)nalloc_allocation_deallocate_page_unchecked(
+      &runtime->allocation, thread, (uintptr_t)pointer, page);
   // NOLINTEND(performance-no-int-to-ptr)
 }
 
@@ -195,7 +198,8 @@ NALLOC_API void *nalloc_realloc(void *pointer, size_t size) {
     if (nalloc_preload_thread_state.state != NALLOC_SMALL_THREAD_REGISTERED) {
       runtime = nalloc_preload_ready_process();
     }
-    if (!nalloc_preload_pointer_owned_by(runtime, pointer)) {
+    nalloc_page_id page = nalloc_page_id_invalid();
+    if (!nalloc_preload_pointer_owned_by(runtime, pointer, &page)) {
       errno = ENOMEM;
       return NULL;
     }
@@ -276,8 +280,9 @@ NALLOC_API int nalloc_posix_memalign(void **output, size_t alignment,
 }
 
 NALLOC_API int nalloc_pointer_is_owned(const void *pointer) {
+  nalloc_page_id page = nalloc_page_id_invalid();
   return nalloc_preload_pointer_owned_by(nalloc_preload_ready_process(),
-                                         pointer)
+                                         pointer, &page)
              ? 1
              : 0;
 }

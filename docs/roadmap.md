@@ -673,7 +673,8 @@ malloc/free overhead.
 ## 10. Phase 7: interposition and C++
 
 Status: constrained Linux C preload and separate-process local workload are
-implemented; general interposition compatibility and C++ remain.
+implemented; measured C fast-path optimization is active before general
+interposition compatibility and C++.
 
 The exact `libnalloc.so` target exports prefixed and normal malloc-family names
 from one implementation, bootstraps a 1,024-byte process composition root
@@ -687,6 +688,19 @@ measurements: automatic TLS teardown/reaping, bootstrap contention fallback,
 foreign-allocator forwarding, `fork()`, and arbitrary loader/unload order remain
 gates before general interposition. The contract and evidence are in
 [implementation/preload.md](implementation/preload.md).
+
+The first measured fast-path pass is complete: public free reuses its derived
+page and loaded descriptor, while the one public malloc path inlines trusted
+dispatch and retains out-of-line refill/regime work. The subsequent compact
+owner-local partial-slab index is also complete. It builds density-ordered
+compact-ID links during one exact repair and consumes later candidates in O(1),
+using existing external local-record padding and no additional TLS/mapped
+metadata. Seven pinned runs leave 64-byte batch-1 counters unchanged and cut
+batch-1,024 cycles 39.9%, from 466.0 to 280.1 million. This is 3.3% fewer cycles
+than jemalloc in the same narrow workload, though nalloc still executes 46.6%
+more instructions. Representative-class/live-batch coverage and multithread
+local/remote workloads are the next performance checkpoints; compatibility
+checkpoints follow the performance loop.
 
 ### Deliverables
 

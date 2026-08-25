@@ -150,6 +150,82 @@ one size, one thread, no payload touch, and TCMalloc is not installed on this
 host. Raw commands, environment, every sample, footprint, and limitations are in
 [`benchmark-results/2026-08-25-preload-smoke-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-smoke-wsl2-aarch64.txt).
 
+## First fast-path iteration
+
+The first follow-up makes live batch size independently selectable and warms at
+least 1,048,576 allocation/free pairs regardless of batch. The production
+change then removes two redundant operations from the registered path:
+
+- `malloc` inlines the existing trusted allocation dispatcher once, leaving
+  refill and every other regime out of line;
+- `free` derives the page once at the public fixed-window boundary and passes
+  it through regime routing, while slab free consumes the already loaded dense
+  descriptor instead of deriving and loading it again.
+
+No metadata layout, TLS size, atomic protocol, payload access, or production
+ceiling changes. On the same WSL2 AArch64 host, seven CPU-pinned `perf stat`
+runs over identical warmed 64-byte workloads measured these changes against an
+isolated build of the preceding commit:
+
+| Live batch | Cycles | Instructions | Branches |
+|---:|---:|---:|---:|
+| 1 | -13.1% | -13.9% | -18.7% |
+| 1,024 | -6.8% | -4.9% | -4.5% |
+
+DSO `.text` grows from 85,852 to 86,268 bytes (+416, 0.48%); `.tbss` remains
+416 bytes and `.bss` remains 1,224 bytes. In the subsequent same-run allocator
+comparison, nalloc used 9.0% more cycles than jemalloc at batch 1 and 60.0% more
+at batch 1,024. The latter is traced to repeated exact page scans after the one
+per-class partial hint overflows. Direct active-slab and allocation-runtime
+pairs remain about 8 and 13 ns respectively, so the mechanism is not being
+replaced blindly. A proposed tiny/wide mapper split retired fewer instructions
+but did not reduce cycles and added code, so it was rejected.
+
+Commands, counter totals, environment, installed allocator versions, and the
+rejected experiment are recorded in
+[`benchmark-results/2026-08-25-preload-fast-path-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-fast-path-wsl2-aarch64.txt).
+
+## Owner-local partial-slab index
+
+The next measured slice replaces repeated exact repair scans with an index
+built by the first exact scan. Each candidate uses eight bytes of previously
+reserved padding in its external 64-byte owner-local slab record: a compact
+encoded next page ID, expected availability, and expected density category.
+The table's existing partial hint becomes the head. Dense candidates are
+ordered by increasing availability, followed by empty and then sparse slabs.
+Subsequent refill pops one head in O(1). Occupancy drift forces an exact rebuild,
+and retirement discards the advisory chain before releasing a descriptor.
+
+The index adds no mapped metadata or TLS bytes and does not change active
+allocation, ordinary same-owner free, or remote free. Rebuild uses a bounded
+2,056-byte cold stack table for 257 availability buckets and may inspect at most
+the owner's 4,096 pages. DSO `.text` grows by 1,088 bytes over the first fast-
+path candidate.
+
+Seven pinned release runs leave the 64-byte batch-1 counters unchanged. At
+batch 1,024, cycles fall from 466,024,369 to 280,107,240 (-39.9%), instructions
+fall 42.5%, and branches fall 48.5%. In the same run, nalloc uses 3.3% fewer
+cycles than jemalloc, 9.9% fewer than the system allocator, and 10.1% fewer
+than mimalloc. Nalloc still executes 46.6% more instructions than jemalloc in
+that case, so this validates the refill diagnosis without establishing a
+general lead. A heads-only index variant saved 96 text bytes and 1,028 cold
+stack bytes but cost about 2% more cycles, so it was rejected.
+
+Raw counters, focused Google Benchmark results, footprint, environment, and
+limitations are recorded in
+[`benchmark-results/2026-08-25-preload-partial-index-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-partial-index-wsl2-aarch64.txt).
+
+## Next performance checkpoints
+
+1. Measure several live batches across all representative classes; reduce the
+   live byte ceiling for larger-class workloads so a benchmark cannot spend
+   minutes proving an already visible refill problem.
+2. Add multithread local scaling and producer/consumer remote-free child
+   workloads, then compare system, jemalloc, mimalloc, and TCMalloc when it is
+   locally available.
+3. Continue entry-path specialization only when cycles and DSO `.text` both
+   justify it; retired-instruction reduction alone is insufficient.
+
 ## Next compatibility checkpoints
 
 1. Add allocation-free bootstrap contention fallback and loader-order tests.

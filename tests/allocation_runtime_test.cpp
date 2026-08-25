@@ -661,6 +661,26 @@ TEST_F(AllocationRuntimePlatform, RoutesCrossThreadFreesWithoutPayloadAccess) {
             NALLOC_MEDIUM_OK);
 }
 
+TEST_F(AllocationRuntimePlatform,
+       DerivedPageDeallocationRoutesEveryRegimeWithoutPayloadAccess) {
+  require_runtime();
+  const std::array<std::size_t, 3U> requests{
+      64U, NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U,
+      nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U};
+  for (const std::size_t request : requests) {
+    const std::uintptr_t address = allocate(request);
+    nalloc_page_id page = nalloc_page_id_invalid();
+    ASSERT_TRUE(
+        nalloc_geometry_page_id_checked(&layout_.geometry, address, &page));
+    EXPECT_EQ(nalloc_allocation_deallocate_page_unchecked(&runtime_, &thread_,
+                                                          address, page)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+  }
+  EXPECT_EQ(nalloc_medium_drain_returned(&medium_, &thread_.domain).outcome,
+            NALLOC_MEDIUM_OK);
+}
+
 TEST_F(AllocationRuntimePlatform, CallocChecksOverflowAndZeroesEveryRegime) {
   require_runtime();
   const std::array<std::size_t, 3U> requests{

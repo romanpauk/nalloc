@@ -115,6 +115,14 @@ cross-thread remote free. This is a measurement preview rather than arbitrary
 application compatibility: automatic TLS teardown, bootstrap contention
 fallback, foreign-allocator handoff, `fork()`, and loader/unload ordering remain
 open. See [the preload contract](docs/implementation/preload.md).
+The first performance pass gives the child workload a configurable live batch,
+inlines the one public malloc dispatch, and reuses the public free boundary's
+page ID and descriptor routing. A follow-up owner-local partial-slab index
+replaces repeated repair scans without changing active allocation, local free,
+remote free, TLS bytes, or mapped metadata bytes. On the measured 64-byte
+workload it leaves batch-1 counters unchanged and cuts batch-1,024 cycles by
+39.9%. Nalloc remains 8.9% behind jemalloc in batch-1 cycles but is 3.3% ahead
+at batch 1,024; these are narrow checkpoints, not a general performance claim.
 
 Start with:
 
@@ -143,7 +151,13 @@ cmake --build --preset benchmark --target nalloc nalloc_preload_workload
 build/benchmark/benchmarks/nalloc_preload_workload
 LD_PRELOAD="$PWD/build/benchmark/libnalloc.so" \
   build/benchmark/benchmarks/nalloc_preload_workload
+LD_PRELOAD="$PWD/build/benchmark/libnalloc.so" \
+  build/benchmark/benchmarks/nalloc_preload_workload 64 4883 1024
 ```
+
+The optional workload arguments are request size, measured rounds, and live
+batch size (1..1,024). Warmup is normalized to at least 1,048,576 pairs for
+every batch size.
 
 Architecture probes use the `experiment` preset. For example:
 

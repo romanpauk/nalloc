@@ -13,13 +13,5 @@ nalloc_slab_density_classify(const nalloc_slab_density_policy *policy,
       available > slot_count) {
     return NALLOC_SLAB_DENSITY_INVALID;
   }
-  if (available == 0U) {
-    return NALLOC_SLAB_DENSITY_FULL;
-  }
-  const uint16_t live = (uint16_t)(slot_count - available);
-  if (live == 0U) {
-    return NALLOC_SLAB_DENSITY_EMPTY;
-  }
-  return live >= policy->dense_min_live ? NALLOC_SLAB_DENSITY_DENSE
-                                        : NALLOC_SLAB_DENSITY_SPARSE;
+  return nalloc_slab_density_classify_unchecked(policy, slot_count, available);
 }

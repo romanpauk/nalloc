@@ -161,6 +161,28 @@ nalloc_small_deallocate_unchecked(nalloc_small_thread *thread,
                                             anchor, address);
 }
 
+/* Valid live slab object contract with descriptor routing already performed.
+ * This is shared by the regime dispatcher and the address-only boundary so a
+ * generic free does not repeat payload-to-shadow arithmetic or descriptor
+ * loads after it identifies a slab. */
+#if !defined(__cplusplus)
+static inline void nalloc_small_deallocate_described_unchecked(
+    nalloc_small_thread *thread, const nalloc_geometry_layout *layout,
+    uintptr_t address, nalloc_page_id page, nalloc_page_descriptor descriptor) {
+  const nalloc_class_id size_class =
+      nalloc_page_descriptor_slab_class(descriptor);
+  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
+      page, nalloc_page_descriptor_slab_anchor(descriptor));
+  if (nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
+                               thread->domain.arena.owner)) {
+    nalloc_active_slab_return_local_unchecked(&thread->active, layout,
+                                              size_class, anchor, address);
+    return;
+  }
+  nalloc_slab_return_remote_unchecked(layout, size_class, anchor, address);
+}
+#endif
+
 /* Valid live slab object contract. Routes same-owner returns to owner-local
  * state and cross-owner returns to one release RMW in the isolated remote
  * shadow. The freeing thread must be registered but does not otherwise mutate

@@ -253,6 +253,25 @@ static nalloc_allocation_result nalloc_allocation_deallocate_kind(
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
+nalloc_allocation_result nalloc_allocation_deallocate_page_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    uintptr_t address, nalloc_page_id page) {
+  const uintptr_t descriptor_address = nalloc_geometry_descriptor_unchecked(
+      &runtime->small->layout->geometry, page);
+  // Descriptor publication proves this external page accessible.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor descriptor =
+      *(const nalloc_page_descriptor *)descriptor_address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  if (nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_SLAB) {
+    nalloc_small_deallocate_described_unchecked(thread, runtime->small->layout,
+                                                address, page, descriptor);
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+  }
+  return nalloc_allocation_deallocate_kind(
+      runtime, thread, address, nalloc_page_descriptor_kind(descriptor), false);
+}
+
 nalloc_allocation_result
 nalloc_allocation_deallocate_unchecked(const nalloc_allocation_runtime *runtime,
                                        nalloc_small_thread *thread,
@@ -262,15 +281,8 @@ nalloc_allocation_deallocate_unchecked(const nalloc_allocation_runtime *runtime,
   }
   const nalloc_page_id page = nalloc_geometry_page_id_unchecked(
       &runtime->small->layout->geometry, address);
-  const uintptr_t descriptor_address = nalloc_geometry_descriptor_unchecked(
-      &runtime->small->layout->geometry, page);
-  // Descriptor publication proves this external page accessible.
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  const nalloc_page_descriptor descriptor =
-      *(const nalloc_page_descriptor *)descriptor_address;
-  // NOLINTEND(performance-no-int-to-ptr)
-  return nalloc_allocation_deallocate_kind(
-      runtime, thread, address, nalloc_page_descriptor_kind(descriptor), false);
+  return nalloc_allocation_deallocate_page_unchecked(runtime, thread, address,
+                                                     page);
 }
 
 nalloc_allocation_result

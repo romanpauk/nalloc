@@ -351,4 +351,132 @@ BENCHMARK_DEFINE_F(HintSelectionFixture, select_and_reset)
 
 BENCHMARK_REGISTER_F(HintSelectionFixture, select_and_reset);
 
+class PartialIndexFixture : public benchmark::Fixture {
+public:
+  void SetUp(const benchmark::State &state) override {
+    backend_ = nalloc_vm_platform_backend();
+    candidate_count_ = static_cast<std::size_t>(state.range(0));
+    size_class_ = nalloc_class_id_make(3U);
+    const std::uint16_t slots =
+        nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class_));
+    policy_ = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U), false, 0U};
+    if (backend_ == nullptr || candidate_count_ < 2U || !reset_claim_plane() ||
+        !nalloc_active_slab_table_initialize(&table_) ||
+        nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
+                                         &layout_) != NALLOC_VM_OK ||
+        !nalloc_page_arena_initialize(
+            &arena_, nalloc_owner_token_make(benchmark_owner_value))) {
+      return;
+    }
+    nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+    if (nalloc_page_arena_acquire_chunk(
+            &arena_, nalloc_test_chunk_claim_directory(),
+            nalloc_test_chunk_claim_groups(), benchmark_group_count, &layout_,
+            backend_, 0U, 0U, benchmark_group_count, &chunk)
+            .outcome != NALLOC_PAGE_ARENA_OK) {
+      return;
+    }
+    objects_.resize(candidate_count_ + 1U);
+    anchors_.resize(candidate_count_ + 1U, nalloc_page_id_invalid());
+    for (std::size_t index = 0U; index < objects_.size(); ++index) {
+      if (!fill_active(index)) {
+        return;
+      }
+    }
+    parking_anchor_ = anchors_.back();
+    ready_ = true;
+  }
+
+  void TearDown(const benchmark::State &) override {
+    if (ready_) {
+      const nalloc_owner_token owner =
+          nalloc_owner_token_make(benchmark_owner_value);
+      for (const auto &slab_objects : objects_) {
+        for (const std::uintptr_t object : slab_objects) {
+          benchmark::DoNotOptimize(
+              nalloc_slab_return_local_checked(&layout_, owner, object));
+        }
+      }
+      for (const nalloc_page_id anchor : anchors_) {
+        benchmark::DoNotOptimize(
+            nalloc_slab_retire_empty(&arena_, &layout_, size_class_, anchor));
+      }
+    }
+    if (nalloc_geometry_layout_has_reservations(&layout_)) {
+      benchmark::DoNotOptimize(
+          nalloc_geometry_layout_release(backend_, &layout_));
+    }
+  }
+
+  bool fill_active(std::size_t index) {
+    std::uintptr_t object = 0U;
+    if (nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_, backend_,
+                                         size_class_, 0U, &policy_, &object)
+            .outcome != NALLOC_SLAB_OK) {
+      return false;
+    }
+    objects_[index].push_back(object);
+    anchors_[index] = table_.by_class[size_class_.value];
+    while (nalloc_active_slab_allocate_unchecked(&table_, &layout_, size_class_,
+                                                 &object)) {
+      objects_[index].push_back(object);
+    }
+    return true;
+  }
+
+protected:
+  const nalloc_vm_backend *backend_{};
+  nalloc_geometry_layout layout_{};
+  nalloc_page_arena arena_{};
+  nalloc_active_slab_table table_{};
+  nalloc_slab_density_policy policy_{};
+  std::vector<std::vector<std::uintptr_t>> objects_;
+  std::vector<nalloc_page_id> anchors_;
+  nalloc_page_id parking_anchor_{nalloc_page_id_invalid()};
+  nalloc_class_id size_class_{nalloc_class_id_invalid()};
+  std::size_t candidate_count_{};
+  bool ready_{};
+};
+
+BENCHMARK_DEFINE_F(PartialIndexFixture, repair_and_consume)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform partial-index setup failed");
+    return;
+  }
+  const std::uint64_t class_bit = UINT64_C(1) << size_class_.value;
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    state.PauseTiming();
+    table_.by_class[size_class_.value] = parking_anchor_;
+    table_.partial_hint[size_class_.value] = nalloc_page_id_invalid();
+    table_.rescan_class_mask &= ~class_bit;
+    for (std::size_t index = 0U; index < candidate_count_; ++index) {
+      nalloc_active_slab_return_local_unchecked(&table_, &layout_, size_class_,
+                                                anchors_[index],
+                                                objects_[index].back());
+    }
+    state.ResumeTiming();
+
+    for (std::size_t index = 0U; index < candidate_count_; ++index) {
+      std::uintptr_t address = 0U;
+      const nalloc_slab_result selected =
+          nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_, nullptr,
+                                           size_class_, 0U, &policy_, &address);
+      benchmark::DoNotOptimize(address);
+      if (selected.outcome != NALLOC_SLAB_OK) {
+        state.SkipWithError("partial-index selection failed");
+        return;
+      }
+    }
+  }
+  state.SetItemsProcessed(state.iterations() *
+                          static_cast<std::int64_t>(candidate_count_));
+}
+
+BENCHMARK_REGISTER_F(PartialIndexFixture, repair_and_consume)
+    ->Arg(2)
+    ->Arg(8)
+    ->Arg(32);
+
 } // namespace

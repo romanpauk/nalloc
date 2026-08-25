@@ -2,7 +2,7 @@
 
 Date: 2026-08-25
 
-Status: implemented selected-slab lookup, owner-local density hints, exact
+Status: implemented selected-slab lookup, owner-local density hints, indexed
 overflow repair, refill, empty retirement, small-runtime composition,
 active-exhaustion remote drain, and bounded non-active polling
 
@@ -32,6 +32,24 @@ the selected slab's local bitmap. Refill and retirement are cold policy calls.
 The common allocation attempt reads one selected ID, then modifies only the
 owner-local slab record. It performs no atomic operation, lock, global
 mutation, OS call, tree/hash lookup, or payload access.
+
+Each 64-byte external local bitmap record already reserved 28 tail bytes to
+keep the bitmap on its own cache line. Indexed repair now gives the first eight
+bytes a cold owner-only meaning:
+
+```text
+encoded next page ID       4 bytes
+expected free-slot count   2 bytes
+expected density category  1 byte
+reserved                   1 byte
+```
+
+Zero remains the canonical unlinked representation. A next ID is encoded as
+`page_id + 1`, so payload page zero remains usable and the all-ones page-ID
+sentinel remains external to the representation. These are compact IDs, never
+pointers. The link is outside payload, survives payload decommit, and is never
+written by a remote thread. The local and remote planes remain 64 bytes each;
+the index adds no mapped or committed metadata bytes.
 
 ## Selected-slab policy
 
@@ -70,11 +88,32 @@ and slab creation reports logical arena exhaustion. The caller supplies
 `dense_min_live`, so mechanism does not freeze a threshold.
 
 Only competing hints invoke an exact descriptor/bitmap scan. The scan examines
-at most the owner's eight chunks and returns the densest dense and sparse
-candidates plus the first empty slab. It reads only external metadata. Matching
-corruption aborts without changing output; unrelated descriptors are skipped.
-Candidate counts preserve the repair bit when more than one candidate remains.
-No linked list or per-object cache is introduced.
+at most the owner's eight chunks and reads only external metadata. During that
+one repair, a 257-entry head/tail bucket table orders candidate compact IDs by:
+
+```text
+dense: increasing available slots (densest first)
+empty
+sparse: increasing available slots
+```
+
+The bounded bucket table occupies 2,056 bytes of cold stack. The owner writes a
+link into each candidate record and publishes the existing per-class hint as
+the head only after the full chain is constructed. Failure leaves the repair
+bit set and publishes no partial head. The first eligible candidate is selected
+and later exhausted slabs pop the next ID in O(1), rather than scanning all
+descriptors again. The exact candidate scan remains available as a policy oracle
+and benchmark mechanism.
+
+Each indexed link records the availability and density category observed during
+repair. A later free can change a linked slab without writing an additional
+index cache line; selection detects the mismatch and rebuilds exact density
+order. Full-to-partial transitions retain the existing one-hint behavior: a
+competing transition sets the repair bit and invalidates the old chain by
+replacing its head. Known-empty retirement discards the complete advisory chain
+and sets repair before any remaining candidate can be selected. A selected link
+is reset after its first allocation succeeds. Thus stale links may remain in
+unreachable owner metadata, but no retired or stale entry remains selectable.
 
 Known-empty retirement clears the descriptor span and releases logical pages
 before invalidating a matching active ID or partial hint. Payload pages remain
@@ -85,22 +124,26 @@ all advisory references and cleanup ownership.
 
 Focused GoogleTests freeze the 160-byte active array and 328-byte owner table,
 category boundaries, invalid initialization, selected-slab reuse, failed-refill
-stability, replacement after exact exhaustion, dense hint selection, competing
-hint repair, dense-over-empty repair ordering, sparse draining, empty reuse,
-explicit no-capacity sparse fallback, known retirement, every C40 class, and
-5,000 deterministic randomized allocations/frees against an independent
-live-address set. A 32-slab randomized occupancy model independently predicts
-exact candidates and counts. An exhausted one-slot active slab verifies remote
-drain and exact reuse without refill. Cursor packing/bounds, prior-slab polling,
-and hard-capacity recovery are also covered. All 297 development, ASan+UBSan,
-and TSan tests pass. Dependency-aware clang-tidy and clang-format, the
-dependency-free Release build, and MinGW Windows x64 cross-compilation also
-pass.
+stability, replacement after exact exhaustion, dense hint selection, reusable
+indexed repair, density reordering after indexed occupancy drift, interior-link
+retirement, dense-over-empty ordering, sparse draining, empty reuse, explicit
+no-capacity sparse fallback, known retirement, every C40 class, and 5,000
+deterministic randomized allocations/frees against an independent live-address
+set. A 32-slab randomized occupancy model independently predicts exact
+candidates and counts. Corrupt next-ID rejection and a complete eight-chunk,
+4,096-slab index build cover the production ceiling. An exhausted one-slot
+active slab verifies remote drain and exact reuse without refill. Cursor
+packing/bounds, prior-slab polling, and hard-capacity recovery are also covered.
+The complete 433-test development suite and 432-test ASan+UBSan and TSan suites
+pass. Dependency-aware clang-tidy, clang-format, the dependency-free Release
+build, and MinGW Windows x64 cross-compilation also pass.
 
 Cold structural validation scans exactly 80 IDs. Selected availability scans
 at most four bitmap words, and creation searches at most the arena's eight
-owned chunks before reporting no capacity. The table is the only new persistent
-state: 328 bytes per allocator thread, independent of live object count.
+owned chunks before reporting no capacity. Repair is O(4,096 described pages +
+256 availability buckets); indexed selection is O(1). Persistent owner state
+remains 328 bytes per allocator thread. Eight bytes per existing local slab
+record now carry link semantics, with zero plane-size growth.
 
 Seven-repetition optimized WSL2 AArch64 median CPU times are:
 
@@ -122,6 +165,22 @@ accepted by measured evidence. Hint selection is about 35 times cheaper than
 the one-chunk exact scan. The active-only measurement used caller-owned fixture
 state; the integrated engine remains explicit-context state, not an actual TLS
 access or complete public `malloc` path.
+
+The integrated index benchmark measures one exact one-chunk rebuild plus all
+later O(1) selections. The final median GCC CPU time is 5.42 us for two
+candidates, 7.40 us for eight, and 14.93 us for 32; an earlier unpinned run was
+4.79/6.48/13.31 us. More importantly, the pinned warmed 64-byte
+`LD_PRELOAD` workload with a 1,024-object live batch falls from 466.0 to 280.1
+million cycles (-39.9%) while the batch-1 path is unchanged. Nalloc then uses
+3.3% fewer cycles than jemalloc in this narrow batch workload. DSO `.text`
+grows 1,088 bytes, from 86,268 to 87,356; TLS stays 416 bytes and process BSS
+stays 1,224 bytes. Raw evidence and limitations are in
+[`benchmark-results/2026-08-25-preload-partial-index-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-partial-index-wsl2-aarch64.txt).
+
+A 1,028-byte heads-only rebuild table saved 96 DSO text bytes but required one
+additional traversal of every candidate link and measured about 2% slower in
+the batch-1,024 workload. It was rejected because the primary performance goal
+outweighs 1,028 cold stack bytes and 96 text bytes here.
 
 The density package grows the active-slab object from 1,248/1,188 to
 3,044/3,160 text bytes with GCC/Clang, the slab object from 2,616/2,708 to

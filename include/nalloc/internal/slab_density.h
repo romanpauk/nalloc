@@ -33,6 +33,25 @@ _Static_assert(sizeof(nalloc_slab_density_policy) == 4U,
 
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_density_policy_is_canonical(
     const nalloc_slab_density_policy *policy, uint16_t slot_count);
+
+/* The caller has already established a canonical policy and an availability
+ * no greater than slot_count. Refill scans use this compact arithmetic without
+ * paying one cold function call per candidate. */
+static inline nalloc_slab_density_category
+nalloc_slab_density_classify_unchecked(const nalloc_slab_density_policy *policy,
+                                       uint16_t slot_count,
+                                       uint16_t available) {
+  if (available == 0U) {
+    return NALLOC_SLAB_DENSITY_FULL;
+  }
+  const uint16_t live = (uint16_t)(slot_count - available);
+  if (live == 0U) {
+    return NALLOC_SLAB_DENSITY_EMPTY;
+  }
+  return live >= policy->dense_min_live ? NALLOC_SLAB_DENSITY_DENSE
+                                        : NALLOC_SLAB_DENSITY_SPARSE;
+}
+
 NALLOC_NOINLINE NALLOC_COLD nalloc_slab_density_category
 nalloc_slab_density_classify(const nalloc_slab_density_policy *policy,
                              uint16_t slot_count, uint16_t available);

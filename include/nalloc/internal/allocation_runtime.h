@@ -107,6 +107,12 @@ nalloc_allocation_result
 nalloc_allocation_deallocate_unchecked(const nalloc_allocation_runtime *runtime,
                                        nalloc_small_thread *thread,
                                        uintptr_t address);
+/* Same trusted contract with the payload page already derived by a public
+ * fixed-window boundary. This avoids repeating address-to-page arithmetic. */
+NALLOC_NOINLINE nalloc_allocation_result
+nalloc_allocation_deallocate_page_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    uintptr_t address, nalloc_page_id page);
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_deallocate_checked(const nalloc_allocation_runtime *runtime,
                                      nalloc_small_thread *thread,

@@ -136,8 +136,9 @@ each slab's external remote words:
 1. Snapshot each external descriptor/slab record without mutation. Any live
    slot, pending remote bit, or other allocation regime returns `NOT_EMPTY`;
    corruption returns `QUARANTINED`.
-2. Retire the already-proven empty slab spans, forget matching active/hint IDs
-   in constant time, then retire empty chunks from the arena tail.
+2. Retire the already-proven empty slab spans through indexed active-slab
+   retirement, discarding any class candidate chain before continuing, then
+   retire empty chunks from the arena tail.
 3. Close the owner domain and release its registry slot. A paused publisher
    returns `RETRYABLE`; close never waits or spins.
 

@@ -296,17 +296,8 @@ void nalloc_small_deallocate_routed_unchecked(
   const nalloc_page_descriptor descriptor =
       *(const nalloc_page_descriptor *)descriptor_address;
   // NOLINTEND(performance-no-int-to-ptr)
-  const nalloc_class_id size_class =
-      nalloc_page_descriptor_slab_class(descriptor);
-  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
-      page, nalloc_page_descriptor_slab_anchor(descriptor));
-  if (nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
-                               thread->domain.arena.owner)) {
-    nalloc_active_slab_return_local_unchecked(&thread->active, layout,
-                                              size_class, anchor, address);
-    return;
-  }
-  nalloc_slab_return_remote_unchecked(layout, size_class, anchor, address);
+  nalloc_small_deallocate_described_unchecked(thread, layout, address, page,
+                                              descriptor);
 }
 
 bool nalloc_small_deallocate_checked(const nalloc_small_runtime *runtime,
@@ -394,13 +385,12 @@ nalloc_small_retire_slabs(const nalloc_small_runtime *runtime,
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
       if (outcome == NALLOC_SLAB_PROBE_READY) {
-        if (!nalloc_slab_retire_empty(arena, runtime->layout,
-                                      snapshot.size_class, snapshot.anchor)) {
+        if (!nalloc_active_slab_retire_known_empty(
+                &thread->active, arena, runtime->layout, snapshot.size_class,
+                snapshot.anchor)) {
           return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
                                           NALLOC_VM_OK);
         }
-        nalloc_active_slab_forget_unchecked(
-            &thread->active, snapshot.size_class, snapshot.anchor);
       }
     }
   }
