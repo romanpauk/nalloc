@@ -341,6 +341,26 @@ bool nalloc_descriptor_chunk_is_inactive(const nalloc_geometry_layout *layout,
   return true;
 }
 
+bool nalloc_descriptor_chunk_is_fully_committed(
+    const nalloc_geometry_layout *layout, nalloc_chunk_id chunk) {
+  nalloc_descriptor_span_location location;
+  if (!nalloc_descriptor_chunk_location_checked(layout, chunk, &location) ||
+      location.valid_chunk_pages != NALLOC_CHUNK_PAGES) {
+    return false;
+  }
+  for (uint16_t page = 0U; page < location.valid_chunk_pages; ++page) {
+    const nalloc_page_descriptor descriptor = location.first[page];
+    const nalloc_page_kind kind = nalloc_page_descriptor_kind(descriptor);
+    if (!nalloc_page_descriptor_is_canonical(descriptor) ||
+        (kind != NALLOC_PAGE_KIND_SLAB && kind != NALLOC_PAGE_KIND_PAGE_RUN) ||
+        (nalloc_descriptor_live_flags(descriptor) &
+         NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) == 0U) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool nalloc_descriptor_chunk_is_canonical(const nalloc_geometry_layout *layout,
                                           nalloc_chunk_id chunk) {
   nalloc_descriptor_span_location location;

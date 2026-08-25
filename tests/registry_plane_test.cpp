@@ -85,7 +85,8 @@ nalloc_vm_backend registry_plane_backend(RegistryPlaneVm &vm) {
           registry_plane_decommit,
           registry_plane_range,
           registry_plane_protect,
-          registry_plane_release};
+          registry_plane_release,
+          nalloc_vm_unsupported_huge_page};
 }
 
 nalloc_geometry_layout registry_plane_layout(RegistryPlaneStorage &storage) {

@@ -85,7 +85,8 @@ nalloc_vm_backend manifest_plane_backend(ManifestPlaneVm &vm) {
           manifest_plane_decommit,
           manifest_plane_range,
           manifest_plane_protect,
-          manifest_plane_release};
+          manifest_plane_release,
+          nalloc_vm_unsupported_huge_page};
 }
 
 nalloc_geometry_layout manifest_plane_layout(ManifestPlaneStorage &storage) {

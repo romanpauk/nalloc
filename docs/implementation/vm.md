@@ -2,7 +2,7 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; no page pool
+Status: implemented production mechanism, including optional huge-page advice
 
 ## Contract
 
@@ -26,6 +26,7 @@ commit    read/write access; physical pages remain demand-faulted
 discard   committed/accessible but lazily reclaimable; contents may survive
 decommit  inaccessible and eagerly discarded; recommit reads fresh zeroes
 protect   committed range -> none, read-only, or read/write
+advise    prefer/avoid huge backing without changing access or contents
 release   remove the complete reservation and clear its region handle
 ```
 
@@ -51,10 +52,15 @@ require hidden mapping state. A later Windows runtime gate may replace this
 with `VirtualAlloc2` placeholders, without changing the injected interface.
 
 The query reports native page size, Windows reservation granularity, lazy
-discard support, and huge-page information. Linux obtains the transparent
-huge-page PMD size from sysfs with a fixed stack buffer and no allocation;
-Windows uses `GetLargePageMinimum`. A zero huge-page size means unavailable,
-not 2 MiB by assumption. NUMA hooks are a later extension.
+discard support, huge-page information, and a separate advice capability.
+Linux obtains the transparent huge-page PMD size from sysfs with a fixed stack
+buffer and no allocation and implements prefer/avoid with `MADV_HUGEPAGE` and
+`MADV_NOHUGEPAGE`. Windows uses `GetLargePageMinimum` for discovery but does
+not advertise opportunistic advice. A zero huge-page size means unavailable,
+not 2 MiB by assumption. The checked range helper selects only complete
+huge-aligned pages inside a payload range without signed arithmetic. Allocator
+eligibility policy is recorded in [huge-page.md](huge-page.md). NUMA hooks are
+a later extension.
 
 ## Verification
 
@@ -105,7 +111,8 @@ reference mechanism. Its first production lock-free claim leaf is recorded in
 [chunk-claim.md](chunk-claim.md), and the lifecycle/owner word is recorded in
 [chunk-lifecycle.md](chunk-lifecycle.md). Guarded state-plane mapping and the VM
 failure transaction are recorded in [metadata-plane.md](metadata-plane.md).
-The next boundary connects `OWNED` chunks to exclusive owner-local page-arena
-access. External descriptor
-publication follows that replacement; logical allocation, payload commitment,
-retention, lazy discard, and decommit remain separate policy-visible states.
+`OWNED` chunks, external descriptor publication, and payload commitment now
+compose through the owner-local page arena. The first conservative huge-page
+policy advises only fully committed chunks and is recorded in
+[huge-page.md](huge-page.md). Retention, lazy discard, decommit, sparse-hole
+demotion, and memory-pressure policy remain separate policy-visible states.

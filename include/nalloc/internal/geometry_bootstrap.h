@@ -48,7 +48,18 @@ typedef struct {
   uintptr_t bases[NALLOC_GEOMETRY_REGION_COUNT];
   size_t usable_bytes[NALLOC_GEOMETRY_REGION_COUNT];
   size_t page_size;
+  size_t huge_page_size;
+  uint32_t vm_capabilities;
 } nalloc_geometry_layout;
+
+#if UINTPTR_MAX == UINT64_MAX && SIZE_MAX == UINT64_MAX
+#if defined(__cplusplus)
+static_assert(sizeof(nalloc_geometry_layout) == 544U);
+#else
+_Static_assert(sizeof(nalloc_geometry_layout) == 544U,
+               "64-bit geometry layout size is part of the footprint budget");
+#endif
+#endif
 
 typedef struct {
   uintptr_t target_page;

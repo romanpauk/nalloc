@@ -217,6 +217,58 @@ nalloc_page_arena_result nalloc_page_arena_publish_prepared_run(
   return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_OK, NALLOC_VM_OK);
 }
 
+nalloc_vm_status nalloc_page_arena_advise_huge_if_full(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    const nalloc_vm_backend *backend, nalloc_page_id page) {
+  uint8_t entry = 0U;
+  nalloc_chunk_page_id local = nalloc_chunk_page_id_invalid();
+  nalloc_chunk_page_bitmap *bitmap = NULL;
+  if (!nalloc_vm_backend_is_complete(backend) ||
+      !nalloc_page_arena_find_run(arena, layout, page, UINT16_C(1), &entry,
+                                  &local, &bitmap) ||
+      (arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U) {
+    return NALLOC_VM_INVALID_ARGUMENT;
+  }
+  (void)local;
+  if ((layout->vm_capabilities & NALLOC_VM_CAP_HUGE_PAGE_ADVISE) == 0U ||
+      bitmap->nonempty_word_mask != 0U) {
+    return NALLOC_VM_UNSUPPORTED;
+  }
+  if ((layout->vm_capabilities & NALLOC_VM_CAP_HUGE_PAGE_QUERY) == 0U ||
+      !nalloc_size_is_power_of_two(layout->huge_page_size) ||
+      layout->huge_page_size <= layout->page_size ||
+      layout->huge_page_size % layout->page_size != 0U) {
+    return NALLOC_VM_INVALID_ARGUMENT;
+  }
+  if (bitmap->huge_page_advised != 0U) {
+    return NALLOC_VM_OK;
+  }
+  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(page);
+  if (!nalloc_descriptor_chunk_is_fully_committed(layout, chunk)) {
+    return NALLOC_VM_UNSUPPORTED;
+  }
+  nalloc_page_id first_page = nalloc_page_id_invalid();
+  uintptr_t chunk_address = 0U;
+  size_t chunk_bytes = 0U;
+  nalloc_vm_region interior = {0};
+  if (!nalloc_geometry_chunk_first_page_checked(&layout->geometry, chunk,
+                                                &first_page) ||
+      !nalloc_geometry_page_address_checked(&layout->geometry, first_page,
+                                            &chunk_address) ||
+      !nalloc_size_multiply_checked((size_t)NALLOC_CHUNK_PAGES,
+                                    layout->page_size, &chunk_bytes) ||
+      !nalloc_vm_huge_page_range_checked(chunk_address, chunk_bytes,
+                                         layout->huge_page_size, &interior)) {
+    return NALLOC_VM_UNSUPPORTED;
+  }
+  const nalloc_vm_status status = nalloc_vm_advise_huge(
+      backend, interior.base, interior.bytes, NALLOC_VM_HUGE_PAGE_PREFER);
+  if (status == NALLOC_VM_OK) {
+    bitmap->huge_page_advised = 1U;
+  }
+  return status;
+}
+
 bool nalloc_page_arena_quarantine_reserved_run(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count) {

@@ -86,7 +86,8 @@ nalloc_vm_backend run_plane_backend(RunPlaneVm &vm) {
           run_plane_decommit,
           run_plane_range,
           run_plane_protect,
-          run_plane_release};
+          run_plane_release,
+          nalloc_vm_unsupported_huge_page};
 }
 
 nalloc_geometry_layout run_plane_layout(RunPlaneStorage &storage) {

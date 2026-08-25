@@ -65,6 +65,9 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_descriptor_chunk_is_inactive(const nalloc_geometry_layout *layout,
                                     nalloc_chunk_id chunk);
 NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_chunk_is_fully_committed(const nalloc_geometry_layout *layout,
+                                           nalloc_chunk_id chunk);
+NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_descriptor_chunk_is_canonical(const nalloc_geometry_layout *layout,
                                      nalloc_chunk_id chunk);
 

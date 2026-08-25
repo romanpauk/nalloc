@@ -37,7 +37,9 @@ The owner-only path performs these ordered steps:
 7. Release-activate the run head with the stable owner token, exact page count,
    usable size, native alignment, and committed/whole-span-zero flags.
 8. Publish the immutable external page-run descriptor span last.
-9. Return the arithmetically reconstructed payload base.
+9. Invoke the cold best-effort huge-page hook; its ordinary not-full check is
+   O(1), and its result cannot change allocation success.
+10. Return the arithmetically reconstructed payload base.
 
 The caller's output address is unchanged on every failure. A fallible step
 before run-head activation returns only the resources acquired by this

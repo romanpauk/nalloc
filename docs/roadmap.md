@@ -479,7 +479,11 @@ complete lifecycle and fragmentation data.
 - Manual purge/pressure hooks.
 - Reserved/committed/retained-dirty/lazy-reclaimable/eagerly-discarded and
   resident-estimated payload/metadata telemetry.
-- THP/chunk policy hook.
+- THP/chunk policy hook. Initial checkpoint complete: the VM backend exposes
+  optional prefer/avoid advice and slab/medium publication advises a fully
+  committed chunk once per owner lifecycle. Sparse-chunk demotion, adaptive
+  thresholds, telemetry, and large-extents remain; see
+  [implementation/huge-page.md](implementation/huge-page.md).
 
 ### Workloads and gates
 

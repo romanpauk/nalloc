@@ -22,6 +22,7 @@ struct FailingCommitBackend {
   unsigned int commit_calls{};
   unsigned int failed_commit_call{};
   std::uintptr_t failed_address{};
+  unsigned int advice_calls{};
 };
 
 nalloc_vm_status forwarding_query(void *context, nalloc_vm_info *info) {
@@ -73,10 +74,23 @@ nalloc_vm_status forwarding_release(void *context, nalloc_vm_region region) {
   return failing.inner->release(failing.inner->context, region);
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+nalloc_vm_status recording_huge_advice(void *context, std::uintptr_t address,
+                                       std::size_t bytes,
+                                       nalloc_vm_huge_page_mode mode) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  if (address == 0U || bytes == 0U || mode != NALLOC_VM_HUGE_PAGE_PREFER) {
+    return NALLOC_VM_INVALID_ARGUMENT;
+  }
+  ++failing.advice_calls;
+  return NALLOC_VM_OK;
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 nalloc_vm_backend make_failing_backend(FailingCommitBackend &failing) {
   return {&failing,           forwarding_query,    forwarding_reserve,
           failing_commit,     forwarding_decommit, forwarding_discard,
-          forwarding_protect, forwarding_release};
+          forwarding_protect, forwarding_release,  recording_huge_advice};
 }
 
 bool reset_claim_plane() {
@@ -225,6 +239,33 @@ TEST_F(SlabPlatform, EveryGeneratedClassCompletesOwnerLocalLifecycle) {
     EXPECT_TRUE(
         nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
   }
+  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena_, &layout_));
+}
+
+TEST_F(SlabPlatform, FinalDenseSlabAdvisesTheCompletePayloadChunkOnce) {
+  require_arena();
+  const std::size_t chunk_bytes = layout_.page_size * NALLOC_CHUNK_PAGES;
+  layout_.huge_page_size = chunk_bytes;
+  layout_.vm_capabilities |=
+      NALLOC_VM_CAP_HUGE_PAGE_QUERY | NALLOC_VM_CAP_HUGE_PAGE_ADVISE;
+  FailingCommitBackend recording{backend_};
+  const nalloc_vm_backend advised = make_failing_backend(recording);
+  const nalloc_class_id size_class =
+      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - UINT8_C(1));
+  const std::uint16_t slab_pages =
+      nalloc_size_class_record_for(size_class)->slab_pages;
+  ASSERT_NE(slab_pages, 0U);
+  ASSERT_EQ(NALLOC_CHUNK_PAGES % slab_pages, 0U);
+  const std::uint16_t slab_count =
+      static_cast<std::uint16_t>(NALLOC_CHUNK_PAGES / slab_pages);
+  for (std::uint16_t index = 0U; index < slab_count; ++index) {
+    nalloc_page_id anchor = nalloc_page_id_invalid();
+    ASSERT_EQ(
+        nalloc_slab_create(&arena_, &layout_, &advised, size_class, 0U, &anchor)
+            .outcome,
+        NALLOC_SLAB_OK);
+  }
+  EXPECT_EQ(recording.advice_calls, 1U);
   EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena_, &layout_));
 }
 

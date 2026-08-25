@@ -62,7 +62,8 @@ nalloc_vm_backend synthetic_backend(SyntheticVm &vm) {
           synthetic_decommit,
           synthetic_range,
           synthetic_protect,
-          synthetic_release};
+          synthetic_release,
+          nalloc_vm_unsupported_huge_page};
 }
 
 nalloc_vm_status no_op_initializer(void *, std::uintptr_t, std::size_t) {

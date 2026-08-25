@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include "nalloc/internal/medium_runtime.h"
+#include "nalloc/internal/page_bitmap.h"
 #include "nalloc/internal/registry_plane.h"
 #include "nalloc/internal/run_plane.h"
 #include "nalloc/internal/small_runtime.h"
@@ -22,6 +23,7 @@ struct FailingCommitBackend {
   const nalloc_vm_backend *inner{};
   std::size_t calls{};
   std::size_t fail_on{};
+  std::size_t advice_calls{};
 };
 
 nalloc_vm_status fail_selected_commit(void *raw_context, std::uintptr_t address,
@@ -35,6 +37,20 @@ nalloc_vm_status fail_selected_commit(void *raw_context, std::uintptr_t address,
   }
   return context->inner->commit(context->inner->context, address, bytes);
 }
+
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+nalloc_vm_status record_huge_advice(void *raw_context, std::uintptr_t address,
+                                    std::size_t bytes,
+                                    nalloc_vm_huge_page_mode mode) {
+  auto *const context = static_cast<FailingCommitBackend *>(raw_context);
+  if (context == nullptr || context->inner == nullptr || address == 0U ||
+      bytes == 0U || mode != NALLOC_VM_HUGE_PAGE_PREFER) {
+    return NALLOC_VM_INVALID_ARGUMENT;
+  }
+  ++context->advice_calls;
+  return NALLOC_VM_OK;
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
 
 class MediumRuntimePlatform : public ::testing::Test {
 protected:
@@ -122,6 +138,7 @@ protected:
     *wrapper = *backend_;
     wrapper->context = failure;
     wrapper->commit = fail_selected_commit;
+    wrapper->advise_huge = record_huge_advice;
     return {&layout_, &pool_, wrapper, 2U, 0U};
   }
 
@@ -325,6 +342,37 @@ TEST_F(MediumRuntimePlatform,
                 .outcome,
             NALLOC_MEDIUM_OK);
   EXPECT_FALSE(has_live);
+}
+
+TEST_F(MediumRuntimePlatform, FullChunkAppliesAvailableHugePagePolicy) {
+  require_runtime();
+  const std::size_t requested = layout_.page_size * NALLOC_CHUNK_PAGES;
+  layout_.huge_page_size = requested;
+  layout_.vm_capabilities |=
+      NALLOC_VM_CAP_HUGE_PAGE_QUERY | NALLOC_VM_CAP_HUGE_PAGE_ADVISE;
+  FailingCommitBackend recording{backend_, 0U,
+                                 std::numeric_limits<std::size_t>::max()};
+  nalloc_vm_backend wrapper{};
+  nalloc_medium_runtime advised = failing_runtime(&recording, &wrapper);
+  std::uintptr_t address = 0U;
+  ASSERT_EQ(nalloc_medium_allocate(&advised, &owner_.domain, 0U, 0U, requested,
+                                   &address)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  const nalloc_page_id page =
+      nalloc_geometry_page_id_unchecked(&layout_.geometry, address);
+  std::uintptr_t bitmap_address = 0U;
+  ASSERT_TRUE(nalloc_geometry_layout_chunk_record_checked(
+      &layout_, nalloc_geometry_chunk_id_unchecked(page), &bitmap_address));
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const auto *const bitmap =
+      reinterpret_cast<const nalloc_chunk_page_bitmap *>(bitmap_address);
+  // NOLINTEND(performance-no-int-to-ptr)
+  EXPECT_EQ(recording.advice_calls, 1U);
+  EXPECT_EQ(bitmap->huge_page_advised, 1U);
+  EXPECT_TRUE(nalloc_chunk_page_bitmap_is_canonical(bitmap));
+  EXPECT_EQ(nalloc_medium_deallocate(&advised, &owner_.domain, address).outcome,
+            NALLOC_MEDIUM_OK);
 }
 
 TEST_F(MediumRuntimePlatform,

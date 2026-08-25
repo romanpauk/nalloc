@@ -227,6 +227,35 @@ BENCHMARK_DEFINE_F(PageArenaFixture, retained_span_state_capture)
   state.SetItemsProcessed(state.iterations() * page_count);
 }
 
+BENCHMARK_DEFINE_F(PageArenaFixture, fully_committed_chunk_validation)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform arena setup failed");
+    return;
+  }
+  const nalloc_page_id first = nalloc_page_id_make(0U);
+  nalloc_page_descriptor descriptor{};
+  if (!nalloc_page_descriptor_make_page_run(
+          {first, NALLOC_CHUNK_PAGES, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
+          &descriptor) ||
+      !nalloc_descriptor_span_publish_checked(&layout_, first,
+                                              NALLOC_CHUNK_PAGES, descriptor)) {
+    state.SkipWithError("committed descriptor setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    bool committed = nalloc_descriptor_chunk_is_fully_committed(
+        &layout_, nalloc_chunk_id_make(0U));
+    benchmark::DoNotOptimize(committed);
+    if (!committed) {
+      state.SkipWithError("committed descriptor validation failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() * NALLOC_CHUNK_PAGES);
+}
+
 BENCHMARK_DEFINE_F(PageArenaFixture, described_run_allocate_release)
 (benchmark::State &state) {
   if (!ready_) {
@@ -274,6 +303,7 @@ BENCHMARK_REGISTER_F(PageArenaFixture, retained_span_state_capture)
     ->Arg(8)
     ->Arg(32)
     ->Arg(NALLOC_CHUNK_PAGES);
+BENCHMARK_REGISTER_F(PageArenaFixture, fully_committed_chunk_validation);
 BENCHMARK_REGISTER_F(PageArenaFixture, described_run_allocate_release)
     ->Arg(1)
     ->Arg(8)

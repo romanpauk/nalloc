@@ -77,9 +77,10 @@ public:
     layout_.bases[NALLOC_GEOMETRY_REGION_CHUNK] = chunk_base;
     layout_.usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] = descriptor_bytes;
     layout_.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] = chunk_bytes;
-    backend_ = {nullptr,           benchmark_query,  benchmark_reserve,
-                benchmark_range,   benchmark_range,  benchmark_range,
-                benchmark_protect, benchmark_release};
+    backend_ = {
+        nullptr,           benchmark_query,   benchmark_reserve,
+        benchmark_range,   benchmark_range,   benchmark_range,
+        benchmark_protect, benchmark_release, nalloc_vm_unsupported_huge_page};
     if (!nalloc_page_pool_shard_initialize(
             &shard_, &layout_, nalloc_chunk_id_make(0U), chunk_count)) {
       return false;

@@ -17,7 +17,8 @@ extern "C" {
 
 /*
  * One bit per payload page; one means available. Leaves and summaries occupy
- * separate cache lines because chunk mutations are locked slow-path work.
+ * separate cache lines so leaf scans and owner-local summary mutations remain
+ * distinct cold page-mechanism work.
  */
 typedef struct {
   NALLOC_ALIGNAS(64) uint64_t free_words[NALLOC_CHUNK_PAGE_BITMAP_WORDS];
@@ -30,7 +31,8 @@ typedef struct {
   uint16_t free_prefix;
   uint16_t free_suffix;
   uint16_t free_longest;
-  uint8_t padding[30];
+  uint8_t huge_page_advised;
+  uint8_t padding[29];
 } nalloc_chunk_page_bitmap;
 
 #if defined(__cplusplus)

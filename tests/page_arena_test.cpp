@@ -27,6 +27,10 @@ struct FailingCommitBackend {
   const nalloc_vm_backend *inner{};
   unsigned int commit_calls{};
   unsigned int failed_commit_call{};
+  unsigned int advice_calls{};
+  nalloc_vm_status advice_status{NALLOC_VM_OK};
+  std::uintptr_t advised_address{};
+  std::size_t advised_bytes{};
 };
 
 nalloc_vm_status forwarding_query(void *context, nalloc_vm_info *info) {
@@ -76,10 +80,23 @@ nalloc_vm_status forwarding_release(void *context, nalloc_vm_region region) {
   return failing.inner->release(failing.inner->context, region);
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+nalloc_vm_status recording_huge_advice(void *context, std::uintptr_t address,
+                                       std::size_t bytes,
+                                       nalloc_vm_huge_page_mode mode) {
+  auto &failing = *static_cast<FailingCommitBackend *>(context);
+  ++failing.advice_calls;
+  failing.advised_address = address;
+  failing.advised_bytes = bytes;
+  return mode == NALLOC_VM_HUGE_PAGE_PREFER ? failing.advice_status
+                                            : NALLOC_VM_INVALID_ARGUMENT;
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 nalloc_vm_backend make_failing_backend(FailingCommitBackend &failing) {
   return {&failing,           forwarding_query,    forwarding_reserve,
           failing_commit,     forwarding_decommit, forwarding_discard,
-          forwarding_protect, forwarding_release};
+          forwarding_protect, forwarding_release,  recording_huge_advice};
 }
 
 struct ModelRun {
@@ -385,6 +402,90 @@ TEST_F(PageArenaPlatform, PublishesAndRetiresSlabAndRunDescriptorsExternally) {
                 nalloc_test_chunk_claim_groups(), group_count, &layout_)
                 .outcome,
             NALLOC_PAGE_ARENA_OK);
+}
+
+TEST_F(PageArenaPlatform,
+       AdvisesOneFullyCommittedChunkWithoutAccessingProtectedPayload) {
+  require_layout();
+  const std::size_t chunk_bytes = layout_.page_size * NALLOC_CHUNK_PAGES;
+  layout_.huge_page_size = chunk_bytes;
+  layout_.vm_capabilities |=
+      NALLOC_VM_CAP_HUGE_PAGE_QUERY | NALLOC_VM_CAP_HUGE_PAGE_ADVISE;
+
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(93))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  nalloc_page_id first = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&arena, &layout_, 0U,
+                                             NALLOC_CHUNK_PAGES, &first));
+  const std::uintptr_t payload =
+      nalloc_geometry_page_address_unchecked(&layout_.geometry, first);
+  ASSERT_EQ(nalloc_vm_commit(backend_, payload, chunk_bytes), NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_page_arena_publish_reserved_run(
+                &arena, &layout_, backend_, first, NALLOC_CHUNK_PAGES,
+                page_run(first, NALLOC_CHUNK_PAGES,
+                         NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED))
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  ASSERT_EQ(
+      nalloc_vm_protect(backend_, payload, chunk_bytes, NALLOC_VM_ACCESS_NONE),
+      NALLOC_VM_OK);
+
+  FailingCommitBackend recording{backend_};
+  const nalloc_vm_backend injected = make_failing_backend(recording);
+  EXPECT_EQ(
+      nalloc_page_arena_advise_huge_if_full(&arena, &layout_, &injected, first),
+      NALLOC_VM_OK);
+  EXPECT_EQ(recording.advice_calls, 1U);
+  EXPECT_EQ(recording.advised_address, payload);
+  EXPECT_EQ(recording.advised_bytes, chunk_bytes);
+  EXPECT_EQ(
+      nalloc_page_arena_advise_huge_if_full(&arena, &layout_, &injected, first),
+      NALLOC_VM_OK);
+  EXPECT_EQ(recording.advice_calls, 1U);
+  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena, &layout_));
+}
+
+TEST_F(PageArenaPlatform, HugePageAdviceFailureDoesNotPublishFalseSuccess) {
+  require_layout();
+  const std::size_t chunk_bytes = layout_.page_size * NALLOC_CHUNK_PAGES;
+  layout_.huge_page_size = chunk_bytes;
+  layout_.vm_capabilities |=
+      NALLOC_VM_CAP_HUGE_PAGE_QUERY | NALLOC_VM_CAP_HUGE_PAGE_ADVISE;
+
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(94))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  nalloc_page_id first = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_run(&arena, &layout_, 0U,
+                                             NALLOC_CHUNK_PAGES, &first));
+  const std::uintptr_t payload =
+      nalloc_geometry_page_address_unchecked(&layout_.geometry, first);
+  ASSERT_EQ(nalloc_vm_commit(backend_, payload, chunk_bytes), NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_page_arena_publish_reserved_run(
+                &arena, &layout_, backend_, first, NALLOC_CHUNK_PAGES,
+                page_run(first, NALLOC_CHUNK_PAGES,
+                         NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED))
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+
+  FailingCommitBackend recording{backend_};
+  recording.advice_status = NALLOC_VM_SYSTEM_ERROR;
+  const nalloc_vm_backend injected = make_failing_backend(recording);
+  EXPECT_EQ(
+      nalloc_page_arena_advise_huge_if_full(&arena, &layout_, &injected, first),
+      NALLOC_VM_SYSTEM_ERROR);
+  EXPECT_EQ(recording.advice_calls, 1U);
+  recording.advice_status = NALLOC_VM_OK;
+  EXPECT_EQ(
+      nalloc_page_arena_advise_huge_if_full(&arena, &layout_, &injected, first),
+      NALLOC_VM_OK);
+  EXPECT_EQ(recording.advice_calls, 2U);
+  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena, &layout_));
 }
 
 TEST_F(PageArenaPlatform, EmptyRetirementRequiresDescriptorsToDisappearFirst) {

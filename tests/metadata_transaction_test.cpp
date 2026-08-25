@@ -92,7 +92,8 @@ nalloc_vm_backend transaction_backend(TransactionFakeVm &fake) {
           transaction_fake_decommit,
           transaction_fake_range,
           transaction_fake_protect,
-          transaction_fake_release};
+          transaction_fake_release,
+          nalloc_vm_unsupported_huge_page};
 }
 
 struct Initializer {

@@ -98,6 +98,16 @@ nalloc_page_arena_publish_prepared_run(nalloc_page_arena *arena,
                                        nalloc_page_id first_page,
                                        uint16_t page_count,
                                        nalloc_page_descriptor descriptor);
+
+/* Best-effort density policy hook. After descriptor publication fills a
+ * complete accessible chunk, advise its huge-page-aligned payload interior at
+ * most once per chunk ownership lifecycle. It never changes allocation
+ * correctness and returns UNSUPPORTED when the chunk is not eligible. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status
+nalloc_page_arena_advise_huge_if_full(nalloc_page_arena *arena,
+                                      const nalloc_geometry_layout *layout,
+                                      const nalloc_vm_backend *backend,
+                                      nalloc_page_id page);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_quarantine_reserved_run(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);

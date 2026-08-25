@@ -10,6 +10,9 @@ committed eagerly
 The bootstrap reserves thirteen independent inaccessible virtual-memory regions
 through the injected backend. Every usable address is derived from a
 reservation handle; no absolute address is compiled into the allocator.
+The published 544-byte layout also caches the native page size, queried
+huge-page size, and VM capability bits so cold page policy does not repeat an
+OS query. These fields add 16 bytes including alignment and no new reservation.
 
 | Region | Direct indexing unit | Bytes per unit |
 |---|---:|---:|

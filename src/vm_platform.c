@@ -126,6 +126,19 @@ static nalloc_vm_status nalloc_platform_release(void *context,
              : nalloc_vm_status_from_windows_error(GetLastError());
 }
 
+/* Callback shape is fixed by nalloc_vm_huge_page_fn. */
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+static nalloc_vm_status
+nalloc_platform_advise_huge(void *context, uintptr_t address, size_t bytes,
+                            nalloc_vm_huge_page_mode mode) {
+  (void)context;
+  (void)address;
+  (void)bytes;
+  (void)mode;
+  return NALLOC_VM_UNSUPPORTED;
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 #elif defined(__unix__) || defined(__APPLE__)
 
 static nalloc_vm_status nalloc_vm_status_from_errno(int error) {
@@ -183,6 +196,9 @@ static nalloc_vm_status nalloc_platform_query(void *context,
   huge_page_size = nalloc_linux_thp_size();
   if (huge_page_size != 0U) {
     capabilities |= NALLOC_VM_CAP_HUGE_PAGE_QUERY;
+#if defined(MADV_HUGEPAGE) && defined(MADV_NOHUGEPAGE)
+    capabilities |= NALLOC_VM_CAP_HUGE_PAGE_ADVISE;
+#endif
   }
   capabilities |= NALLOC_VM_CAP_LAZY_DISCARD;
 #endif
@@ -301,6 +317,27 @@ static nalloc_vm_status nalloc_platform_release(void *context,
              : nalloc_vm_status_from_errno(errno);
 }
 
+/* Callback shape is fixed by nalloc_vm_huge_page_fn. */
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+static nalloc_vm_status
+nalloc_platform_advise_huge(void *context, uintptr_t address, size_t bytes,
+                            nalloc_vm_huge_page_mode mode) {
+  (void)context;
+#if defined(__linux__) && defined(MADV_HUGEPAGE) && defined(MADV_NOHUGEPAGE)
+  const int advice =
+      mode == NALLOC_VM_HUGE_PAGE_PREFER ? MADV_HUGEPAGE : MADV_NOHUGEPAGE;
+  return madvise((void *)address, bytes, advice) == 0
+             ? NALLOC_VM_OK
+             : nalloc_vm_status_from_errno(errno);
+#else
+  (void)address;
+  (void)bytes;
+  (void)mode;
+  return NALLOC_VM_UNSUPPORTED;
+#endif
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 #else
 
 static nalloc_vm_status nalloc_platform_query(void *context,
@@ -345,6 +382,19 @@ static nalloc_vm_status nalloc_platform_release(void *context,
   return NALLOC_VM_UNSUPPORTED;
 }
 
+/* Callback shape is fixed by nalloc_vm_huge_page_fn. */
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+static nalloc_vm_status
+nalloc_platform_advise_huge(void *context, uintptr_t address, size_t bytes,
+                            nalloc_vm_huge_page_mode mode) {
+  (void)context;
+  (void)address;
+  (void)bytes;
+  (void)mode;
+  return NALLOC_VM_UNSUPPORTED;
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 #define nalloc_platform_commit nalloc_platform_range
 #define nalloc_platform_decommit nalloc_platform_range
 #define nalloc_platform_discard nalloc_platform_range
@@ -362,6 +412,7 @@ static const nalloc_vm_backend nalloc_platform_backend = {
     nalloc_platform_discard,
     nalloc_platform_protect,
     nalloc_platform_release,
+    nalloc_platform_advise_huge,
 };
 
 const nalloc_vm_backend *nalloc_vm_platform_backend(void) {

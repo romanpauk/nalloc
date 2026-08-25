@@ -61,6 +61,7 @@ TEST(PageBitmap, InitializesFullAndPartialChunksCanonically) {
     EXPECT_EQ(bitmap.free_prefix, page_count);
     EXPECT_EQ(bitmap.free_suffix, page_count);
     EXPECT_EQ(bitmap.free_longest, page_count);
+    EXPECT_EQ(bitmap.huge_page_advised, 0U);
     EXPECT_TRUE(nalloc_chunk_page_bitmap_can_allocate(&bitmap, page_count));
     EXPECT_FALSE(nalloc_chunk_page_bitmap_can_allocate(
         &bitmap, static_cast<std::uint16_t>(page_count + 1U)));
@@ -71,6 +72,9 @@ TEST(PageBitmap, InitializesFullAndPartialChunksCanonically) {
     EXPECT_TRUE(nalloc_chunk_page_bitmap_is_canonical(&unavailable));
     EXPECT_EQ(nalloc_chunk_page_bitmap_available(&unavailable), 0U);
     EXPECT_EQ(unavailable.free_longest, 0U);
+
+    unavailable.huge_page_advised = 2U;
+    EXPECT_FALSE(nalloc_chunk_page_bitmap_is_canonical(&unavailable));
   }
 }
 

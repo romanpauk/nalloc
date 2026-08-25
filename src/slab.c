@@ -151,6 +151,8 @@ nalloc_slab_result nalloc_slab_create(nalloc_page_arena *arena,
                                              page_count, descriptor);
   const nalloc_slab_result result = nalloc_slab_arena_result(published);
   if (result.outcome == NALLOC_SLAB_OK) {
+    (void)nalloc_page_arena_advise_huge_if_full(arena, layout, backend,
+                                                reserved);
     *anchor = reserved;
   } else {
     (void)nalloc_page_arena_quarantine_reserved_run(arena, layout, reserved,

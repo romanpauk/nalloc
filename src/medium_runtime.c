@@ -468,6 +468,8 @@ nalloc_medium_allocate(const nalloc_medium_runtime *runtime,
                                     runtime->layout, page, page_count,
                                     published);
   }
+  (void)nalloc_page_arena_advise_huge_if_full(&owner->arena, runtime->layout,
+                                              runtime->backend, page);
   *address = payload;
   return nalloc_medium_result_make(NALLOC_MEDIUM_OK, NALLOC_VM_OK,
                                    reserved.reclaimed_count);

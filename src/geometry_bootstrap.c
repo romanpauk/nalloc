@@ -726,6 +726,8 @@ nalloc_geometry_layout_try_profile(const nalloc_vm_backend *backend,
     return NALLOC_VM_UNSUPPORTED;
   }
   layout->page_size = info.page_size;
+  layout->huge_page_size = info.huge_page_size;
+  layout->vm_capabilities = info.capabilities;
   size_t chunk_alignment = 0U;
   if (!nalloc_size_multiply_checked(info.page_size, NALLOC_CHUNK_PAGES,
                                     &chunk_alignment)) {

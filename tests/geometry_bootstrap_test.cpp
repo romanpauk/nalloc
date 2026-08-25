@@ -140,9 +140,15 @@ nalloc_vm_status synthetic_release(void *context, nalloc_vm_region region) {
 }
 
 nalloc_vm_backend synthetic_backend(SyntheticVm &fake) {
-  return {
-      &fake,           synthetic_query, synthetic_reserve, synthetic_commit,
-      synthetic_range, synthetic_range, synthetic_protect, synthetic_release};
+  return {&fake,
+          synthetic_query,
+          synthetic_reserve,
+          synthetic_commit,
+          synthetic_range,
+          synthetic_range,
+          synthetic_protect,
+          synthetic_release,
+          nalloc_vm_unsupported_huge_page};
 }
 
 std::size_t live_region_count(const SyntheticVm &fake) {
@@ -163,6 +169,8 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowAndOnlyCommitsRoot) {
   EXPECT_EQ(layout.geometry.profile, NALLOC_GEOMETRY_G16);
   EXPECT_EQ(layout.geometry.page_count, UINT32_MAX);
   EXPECT_EQ(layout.page_size, SyntheticVm::default_page_size);
+  EXPECT_EQ(layout.huge_page_size, 0U);
+  EXPECT_EQ(layout.vm_capabilities, 0U);
   EXPECT_EQ(fake.reserve_calls, NALLOC_GEOMETRY_REGION_COUNT);
   EXPECT_EQ(fake.commit_calls, 1U);
   EXPECT_EQ(live_region_count(fake), NALLOC_GEOMETRY_REGION_COUNT);

@@ -140,7 +140,8 @@ nalloc_vm_backend make_pool_backend(PoolFakeVm &fake) {
           pool_fake_decommit,
           pool_fake_range_unsupported,
           pool_fake_protect,
-          pool_fake_release};
+          pool_fake_release,
+          nalloc_vm_unsupported_huge_page};
 }
 
 std::uintptr_t aligned_storage_base(std::vector<std::byte> &storage,

@@ -286,7 +286,8 @@ bool nalloc_chunk_page_bitmap_is_canonical(
   if (bitmap == NULL || bitmap->valid_page_count == 0U ||
       bitmap->valid_page_count > NALLOC_CHUNK_PAGES ||
       bitmap->word_count !=
-          nalloc_chunk_page_word_count(bitmap->valid_page_count)) {
+          nalloc_chunk_page_word_count(bitmap->valid_page_count) ||
+      bitmap->huge_page_advised > 1U) {
     return false;
   }
   nalloc_chunk_page_bitmap expected = *bitmap;

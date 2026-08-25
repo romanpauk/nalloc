@@ -112,8 +112,12 @@ TEST_F(DescriptorSpan, CoversWordAndWholeChunkBoundaries) {
             nalloc_page_descriptor_raw(descriptor));
   EXPECT_TRUE(
       nalloc_descriptor_chunk_is_canonical(&layout_, nalloc_chunk_id_make(0U)));
+  EXPECT_TRUE(nalloc_descriptor_chunk_is_fully_committed(
+      &layout_, nalloc_chunk_id_make(0U)));
   ASSERT_TRUE(nalloc_descriptor_span_retire_checked(
       &layout_, first, NALLOC_CHUNK_PAGES, descriptor));
+  EXPECT_FALSE(nalloc_descriptor_chunk_is_fully_committed(
+      &layout_, nalloc_chunk_id_make(0U)));
 }
 
 TEST_F(DescriptorSpan, TracksFreshRetainedMixedAndQuarantinedPagesExternally) {

@@ -116,7 +116,8 @@ nalloc_vm_backend node_pool_backend(NodePoolVm &vm) {
           node_pool_decommit,
           node_pool_range,
           node_pool_protect,
-          node_pool_release};
+          node_pool_release,
+          nalloc_vm_unsupported_huge_page};
 }
 
 nalloc_geometry_layout node_pool_layout(NodePoolStorage &storage) {

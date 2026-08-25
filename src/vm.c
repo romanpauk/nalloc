@@ -4,7 +4,8 @@ bool nalloc_vm_backend_is_complete(const nalloc_vm_backend *backend) {
   return backend != NULL && backend->query != NULL &&
          backend->reserve != NULL && backend->commit != NULL &&
          backend->decommit != NULL && backend->discard != NULL &&
-         backend->protect != NULL && backend->release != NULL;
+         backend->protect != NULL && backend->release != NULL &&
+         backend->advise_huge != NULL;
 }
 
 static bool nalloc_vm_range_is_valid(uintptr_t address, size_t bytes) {
@@ -14,10 +15,13 @@ static bool nalloc_vm_range_is_valid(uintptr_t address, size_t bytes) {
 }
 
 static bool nalloc_vm_info_is_canonical(nalloc_vm_info info) {
-  const uint32_t known_capabilities =
-      NALLOC_VM_CAP_LAZY_DISCARD | NALLOC_VM_CAP_HUGE_PAGE_QUERY;
+  const uint32_t known_capabilities = NALLOC_VM_CAP_LAZY_DISCARD |
+                                      NALLOC_VM_CAP_HUGE_PAGE_QUERY |
+                                      NALLOC_VM_CAP_HUGE_PAGE_ADVISE;
   const bool huge_page_is_reported =
       (info.capabilities & NALLOC_VM_CAP_HUGE_PAGE_QUERY) != 0U;
+  const bool huge_page_advice_is_reported =
+      (info.capabilities & NALLOC_VM_CAP_HUGE_PAGE_ADVISE) != 0U;
   const bool huge_page_is_valid =
       huge_page_is_reported
           ? nalloc_size_is_power_of_two(info.huge_page_size) &&
@@ -27,7 +31,9 @@ static bool nalloc_vm_info_is_canonical(nalloc_vm_info info) {
          nalloc_size_is_power_of_two(info.allocation_granularity) &&
          info.allocation_granularity >= info.page_size &&
          info.allocation_granularity % info.page_size == 0U &&
-         (info.capabilities & ~known_capabilities) == 0U && huge_page_is_valid;
+         (info.capabilities & ~known_capabilities) == 0U &&
+         huge_page_is_valid &&
+         (!huge_page_advice_is_reported || huge_page_is_reported);
 }
 
 nalloc_vm_status nalloc_vm_query(const nalloc_vm_backend *backend,
@@ -107,4 +113,41 @@ nalloc_vm_status nalloc_vm_release(const nalloc_vm_backend *backend,
     *region = (nalloc_vm_region){0};
   }
   return status;
+}
+
+nalloc_vm_status nalloc_vm_advise_huge(const nalloc_vm_backend *backend,
+                                       uintptr_t address, size_t bytes,
+                                       nalloc_vm_huge_page_mode mode) {
+  if (!nalloc_vm_backend_is_complete(backend) ||
+      !nalloc_vm_range_is_valid(address, bytes) ||
+      (mode != NALLOC_VM_HUGE_PAGE_PREFER &&
+       mode != NALLOC_VM_HUGE_PAGE_AVOID)) {
+    return NALLOC_VM_INVALID_ARGUMENT;
+  }
+  return backend->advise_huge(backend->context, address, bytes, mode);
+}
+
+bool nalloc_vm_huge_page_range_checked(uintptr_t address, size_t bytes,
+                                       size_t huge_page_size,
+                                       nalloc_vm_region *interior) {
+  uintptr_t end = 0U;
+  uintptr_t aligned_begin = 0U;
+  if (interior == NULL || address == 0U || bytes == 0U ||
+      !nalloc_size_is_power_of_two(huge_page_size) ||
+      !nalloc_uintptr_range_end_checked(address, bytes, &end) ||
+      !nalloc_uintptr_align_up_checked(address, huge_page_size,
+                                       &aligned_begin)) {
+    return false;
+  }
+  const uintptr_t mask = (uintptr_t)huge_page_size - (uintptr_t)1U;
+  const uintptr_t aligned_end = end & ~mask;
+  if (aligned_begin >= aligned_end) {
+    return false;
+  }
+  const uintptr_t interior_bytes = aligned_end - aligned_begin;
+  if (interior_bytes > SIZE_MAX) {
+    return false;
+  }
+  *interior = (nalloc_vm_region){aligned_begin, (size_t)interior_bytes};
+  return true;
 }

@@ -3,8 +3,8 @@
 Date: 2026-08-24
 
 Status: implemented through chunk ownership, local page runs, external
-descriptor publication, and returned-run retirement; NUMA placement and
-payload VM policy remain
+descriptor publication, returned-run retirement, and dense-chunk huge-page
+preference; NUMA placement and reclamation policy remain
 
 ## Boundary and ownership
 
@@ -87,6 +87,10 @@ derives the chunk and local page IDs, scans at most eight entries, and updates
 the selected ordinary bitmap. Both paths use zero atomics, zero locks, zero OS
 calls, zero global writes, and zero payload accesses. Runs never cross a chunk.
 
+The 128-byte per-chunk bitmap reuses one padding byte for an owner-written
+huge-page-advice success bit, with no layout growth. This is cold policy state
+and is not read by ordinary run allocation or return.
+
 ## Acquisition, rollback, and retirement
 
 One cold acquisition transaction owns this order:
@@ -123,6 +127,18 @@ publication order: verify every valid page free, verify every descriptor
 arena entry, release-publish `AVAILABLE`, then release-return the authoritative
 claim bit. Nonempty or still-described chunks are not retired. Metadata remains
 committed under the initial policy.
+
+## Dense-chunk huge-page hook
+
+After a slab or medium run is committed and its descriptors are published, a
+cold policy hook checks whether the owner-local page bitmap is full. Only then
+does it scan the fixed 512 external descriptors and require every page to be a
+canonical committed slab or page run. It advises the complete huge-aligned
+payload interior at most once per successful ownership lifecycle. Unsupported
+or failed advice cannot fail or roll back the allocation. This adds no work to
+the common small-object allocation/free path and never accesses payload. The
+platform behavior, measurements, and remaining sparse-hole policy are recorded
+in [huge-page.md](huge-page.md).
 
 ## Verification
 

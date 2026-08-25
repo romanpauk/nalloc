@@ -4,7 +4,7 @@ Date: 2026-08-25
 
 Status: implemented mechanism for all generated C40 classes, composed into the
 explicit small runtime, and extended with Phase 4 remote routing/drain; public
-API remains later work
+API remains later work; dense-chunk huge-page preference is integrated
 
 ## Boundary and ownership
 
@@ -39,6 +39,9 @@ The fast owner-local allocation/return helpers write only the selected local
 cache line. They contain no atomic operation, lock, global mutation, VM call,
 tree, hash lookup, or payload access. The local control line is separate from
 the remote line, descriptors, page bitmap, and future TLS active-slab state.
+Creating the final slab that fills a committed chunk invokes the cold
+best-effort huge-page policy only after descriptor publication; this does not
+enter allocation from an existing slab. See [huge-page.md](huge-page.md).
 
 ## Sparse slab-record mapping
 

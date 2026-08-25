@@ -28,6 +28,10 @@ struct FakeVm {
   unsigned int discard_calls{};
   unsigned int protect_calls{};
   unsigned int release_calls{};
+  unsigned int advise_calls{};
+  std::uintptr_t advised_address{};
+  std::size_t advised_bytes{};
+  nalloc_vm_huge_page_mode advised_mode{UINT8_MAX};
   bool reserved{};
   bool invalid_info{};
 };
@@ -58,7 +62,8 @@ nalloc_vm_status fake_query(void *context, nalloc_vm_info *info) {
   if (status == NALLOC_VM_OK) {
     *info = {fake.invalid_info ? 3U : FakeVm::page_size, FakeVm::page_size,
              std::size_t{2U} * 1024U * 1024U,
-             NALLOC_VM_CAP_LAZY_DISCARD | NALLOC_VM_CAP_HUGE_PAGE_QUERY};
+             NALLOC_VM_CAP_LAZY_DISCARD | NALLOC_VM_CAP_HUGE_PAGE_QUERY |
+                 NALLOC_VM_CAP_HUGE_PAGE_ADVISE};
   }
   return status;
 }
@@ -162,9 +167,37 @@ nalloc_vm_status fake_release(void *context, nalloc_vm_region region) {
   return NALLOC_VM_OK;
 }
 
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+nalloc_vm_status fake_advise_huge(void *context, std::uintptr_t address,
+                                  std::size_t bytes,
+                                  nalloc_vm_huge_page_mode mode) {
+  auto &fake = *static_cast<FakeVm *>(context);
+  ++fake.advise_calls;
+  const nalloc_vm_status status = take_status(fake);
+  std::size_t first = 0U;
+  std::size_t count = 0U;
+  if (status != NALLOC_VM_OK || !fake.reserved ||
+      !fake_page_range(address, bytes, first, count) ||
+      (mode != NALLOC_VM_HUGE_PAGE_PREFER &&
+       mode != NALLOC_VM_HUGE_PAGE_AVOID)) {
+    return status != NALLOC_VM_OK ? status : NALLOC_VM_INVALID_ARGUMENT;
+  }
+  for (std::size_t index = first; index < first + count; ++index) {
+    if (fake.pages[index] == FakePage::reserved) {
+      return NALLOC_VM_INVALID_ARGUMENT;
+    }
+  }
+  fake.advised_address = address;
+  fake.advised_bytes = bytes;
+  fake.advised_mode = mode;
+  return NALLOC_VM_OK;
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 nalloc_vm_backend make_fake_backend(FakeVm &fake) {
-  return {&fake,         fake_query,   fake_reserve, fake_commit,
-          fake_decommit, fake_discard, fake_protect, fake_release};
+  return {&fake,        fake_query,    fake_reserve,
+          fake_commit,  fake_decommit, fake_discard,
+          fake_protect, fake_release,  fake_advise_huge};
 }
 
 TEST(Vm, ValidatesDispatchWithoutCallingTheBackend) {
@@ -186,8 +219,12 @@ TEST(Vm, ValidatesDispatchWithoutCallingTheBackend) {
             NALLOC_VM_INVALID_ARGUMENT);
   EXPECT_EQ(nalloc_vm_protect(&backend, FakeVm::base, FakeVm::page_size, 99U),
             NALLOC_VM_INVALID_ARGUMENT);
+  EXPECT_EQ(nalloc_vm_advise_huge(&backend, FakeVm::base, FakeVm::page_size,
+                                  UINT8_MAX),
+            NALLOC_VM_INVALID_ARGUMENT);
   EXPECT_EQ(fake.commit_calls, 0U);
   EXPECT_EQ(fake.protect_calls, 0U);
+  EXPECT_EQ(fake.advise_calls, 0U);
 
   nalloc_vm_backend incomplete = backend;
   incomplete.discard = nullptr;
@@ -201,6 +238,26 @@ TEST(Vm, ValidatesDispatchWithoutCallingTheBackend) {
   fake.invalid_info = true;
   EXPECT_EQ(nalloc_vm_query(&backend, &info), NALLOC_VM_SYSTEM_ERROR);
   EXPECT_EQ(info.page_size, 1U);
+}
+
+TEST(Vm, SelectsOnlyCompleteHugePagesWithoutSignedArithmetic) {
+  constexpr std::size_t huge = 2U * std::size_t{1024U} * 1024U;
+  nalloc_vm_region interior{17U, 19U};
+  EXPECT_TRUE(nalloc_vm_huge_page_range_checked(UINT32_C(0x101000), 5U * huge,
+                                                huge, &interior));
+  EXPECT_EQ(interior.base, UINT32_C(0x200000));
+  EXPECT_EQ(interior.bytes, 4U * huge);
+
+  const nalloc_vm_region unchanged = interior;
+  EXPECT_FALSE(nalloc_vm_huge_page_range_checked(UINT32_C(0x101000), huge, huge,
+                                                 &interior));
+  EXPECT_EQ(interior.base, unchanged.base);
+  EXPECT_EQ(interior.bytes, unchanged.bytes);
+  EXPECT_FALSE(nalloc_vm_huge_page_range_checked(
+      std::numeric_limits<std::uintptr_t>::max() - 4095U, 8192U, huge,
+      &interior));
+  EXPECT_FALSE(nalloc_vm_huge_page_range_checked(1U, huge, 3U, &interior));
+  EXPECT_FALSE(nalloc_vm_huge_page_range_checked(1U, huge, huge, nullptr));
 }
 
 TEST(Vm, InjectedBackendModelsLifecycleAndFailureRollback) {
@@ -220,6 +277,19 @@ TEST(Vm, InjectedBackendModelsLifecycleAndFailureRollback) {
   EXPECT_EQ(fake.pages[0], FakePage::committed);
   EXPECT_EQ(fake.pages[1], FakePage::committed);
   EXPECT_EQ(fake.pages[2], FakePage::reserved);
+
+  EXPECT_EQ(nalloc_vm_advise_huge(&backend, region.base, FakeVm::page_size * 2U,
+                                  NALLOC_VM_HUGE_PAGE_PREFER),
+            NALLOC_VM_OK);
+  EXPECT_EQ(fake.advise_calls, 1U);
+  EXPECT_EQ(fake.advised_address, region.base);
+  EXPECT_EQ(fake.advised_bytes, FakeVm::page_size * 2U);
+  EXPECT_EQ(fake.advised_mode, NALLOC_VM_HUGE_PAGE_PREFER);
+  fake.injected_status = NALLOC_VM_SYSTEM_ERROR;
+  EXPECT_EQ(nalloc_vm_advise_huge(&backend, region.base, FakeVm::page_size * 2U,
+                                  NALLOC_VM_HUGE_PAGE_AVOID),
+            NALLOC_VM_SYSTEM_ERROR);
+  EXPECT_EQ(fake.pages[0], FakePage::committed);
 
   fake.injected_status = NALLOC_VM_OUT_OF_MEMORY;
   EXPECT_EQ(nalloc_vm_decommit(&backend, region.base, FakeVm::page_size),
@@ -258,6 +328,9 @@ TEST(Vm, PlatformBackendReservesCommitsProtectsAndReleases) {
   if ((info.capabilities & NALLOC_VM_CAP_HUGE_PAGE_QUERY) != 0U) {
     EXPECT_TRUE(nalloc_size_is_power_of_two(info.huge_page_size));
     EXPECT_GT(info.huge_page_size, info.page_size);
+  }
+  if ((info.capabilities & NALLOC_VM_CAP_HUGE_PAGE_ADVISE) != 0U) {
+    EXPECT_NE(info.capabilities & NALLOC_VM_CAP_HUGE_PAGE_QUERY, 0U);
   }
 
   const std::size_t alignment = info.page_size * 8U;
@@ -308,6 +381,24 @@ TEST(Vm, PlatformBackendReservesCommitsProtectsAndReleases) {
   ASSERT_EQ(nalloc_vm_release(backend, &region), NALLOC_VM_OK);
   EXPECT_EQ(region.base, 0U);
   EXPECT_EQ(region.bytes, 0U);
+
+  if ((info.capabilities & NALLOC_VM_CAP_HUGE_PAGE_ADVISE) != 0U) {
+    nalloc_vm_region huge_region{};
+    ASSERT_EQ(nalloc_vm_reserve(backend, info.huge_page_size,
+                                info.huge_page_size, &huge_region),
+              NALLOC_VM_OK);
+    ASSERT_EQ(nalloc_vm_commit(backend, huge_region.base, huge_region.bytes),
+              NALLOC_VM_OK);
+    ASSERT_EQ(nalloc_vm_advise_huge(backend, huge_region.base,
+                                    huge_region.bytes,
+                                    NALLOC_VM_HUGE_PAGE_PREFER),
+              NALLOC_VM_OK);
+    ASSERT_EQ(nalloc_vm_advise_huge(backend, huge_region.base,
+                                    huge_region.bytes,
+                                    NALLOC_VM_HUGE_PAGE_AVOID),
+              NALLOC_VM_OK);
+    EXPECT_EQ(nalloc_vm_release(backend, &huge_region), NALLOC_VM_OK);
+  }
 }
 
 } // namespace

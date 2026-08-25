@@ -1248,8 +1248,9 @@ outside-window map is not baseline.
 ## 12. VM lifecycle
 
 The injected C backend exposes page/huge-page query, aligned reserve, commit,
-lazy discard, decommit, release, protect/guard, and later optional NUMA and
-pressure hooks. The implemented contract and measurements are recorded in
+lazy discard, decommit, release, protect/guard, optional huge-page
+prefer/avoid advice, and later optional NUMA and pressure hooks. The implemented
+contract and measurements are recorded in
 [implementation/vm.md](implementation/vm.md). Its guarded thirteen-region bootstrap
 and fallback transaction are recorded in
 [implementation/geometry-bootstrap.md](implementation/geometry-bootstrap.md).
@@ -1313,11 +1314,21 @@ page. Thus a lazy-discard byte is not reported as released RSS, and policy must
 not eagerly discard pages likely to be reused. Eager discard establishes an
 externally recorded fresh-zero state.
 
-THP may be advised for dense 2 MiB chunks. Reclaiming 4 KiB holes can split a
-huge page, so huge-page benefit is policy input. Explicit huge pages are later
-specialized large-allocation work. Whole-range discard/refault was much cheaper
-for dense THP-backed mappings in the initial probe, but sparse-hole behavior is
-still an explicit gate before enabling THP policy.
+The initial production THP policy advises only a fully committed allocator
+chunk after all 512 external descriptors are published. On 4-KiB profiles that
+chunk is 2 MiB; other platforms use queried page and huge-page sizes and advise
+only the complete huge-aligned payload interior. One owner-local padding byte
+records successful advice, so the operation occurs at most once per chunk
+ownership lifecycle and never enters malloc/free fast paths. `MADV_HUGEPAGE`
+is a preference rather than proof of physical backing, and advice failure does
+not fail allocation. Details and measurements are in
+[implementation/huge-page.md](implementation/huge-page.md).
+
+Reclaiming 4 KiB holes can split a huge page, so huge-page benefit remains
+policy input. Sparse-hole demotion/discard is still gated on TLB, fault, and RSS
+measurements. Explicit huge pages remain specialized large-allocation work.
+Whole-range discard/refault was much cheaper for dense THP-backed mappings in
+the initial probe.
 
 ## 13. Mechanism versus policy
 
