@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 medium runtime and retained-payload state
-implemented, 2026-08-25
+Status: Phase 4 complete; Phase 5 medium runtime, retained-payload state, and
+medium-aware abandoned reaping implemented, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -14,8 +14,8 @@ README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
 foundation, isolated Phase 0A experiments, the complete Phase 1 and Phase 2
 production mechanisms, the Phase 3 explicit-context small-runtime engine, and
-the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the first
-Phase 5 explicit-context medium-run engine.
+the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the Phase 5
+explicit-context medium-run engine through abandoned-owner reconciliation.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1102,13 +1102,22 @@ registry domain from `ACTIVE` to `QUARANTINED`, preserving cleanup ownership
 and rejecting new publication leases. The transition retries only when the
 shared publisher count changes; every failed CAS is system progress, and it
 does not wait for existing publishers to release. Their counts are preserved
-in the quarantined word and may later release. Abandoned-domain adoption
-already reclaims returned medium runs, but the Phase 4 empty-only slab reaper
-does not yet reconcile live medium descriptors during thread teardown; that
-composition is required before the normal-signature allocator can expose the
-medium path.
+in the quarantined word and may later release.
 
-See [implementation/medium-runtime.md](implementation/medium-runtime.md) for
+Abandoned-domain maintenance now composes slab and medium reconciliation under
+the same stable token. After adoption and one returned-run drain, the sole
+reaper scans at most eight 512-page descriptor chunks. It accepts exact medium
+heads in `LIVE`, `RETURNING`, or `RETURNED`; all mean that the descriptor span
+must remain reserved for this pass. A stable run-head field read is retried at
+most three times, enough for the monotonic two-transition remote publication
+sequence without waiting for a paused publisher. Any remaining slab or run
+causes the reduced arena to be republished `ABANDONED`. When no live descriptor
+remains, chunks and the registry slot close normally. Malformed external state
+terminally quarantines the exact registry domain. The scan, return drain, and
+republication never access payload or call the OS.
+
+See [implementation/medium-runtime.md](implementation/medium-runtime.md) and
+[implementation/abandoned-medium.md](implementation/abandoned-medium.md) for
 the transaction, failure boundaries, benchmark scope, and remaining work.
 
 Large requests initially use size-segregated fixed-geometry extent zones. Each

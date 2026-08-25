@@ -1,7 +1,8 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context medium
-allocation/free and external retained-payload state, 2026-08-25
+allocation/free, external retained-payload state, and medium-aware abandoned
+reaping, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -75,8 +76,10 @@ now distinguish fresh, retained, live committed/zeroed, and terminally
 quarantined payload pages without another shadow region. Slab and medium
 retirement publish retained state, retained reuse skips payload commit, and
 uncertain VM work keeps exact logical ownership. Medium-aware abandoned-owner
-reaping, regime and alignment policy, large extents, in-place resize,
-realloc/calloc, and public C semantics remain.
+reaping now classifies `LIVE`, `RETURNING`, and `RETURNED` run heads, drains
+exact returned snapshots, republishes domains with live runs, and closes them
+after final return without accessing payload. Regime and alignment policy,
+large extents, in-place resize, realloc/calloc, and public C semantics remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -412,8 +415,8 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 ### Deliverables
 
 - Medium owner-local page-run allocation/free. The explicit-context,
-  native-page-aligned 2..512-page checkpoint and retained commit state are
-  implemented; abandoned-owner composition and public dispatch remain.
+  native-page-aligned 2..512-page checkpoint, retained commit state, and
+  abandoned-owner composition are implemented; public dispatch remains.
 - Size-segregated fixed-geometry large-extent zones with one-bit atomic claim
   per complete extent; no piecemeal multiword reservation.
 - Experimental regime thresholds.
@@ -448,8 +451,9 @@ cleanup ownership after corrupt return or uncertain VM work. The dense
 descriptor now owns fresh/retained/quarantined physical state at zero added
 metadata bytes. Slab and medium allocation capture that state only after
 logical reservation; retained reuse skips the OS call, while fresh/mixed reuse
-commits before publication. The next checkpoint connects medium descriptors to
-abandoned-domain reaping before selecting public regime thresholds.
+commits before publication. Medium descriptors now participate in
+abandoned-domain reaping. The next checkpoint generates and measures regime and
+alignment policy before large-zone implementation.
 
 ## 9. Phase 6: density and reclamation policy
 

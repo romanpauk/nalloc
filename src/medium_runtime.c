@@ -138,6 +138,135 @@ nalloc_medium_drain_returned(const nalloc_medium_runtime *runtime,
                                    reclaimed.reclaimed_count);
 }
 
+static bool nalloc_medium_descriptor_read(const nalloc_geometry_layout *layout,
+                                          nalloc_page_id page,
+                                          nalloc_page_descriptor *descriptor);
+
+static bool nalloc_medium_fields_match_descriptor(
+    const nalloc_medium_runtime *runtime, nalloc_page_descriptor descriptor,
+    const nalloc_run_head_record *record, nalloc_run_head_snapshot snapshot,
+    nalloc_run_head_fields *fields) {
+  const uint32_t descriptor_pages =
+      nalloc_page_descriptor_span_page_count(descriptor);
+  const uint8_t descriptor_flags =
+      nalloc_page_descriptor_span_flags(descriptor);
+  const nalloc_run_head_stamp stamp = {snapshot.owner, snapshot.generation};
+  size_t span_bytes = 0U;
+  return fields != NULL && descriptor_pages >= NALLOC_RUN_HEAD_MIN_PAGES &&
+         descriptor_pages <= NALLOC_CHUNK_PAGES &&
+         (descriptor_flags & (uint8_t)~NALLOC_RUN_HEAD_FLAG_MASK) == 0U &&
+         (descriptor_flags & NALLOC_RUN_HEAD_FLAG_COMMITTED) != 0U &&
+         nalloc_run_head_fields_read(record, stamp, snapshot.state, fields) &&
+         fields->page_count == descriptor_pages &&
+         fields->returned_offset == 0U &&
+         fields->alignment_shift == runtime->layout->geometry.page_shift &&
+         fields->flags == descriptor_flags &&
+         nalloc_size_multiply_checked((size_t)fields->page_count,
+                                      runtime->layout->page_size,
+                                      &span_bytes) &&
+         (size_t)fields->usable_size <= span_bytes;
+}
+
+static bool nalloc_medium_run_fields_match_descriptor(
+    const nalloc_medium_runtime *runtime, const nalloc_owner_domain *owner,
+    nalloc_page_id anchor, nalloc_page_descriptor descriptor,
+    nalloc_run_head_record *record) {
+  const uint32_t descriptor_pages =
+      nalloc_page_descriptor_span_page_count(descriptor);
+  if (descriptor_pages < NALLOC_RUN_HEAD_MIN_PAGES ||
+      descriptor_pages > NALLOC_CHUNK_PAGES ||
+      !nalloc_page_arena_described_page_run_is_canonical(
+          &owner->arena, runtime->layout, anchor, (uint16_t)descriptor_pages)) {
+    return false;
+  }
+
+  /* A legitimate remote free advances through at most two observable
+   * transitions. Each failed stable read is publisher progress; no iteration
+   * waits for a paused publisher to change state. */
+  for (uint8_t attempt = 0U; attempt < UINT8_C(3); ++attempt) {
+    nalloc_run_head_snapshot snapshot;
+    if (!nalloc_run_head_snapshot_read(record, &snapshot) ||
+        !nalloc_owner_token_equal(snapshot.owner, owner->arena.owner) ||
+        (snapshot.state != NALLOC_RUN_HEAD_LIVE &&
+         snapshot.state != NALLOC_RUN_HEAD_RETURNING &&
+         snapshot.state != NALLOC_RUN_HEAD_RETURNED)) {
+      return false;
+    }
+    nalloc_run_head_fields fields;
+    if (!nalloc_medium_fields_match_descriptor(runtime, descriptor, record,
+                                               snapshot, &fields)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+nalloc_medium_result
+nalloc_medium_reconcile_abandoned(const nalloc_medium_runtime *runtime,
+                                  nalloc_owner_domain *owner, bool *has_live) {
+  if (!nalloc_medium_runtime_is_canonical(runtime) || owner == NULL ||
+      has_live == NULL || !nalloc_owner_domain_is_registered(owner) ||
+      !nalloc_page_arena_is_canonical(&owner->arena, runtime->layout)) {
+    return nalloc_medium_result_make(NALLOC_MEDIUM_INVALID,
+                                     NALLOC_VM_INVALID_ARGUMENT, 0U);
+  }
+  const nalloc_medium_result drained =
+      nalloc_medium_drain_returned(runtime, owner);
+  if (drained.outcome != NALLOC_MEDIUM_OK) {
+    return drained;
+  }
+
+  bool live = false;
+  for (uint8_t entry = 0U; entry < owner->arena.chunk_count; ++entry) {
+    if ((owner->arena.described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) ==
+        0U) {
+      continue;
+    }
+    const uint32_t chunk_first = owner->arena.entries[entry].chunk.value
+                                 << NALLOC_CHUNK_PAGE_SHIFT;
+    const uint32_t remaining =
+        runtime->layout->geometry.page_count - chunk_first;
+    const uint16_t page_count = remaining < NALLOC_CHUNK_PAGES
+                                    ? (uint16_t)remaining
+                                    : (uint16_t)NALLOC_CHUNK_PAGES;
+    uint16_t local = 0U;
+    while (local < page_count) {
+      const nalloc_page_id page = nalloc_page_id_make(chunk_first + local);
+      nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
+      if (!nalloc_medium_descriptor_read(runtime->layout, page, &descriptor)) {
+        return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
+                                         NALLOC_VM_OK, drained.reclaimed_count);
+      }
+      const nalloc_page_kind kind = nalloc_page_descriptor_kind(descriptor);
+      if (nalloc_page_descriptor_is_free(descriptor) ||
+          kind == NALLOC_PAGE_KIND_SLAB) {
+        ++local;
+        continue;
+      }
+      if (kind != NALLOC_PAGE_KIND_PAGE_RUN ||
+          !nalloc_page_id_equal(
+              page, nalloc_page_descriptor_span_anchor(descriptor))) {
+        return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
+                                         NALLOC_VM_OK, drained.reclaimed_count);
+      }
+      nalloc_run_head_record *record = NULL;
+      if (!nalloc_run_plane_resolve((void *)runtime->layout, page, &record) ||
+          record == NULL ||
+          !nalloc_medium_run_fields_match_descriptor(runtime, owner, page,
+                                                     descriptor, record)) {
+        return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
+                                         NALLOC_VM_OK, drained.reclaimed_count);
+      }
+      live = true;
+      local = (uint16_t)(local +
+                         nalloc_page_descriptor_span_page_count(descriptor));
+    }
+  }
+  *has_live = live;
+  return drained;
+}
+
 static bool nalloc_medium_reserve(nalloc_page_arena *arena,
                                   const nalloc_geometry_layout *layout,
                                   uint16_t page_count, nalloc_page_id *page) {
@@ -368,7 +497,6 @@ static bool nalloc_medium_live_run_read(const nalloc_medium_runtime *runtime,
   nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
   nalloc_run_head_snapshot snapshot;
   uintptr_t expected_address = 0U;
-  size_t span_bytes = 0U;
   if (run == NULL ||
       !nalloc_geometry_page_id_checked(&runtime->layout->geometry, address,
                                        &page) ||
@@ -379,27 +507,15 @@ static bool nalloc_medium_live_run_read(const nalloc_medium_runtime *runtime,
   run->anchor = nalloc_page_descriptor_span_anchor(descriptor);
   const uint32_t descriptor_pages =
       nalloc_page_descriptor_span_page_count(descriptor);
-  if (descriptor_pages < NALLOC_RUN_HEAD_MIN_PAGES ||
-      descriptor_pages > NALLOC_CHUNK_PAGES ||
-      (nalloc_page_descriptor_span_flags(descriptor) &
-       (uint8_t)~NALLOC_RUN_HEAD_FLAG_MASK) != 0U ||
-      !nalloc_run_plane_resolve((void *)runtime->layout, run->anchor,
+  if (!nalloc_run_plane_resolve((void *)runtime->layout, run->anchor,
                                 &run->record) ||
       !nalloc_run_head_snapshot_read(run->record, &snapshot) ||
       snapshot.state != NALLOC_RUN_HEAD_LIVE) {
     return false;
   }
   run->stamp = (nalloc_run_head_stamp){snapshot.owner, snapshot.generation};
-  if (!nalloc_run_head_fields_read(run->record, run->stamp,
-                                   NALLOC_RUN_HEAD_LIVE, &run->fields) ||
-      run->fields.page_count != descriptor_pages ||
-      run->fields.returned_offset != 0U ||
-      !nalloc_size_multiply_checked((size_t)run->fields.page_count,
-                                    runtime->layout->page_size, &span_bytes) ||
-      (size_t)run->fields.usable_size > span_bytes ||
-      run->fields.alignment_shift != runtime->layout->geometry.page_shift ||
-      run->fields.flags != nalloc_page_descriptor_span_flags(descriptor) ||
-      (run->fields.flags & NALLOC_RUN_HEAD_FLAG_COMMITTED) == 0U ||
+  if (!nalloc_medium_fields_match_descriptor(runtime, descriptor, run->record,
+                                             snapshot, &run->fields) ||
       !nalloc_geometry_page_address_checked(&runtime->layout->geometry,
                                             run->anchor, &expected_address) ||
       expected_address != address) {

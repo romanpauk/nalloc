@@ -35,6 +35,7 @@ public:
     ready_ =
         nalloc_small_thread_initialize(&owner_) &&
         nalloc_small_thread_initialize(&peer_) &&
+        nalloc_small_reaper_initialize(&reaper_) &&
         nalloc_small_thread_register(&small_runtime_, 0U, &owner_).outcome ==
             NALLOC_SMALL_OK &&
         nalloc_small_thread_register(&small_runtime_, 1U, &peer_).outcome ==
@@ -70,6 +71,7 @@ protected:
   nalloc_medium_runtime medium_runtime_{};
   nalloc_small_thread owner_{};
   nalloc_small_thread peer_{};
+  nalloc_small_reaper reaper_{};
   std::size_t size_{};
   std::uint16_t pages_{};
   bool ready_{};
@@ -138,6 +140,51 @@ BENCHMARK_DEFINE_F(MediumRuntimeFixture, remote_free_drain_reuse)
 }
 
 BENCHMARK_REGISTER_F(MediumRuntimeFixture, remote_free_drain_reuse)
+    ->Arg(9)
+    ->Arg(32)
+    ->Arg(512);
+
+BENCHMARK_DEFINE_F(MediumRuntimeFixture, abandon_live_remote_return_reclaim)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("medium-runtime setup failed");
+    return;
+  }
+  std::uintptr_t address = 0U;
+  if (nalloc_medium_allocate(&medium_runtime_, &owner_.domain, 0U, 0U, size_,
+                             &address)
+          .outcome != NALLOC_MEDIUM_OK) {
+    state.SkipWithError("initial medium allocation failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    if (nalloc_small_thread_abandon(&small_runtime_, &owner_).outcome !=
+            NALLOC_SMALL_OK ||
+        nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper_, 0U, 1U)
+                .outcome != NALLOC_SMALL_NOT_EMPTY ||
+        nalloc_medium_deallocate(&medium_runtime_, &peer_.domain, address)
+                .outcome != NALLOC_MEDIUM_OK ||
+        nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper_, 0U, 1U)
+                .outcome != NALLOC_SMALL_OK ||
+        nalloc_small_thread_register(&small_runtime_, 0U, &owner_).outcome !=
+            NALLOC_SMALL_OK ||
+        nalloc_medium_allocate(&medium_runtime_, &owner_.domain, 0U, 0U, size_,
+                               &address)
+                .outcome != NALLOC_MEDIUM_OK) {
+      state.SkipWithError("abandoned medium lifecycle failed");
+      break;
+    }
+    benchmark::DoNotOptimize(address);
+  }
+  if (owner_.state == NALLOC_SMALL_THREAD_REGISTERED && address != 0U) {
+    benchmark::DoNotOptimize(
+        nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, address));
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(MediumRuntimeFixture, abandon_live_remote_return_reclaim)
     ->Arg(9)
     ->Arg(32)
     ->Arg(512);

@@ -178,10 +178,11 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_small_reaper_is_canonical(const nalloc_small_runtime *runtime,
                                  const nalloc_small_reaper *reaper);
 
-/* Claims at most one abandoned stable domain. Live slabs are drained but never
- * made allocatable by the reaper: the domain is republished ABANDONED until all
- * objects have returned. Proved-empty slabs/chunks are retired and the slot is
- * closed. RETRYABLE preserves CLAIMED progress for a later call. */
+/* Claims at most one abandoned stable domain. Live slabs and medium runs are
+ * reconciled but never made allocatable by the reaper: the domain is
+ * republished ABANDONED until all objects have returned. Proved-empty
+ * allocations/chunks are retired and the slot is closed. RETRYABLE preserves
+ * CLAIMED progress for a later call. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_reaper_try_reclaim(
     const nalloc_small_runtime *runtime, nalloc_small_reaper *reaper,
     uint8_t start_group, uint8_t group_budget);

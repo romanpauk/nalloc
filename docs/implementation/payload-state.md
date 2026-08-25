@@ -131,6 +131,6 @@ and the bounded unrolled dense operations.
 
 ## Next boundary
 
-Abandoned-domain recovery must classify live medium descriptors as well as
-slabs before an owner can close. Physical discard/decommit and retained-memory
-thresholds remain Phase 6 policy built on this mechanism.
+Abandoned-domain medium classification is complete in
+[abandoned-medium.md](abandoned-medium.md). Physical discard/decommit and
+retained-memory thresholds remain Phase 6 policy built on this mechanism.

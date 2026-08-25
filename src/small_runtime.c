@@ -1,6 +1,8 @@
 #include "nalloc/internal/small_runtime.h"
 
+#include "nalloc/internal/medium_runtime.h"
 #include "nalloc/internal/owner_recovery.h"
+#include "nalloc/internal/registry_plane.h"
 
 static nalloc_small_result
 nalloc_small_result_make(nalloc_small_outcome outcome,
@@ -547,6 +549,9 @@ nalloc_small_reaper_scan_slabs(const nalloc_small_runtime *runtime,
       if (outcome == NALLOC_SLAB_PROBE_NOT_TARGET) {
         continue;
       }
+      if (outcome == NALLOC_SLAB_PROBE_OTHER_ALLOCATION) {
+        continue;
+      }
       if (outcome != NALLOC_SLAB_PROBE_READY) {
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
@@ -577,6 +582,51 @@ nalloc_small_reaper_scan_slabs(const nalloc_small_runtime *runtime,
   }
   *has_live = live;
   return nalloc_small_result_make(NALLOC_SMALL_OK, NALLOC_VM_OK);
+}
+
+static nalloc_small_result
+nalloc_small_reaper_quarantine(const nalloc_geometry_layout *layout,
+                               nalloc_owner_token token) {
+  nalloc_owner_registry_record *record = NULL;
+  nalloc_owner_registry_snapshot snapshot;
+  if (!nalloc_registry_plane_resolve_token(layout, token, &record) ||
+      !nalloc_owner_registry_snapshot_read(record, &snapshot) ||
+      !nalloc_owner_token_equal(snapshot.token, token)) {
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID, NALLOC_VM_OK);
+  }
+  if (snapshot.state == NALLOC_OWNER_REGISTRY_QUARANTINED) {
+    return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+  }
+  return nalloc_small_result_make(nalloc_owner_registry_quarantine_active(
+                                      record, token) == NALLOC_OWNER_REGISTRY_OK
+                                      ? NALLOC_SMALL_QUARANTINED
+                                      : NALLOC_SMALL_INVALID,
+                                  NALLOC_VM_OK);
+}
+
+static nalloc_small_result
+nalloc_small_reaper_reconcile_medium(const nalloc_small_runtime *runtime,
+                                     nalloc_small_reaper *reaper,
+                                     bool *has_live) {
+  const nalloc_medium_runtime medium = {
+      runtime->layout, runtime->pool, runtime->backend,
+      runtime->claim_attempt_budget, runtime->reserved};
+  const nalloc_medium_result reconciled =
+      nalloc_medium_reconcile_abandoned(&medium, &reaper->domain, has_live);
+  switch (reconciled.outcome) {
+  case NALLOC_MEDIUM_OK:
+    return nalloc_small_result_make(NALLOC_SMALL_OK,
+                                    reconciled.operation_status);
+  case NALLOC_MEDIUM_RETRYABLE:
+    return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE,
+                                    reconciled.operation_status);
+  case NALLOC_MEDIUM_QUARANTINED:
+    return nalloc_small_reaper_quarantine(runtime->layout,
+                                          reaper->domain.arena.owner);
+  default:
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    reconciled.operation_status);
+  }
 }
 
 static nalloc_small_result nalloc_small_reaper_release_chunks(
@@ -638,8 +688,18 @@ nalloc_small_reaper_try_reclaim(const nalloc_small_runtime *runtime,
   nalloc_small_result result =
       nalloc_small_reaper_scan_slabs(runtime, reaper, &has_live);
   if (result.outcome != NALLOC_SMALL_OK) {
+    return result.outcome == NALLOC_SMALL_QUARANTINED
+               ? nalloc_small_reaper_quarantine(runtime->layout,
+                                                reaper->domain.arena.owner)
+               : result;
+  }
+  bool has_live_medium = false;
+  result =
+      nalloc_small_reaper_reconcile_medium(runtime, reaper, &has_live_medium);
+  if (result.outcome != NALLOC_SMALL_OK) {
     return result;
   }
+  has_live = has_live || has_live_medium;
   if (has_live) {
     const nalloc_owner_recovery_result abandoned =
         nalloc_owner_recovery_abandon_range(

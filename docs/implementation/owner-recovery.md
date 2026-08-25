@@ -1,7 +1,7 @@
 # Stable-domain owner recovery
 
 Status: implemented recovery, guarded manifest/registry resolution, node
-integration, and returned-run reconciliation, 2026-08-25
+integration, returned-run reconciliation, and medium-aware reaping, 2026-08-25
 
 This slice connects the owner registry, owned-chunk manifest, abandoned-domain
 set, guarded metadata plane, and owner-local page arena into a cold recovery
@@ -170,5 +170,7 @@ directory, and claim groups and prepares its complete registry range.
 [Production owner-domain registration](owner-domain.md) now replaces fixture
 records for fresh activation and final close. The Phase 3 small allocator can
 consume the recovered or freshly registered 80-byte arena through the same
-owner-local representation. Phase 4 now uses that representation only for
-exclusive reaper maintenance and never allocates from a recovered live slab.
+owner-local representation. Phase 4 and Phase 5 use that representation only
+for exclusive reaper maintenance and never allocate from a recovered live slab
+or medium run. The complete composition is recorded in
+[abandoned-medium.md](abandoned-medium.md).

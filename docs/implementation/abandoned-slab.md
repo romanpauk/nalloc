@@ -1,8 +1,9 @@
-# Abandoned small-slab reclamation
+# Abandoned owner reclamation
 
 Date: 2026-08-25
 
-Status: implemented and cold-payload validated; Phase 4 complete
+Status: slab and medium reconciliation implemented and cold-payload validated;
+Phase 4 complete and Phase 5 ownership boundary complete
 
 ## Stable-domain decision
 
@@ -33,10 +34,13 @@ For every described slab anchor, the sole reaper:
 4. retires descriptors and logical pages only for exact all-local-free and
    zero-remote state.
 
-If any live slab remains, the reaper republishes the reduced arena manifest and
-returns the same domain to `ABANDONED`. No recovered slab enters an active or
-partial allocation table. A later pass repeats this bounded transaction after
-more remote returns.
+It then drains one current returned-run snapshot and classifies every remaining
+medium descriptor through its external run head. Exact `LIVE`, `RETURNING`, and
+`RETURNED` states remain live for the pass; a later adoption drains completed
+returns. If any live slab or medium run remains, the reaper republishes the
+reduced arena manifest and returns the same domain to `ABANDONED`. No recovered
+allocation enters an active allocation table. A later pass repeats this bounded
+transaction after more remote returns.
 
 If every slab is empty, the reaper retires the empty chunks and closes the
 registry slot. Future registration activates a new nonwrapping token generation
@@ -109,9 +113,7 @@ Raw commands and variability are in
 
 ## Next boundary
 
-Cold-payload residency/page-fault behavior is now measured in
-[cold-payload.md](cold-payload.md). The current host exposes no suitable
-cache-to-cache counter, which remains a portability rerun. Phase 5's first
-explicit-context run-head integration is now complete in
-[medium-runtime.md](medium-runtime.md); medium-aware abandoned reaping is its
-next ownership-lifecycle boundary.
+Medium-aware reconciliation details and current measurements are in
+[abandoned-medium.md](abandoned-medium.md). The current host exposes no suitable
+cache-to-cache counter, which remains a portability rerun. Phase 5 next selects
+measured regime and alignment thresholds.

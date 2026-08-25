@@ -2,8 +2,8 @@
 
 Date: 2026-08-25
 
-Status: retained-payload Phase 5 checkpoint implemented; not a public allocator
-API
+Status: retained-payload and abandoned-owner Phase 5 checkpoints implemented;
+not a public allocator API
 
 ## Boundary
 
@@ -119,9 +119,11 @@ and remote lifecycle with the complete payload protected, full-chunk automatic
 drain/reuse, shared slab/run ownership, failure at run-plane/payload/descriptor
 commit boundaries, interior and duplicate pointer rejection, corrupt detached
 chain quarantine, quarantine with a paused publisher lease, and four-publisher
-fan-in racing bounded owner drains. The complete 321-test development,
-ASan+UBSan, and TSan suites pass. Clang-format, dependency-aware clang-tidy,
-dependency-free Release, and MinGW Windows x64 cross-compilation also pass.
+fan-in racing bounded owner drains. Medium-aware abandonment adds protected
+payload, corrupt-head quarantine, and four-publisher reaper-race coverage. The
+complete 326-test development, ASan+UBSan, and TSan suites pass. Clang-format,
+dependency-aware clang-tidy, dependency-free Release, and MinGW Windows x64
+cross-compilation also pass.
 
 Seven-repetition optimized WSL2 AArch64 median CPU times are:
 
@@ -144,8 +146,9 @@ Raw commands, variability, footprint, and assembly notes are in
 
 ## Next boundary
 
-1. Extend abandoned-domain reaping to classify and reconcile live medium run
-   descriptors alongside slabs before a domain can close.
-2. Generate and benchmark small/medium/large and alignment thresholds.
-3. Add fixed-geometry large extent zones and only then compose public C
+1. Generate and benchmark small/medium/large and alignment thresholds.
+2. Add fixed-geometry large extent zones and only then compose public C
    allocation semantics, usable-size queries, `calloc`, and `realloc`.
+
+Abandoned-owner composition is complete and recorded in
+[abandoned-medium.md](abandoned-medium.md).

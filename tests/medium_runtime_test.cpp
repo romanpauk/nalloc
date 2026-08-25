@@ -11,6 +11,7 @@
 #include "nalloc/internal/registry_plane.h"
 #include "nalloc/internal/run_plane.h"
 #include "nalloc/internal/small_runtime.h"
+#include "test-support/run_head_records.h"
 
 namespace {
 
@@ -152,6 +153,11 @@ TEST(MediumRuntime, FreezesCompactContextAndResultLayouts) {
             NALLOC_MEDIUM_INVALID);
   EXPECT_EQ(nalloc_medium_drain_returned(nullptr, nullptr).outcome,
             NALLOC_MEDIUM_INVALID);
+  bool unchanged_live = true;
+  EXPECT_EQ(nalloc_medium_reconcile_abandoned(nullptr, nullptr, &unchanged_live)
+                .outcome,
+            NALLOC_MEDIUM_INVALID);
+  EXPECT_TRUE(unchanged_live);
 }
 
 TEST_F(MediumRuntimePlatform, RejectsUnsupportedSizesAndPreservesOutput) {
@@ -257,6 +263,200 @@ TEST_F(MediumRuntimePlatform,
             NALLOC_SMALL_OK);
   EXPECT_EQ(nalloc_small_thread_close(&small_runtime_, &owner_).outcome,
             NALLOC_SMALL_OK);
+}
+
+TEST_F(MediumRuntimePlatform,
+       AbandonedReconciliationClassifiesLiveThenDrainsReturnedRunExternally) {
+  require_runtime(true);
+  constexpr std::size_t requested = 131072U;
+  const std::uintptr_t address = allocate(requested);
+  ASSERT_EQ(
+      nalloc_vm_protect(backend_, address, requested, NALLOC_VM_ACCESS_NONE),
+      NALLOC_VM_OK);
+
+  bool has_live = false;
+  nalloc_medium_result reconciled = nalloc_medium_reconcile_abandoned(
+      &medium_runtime_, &owner_.domain, &has_live);
+  EXPECT_EQ(reconciled.outcome, NALLOC_MEDIUM_OK);
+  EXPECT_EQ(reconciled.reclaimed_count, 0U);
+  EXPECT_TRUE(has_live);
+
+  ASSERT_EQ(nalloc_medium_deallocate(&medium_runtime_, &peer_.domain, address)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  has_live = true;
+  reconciled = nalloc_medium_reconcile_abandoned(&medium_runtime_,
+                                                 &owner_.domain, &has_live);
+  EXPECT_EQ(reconciled.outcome, NALLOC_MEDIUM_OK);
+  EXPECT_EQ(reconciled.reclaimed_count, 1U);
+  EXPECT_FALSE(has_live);
+
+  ASSERT_EQ(nalloc_vm_protect(backend_, address, requested,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+}
+
+TEST_F(MediumRuntimePlatform,
+       AbandonedReconciliationCoversEightChunkProductionCeiling) {
+  require_runtime();
+  constexpr std::size_t run_count = NALLOC_PAGE_ARENA_CHUNK_CAPACITY;
+  const std::size_t requested = layout_.page_size * NALLOC_CHUNK_PAGES;
+  std::array<std::uintptr_t, run_count> addresses{};
+  for (std::uintptr_t &address : addresses) {
+    address = allocate(requested);
+  }
+  ASSERT_EQ(owner_.domain.arena.chunk_count, NALLOC_PAGE_ARENA_CHUNK_CAPACITY);
+
+  bool has_live = false;
+  EXPECT_EQ(nalloc_medium_reconcile_abandoned(&medium_runtime_, &owner_.domain,
+                                              &has_live)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  EXPECT_TRUE(has_live);
+  for (const std::uintptr_t address : addresses) {
+    ASSERT_EQ(
+        nalloc_medium_deallocate(&medium_runtime_, &owner_.domain, address)
+            .outcome,
+        NALLOC_MEDIUM_OK);
+  }
+  has_live = true;
+  EXPECT_EQ(nalloc_medium_reconcile_abandoned(&medium_runtime_, &owner_.domain,
+                                              &has_live)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  EXPECT_FALSE(has_live);
+}
+
+TEST_F(MediumRuntimePlatform,
+       LiveAbandonedMediumRunIsRepublishedUntilFinalRemoteReturn) {
+  require_runtime(true);
+  constexpr std::size_t requested = 131072U;
+  const std::uintptr_t address = allocate(requested);
+  const nalloc_owner_token owner = owner_.domain.arena.owner;
+  ASSERT_EQ(
+      nalloc_vm_protect(backend_, address, requested, NALLOC_VM_ACCESS_NONE),
+      NALLOC_VM_OK);
+
+  nalloc_small_reaper reaper{};
+  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
+  ASSERT_EQ(nalloc_small_thread_abandon(&small_runtime_, &owner_).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(
+      nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper, 0U, 1U).outcome,
+      NALLOC_SMALL_NOT_EMPTY);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
+
+  nalloc_owner_registry_record *registry = nullptr;
+  ASSERT_TRUE(nalloc_registry_plane_resolve_token(&layout_, owner, &registry));
+  nalloc_owner_registry_snapshot snapshot{};
+  ASSERT_TRUE(nalloc_owner_registry_snapshot_read(registry, &snapshot));
+  EXPECT_EQ(snapshot.state, NALLOC_OWNER_REGISTRY_ABANDONED);
+
+  ASSERT_EQ(nalloc_medium_deallocate(&medium_runtime_, &peer_.domain, address)
+                .outcome,
+            NALLOC_MEDIUM_OK);
+  EXPECT_EQ(
+      nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper, 0U, 1U).outcome,
+      NALLOC_SMALL_OK);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
+  ASSERT_EQ(nalloc_vm_protect(backend_, address, requested,
+                              NALLOC_VM_ACCESS_READ_WRITE),
+            NALLOC_VM_OK);
+}
+
+TEST_F(MediumRuntimePlatform,
+       CorruptAbandonedMediumRunQuarantinesExactStableDomain) {
+  require_runtime();
+  const std::uintptr_t address = allocate(65537U);
+  const nalloc_owner_token owner = owner_.domain.arena.owner;
+  const nalloc_page_id page =
+      nalloc_geometry_page_id_unchecked(&layout_.geometry, address);
+  nalloc_run_head_record *run = nullptr;
+  ASSERT_TRUE(nalloc_run_plane_resolve(&layout_, page, &run));
+  ASSERT_TRUE(nalloc_test_run_head_corrupt_usable_size(run, UINT32_MAX));
+
+  nalloc_small_reaper reaper{};
+  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
+  ASSERT_EQ(nalloc_small_thread_abandon(&small_runtime_, &owner_).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(
+      nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper, 0U, 1U).outcome,
+      NALLOC_SMALL_QUARANTINED);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_CLAIMED);
+
+  nalloc_owner_registry_record *registry = nullptr;
+  ASSERT_TRUE(nalloc_registry_plane_resolve_token(&layout_, owner, &registry));
+  nalloc_owner_registry_snapshot snapshot{};
+  ASSERT_TRUE(nalloc_owner_registry_snapshot_read(registry, &snapshot));
+  EXPECT_EQ(snapshot.state, NALLOC_OWNER_REGISTRY_QUARANTINED);
+}
+
+TEST_F(MediumRuntimePlatform,
+       ConcurrentFinalMediumReturnsRaceWithReaperWithoutLoss) {
+  require_runtime(true);
+  constexpr std::size_t run_count = 64U;
+  constexpr std::size_t publisher_count = 4U;
+  const std::size_t requested = layout_.page_size * NALLOC_RUN_HEAD_MIN_PAGES;
+  std::array<std::uintptr_t, run_count> addresses{};
+  for (std::uintptr_t &address : addresses) {
+    address = allocate(requested);
+  }
+
+  nalloc_small_reaper reaper{};
+  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
+  ASSERT_EQ(nalloc_small_thread_abandon(&small_runtime_, &owner_).outcome,
+            NALLOC_SMALL_OK);
+
+  std::atomic<std::size_t> next{0U};
+  std::atomic<std::size_t> completed{0U};
+  std::atomic<std::size_t> failures{0U};
+  std::array<std::thread, publisher_count> publishers;
+  for (std::thread &publisher : publishers) {
+    publisher = std::thread([&] {
+      for (;;) {
+        const std::size_t index = next.fetch_add(1U, std::memory_order_relaxed);
+        if (index >= addresses.size()) {
+          break;
+        }
+        if (nalloc_medium_deallocate(&medium_runtime_, &peer_.domain,
+                                     addresses[index])
+                .outcome != NALLOC_MEDIUM_OK) {
+          failures.fetch_add(1U, std::memory_order_relaxed);
+        }
+      }
+      completed.fetch_add(1U, std::memory_order_release);
+    });
+  }
+
+  bool reclaimed = false;
+  constexpr std::size_t attempt_limit = 100000U;
+  for (std::size_t attempt = 0U; attempt < attempt_limit && !reclaimed;
+       ++attempt) {
+    const nalloc_small_result result =
+        nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper, 0U, 1U);
+    if (result.outcome != NALLOC_SMALL_NOT_EMPTY &&
+        result.outcome != NALLOC_SMALL_OK) {
+      ADD_FAILURE() << "unexpected reaper outcome "
+                    << static_cast<unsigned>(result.outcome);
+      break;
+    }
+    reclaimed = result.outcome == NALLOC_SMALL_OK;
+    if (!reclaimed) {
+      std::this_thread::yield();
+    }
+  }
+  for (std::thread &publisher : publishers) {
+    publisher.join();
+  }
+  if (!reclaimed) {
+    reclaimed =
+        nalloc_small_reaper_try_reclaim(&small_runtime_, &reaper, 0U, 1U)
+            .outcome == NALLOC_SMALL_OK;
+  }
+  EXPECT_EQ(completed.load(std::memory_order_acquire), publisher_count);
+  EXPECT_EQ(failures.load(std::memory_order_relaxed), 0U);
+  EXPECT_TRUE(reclaimed);
+  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
 }
 
 TEST_F(MediumRuntimePlatform, AllocationDrainsReturnedFullChunkBeforeRefill) {

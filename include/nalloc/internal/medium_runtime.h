@@ -70,6 +70,17 @@ nalloc_medium_deallocate(const nalloc_medium_runtime *runtime,
 NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result nalloc_medium_drain_returned(
     const nalloc_medium_runtime *runtime, nalloc_owner_domain *owner);
 
+/* Cold abandoned-owner composition. It first drains one current returned-run
+ * snapshot, then classifies every remaining page-run descriptor in the
+ * bounded owner arena. A live or in-flight remote return sets has_live; an
+ * all-empty domain leaves it false. QUARANTINED requires the exact registry
+ * domain to remain terminal; returned-chain failure may have already published
+ * that state, otherwise the composing caller owns it. Output remains unchanged
+ * on failure. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result
+nalloc_medium_reconcile_abandoned(const nalloc_medium_runtime *runtime,
+                                  nalloc_owner_domain *owner, bool *has_live);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

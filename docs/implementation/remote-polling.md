@@ -95,4 +95,6 @@ and empty-only reclamation in [abandoned-slab.md](abandoned-slab.md).
 [cold-payload.md](cold-payload.md) completes the available Phase 4 platform
 evidence. The first explicit-context Phase 5 checkpoint is now recorded in
 [medium-runtime.md](medium-runtime.md); external commitment state and
-medium-aware abandoned reaping remain.
+medium-aware abandoned reaping are complete in
+[payload-state.md](payload-state.md) and
+[abandoned-medium.md](abandoned-medium.md).

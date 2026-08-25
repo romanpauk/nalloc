@@ -23,6 +23,8 @@ size_t nalloc_test_run_head_record_alignment(void);
 /* Quiescent corruption/generation-boundary hooks. */
 bool nalloc_test_run_head_force_raw(uint32_t record_index, uint64_t raw);
 bool nalloc_test_run_head_load_raw(uint32_t record_index, uint64_t *raw);
+bool nalloc_test_run_head_corrupt_usable_size(nalloc_run_head_record *record,
+                                              uint32_t usable_size);
 
 #ifdef __cplusplus
 } // extern "C"

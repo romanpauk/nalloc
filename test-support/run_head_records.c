@@ -55,3 +55,12 @@ bool nalloc_test_run_head_load_raw(uint32_t record_index, uint64_t *raw) {
   *raw = atomic_load_explicit(&record->word, memory_order_relaxed);
   return true;
 }
+
+bool nalloc_test_run_head_corrupt_usable_size(nalloc_run_head_record *record,
+                                              uint32_t usable_size) {
+  if (record == NULL) {
+    return false;
+  }
+  record->usable_size = usable_size;
+  return true;
+}
