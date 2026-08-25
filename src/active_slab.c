@@ -329,12 +329,7 @@ bool nalloc_active_slab_retire_known_empty(nalloc_active_slab_table *table,
   if (!nalloc_slab_retire_empty(arena, layout, size_class, anchor)) {
     return false;
   }
-  if (nalloc_page_id_equal(table->by_class[size_class.value], anchor)) {
-    table->by_class[size_class.value] = nalloc_page_id_invalid();
-  }
-  if (nalloc_page_id_equal(table->partial_hint[size_class.value], anchor)) {
-    table->partial_hint[size_class.value] = nalloc_page_id_invalid();
-  }
+  nalloc_active_slab_forget_unchecked(table, size_class, anchor);
   return true;
 }
 

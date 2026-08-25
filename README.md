@@ -41,8 +41,12 @@ abandoned set, and slot pool, and prepares every assigned registry page before
 publishing direct scans. Compact production owner-domain registration now
 acquires and activates those node slots, exposes the existing 80-byte page
 arena as owner-local state, and returns a slot only after nonblocking final
-close proves publishers and returned runs quiescent. No allocation API exists
-yet.
+close proves publishers and returned runs quiescent. Phase 3 now composes these
+pieces with every generated C40 slab class in an explicit-context small-runtime
+engine: an exact 416-byte pointer-free owner state, bounded automatic chunk
+refill, arithmetic same-owner free routing, density policy, and complete close.
+Remote free and normal-signature allocation/TLS bootstrap remain later phases;
+no public allocation API exists yet.
 
 Start with:
 

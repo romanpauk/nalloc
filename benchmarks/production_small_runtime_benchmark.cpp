@@ -1,0 +1,95 @@
+#include <array>
+#include <cstdint>
+
+#include <benchmark/benchmark.h>
+
+#include "nalloc/internal/small_runtime.h"
+
+namespace {
+
+class SmallRuntimeFixture : public benchmark::Fixture {
+public:
+  void SetUp(const benchmark::State &state) override {
+    backend_ = nalloc_vm_platform_backend();
+    size_class_ =
+        nalloc_class_id_make(static_cast<std::uint8_t>(state.range(0)));
+    if (backend_ == nullptr ||
+        nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
+                                         &layout_) != NALLOC_VM_OK ||
+        nalloc_node_pool_bootstrap(
+            backend_, &layout_,
+            {0U, 1U, 0U, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX}, &pool_)
+                .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY) {
+      return;
+    }
+    for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
+      const nalloc_class_id size_class = nalloc_class_id_make(value);
+      const std::uint16_t slots = nalloc_size_class_slot_count(
+          nalloc_size_class_record_for(size_class));
+      density_[value] = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U),
+                         false, 0U};
+    }
+    runtime_ = {&layout_, &pool_, backend_, density_.data(), 1U, 0U};
+    std::uintptr_t address = 0U;
+    size_ = nalloc_size_class_size(nalloc_size_class_record_for(size_class_));
+    ready_ = nalloc_small_thread_initialize(&thread_) &&
+             nalloc_small_thread_register(&runtime_, 0U, &thread_).outcome ==
+                 NALLOC_SMALL_OK &&
+             nalloc_small_allocate_slow(&runtime_, &thread_, size_, &address)
+                     .outcome == NALLOC_SMALL_OK;
+    if (ready_) {
+      nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+    }
+  }
+
+  void TearDown(const benchmark::State &) override {
+    if (ready_) {
+      benchmark::DoNotOptimize(nalloc_small_thread_close(&runtime_, &thread_));
+    }
+    if (nalloc_node_pool_has_reservation(&pool_)) {
+      benchmark::DoNotOptimize(nalloc_node_pool_release(backend_, &pool_));
+    }
+    if (nalloc_geometry_layout_has_reservations(&layout_)) {
+      benchmark::DoNotOptimize(
+          nalloc_geometry_layout_release(backend_, &layout_));
+    }
+  }
+
+protected:
+  const nalloc_vm_backend *backend_{};
+  nalloc_geometry_layout layout_{};
+  nalloc_node_pool pool_{};
+  std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
+  nalloc_small_runtime runtime_{};
+  nalloc_small_thread thread_{};
+  nalloc_class_id size_class_{nalloc_class_id_invalid()};
+  std::size_t size_{};
+  bool ready_{};
+};
+
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return_unchecked)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("small-runtime setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    std::uintptr_t address = 0U;
+    if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+      state.SkipWithError("small-runtime active allocation failed");
+      break;
+    }
+    benchmark::DoNotOptimize(address);
+    nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, allocate_return_unchecked)
+    ->Arg(0)
+    ->Arg(3)
+    ->Arg(15)
+    ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
+
+} // namespace

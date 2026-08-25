@@ -135,8 +135,8 @@ Raw commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-Phase 2 now has a complete production path from guarded node bootstrap through
+Phase 2 has a complete production path from guarded node bootstrap through
 owner registration, owned chunks/page runs, abandonment/recovery, and final
-slot reuse. The next bounded package is the Phase 3 single-thread small
-allocator: one class first, with an owner-local active slab ID and external
-bitmap/descriptor state before generated-class expansion.
+slot reuse. Phase 3 now consumes this mechanism in the
+[explicit small-runtime engine](small-runtime.md). Phase 4's remote-free and
+thread-abandonment lifecycle is next.

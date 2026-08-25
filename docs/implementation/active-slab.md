@@ -3,11 +3,11 @@
 Date: 2026-08-25
 
 Status: implemented selected-slab lookup, owner-local density hints, exact
-overflow repair, refill, and empty retirement
+overflow repair, refill, empty retirement, and small-runtime composition
 
 ## Boundary and ownership
 
-`nalloc_active_slab_table` is caller-owned thread state containing two compact
+`nalloc_active_slab_table` is owner-thread state containing two compact
 ID arrays and one overflow mask:
 
 ```text
@@ -18,11 +18,12 @@ total                             328 bytes
 ```
 
 It stores no metadata pointer, payload pointer, object cache, counter, lock, or
-atomic object. The future runtime may place this table in TLS beside the
-80-byte owner domain and a compact node identifier. This mechanism leaves
-placement to that runtime: different threads' mutable tables must not share a
-cache line. The active array remains first, so its common indexed load is
-unchanged by the cold hint state.
+atomic object. The implemented small runtime places this table first in a
+pointer-free 416-byte state beside the 80-byte owner domain and an eight-byte
+bounded claim cursor/lifecycle tail. A later TLS wrapper can embed that exact
+representation. Different threads' mutable states must not share a cache line.
+The active array remains first, so its common indexed load is unchanged by the
+cold hint state.
 
 The registered owner thread exclusively writes the table, its page arena, and
 the selected slab's local bitmap. Refill and retirement are cold policy calls.
@@ -113,8 +114,9 @@ slab. Its 3.6/29.0-us one/eight-chunk GCC result rejected that design: even a
 256-slot slab would amortize roughly 14/113 ns per allocation, and one-slot
 classes would pay the complete scan. The second 160-byte hint array is therefore
 accepted by measured evidence. Hint selection is about 35 times cheaper than
-the one-chunk exact scan. This is still caller-owned runtime fixture state, not
-an actual TLS access or complete `malloc` path.
+the one-chunk exact scan. The active-only measurement used caller-owned fixture
+state; the integrated engine remains explicit-context state, not an actual TLS
+access or complete public `malloc` path.
 
 The density package grows the active-slab object from 1,248/1,188 to
 3,044/3,160 text bytes with GCC/Clang, the slab object from 2,616/2,708 to
@@ -135,7 +137,8 @@ Current density results are in
 
 ## Next boundary
 
-Join the active/density table, owner domain, node choice, and arena refill in a
-caller-owned runtime thread state, then expose the prefixed small-only API.
-Threshold tables and hysteresis remain tunable policy; remote return remains a
-Phase 4 lifecycle rather than being added to the single-thread API implicitly.
+The active/density table is now joined with owner registration, node-pool
+resolution, bounded arena refill, generic free routing, and complete close in
+[small-runtime.md](small-runtime.md). The next boundary is Phase 4's remote
+return and thread-abandonment lifecycle. Threshold tables and hysteresis remain
+tunable policy; normal-signature allocation and TLS bootstrap remain Phase 7.

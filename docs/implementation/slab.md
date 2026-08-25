@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: implemented mechanism for all generated C40 classes; active-slab and
-density policy are integrated separately; remote-free lifecycle and public API
-remain later work
+Status: implemented mechanism for all generated C40 classes and composed into
+the explicit small runtime; remote-free lifecycle and public API remain later
+work
 
 ## Boundary and ownership
 
@@ -189,8 +189,10 @@ Raw environment, commands, variability, footprint, and assembly notes are in
 
 ## Next boundary
 
-The active-slab package now supplies the compact C40 active/hint arrays,
+The active-slab package supplies the compact C40 active/hint arrays,
 selected-slab reuse, density selection, exact repair, randomized single-thread
-coverage, assembly inspection, and `.text` comparison. Compose this state with
-the production owner domain and expose the prefixed small-only API next.
-Concurrent remote free remains explicitly deferred to Phase 4.
+coverage, assembly inspection, and `.text` comparison. The
+[small-runtime integration](small-runtime.md) now composes it with the
+production owner domain and bounded node-backed refill. Concurrent remote free
+remains explicitly deferred to Phase 4; normal-signature allocation remains
+Phase 7.

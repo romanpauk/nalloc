@@ -29,6 +29,7 @@ add_executable(
   production_run_head_benchmark.cpp
   production_run_plane_benchmark.cpp
   production_slab_benchmark.cpp
+  production_small_runtime_benchmark.cpp
   production_returned_run_benchmark.cpp
   reciprocal_benchmark.cpp
   production_size_class_benchmark.cpp

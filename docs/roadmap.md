@@ -1,8 +1,8 @@
 # nalloc implementation roadmap
 
-Status: proposed, 2026-08-24
+Status: implemented through Phase 3, 2026-08-25
 
-Implementation status: Phases 0, 1, and 2 are complete; Phase 3 is in progress.
+Implementation status: Phases 0 through 3 are complete; Phase 4 is next.
 Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
 slot-index, and Linux discard/refault results; cross-platform runtime probes
@@ -44,8 +44,11 @@ owner-local slab lifecycle for every generated C40 class. Its 328-byte C40
 active/hint table, selected-slab reuse, transactional refill,
 active/known-empty retirement, derived full/dense/sparse/empty categories,
 full-to-partial hints, exact overflow repair, and randomized density model are
-implemented. Runtime thread state composition and the prefixed small-only API
-remain.
+implemented. The explicit-context small-runtime engine now composes that table
+with the owner domain, bounded chunk refill, generic local-free routing, and
+complete close in an exact 416-byte owner-thread state. Normal-signature C
+allocation symbols, implicit process bootstrap, and TLS placement deliberately
+remain Phase 7 work so validation executables cannot interpose themselves.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -295,13 +298,14 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 
 - Generated slab-shape table and direct owner-local shadow.
 - Thread state with owner token, one active page ID/class, one partial hint per
-  class, and a repair mask. The 328-byte policy table is implemented; runtime
-  TLS composition with the owner domain remains.
+  class, and a repair mask. The 328-byte policy table is first in the exact
+  416-byte pointer-free owner-thread state.
 - Slab create/publish, local allocate/free, selected-slab refill, and active
   empty reuse are implemented.
 - Owner-local dense/full/sparse/empty categories, direct hints, and exact
   overflow repair are implemented without per-slab category fields.
-- Small-only prefixed `nalloc_malloc/free`; other regimes fail clearly.
+- Explicit-context small allocation/free engine; unsupported regimes fail
+  clearly. Normal-signature prefixed symbols and TLS bootstrap remain Phase 7.
 - Cold/noinline slow paths.
 
 ### Verification
@@ -317,8 +321,9 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 
 - Active allocation/local free contain no atomic, lock, global write, or payload
   bookkeeping access.
-- TLS keeps the 160-byte active array first and adds only the measured 160-byte
-  hint array plus eight-byte repair mask before runtime owner/node state.
+- The future TLS object can use the implemented layout directly: the 160-byte
+  active array remains first, followed by the measured 160-byte hint array,
+  eight-byte repair mask, 80-byte owner domain, and eight-byte cursor/state.
 - No per-object pointer cache.
 - Fast-path code fits the Phase 0A budget.
 
@@ -540,8 +545,10 @@ flags, allocator revision, affinity, page size, and THP state.
 12. **Local slab:** guarded C40 slab records, create/publish, owner-local
     allocation/free, payload commitment, empty retirement, compact active/hint
     policy state, density selection, exact overflow repair, and randomized model
-    stress are complete. Runtime thread-state composition and the prefixed small
-    API remain.
+    stress are complete. The exact 416-byte pointer-free thread state, immutable
+    runtime context, automatic bounded chunk refill, arithmetic local-free
+    routing, and nonblocking close complete the explicit small-runtime engine.
+    Public normal-signature allocation symbols remain Phase 7.
 13. **Abandoned ownership:** registry state, bounded node-local discovery, and
     the compact immutable owned-chunk manifest are complete and connected to
     exact arena validation, rollback signaling, and stable-domain reactivation

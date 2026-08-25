@@ -81,6 +81,20 @@ nalloc_active_slab_note_return_unchecked(nalloc_active_slab_table *table,
   table->partial_hint[size_class.value] = anchor;
 }
 
+/* Owner-only cleanup after the exact slab was already retired. Repair bits are
+ * advisory and may remain until the complete table is reset or rescanned. */
+static inline void
+nalloc_active_slab_forget_unchecked(nalloc_active_slab_table *table,
+                                    nalloc_class_id size_class,
+                                    nalloc_page_id anchor) {
+  if (nalloc_page_id_equal(table->by_class[size_class.value], anchor)) {
+    table->by_class[size_class.value] = nalloc_page_id_invalid();
+  }
+  if (nalloc_page_id_equal(table->partial_hint[size_class.value], anchor)) {
+    table->partial_hint[size_class.value] = nalloc_page_id_invalid();
+  }
+}
+
 /* Common same-owner return after descriptor routing established the exact
  * class, anchor, and object start. */
 static inline void nalloc_active_slab_return_local_unchecked(

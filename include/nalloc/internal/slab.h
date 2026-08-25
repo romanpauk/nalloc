@@ -34,20 +34,32 @@ typedef struct {
   uint8_t reserved[2];
 } nalloc_slab_local_return;
 
+typedef struct {
+  nalloc_page_id anchor;
+  nalloc_class_id size_class;
+  uint8_t reserved;
+  uint16_t available;
+  uint16_t remote_pending;
+} nalloc_slab_snapshot;
+
 typedef uint8_t nalloc_slab_probe_outcome;
 
 #define NALLOC_SLAB_PROBE_NOT_TARGET UINT8_C(0)
 #define NALLOC_SLAB_PROBE_READY UINT8_C(1)
 #define NALLOC_SLAB_PROBE_INVALID UINT8_C(2)
+#define NALLOC_SLAB_PROBE_OTHER_ALLOCATION UINT8_C(3)
 
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_slab_result) == 2U);
 static_assert(sizeof(nalloc_slab_local_return) == 8U);
+static_assert(sizeof(nalloc_slab_snapshot) == 12U);
 #else
 _Static_assert(sizeof(nalloc_slab_result) == 2U,
                "slab slow-path results remain compact");
 _Static_assert(sizeof(nalloc_slab_local_return) == 8U,
                "local return routing remains compact");
+_Static_assert(sizeof(nalloc_slab_snapshot) == 12U,
+               "cold slab snapshots contain no pointers");
 #endif
 
 static inline nalloc_local_bitmap *
@@ -117,6 +129,13 @@ nalloc_slab_local_probe_checked(const nalloc_geometry_layout *layout,
                                 nalloc_owner_token owner,
                                 nalloc_class_id size_class, nalloc_page_id page,
                                 uint16_t *available);
+/* Class-agnostic owner scan used for bounded thread teardown. Interior slab
+ * pages and unused descriptors are NOT_TARGET; other allocation regimes are
+ * reported separately. Output changes only for READY. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_slab_probe_outcome
+nalloc_slab_snapshot_checked(const nalloc_geometry_layout *layout,
+                             nalloc_owner_token owner, nalloc_page_id page,
+                             nalloc_slab_snapshot *snapshot);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_slab_return_local_checked(const nalloc_geometry_layout *layout,
                                  nalloc_owner_token owner, uintptr_t address);

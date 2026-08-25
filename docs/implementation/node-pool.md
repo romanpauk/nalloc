@@ -126,6 +126,6 @@ Raw commands, variability, sizes, and assembly notes are in
 ## Next boundary
 
 Production owner registration and final close now consume this node in
-[owner-domain.md](owner-domain.md). The next boundary is the Phase 3
-single-thread small allocator, beginning with one class and one owner-local
-active slab ID.
+[owner-domain.md](owner-domain.md), and Phase 3 composes that domain with every
+C40 slab class in [small-runtime.md](small-runtime.md). Phase 4's remote-free
+and thread-abandonment lifecycle is next.

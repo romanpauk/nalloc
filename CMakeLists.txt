@@ -139,6 +139,7 @@ add_library(
     include/nalloc/internal/slab.h
     include/nalloc/internal/slab_density.h
     include/nalloc/internal/slab_plane.h
+    include/nalloc/internal/small_runtime.h
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
     src/abandoned_set.c
@@ -173,6 +174,7 @@ add_library(
     src/slab.c
     src/slab_density.c
     src/slab_plane.c
+    src/small_runtime.c
     src/size_class.c
     src/vm.c
     src/vm_platform.c

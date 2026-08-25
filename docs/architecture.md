@@ -1,6 +1,6 @@
 # nalloc architecture
 
-Status: proposed baseline, 2026-08-24
+Status: implemented through Phase 3, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -11,10 +11,9 @@ acceptance gates are in [roadmap.md](roadmap.md).
 At initial design time the repository contained one commit and a two-line
 README, so there were no pre-existing implementation conventions to preserve.
 The repository now has the Phase 0 CMake, quality, test, benchmark, and reporting
-foundation, isolated Phase 0A experiments, the complete Phase 1 production
-mechanisms, and the Phase 2 VM/guarded-geometry bootstrap plus lazy metadata
-commit hierarchy. The current
-implementation boundary is tracked in
+foundation, isolated Phase 0A experiments, the complete Phase 1 and Phase 2
+production mechanisms, and the Phase 3 explicit-context small-runtime engine.
+The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
 
@@ -593,22 +592,34 @@ implemented in [implementation/slab.md](implementation/slab.md). Lifecycle
 remains later work. Density is deliberately not persisted in each slab record:
 owner policy derives it from exact external bitmap occupancy. The 328-byte
 active/hint table and its cold refill transaction are implemented in
-[implementation/active-slab.md](implementation/active-slab.md).
+[implementation/active-slab.md](implementation/active-slab.md). The
+explicit-context integration of owner registration, automatic chunk refill,
+generic local-free routing, and complete close is implemented in
+[implementation/small-runtime.md](implementation/small-runtime.md).
 
 ### 8.2 Local allocation
 
-Thread state has one 32-bit active anchor per class (160 bytes for 40 classes),
-one 160-byte partial-hint array, an eight-byte repair mask, owner token, and NUMA
-pool ID. There is no object-pointer cache. Exact descriptor/bitmap scanning was
+The implemented owner-thread state is exactly 416 bytes and contains no
+pointer: a 328-byte active/hint policy table first, an 80-byte owner domain,
+and eight bytes of bounded claim cursor and lifecycle state. The future TLS
+wrapper can embed this representation without changing active-ID offset zero;
+the current engine accepts it explicitly so no global singleton or TLS model is
+prematurely fixed. Geometry, node pool, VM backend, and 40 density records live
+in a separate read-only context that outlives registered threads. There is no
+object-pointer cache. Exact descriptor/bitmap scanning was
 rejected as the ordinary refill path after measuring 3.80 us for one described
 chunk and 31.4 us for eight with optimized GCC. The accepted direct hint plus
 owner-only benchmark reset costs 110 ns and does not change active allocation.
 
-The implemented table is caller-owned state rather than a process-global TLS
-symbol, allowing the later runtime/interposition layer to choose TLS model and
-lifetime. Its inline attempt adds one indexed ID load before the existing local
-bitmap path. Cold refill validates and reuses the selected slab or publishes a
-new ID only after transactional slab creation and the first allocation succeed.
+The inline integrated attempt performs generic size-to-class mapping, adds one
+indexed ID load, and then uses the existing local bitmap path. Cold refill
+validates and reuses the selected slab or publishes a new ID only after
+transactional slab creation and the first allocation succeed. If the arena has
+no logical capacity, one call makes at most one bounded claim-directory search
+and one slab retry; it does not poll another allocator thread. Each owner holds
+at most eight 2-MiB chunks. Sparse fallback is suppressed while the arena can
+still grow so allocation prefers physically denser existing pages before
+accepting sparse reuse at the hard owner-capacity boundary.
 When a non-active full slab first becomes partial, same-owner free publishes its
 anchor into the class hint. Overwriting a different unconsumed hint sets the
 class repair bit, so a later cold exact scan cannot permanently lose the older
@@ -1215,6 +1226,23 @@ void  nalloc_deallocate_known_class(void *pointer,
 Lower layers expose class/slab/page operations only to policy and never call
 public allocation. `calloc` checks multiplication; fresh-zero state may avoid
 clearing. `realloc` uses descriptor-derived usable size, never a header.
+
+Before those normal-signature symbols and process/TLS bootstrap are introduced,
+the Phase 3 internal engine exposes explicit ownership and lifetime:
+
+```c
+nalloc_small_thread_register(runtime, start_slot, thread);
+nalloc_small_allocate_unchecked(thread, layout, size, &address);
+nalloc_small_allocate_slow(runtime, thread, size, &address);
+nalloc_small_deallocate_unchecked(thread, layout, address);
+nalloc_small_thread_close(runtime, thread);
+```
+
+Unchecked operations require a canonical registered owner thread, a supported
+small size, and (for free) a valid live same-owner slab object start. Checked
+cold boundaries validate those preconditions. The explicit API is not a second
+public allocator API; Phase 7 will own bootstrap, TLS, recursion, teardown, and
+normal C ABI semantics.
 
 ### 14.2 C++
 

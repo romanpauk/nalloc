@@ -34,6 +34,7 @@ add_executable(
   run_plane_test.cpp
   slab_test.cpp
   slab_density_test.cpp
+  small_runtime_test.cpp
   returned_run_test.cpp
   bitmap_model_test.cpp
   discard_model_test.cpp

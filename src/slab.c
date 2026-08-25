@@ -200,6 +200,59 @@ static nalloc_slab_probe_outcome nalloc_slab_probe_invalid(void) {
   return NALLOC_SLAB_PROBE_INVALID;
 }
 
+nalloc_slab_probe_outcome
+nalloc_slab_snapshot_checked(const nalloc_geometry_layout *layout,
+                             nalloc_owner_token owner, nalloc_page_id page,
+                             nalloc_slab_snapshot *snapshot) {
+  nalloc_page_descriptor descriptor;
+  if (snapshot == NULL || !nalloc_slab_page_geometry_is_supported(layout) ||
+      !nalloc_slab_descriptor_read(layout, page, &descriptor)) {
+    return nalloc_slab_probe_invalid();
+  }
+  const nalloc_page_kind kind = nalloc_page_descriptor_kind(descriptor);
+  if (kind == NALLOC_PAGE_KIND_UNUSED) {
+    return NALLOC_SLAB_PROBE_NOT_TARGET;
+  }
+  if (kind != NALLOC_PAGE_KIND_SLAB) {
+    return NALLOC_SLAB_PROBE_OTHER_ALLOCATION;
+  }
+  if (!nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
+                                owner)) {
+    return nalloc_slab_probe_invalid();
+  }
+  const nalloc_class_id size_class =
+      nalloc_page_descriptor_slab_class(descriptor);
+  const nalloc_size_class_record *const size_record =
+      nalloc_size_class_record_checked(size_class);
+  nalloc_page_id anchor = nalloc_page_id_invalid();
+  if (size_record == NULL ||
+      !nalloc_geometry_page_id_in_same_chunk_checked(
+          &layout->geometry, page,
+          nalloc_page_descriptor_slab_anchor(descriptor), &anchor) ||
+      !nalloc_slab_descriptor_matches(descriptor, owner, size_class, anchor)) {
+    return nalloc_slab_probe_invalid();
+  }
+  if (!nalloc_page_id_equal(page, anchor)) {
+    return NALLOC_SLAB_PROBE_NOT_TARGET;
+  }
+  nalloc_slab_plane_records records;
+  if (!nalloc_slab_plane_resolve(layout, anchor, &records) ||
+      !nalloc_local_bitmap_is_canonical(records.local) ||
+      records.local->slot_count != nalloc_size_class_slot_count(size_record)) {
+    return nalloc_slab_probe_invalid();
+  }
+  const nalloc_slab_snapshot candidate = {
+      .anchor = anchor,
+      .size_class = size_class,
+      .reserved = 0U,
+      .available = nalloc_local_bitmap_available(records.local),
+      .remote_pending = nalloc_remote_bitmap_pending(records.remote,
+                                                     records.local->word_count),
+  };
+  *snapshot = candidate;
+  return NALLOC_SLAB_PROBE_READY;
+}
+
 nalloc_slab_probe_outcome nalloc_slab_local_probe_checked(
     const nalloc_geometry_layout *layout, nalloc_owner_token owner,
     nalloc_class_id size_class, nalloc_page_id page, uint16_t *available) {
