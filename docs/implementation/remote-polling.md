@@ -13,9 +13,11 @@ queue, pointer, or new metadata plane was added. Instead, an owner whose inline
 allocation missed polls external slab metadata on the refill path.
 
 The owner alone advances a 12-bit round-robin cursor, acquire-drains remote
-words, merges its local bitmaps, and publishes ordinary partial-slab hints. The
+words, merges its local bitmaps, and updates complete candidate chains. The
 cursor occupies previously unused high bits of the existing 64-bit active
-policy word. The low C40 bits remain density-repair flags, so the active table
+policy word. A full-to-partial drain links the slab into its complete owner
+candidate chain. The low C40 bits remain density-reorder flags, so the active
+table
 stays 328 bytes and complete thread state stays 416 bytes.
 
 ## Bounded policy

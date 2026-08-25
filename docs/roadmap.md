@@ -43,11 +43,12 @@ guarded production node pool with failure cleanup. Production owner-domain
 registration and nonblocking final slot reuse remove the last fixture boundary
 before Phase 3. Phase 3 now has guarded local/remote slab-record mapping and an
 owner-local slab lifecycle for every generated C40 class. Its 328-byte C40
-active/hint table, selected-slab reuse, transactional refill,
+active/candidate table, selected-slab reuse, transactional refill,
 active/known-empty retirement, derived full/dense/sparse/empty categories,
-full-to-partial hints, exact overflow repair, and randomized density model are
-implemented. The explicit-context small-runtime engine now composes that table
-with the owner domain, bounded chunk refill, generic local-free routing, and
+complete transition-maintained candidate chains, density reorder, direct cold
+unlink, and randomized density model are implemented. The explicit-context
+small-runtime engine now composes that table with the owner domain, bounded
+chunk refill, generic local-free routing, and
 complete close in an exact 416-byte owner-thread state. Normal-signature C
 allocation symbols, implicit process bootstrap, and TLS placement were
 deliberately deferred to Phase 7 so validation executables could not interpose
@@ -155,6 +156,11 @@ is explicitly needed to settle a listed decision.
     VM calls may block and are reported separately.
 12. A state owned by another thread is skipped, not polled. Stalled-thread
     injection is required for every new shared lifecycle.
+13. Structure every repeated production path as prepare, consume, transition:
+    validate and publish a complete epoch once, consume it with unchecked
+    bounded operations, and enter an out-of-line transition only on an explicit
+    exhaustion/lifecycle signal. Shared mutation requires an acquired/versioned
+    snapshot or atomic claim rather than an owner-only epoch.
 
 ## 2. Phase 0: project and measurement foundation
 
@@ -378,14 +384,14 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 ### Deliverables
 
 - Generated slab-shape table and direct owner-local shadow.
-- Thread state with owner token, one active page ID/class, one partial hint per
-  class, and a packed repair/cursor word. The 328-byte policy table is first in
-  the exact
-  416-byte pointer-free owner-thread state.
+- Thread state with owner token, one active page ID/class, one candidate-chain
+  head per class, and a packed reorder/cursor word. The 328-byte policy table is
+  first in the exact 416-byte pointer-free owner-thread state.
 - Slab create/publish, local allocate/free, selected-slab refill, and active
   empty reuse are implemented.
-- Owner-local dense/full/sparse/empty categories, direct hints, and exact
-  overflow repair are implemented without per-slab category fields.
+- Owner-local dense/full/sparse/empty categories, complete compact-ID candidate
+  chains, density reorder, and direct retirement unlink are implemented without
+  per-slab category fields or allocation-policy reconstruction scans.
 - Explicit-context small allocation/free engine; unsupported regimes fail
   clearly. Normal-signature prefixed symbols and TLS bootstrap remain Phase 7.
 - Cold/noinline slow paths.
@@ -404,8 +410,8 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 - Active allocation/local free contain no atomic, lock, global write, or payload
   bookkeeping access.
 - The future TLS object can use the implemented layout directly: the 160-byte
-  active array remains first, followed by the measured 160-byte hint array,
-  eight-byte repair/cursor word, 80-byte owner domain, and eight-byte
+  active array remains first, followed by the measured 160-byte candidate-head
+  array, eight-byte reorder/cursor word, 80-byte owner domain, and eight-byte
   claim/state tail.
 - No per-object pointer cache.
 - Fast-path code fits the Phase 0A budget.
@@ -679,7 +685,8 @@ interposition compatibility and C++.
 The exact `libnalloc.so` target exports prefixed and normal malloc-family names
 from one implementation, bootstraps a 1,024-byte process composition root
 without public allocation, and registers the existing 416-byte owner state in
-initial-exec TLS. Singleton publication is one-writer release/acquire; a
+initial-exec TLS beside a 24-byte prepared return lane. Singleton publication
+is one-writer release/acquire; a
 contender never spins, while a registered thread performs no singleton atomic
 on ordinary malloc/free. A real CTest child not linked to nalloc reaches the DSO
 through `LD_PRELOAD`, covers C allocation semantics, and exercises remote free
@@ -692,15 +699,20 @@ gates before general interposition. The contract and evidence are in
 The first measured fast-path pass is complete: public free reuses its derived
 page and loaded descriptor, while the one public malloc path inlines trusted
 dispatch and retains out-of-line refill/regime work. The subsequent compact
-owner-local partial-slab index is also complete. It builds density-ordered
-compact-ID links during one exact repair and consumes later candidates in O(1),
-using existing external local-record padding and no additional TLS/mapped
-metadata. Seven pinned runs leave 64-byte batch-1 counters unchanged and cut
-batch-1,024 cycles 39.9%, from 466.0 to 280.1 million. This is 3.3% fewer cycles
-than jemalloc in the same narrow workload, though nalloc still executes 46.6%
-more instructions. Representative-class/live-batch coverage and multithread
-local/remote workloads are the next performance checkpoints; compatibility
-checkpoints follow the performance loop.
+owner-local candidate chain is also complete. Every full-to-partial transition
+adds its compact ID, later occupancy changes request density reorder of only
+that complete chain, and retirement unlinks directly. It uses four bytes of
+existing external local-record padding and no additional TLS/mapped metadata;
+allocation policy no longer reconstructs candidates by scanning an owner
+arena. The severe 4--32-KiB repeated-refill scan cliff is removed. A subsequent
+24-byte prepared TLS return lane removes repeated descriptor/class/owner
+discovery for recent slabs, while an out-of-line consumer of the already-
+published dense page descriptor handles older slabs without a TLS search. The
+64-byte immediate-pair workload improves by 30.9% and now beats the measured
+jemalloc result, but remains slower than mimalloc/system; upper-class gaps also
+remain. Slab-shape experiments and multithread local/remote workloads are the
+next performance checkpoints; compatibility checkpoints follow the
+performance loop.
 
 ### Deliverables
 
@@ -830,10 +842,11 @@ flags, allocator revision, affinity, page size, and THP state.
     return, and external next-page ID. Registry enqueue, guarded lazy mapping,
     and production arithmetic resolution are complete.
 12. **Local slab:** guarded C40 slab records, create/publish, owner-local
-    allocation/free, payload commitment, empty retirement, compact active/hint
-    policy state, density selection, exact overflow repair, and randomized model
-    stress are complete. The exact 416-byte pointer-free thread state, immutable
-    runtime context, automatic bounded chunk refill, arithmetic local-free
+    allocation/free, payload commitment, empty retirement, compact
+    active/candidate policy state, complete candidate chains, density reorder,
+    direct cold unlink, and randomized model stress are complete. The exact
+    416-byte pointer-free thread state, immutable runtime context, automatic
+    bounded chunk refill, arithmetic local-free
     routing, and nonblocking close complete the explicit small-runtime engine.
     Public normal-signature allocation symbols remain Phase 7.
 13. **Abandoned ownership:** registry state, bounded node-local discovery, and
@@ -878,7 +891,7 @@ remain non-interposing unless a child is explicitly launched with
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
 | Large threshold | 1 MiB selected for 4-KiB profile; 256 KiB retained as experiment | Phase 5 measured |
-| Extra partial hints | one 32-bit ID/class plus 64-bit repair/cursor word | Phase 4 polling complete |
+| Candidate heads | one 32-bit ID/class plus 64-bit reorder/cursor word | Phase 4 polling complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |
 | Density thresholds | unset per-class policy | Phase 6 |

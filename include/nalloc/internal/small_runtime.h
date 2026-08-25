@@ -157,8 +157,11 @@ nalloc_small_deallocate_unchecked(nalloc_small_thread *thread,
       nalloc_page_descriptor_slab_class(descriptor);
   const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
       page, nalloc_page_descriptor_slab_anchor(descriptor));
-  nalloc_active_slab_return_local_unchecked(&thread->active, layout, size_class,
-                                            anchor, address);
+  if (!nalloc_active_slab_return_prepared_unchecked(
+          &thread->active, layout, size_class, anchor, address)) {
+    nalloc_active_slab_return_nonactive_unchecked(&thread->active, layout,
+                                                  size_class, anchor, address);
+  }
 }
 
 /* Valid live slab object contract with descriptor routing already performed.
@@ -173,10 +176,14 @@ static inline void nalloc_small_deallocate_described_unchecked(
       nalloc_page_descriptor_slab_class(descriptor);
   const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
       page, nalloc_page_descriptor_slab_anchor(descriptor));
+  if (nalloc_active_slab_return_prepared_unchecked(
+          &thread->active, layout, size_class, anchor, address)) {
+    return;
+  }
   if (nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
                                thread->domain.arena.owner)) {
-    nalloc_active_slab_return_local_unchecked(&thread->active, layout,
-                                              size_class, anchor, address);
+    nalloc_active_slab_return_nonactive_unchecked(&thread->active, layout,
+                                                  size_class, anchor, address);
     return;
   }
   nalloc_slab_return_remote_unchecked(layout, size_class, anchor, address);

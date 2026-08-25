@@ -23,8 +23,8 @@ Each allocator thread exclusively owns this exact pointer-free state:
 
 ```text
 active slab IDs                 160 bytes  offset   0
-partial slab hints              160 bytes  offset 160
-density repair + remote cursor    8 bytes  offset 320
+candidate-chain heads           160 bytes  offset 160
+density reorder + remote cursor   8 bytes  offset 320
 owner domain                     80 bytes  offset 328
 claim group/local cursor          6 bytes  offset 408
 lifecycle + reserved              2 bytes  offset 414
@@ -43,6 +43,21 @@ decommit cannot remove allocator bookkeeping. Neither allocation nor free uses
 freed user bytes as an intrusive node.
 
 ## API and unchecked contracts
+
+The runtime follows a prepare/consume/transition epoch. Initialization and
+registration validate the complete geometry, owner domain, policy, and empty
+active table once. Local allocation consumes the prepared active class lane
+without repeating those proofs. An empty local bitmap is the explicit signal
+for out-of-line candidate selection, remote drain, slab creation, or chunk
+acquisition; successful refill prepares the next lane before returning.
+
+Return has two intended consume tiers. A pointer in the prepared active-slab
+range can use the lane's established class, anchor, owner, and local-record
+preconditions directly. A non-active or cross-owner pointer uses deterministic
+page-to-descriptor routing and may transition candidate or remote state. The
+current explicit-context engine implements unchecked descriptor routing but not
+yet the short prepared active-return tier; the preload entry-path experiment is
+tracked in [preload.md](preload.md).
 
 Fresh storage is initialized once, registered against a node-pool slot, used by
 its sole owner thread, and closed only after all allocations have been returned:
@@ -92,27 +107,37 @@ user_base + page_id * page_size + slot * class_size
 The common same-owner return is:
 
 ```text
-payload address -> page ID -> external 8-byte descriptor
-descriptor -> class and chunk-local anchor
-generated reciprocal -> exact slot
-set bit in external owner-local bitmap
-optionally publish an owner-only full-to-partial hint
+recent slab range hit
+  prepared payload base/local bitmap/shift-or-reciprocal -> set local bit
+otherwise
+  payload address -> page ID -> published external 8-byte descriptor
+  descriptor -> class and chunk-local anchor
+  generated reciprocal -> exact slot
+  set bit in external owner-local bitmap
+  link a non-active full-to-partial transition into the candidate chain
 ```
+
+The first tier is an optional caller-owned slab mechanism used by the preload
+adapter; the explicit 416-byte small-thread engine remains pointer-free. The
+second tier is the complete regime-independent route and is not a repair or
+revalidation pass: slab creation prepared the immutable descriptor before
+publishing the payload allocation. Both tiers leave payload bytes untouched.
 
 Both paths contain no lock, atomic operation, global write, OS call, tree/hash
 lookup, retry loop, or payload dereference. The only normally modified cache
 line is the selected slab's owner-local bitmap; a non-active full-to-partial
-return can additionally modify the same thread's hint table. Remote writers do
-not modify either line. Their routed helper performs one release RMW in the
+return can additionally modify the same thread's candidate-head table. Remote
+writers do not modify either line. Their routed helper performs one release RMW in the
 separately mapped remote record.
 
 ## Bounded refill and density policy
 
-The cold allocation path first applies the class policy to selected, hinted,
-or exactly repaired owner-local slabs. While the owner arena can grow, sparse
-fallback is disabled: dense partial and empty slabs are reused, otherwise a
-new slab is placed in existing logical capacity. This keeps new allocations on
-dense pages and lets sparse old slabs drain.
+The cold allocation path first applies class policy to the selected slab and
+the complete owner candidate chain. Occupancy changes reorder that chain by
+density; allocation policy never reconstructs it by scanning the arena. While
+the owner arena can grow, sparse fallback is disabled: dense partial and empty
+slabs are reused, otherwise a new slab is placed in existing logical capacity.
+This keeps new allocations on dense pages and lets sparse old slabs drain.
 
 If no slab can be created and the arena owns fewer than eight chunks, one call
 performs at most one claim-directory operation with a configured budget of one
@@ -137,8 +162,8 @@ each slab's external remote words:
    slot, pending remote bit, or other allocation regime returns `NOT_EMPTY`;
    corruption returns `QUARANTINED`.
 2. Retire the already-proven empty slab spans through indexed active-slab
-   retirement, discarding any class candidate chain before continuing, then
-   retire empty chunks from the arena tail.
+   retirement, unlinking each retired record directly from its complete class
+   candidate chain, then retire empty chunks from the arena tail.
 3. Close the owner domain and release its registry slot. A paused publisher
    returns `RETRYABLE`; close never waits or spins.
 
@@ -177,8 +202,8 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 
 Unlike the prior 5.9/7.3-ns active-slab microbenchmark, this loop includes
 runtime size-to-class mapping, descriptor-address derivation and load, generic
-class/anchor decoding, reciprocal slot reconstruction, and the owner-only hint
-branch. It still excludes TLS access, slow refill, remote free, public ABI, and
+class/anchor decoding, reciprocal slot reconstruction, and the owner-only
+active/candidate branch. It still excludes TLS access, slow refill, remote free, public ABI, and
 medium/large dispatch; these numbers are not allocator-wide results.
 
 The new `small_runtime.c` object contributes 2,988/3,828 text bytes with
@@ -191,8 +216,13 @@ independent of live object count.
 GCC and Clang AArch64 assembly inline the complete measured allocator portion:
 generated size mapping, indexed active-ID load, ordinary bitmap loads/stores,
 bit scans, payload and descriptor arithmetic, descriptor load, reciprocal
-multiply/shift, and local hint branches. There is no allocator call, atomic
+multiply/shift, and local active/candidate branches. There is no allocator call, atomic
 instruction, lock, VM call, retry loop, or payload load/store in that loop.
+
+The later preload integration demonstrates that repeated descriptor discovery
+was on the batch-1 dependency chain even though this isolated loop was already
+small. Its 24-byte prepared lane and out-of-line dense-page fallback are
+measured in [preload.md](preload.md).
 
 Raw environment, commands, variability, sizes, and assembly notes are in
 [`benchmark-results/2026-08-25-small-runtime-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-small-runtime-wsl2-aarch64.txt).

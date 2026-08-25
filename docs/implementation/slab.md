@@ -131,6 +131,36 @@ uses the generated Q32 reciprocal to reconstruct the slot and sets an ordinary
 local bit. Address ordering and subtraction use unsigned `uintptr_t`; signed
 `intptr_t` would add undefined signed-overflow risk.
 
+The reusable 24-byte `nalloc_slab_return_lane` is a richer owner-epoch
+representation for a recently selected slab:
+
+```text
+payload base          uintptr_t
+local bitmap address  external-metadata pointer
+Q32 reciprocal        32 bits
+slab pages             16 bits
+slot shift/mode         8 bits
+reserved                8 bits
+```
+
+Preparation resolves the payload base and external local-bitmap address once.
+Consumption first performs one unsigned half-open slab-range comparison. A
+power-of-two class uses `offset >> slot_shift`; every other class uses
+`high32(offset * reciprocal)`. The generated reciprocal is exact without a
+correction under the 128-KiB slab bound. A hit sets only the owner-local bit and
+does not reload a descriptor, class, anchor, owner token, or policy state. A
+range miss changes nothing and transfers to general routing. The lane must be
+invalidated or replaced before its slab can retire, transfer ownership, or be
+republished with a different generation. The current preload lifetime does not
+retire registered live-owner slabs, so range replacement is its only normal
+lane transition.
+
+The lane is deliberately one entry rather than an object cache or a linear
+array of recent slabs. Older slab pointers consume their already-published
+immutable eight-byte page descriptor as a second prepared route. This keeps
+the one-lane miss O(1), avoids a TLS search, and preserves the separately
+mapped metadata invariant.
+
 Cold checked helpers validate the descriptor and external record publication.
 Checked free first proves the descriptor metadata page committed, so a foreign
 payload-region pointer cannot fault by selecting inaccessible metadata. It
@@ -146,11 +176,13 @@ This package fixes only these mechanisms:
 - sparse guarded metadata preparation and resolution;
 - class-shaped slab creation and immutable descriptor publication;
 - owner-local bitmap allocation/return;
+- one-entry prepared owner-local return lane;
 - remote bitmap return/drain;
 - exact empty retirement.
 
-The compact active/hint table, derived density categories, older-partial
-selection, and exact repair scan are implemented above this mechanism in
+The compact active/candidate table, derived density categories, complete
+owner-only candidate chains, density reorder, and direct cold unlink are
+implemented above this mechanism in
 [active-slab.md](active-slab.md). Older-full-slab discovery and abandonment
 remain Phase 4 policy. Keeping policy out of slab mechanics allows density
 experiments without changing mapping, publication, or bitmap correctness.
@@ -199,9 +231,10 @@ Raw environment, commands, variability, footprint, and assembly notes are in
 
 ## Next boundary
 
-The active-slab package supplies the compact C40 active/hint arrays,
-selected-slab reuse, density selection, exact repair, randomized single-thread
-coverage, assembly inspection, and `.text` comparison. The
+The active-slab package supplies the compact C40 active/candidate arrays,
+selected-slab reuse, complete candidate chains, density reorder, direct cold
+unlink, randomized single-thread coverage, assembly inspection, and `.text`
+comparison. The
 [small-runtime integration](small-runtime.md) composes it with the production
 owner domain and bounded node-backed refill. The first Phase 4 remote-return
 checkpoint is implemented in [remote-active-slab.md](remote-active-slab.md).

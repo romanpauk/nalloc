@@ -117,12 +117,16 @@ fallback, foreign-allocator handoff, `fork()`, and loader/unload ordering remain
 open. See [the preload contract](docs/implementation/preload.md).
 The first performance pass gives the child workload a configurable live batch,
 inlines the one public malloc dispatch, and reuses the public free boundary's
-page ID and descriptor routing. A follow-up owner-local partial-slab index
-replaces repeated repair scans without changing active allocation, local free,
-remote free, TLS bytes, or mapped metadata bytes. On the measured 64-byte
-workload it leaves batch-1 counters unchanged and cuts batch-1,024 cycles by
-39.9%. Nalloc remains 8.9% behind jemalloc in batch-1 cycles but is 3.3% ahead
-at batch 1,024; these are narrow checkpoints, not a general performance claim.
+page ID and descriptor routing. A follow-up owner-local candidate chain now
+records every non-active full-to-partial transition, density-reorders only that
+complete structure, and unlinks cold retirement directly. Allocation policy no
+longer reconstructs candidates by scanning the owner arena. It changes neither
+TLS nor mapped metadata size and removes a severe repeated-refill cliff. The
+next pass adds one 24-byte TLS lane for a recent slab and treats the immutable
+dense page descriptor as the prepared O(1) fallback for older slabs. The
+64-byte immediate-pair workload improves by 30.9% and beats the measured
+jemalloc result, but remains behind mimalloc/system; upper one-slot-class gaps
+also remain. These are narrow checkpoints, not a general performance claim.
 
 Start with:
 

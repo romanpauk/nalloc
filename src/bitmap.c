@@ -63,12 +63,7 @@ uint16_t nalloc_local_bitmap_available(const nalloc_local_bitmap *bitmap) {
   if (!nalloc_local_bitmap_is_canonical(bitmap)) {
     return 0U;
   }
-  uint16_t available = 0U;
-  for (uint8_t word_index = 0U; word_index < bitmap->word_count; ++word_index) {
-    available = (uint16_t)(available + nalloc_u64_population_count(
-                                           bitmap->free_words[word_index]));
-  }
-  return available;
+  return nalloc_local_bitmap_available_unchecked(bitmap);
 }
 
 void nalloc_remote_bitmap_initialize(nalloc_remote_bitmap *bitmap) {

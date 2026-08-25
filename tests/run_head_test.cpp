@@ -290,7 +290,7 @@ TEST(RunHead, QuarantinesOnlyAnExactUncertainTransition) {
             NALLOC_RUN_HEAD_INVALID);
 }
 
-TEST(RunHead, ExclusivePublisherRepairsThenQuarantinesReturnedLink) {
+TEST(RunHead, ExclusivePublisherRewritesThenQuarantinesReturnedLink) {
   nalloc_run_head_record *const record = reset(9U);
   nalloc_run_head_stamp stamp{};
   ASSERT_EQ(nalloc_run_head_activate(record, nalloc_owner_token_make(91U),

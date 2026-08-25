@@ -166,6 +166,8 @@ add_library(
     src/allocation_policy.c
     src/atomic_slot_claim.c
     src/active_slab.c
+    src/active_slab_checked.c
+    src/active_slab_scan.c
     src/bitmap.c
     src/chunk_claim.c
     src/chunk_claim_directory.c

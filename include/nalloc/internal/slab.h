@@ -43,6 +43,20 @@ typedef struct {
   uint16_t live;
 } nalloc_slab_snapshot;
 
+/* Owner-local prepared return route. The payload base is arithmetic identity,
+ * not payload metadata; local points into the separate owner-local shadow.
+ * The lane is valid only for the owner epoch that prepared it. */
+typedef struct {
+  uintptr_t payload_base;
+  nalloc_local_bitmap *local;
+  uint32_t reciprocal;
+  uint16_t slab_pages;
+  uint8_t slot_shift;
+  uint8_t reserved;
+} nalloc_slab_return_lane;
+
+#define NALLOC_SLAB_RETURN_LANE_RECIPROCAL_SHIFT UINT8_MAX
+
 typedef uint8_t nalloc_slab_probe_outcome;
 
 #define NALLOC_SLAB_PROBE_NOT_TARGET UINT8_C(0)
@@ -54,6 +68,7 @@ typedef uint8_t nalloc_slab_probe_outcome;
 static_assert(sizeof(nalloc_slab_result) == 2U);
 static_assert(sizeof(nalloc_slab_local_return) == 8U);
 static_assert(sizeof(nalloc_slab_snapshot) == 12U);
+static_assert(sizeof(nalloc_slab_return_lane) == sizeof(uintptr_t) * 2U + 8U);
 #else
 _Static_assert(sizeof(nalloc_slab_result) == 2U,
                "slab slow-path results remain compact");
@@ -61,6 +76,8 @@ _Static_assert(sizeof(nalloc_slab_local_return) == 8U,
                "local return routing remains compact");
 _Static_assert(sizeof(nalloc_slab_snapshot) == 12U,
                "cold slab snapshots contain no pointers");
+_Static_assert(sizeof(nalloc_slab_return_lane) == sizeof(uintptr_t) * 2U + 8U,
+               "prepared return lane contains two addresses and two words");
 #endif
 
 static inline nalloc_local_bitmap *
@@ -96,6 +113,69 @@ nalloc_slab_slot_unchecked(const nalloc_geometry_layout *layout,
   const uint32_t offset = (uint32_t)(address - slab_base);
   return nalloc_slot_id_make(
       (uint16_t)nalloc_size_class_slot_from_offset(record, offset));
+}
+
+static inline void
+nalloc_slab_return_lane_initialize(nalloc_slab_return_lane *lane) {
+  lane->payload_base = 0U;
+  lane->local = NULL;
+  lane->reciprocal = 0U;
+  lane->slab_pages = 0U;
+  lane->slot_shift = 0U;
+  lane->reserved = 0U;
+}
+
+/* Refill/dispatch has established a published owner-local slab. Preparation
+ * performs no payload access and remains valid until the caller ends the owner
+ * epoch or prepares a different slab. */
+static inline void nalloc_slab_return_lane_prepare_unchecked(
+    nalloc_slab_return_lane *lane, const nalloc_geometry_layout *layout,
+    nalloc_class_id size_class, nalloc_page_id anchor) {
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  lane->payload_base =
+      nalloc_geometry_page_address_unchecked(&layout->geometry, anchor);
+  lane->local = nalloc_slab_local_record_unchecked(layout, anchor);
+  lane->reciprocal = record->reciprocal;
+  lane->slab_pages = record->slab_pages;
+  const uint32_t class_size = nalloc_size_class_size(record);
+  lane->slot_shift = nalloc_size_is_power_of_two(class_size)
+                         ? (uint8_t)nalloc_u64_trailing_zeroes(class_size)
+                         : NALLOC_SLAB_RETURN_LANE_RECIPROCAL_SHIFT;
+  lane->reserved = 0U;
+}
+
+static inline bool
+nalloc_slab_return_lane_contains(const nalloc_slab_return_lane *lane,
+                                 uintptr_t address) {
+  const uintptr_t slab_bytes = (uintptr_t)lane->slab_pages
+                               << NALLOC_SIZE_CLASS_PAGE_SHIFT;
+  return address - lane->payload_base < slab_bytes;
+}
+
+/* Valid exact live object contract. A range hit consumes only prepared
+ * owner-local state; a miss changes nothing and requires general routing. */
+static inline bool
+nalloc_slab_return_lane_try_unchecked(const nalloc_slab_return_lane *lane,
+                                      uintptr_t address) {
+  const uintptr_t wide_offset = address - lane->payload_base;
+  const uintptr_t slab_bytes = (uintptr_t)lane->slab_pages
+                               << NALLOC_SIZE_CLASS_PAGE_SHIFT;
+  if (wide_offset >= slab_bytes) {
+    return false;
+  }
+  const uint32_t offset = (uint32_t)wide_offset;
+  uint32_t quotient = 0U;
+  if (NALLOC_LIKELY(lane->slot_shift !=
+                    NALLOC_SLAB_RETURN_LANE_RECIPROCAL_SHIFT)) {
+    quotient = offset >> lane->slot_shift;
+  } else {
+    quotient =
+        (uint32_t)(((uint64_t)offset * (uint64_t)lane->reciprocal) >> 32U);
+  }
+  const nalloc_slot_id slot = nalloc_slot_id_make((uint16_t)quotient);
+  nalloc_local_bitmap_return(lane->local, slot);
+  return true;
 }
 
 /* Common owner-only paths. The caller has already validated the descriptor,

@@ -67,6 +67,24 @@ NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_slow(
     nalloc_allocation_route route, size_t size, size_t alignment,
     uintptr_t *address);
 
+/* The caller classified this request once against runtime->policy. This is the
+ * prepared route consumer shared by dynamic C dispatch and fixed-class C++
+ * integration. */
+static inline nalloc_allocation_result
+nalloc_allocation_allocate_route_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    nalloc_allocation_route route, size_t size, size_t alignment,
+    uintptr_t *address) {
+  if (route.regime == NALLOC_ALLOCATION_SMALL &&
+      nalloc_small_allocate_class_unchecked(thread, runtime->small->layout,
+                                            route.size_class, address)) {
+    const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
+    return result;
+  }
+  return nalloc_allocation_allocate_slow(runtime, thread, route, size,
+                                         alignment, address);
+}
+
 /* Trusted registered-thread boundary. Size is nonzero, alignment is a
  * power-of-two, and output is nonnull. The active-slab hit is completely
  * inline and has no atomic operation. */
@@ -77,14 +95,8 @@ nalloc_allocation_allocate_unchecked(const nalloc_allocation_runtime *runtime,
   const nalloc_allocation_route route =
       nalloc_allocation_policy_route_unchecked(runtime->policy, size,
                                                alignment);
-  if (route.regime == NALLOC_ALLOCATION_SMALL &&
-      nalloc_small_allocate_class_unchecked(thread, runtime->small->layout,
-                                            route.size_class, address)) {
-    const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
-    return result;
-  }
-  return nalloc_allocation_allocate_slow(runtime, thread, route, size,
-                                         alignment, address);
+  return nalloc_allocation_allocate_route_unchecked(runtime, thread, route,
+                                                    size, alignment, address);
 }
 
 /* Shared registered-thread C path. This keeps the class-specialized inline
@@ -113,6 +125,30 @@ NALLOC_NOINLINE nalloc_allocation_result
 nalloc_allocation_deallocate_page_unchecked(
     const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
     uintptr_t address, nalloc_page_id page);
+
+#if !defined(__cplusplus)
+/* Slab publication prepares one immutable dense return route per payload page.
+ * A live-page caller consumes that route directly; false identifies another
+ * allocation regime and leaves all allocator state unchanged. */
+static inline bool nalloc_allocation_try_deallocate_slab_page_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    uintptr_t address, nalloc_page_id page) {
+  const uintptr_t descriptor_address = nalloc_geometry_descriptor_unchecked(
+      &runtime->small->layout->geometry, page);
+  // Descriptor publication proves this external page accessible.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor descriptor =
+      *(const nalloc_page_descriptor *)descriptor_address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  if (nalloc_page_descriptor_kind(descriptor) != NALLOC_PAGE_KIND_SLAB) {
+    return false;
+  }
+  nalloc_small_deallocate_described_unchecked(thread, runtime->small->layout,
+                                              address, page, descriptor);
+  return true;
+}
+#endif
+
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_deallocate_checked(const nalloc_allocation_runtime *runtime,
                                      nalloc_small_thread *thread,

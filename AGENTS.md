@@ -49,6 +49,22 @@ stage with an opposing mutation or hidden fallback in another.
 
 ## Ownership and hot-path gate
 
+- Organize production mechanisms as prepare, consume, and transition epochs.
+  A cold/slow boundary validates and normalizes inputs, completes fallible work,
+  and publishes enough stable state for repeated operations. The owner then
+  consumes that state with unchecked bounded arithmetic until an explicit
+  exhaustion, generation, ownership, or lifecycle signal transfers control to
+  an out-of-line transition. Do not repeat structural/canonical validation on
+  every operation inside a prepared epoch.
+- Prepared state may be compact IDs, fixed bases, masks, reciprocals, or direct
+  metadata pointers. Prefer the smallest representation that wins measured
+  cycles and dependency depth without unacceptable TLS, metadata, or `.text`
+  growth. Never put prepared state in payload pages.
+- Per-request classification such as size-to-class and pointer-to-page routing
+  is not structural validation. Make it deterministic arithmetic or a compact
+  lookup, and do not use it as an excuse to revalidate already prepared
+  geometry, ownership, or policy. State that shared writers can change requires
+  an atomic/versioned protocol rather than an unchecked owner epoch.
 - Every mutable field has one named owner or an explicit shared protocol.
 - A cache line modified by local allocation or same-owner free normally has one
   writer thread. Do not place another thread's mutable hot state on that line.
@@ -174,5 +190,7 @@ Before declaring a slice complete, answer the questions that apply:
 7. Did the change duplicate a mechanism or leak policy into one?
 8. Do maximum-capacity tests, optimized benchmarks, assembly, and footprint
    evidence make a regression visible?
+9. What prepares the repeated path, what exact signal ends that prepared epoch,
+   and does the consumer perform any validation that belongs at preparation?
 
 If a relevant answer is unknown, the change is not ready to merge.

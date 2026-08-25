@@ -104,7 +104,7 @@ TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
   EXPECT_FALSE(nalloc_owner_domain_is_registered(&thread.domain));
   for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
     EXPECT_FALSE(nalloc_page_id_is_valid(thread.active.by_class[value]));
-    EXPECT_FALSE(nalloc_page_id_is_valid(thread.active.partial_hint[value]));
+    EXPECT_FALSE(nalloc_page_id_is_valid(thread.active.candidate_head[value]));
   }
 }
 

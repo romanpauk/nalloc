@@ -9,6 +9,7 @@
 #define NALLOC_ALIGNAS(bytes) __declspec(align(bytes))
 #define NALLOC_NOINLINE __declspec(noinline)
 #define NALLOC_COLD
+#define NALLOC_LIKELY(condition) (condition)
 #elif defined(__GNUC__) || defined(__clang__)
 #if defined(__cplusplus)
 #define NALLOC_ALIGNAS(bytes) alignas(bytes)
@@ -17,6 +18,7 @@
 #endif
 #define NALLOC_NOINLINE __attribute__((noinline))
 #define NALLOC_COLD __attribute__((cold))
+#define NALLOC_LIKELY(condition) __builtin_expect(!!(condition), 1)
 #else
 #if defined(__cplusplus)
 #define NALLOC_ALIGNAS(bytes) alignas(bytes)
@@ -25,6 +27,7 @@
 #endif
 #define NALLOC_NOINLINE
 #define NALLOC_COLD
+#define NALLOC_LIKELY(condition) (condition)
 #endif
 
 #define NALLOC_CACHE_LINE_BYTES ((size_t)UINT32_C(64))

@@ -84,10 +84,10 @@ TEST(ActiveSlab, TableIsExactAndInitializationUsesInvalidIds) {
   for (const nalloc_page_id anchor : table.by_class) {
     EXPECT_FALSE(nalloc_page_id_is_valid(anchor));
   }
-  for (const nalloc_page_id hint : table.partial_hint) {
-    EXPECT_FALSE(nalloc_page_id_is_valid(hint));
+  for (const nalloc_page_id candidate : table.candidate_head) {
+    EXPECT_FALSE(nalloc_page_id_is_valid(candidate));
   }
-  EXPECT_EQ(table.rescan_class_mask, 0U);
+  EXPECT_EQ(table.policy_word, 0U);
 }
 
 TEST_F(ActiveSlabPlatform, SlowCreateThenFastReusePreservesSelection) {
@@ -117,8 +117,12 @@ TEST_F(ActiveSlabPlatform, SlowCreateThenFastReusePreservesSelection) {
   EXPECT_FALSE(
       nalloc_active_slab_retire_empty(&table_, &arena_, &layout_, size_class));
   EXPECT_EQ(table_.by_class[size_class.value].value, anchor.value);
-  ASSERT_TRUE(nalloc_active_slab_return_local_checked(
-      &table_, &layout_, nalloc_owner_token_make(owner_value), first));
+  const std::uint64_t prepared_policy = table_.policy_word;
+  EXPECT_FALSE(nalloc_active_slab_return_prepared_unchecked(
+      &table_, &layout_, size_class, nalloc_page_id_invalid(), first));
+  ASSERT_TRUE(nalloc_active_slab_return_prepared_unchecked(
+      &table_, &layout_, size_class, anchor, first));
+  EXPECT_EQ(table_.policy_word, prepared_policy);
 
   std::uintptr_t reused = 0U;
   ASSERT_TRUE(nalloc_active_slab_allocate_unchecked(&table_, &layout_,
@@ -134,15 +138,15 @@ TEST_F(ActiveSlabPlatform, SlowCreateThenFastReusePreservesSelection) {
 
 TEST_F(ActiveSlabPlatform, PacksRemoteCursorWithoutGrowingOwnerState) {
   require_arena();
-  table_.rescan_class_mask =
+  table_.policy_word =
       (UINT64_C(4095) << NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_SHIFT) | UINT64_C(1);
   EXPECT_EQ(nalloc_active_slab_remote_cursor(&table_), 4095U);
-  EXPECT_EQ(nalloc_active_slab_rescan_mask(&table_), 1U);
+  EXPECT_EQ(nalloc_active_slab_reorder_mask(&table_), 1U);
   EXPECT_TRUE(nalloc_active_slab_table_is_canonical(&table_, &layout_));
 
-  table_.rescan_class_mask |= UINT64_C(1) << 63U;
+  table_.policy_word |= UINT64_C(1) << 63U;
   EXPECT_FALSE(nalloc_active_slab_table_is_canonical(&table_, &layout_));
-  table_.rescan_class_mask = 0U;
+  table_.policy_word = 0U;
   EXPECT_FALSE(nalloc_active_slab_poll_remote(&table_, &arena_, &layout_, 0U));
   EXPECT_FALSE(nalloc_active_slab_poll_remote(
       &table_, &arena_, &layout_,
@@ -309,7 +313,7 @@ TEST_F(ActiveSlabPlatform, ExhaustionPublishesReplacementOnlyAfterSuccess) {
       nalloc_active_slab_retire_empty(&table_, &arena_, &layout_, size_class));
 }
 
-TEST_F(ActiveSlabPlatform, HintOverflowBuildsReusablePartialIndex) {
+TEST_F(ActiveSlabPlatform, TransitionsBuildCompleteCandidateChain) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);
   const nalloc_slab_density_policy policy = density_policy(size_class);
@@ -334,34 +338,35 @@ TEST_F(ActiveSlabPlatform, HintOverflowBuildsReusablePartialIndex) {
 
   nalloc_active_slab_return_local_unchecked(&table_, &layout_, size_class,
                                             anchors[0], objects[0].back());
-  EXPECT_EQ(table_.partial_hint[size_class.value].value, anchors[0].value);
+  EXPECT_EQ(table_.candidate_head[size_class.value].value, anchors[0].value);
   ASSERT_TRUE(nalloc_active_slab_return_local_checked(&table_, &layout_, owner,
                                                       objects[1].back()));
-  EXPECT_EQ(table_.partial_hint[size_class.value].value, anchors[1].value);
+  EXPECT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
   const std::uint64_t class_bit = UINT64_C(1) << size_class.value;
-  EXPECT_NE(table_.rescan_class_mask & class_bit, 0U);
+  EXPECT_NE(table_.policy_word & class_bit, 0U);
 
-  std::uintptr_t from_hint = 0U;
+  std::uintptr_t first_candidate = 0U;
   ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
                                              nullptr, size_class, 0U, &policy,
-                                             &from_hint)
+                                             &first_candidate)
                 .outcome,
             NALLOC_SLAB_OK);
-  EXPECT_EQ(from_hint, objects[0].back());
+  EXPECT_EQ(first_candidate, objects[1].back());
+  EXPECT_EQ(table_.by_class[size_class.value].value, anchors[1].value);
+  EXPECT_EQ(table_.candidate_head[size_class.value].value, anchors[0].value);
+  EXPECT_EQ(table_.policy_word & class_bit, 0U);
+
+  std::uintptr_t second_candidate = 0U;
+  ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             nullptr, size_class, 0U, &policy,
+                                             &second_candidate)
+                .outcome,
+            NALLOC_SLAB_OK);
+  EXPECT_EQ(second_candidate, objects[0].back());
   EXPECT_EQ(table_.by_class[size_class.value].value, anchors[0].value);
-  EXPECT_EQ(table_.partial_hint[size_class.value].value, anchors[1].value);
-  EXPECT_EQ(table_.rescan_class_mask & class_bit, 0U);
-
-  std::uintptr_t from_scan = 0U;
-  ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
-                                             nullptr, size_class, 0U, &policy,
-                                             &from_scan)
-                .outcome,
-            NALLOC_SLAB_OK);
-  EXPECT_EQ(from_scan, objects[1].back());
-  EXPECT_EQ(table_.by_class[size_class.value].value, anchors[1].value);
-  EXPECT_FALSE(nalloc_page_id_is_valid(table_.partial_hint[size_class.value]));
-  EXPECT_EQ(table_.rescan_class_mask & class_bit, 0U);
+  EXPECT_FALSE(
+      nalloc_page_id_is_valid(table_.candidate_head[size_class.value]));
+  EXPECT_EQ(table_.policy_word & class_bit, 0U);
 
   for (const auto &slab_objects : objects) {
     for (const std::uintptr_t object : slab_objects) {
@@ -374,7 +379,7 @@ TEST_F(ActiveSlabPlatform, HintOverflowBuildsReusablePartialIndex) {
   }
 }
 
-TEST_F(ActiveSlabPlatform, StaleIndexedOccupancyRebuildsDensityOrder) {
+TEST_F(ActiveSlabPlatform, ReturnedOccupancyReordersCompleteChain) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);
   const nalloc_slab_density_policy policy = density_policy(size_class);
@@ -406,21 +411,21 @@ TEST_F(ActiveSlabPlatform, StaleIndexedOccupancyRebuildsDensityOrder) {
                                              &selected)
                 .outcome,
             NALLOC_SLAB_OK);
-  ASSERT_EQ(table_.by_class[size_class.value].value, anchors[0].value);
-  ASSERT_EQ(table_.partial_hint[size_class.value].value, anchors[1].value);
+  ASSERT_EQ(table_.by_class[size_class.value].value, anchors[2].value);
+  ASSERT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
 
-  ASSERT_TRUE(nalloc_slab_return_local_checked(
-      &layout_, owner, objects[1][objects[1].size() - 2U]));
-  ASSERT_TRUE(nalloc_slab_return_local_checked(
-      &layout_, owner, objects[1][objects[1].size() - 3U]));
-  EXPECT_EQ(table_.rescan_class_mask & (UINT64_C(1) << size_class.value), 0U);
+  ASSERT_TRUE(nalloc_active_slab_return_local_checked(
+      &table_, &layout_, owner, objects[1][objects[1].size() - 2U]));
+  ASSERT_TRUE(nalloc_active_slab_return_local_checked(
+      &table_, &layout_, owner, objects[1][objects[1].size() - 3U]));
+  EXPECT_NE(table_.policy_word & (UINT64_C(1) << size_class.value), 0U);
 
   ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
                                              nullptr, size_class, 0U, &policy,
                                              &selected)
                 .outcome,
             NALLOC_SLAB_OK);
-  EXPECT_EQ(table_.by_class[size_class.value].value, anchors[2].value);
+  EXPECT_EQ(table_.by_class[size_class.value].value, anchors[0].value);
   ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
                                              nullptr, size_class, 0U, &policy,
                                              &selected)
@@ -443,7 +448,7 @@ TEST_F(ActiveSlabPlatform, StaleIndexedOccupancyRebuildsDensityOrder) {
   }
 }
 
-TEST_F(ActiveSlabPlatform, RetiringInteriorIndexEntryForcesExactRepair) {
+TEST_F(ActiveSlabPlatform, RetiringInteriorCandidateUnlinksDirectly) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);
   const nalloc_slab_density_policy policy = density_policy(size_class);
@@ -474,17 +479,17 @@ TEST_F(ActiveSlabPlatform, RetiringInteriorIndexEntryForcesExactRepair) {
                                              &selected)
                 .outcome,
             NALLOC_SLAB_OK);
-  ASSERT_EQ(table_.by_class[size_class.value].value, anchors[0].value);
-  ASSERT_EQ(table_.partial_hint[size_class.value].value, anchors[1].value);
+  ASSERT_EQ(table_.by_class[size_class.value].value, anchors[2].value);
+  ASSERT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
 
-  for (std::size_t index = 0U; index + 1U < objects[2].size(); ++index) {
+  for (std::size_t index = 0U; index + 1U < objects[0].size(); ++index) {
     ASSERT_TRUE(
-        nalloc_slab_return_local_checked(&layout_, owner, objects[2][index]));
+        nalloc_slab_return_local_checked(&layout_, owner, objects[0][index]));
   }
   ASSERT_TRUE(nalloc_active_slab_retire_known_empty(&table_, &arena_, &layout_,
-                                                    size_class, anchors[2]));
-  EXPECT_FALSE(nalloc_page_id_is_valid(table_.partial_hint[size_class.value]));
-  EXPECT_NE(table_.rescan_class_mask & (UINT64_C(1) << size_class.value), 0U);
+                                                    size_class, anchors[0]));
+  EXPECT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
+  EXPECT_EQ(table_.policy_word & (UINT64_C(1) << size_class.value), 0U);
 
   ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
                                              nullptr, size_class, 0U, &policy,
@@ -493,7 +498,7 @@ TEST_F(ActiveSlabPlatform, RetiringInteriorIndexEntryForcesExactRepair) {
             NALLOC_SLAB_OK);
   EXPECT_EQ(table_.by_class[size_class.value].value, anchors[1].value);
 
-  for (const std::size_t slab : {0U, 1U, 3U}) {
+  for (const std::size_t slab : {2U, 1U, 3U}) {
     for (const std::uintptr_t object : objects[slab]) {
       ASSERT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, object));
     }
@@ -502,7 +507,7 @@ TEST_F(ActiveSlabPlatform, RetiringInteriorIndexEntryForcesExactRepair) {
   }
 }
 
-TEST_F(ActiveSlabPlatform, CorruptIndexedNextIdIsNeverSelected) {
+TEST_F(ActiveSlabPlatform, CorruptCandidateNextIdIsNeverSelected) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);
   const nalloc_slab_density_policy policy = density_policy(size_class);
@@ -533,7 +538,7 @@ TEST_F(ActiveSlabPlatform, CorruptIndexedNextIdIsNeverSelected) {
                                              &selected)
                 .outcome,
             NALLOC_SLAB_OK);
-  const nalloc_page_id indexed = table_.partial_hint[size_class.value];
+  const nalloc_page_id indexed = table_.candidate_head[size_class.value];
   ASSERT_TRUE(nalloc_page_id_is_valid(indexed));
   const std::uint32_t outside_encoded = layout_.geometry.page_count + 1U;
   std::memcpy(nalloc_slab_local_record_unchecked(&layout_, indexed)->padding,
@@ -550,6 +555,9 @@ TEST_F(ActiveSlabPlatform, CorruptIndexedNextIdIsNeverSelected) {
 
   ASSERT_TRUE(nalloc_slab_allocate_local_checked(&layout_, owner, size_class,
                                                  indexed, &selected));
+  const std::uint32_t chain_end = 0U;
+  std::memcpy(nalloc_slab_local_record_unchecked(&layout_, indexed)->padding,
+              &chain_end, sizeof(chain_end));
   for (const auto &slab_objects : objects) {
     for (const std::uintptr_t object : slab_objects) {
       ASSERT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, object));
@@ -561,7 +569,159 @@ TEST_F(ActiveSlabPlatform, CorruptIndexedNextIdIsNeverSelected) {
   }
 }
 
-TEST_F(ActiveSlabPlatform, PartialIndexBuildsAtEightChunkProductionCeiling) {
+TEST_F(ActiveSlabPlatform, CyclicTransitionChainIsRejectedBeforeReorder) {
+  require_arena();
+  const nalloc_class_id size_class = nalloc_class_id_make(3U);
+  const nalloc_slab_density_policy policy = density_policy(size_class);
+  const nalloc_owner_token owner = nalloc_owner_token_make(owner_value);
+  std::array<nalloc_page_id, 3U> anchors{};
+  std::array<std::vector<std::uintptr_t>, 3U> objects;
+  for (std::size_t index = 0U; index < anchors.size(); ++index) {
+    std::uintptr_t object = 0U;
+    ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                               backend_, size_class, 0U,
+                                               &policy, &object)
+                  .outcome,
+              NALLOC_SLAB_OK);
+    objects[index].push_back(object);
+    anchors[index] = table_.by_class[size_class.value];
+    while (nalloc_active_slab_allocate_unchecked(&table_, &layout_, size_class,
+                                                 &object)) {
+      objects[index].push_back(object);
+    }
+  }
+  for (std::size_t index = 0U; index < 2U; ++index) {
+    ASSERT_TRUE(nalloc_active_slab_return_local_checked(
+        &table_, &layout_, owner, objects[index].back()));
+  }
+  ASSERT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
+
+  const std::uint32_t cycle_encoded = anchors[1].value + 1U;
+  std::memcpy(nalloc_slab_local_record_unchecked(&layout_, anchors[0])->padding,
+              &cycle_encoded, sizeof(cycle_encoded));
+  constexpr std::uintptr_t sentinel = std::uintptr_t{0x4444};
+  std::uintptr_t unchanged = sentinel;
+  EXPECT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             nullptr, size_class, 0U, &policy,
+                                             &unchanged)
+                .outcome,
+            NALLOC_SLAB_QUARANTINED);
+  EXPECT_EQ(unchanged, sentinel);
+  EXPECT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
+
+  const std::uint32_t chain_end = 0U;
+  std::memcpy(nalloc_slab_local_record_unchecked(&layout_, anchors[0])->padding,
+              &chain_end, sizeof(chain_end));
+  std::uintptr_t selected = 0U;
+  ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             nullptr, size_class, 0U, &policy,
+                                             &selected)
+                .outcome,
+            NALLOC_SLAB_OK);
+  EXPECT_EQ(selected, objects[1].back());
+  ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             nullptr, size_class, 0U, &policy,
+                                             &selected)
+                .outcome,
+            NALLOC_SLAB_OK);
+  EXPECT_EQ(selected, objects[0].back());
+
+  for (const auto &slab_objects : objects) {
+    for (const std::uintptr_t object : slab_objects) {
+      ASSERT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, object));
+    }
+  }
+  for (const nalloc_page_id anchor : anchors) {
+    EXPECT_TRUE(nalloc_active_slab_retire_known_empty(
+        &table_, &arena_, &layout_, size_class, anchor));
+  }
+}
+
+TEST_F(ActiveSlabPlatform,
+       CorruptCandidateShapeIsRejectedBeforeAnyLinkMutation) {
+  require_arena();
+  const nalloc_class_id size_class = nalloc_class_id_make(3U);
+  const nalloc_slab_density_policy policy = density_policy(size_class);
+  const nalloc_owner_token owner = nalloc_owner_token_make(owner_value);
+  std::array<nalloc_page_id, 3U> anchors{};
+  std::array<std::vector<std::uintptr_t>, 3U> objects;
+  for (std::size_t index = 0U; index < anchors.size(); ++index) {
+    std::uintptr_t object = 0U;
+    ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                               backend_, size_class, 0U,
+                                               &policy, &object)
+                  .outcome,
+              NALLOC_SLAB_OK);
+    objects[index].push_back(object);
+    anchors[index] = table_.by_class[size_class.value];
+    while (nalloc_active_slab_allocate_unchecked(&table_, &layout_, size_class,
+                                                 &object)) {
+      objects[index].push_back(object);
+    }
+  }
+  for (std::size_t index = 0U; index < 2U; ++index) {
+    ASSERT_TRUE(nalloc_active_slab_return_local_checked(
+        &table_, &layout_, owner, objects[index].back()));
+  }
+  ASSERT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
+
+  std::array<std::uint32_t, 2U> original_links{};
+  for (std::size_t index = 0U; index < original_links.size(); ++index) {
+    std::memcpy(
+        &original_links[index],
+        nalloc_slab_local_record_unchecked(&layout_, anchors[index])->padding,
+        sizeof(original_links[index]));
+  }
+  nalloc_local_bitmap *const corrupt =
+      nalloc_slab_local_record_unchecked(&layout_, anchors[0]);
+  const std::uint16_t original_slot_count = corrupt->slot_count;
+  corrupt->slot_count = 0U;
+
+  constexpr std::uintptr_t sentinel = std::uintptr_t{0x5555};
+  std::uintptr_t unchanged = sentinel;
+  EXPECT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             nullptr, size_class, 0U, &policy,
+                                             &unchanged)
+                .outcome,
+            NALLOC_SLAB_QUARANTINED);
+  EXPECT_EQ(unchanged, sentinel);
+  EXPECT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
+  for (std::size_t index = 0U; index < original_links.size(); ++index) {
+    std::uint32_t current_link = 0U;
+    std::memcpy(
+        &current_link,
+        nalloc_slab_local_record_unchecked(&layout_, anchors[index])->padding,
+        sizeof(current_link));
+    EXPECT_EQ(current_link, original_links[index]);
+  }
+
+  corrupt->slot_count = original_slot_count;
+  std::uintptr_t selected = 0U;
+  ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             nullptr, size_class, 0U, &policy,
+                                             &selected)
+                .outcome,
+            NALLOC_SLAB_OK);
+  EXPECT_EQ(selected, objects[1].back());
+  ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             nullptr, size_class, 0U, &policy,
+                                             &selected)
+                .outcome,
+            NALLOC_SLAB_OK);
+  EXPECT_EQ(selected, objects[0].back());
+
+  for (const auto &slab_objects : objects) {
+    for (const std::uintptr_t object : slab_objects) {
+      ASSERT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, object));
+    }
+  }
+  for (const nalloc_page_id anchor : anchors) {
+    EXPECT_TRUE(nalloc_active_slab_retire_known_empty(
+        &table_, &arena_, &layout_, size_class, anchor));
+  }
+}
+
+TEST_F(ActiveSlabPlatform, CandidateChainBuildsAtProductionCeiling) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(0U);
   const nalloc_size_class_record *const record =
@@ -601,20 +761,22 @@ TEST_F(ActiveSlabPlatform, PartialIndexBuildsAtEightChunkProductionCeiling) {
         nalloc_page_id_make(static_cast<std::uint32_t>(slab)), returned[slab]);
   }
   const std::uint64_t class_bit = UINT64_C(1) << size_class.value;
-  ASSERT_NE(table_.rescan_class_mask & class_bit, 0U);
+  ASSERT_NE(table_.policy_word & class_bit, 0U);
   std::uintptr_t selected = 0U;
   ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
                                              nullptr, size_class, 0U, &policy,
                                              &selected)
                 .outcome,
             NALLOC_SLAB_OK);
-  EXPECT_EQ(selected, returned.front());
-  EXPECT_EQ(table_.by_class[size_class.value].value, 0U);
-  EXPECT_TRUE(nalloc_page_id_is_valid(table_.partial_hint[size_class.value]));
-  EXPECT_EQ(table_.rescan_class_mask & class_bit, 0U);
+  EXPECT_EQ(selected, returned[slab_count - 2U]);
+  EXPECT_EQ(table_.by_class[size_class.value].value,
+            static_cast<std::uint32_t>(slab_count - 2U));
+  EXPECT_TRUE(nalloc_page_id_is_valid(table_.candidate_head[size_class.value]));
+  EXPECT_EQ(table_.policy_word & class_bit, 0U);
 }
 
-TEST_F(ActiveSlabPlatform, RepairPrefersDenseCandidateOverEmptyHint) {
+TEST_F(ActiveSlabPlatform,
+       DensityReorderPrefersDenseCandidateOverEmptyCandidate) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);
   const nalloc_slab_density_policy policy = density_policy(size_class);
@@ -643,9 +805,9 @@ TEST_F(ActiveSlabPlatform, RepairPrefersDenseCandidateOverEmptyHint) {
     ASSERT_TRUE(nalloc_active_slab_return_local_checked(&table_, &layout_,
                                                         owner, object));
   }
-  ASSERT_EQ(table_.partial_hint[size_class.value].value, anchors[1].value);
+  ASSERT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
   const std::uint64_t class_bit = UINT64_C(1) << size_class.value;
-  ASSERT_NE(table_.rescan_class_mask & class_bit, 0U);
+  ASSERT_NE(table_.policy_word & class_bit, 0U);
 
   std::uintptr_t selected = 0U;
   ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
@@ -655,8 +817,8 @@ TEST_F(ActiveSlabPlatform, RepairPrefersDenseCandidateOverEmptyHint) {
             NALLOC_SLAB_OK);
   EXPECT_EQ(table_.by_class[size_class.value].value, anchors[0].value);
   EXPECT_EQ(selected, objects[0].back());
-  EXPECT_EQ(table_.partial_hint[size_class.value].value, anchors[1].value);
-  EXPECT_EQ(table_.rescan_class_mask & class_bit, 0U);
+  EXPECT_EQ(table_.candidate_head[size_class.value].value, anchors[1].value);
+  EXPECT_EQ(table_.policy_word & class_bit, 0U);
 
   ASSERT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, selected));
   for (std::size_t index = 0U; index + 1U < objects[0].size(); ++index) {
@@ -736,7 +898,8 @@ TEST_F(ActiveSlabPlatform, SparseOldSlabDrainsWhileNewSlabReceivesAllocations) {
   ASSERT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, object));
   EXPECT_TRUE(nalloc_active_slab_retire_known_empty(&table_, &arena_, &layout_,
                                                     size_class, old_anchor));
-  EXPECT_FALSE(nalloc_page_id_is_valid(table_.partial_hint[size_class.value]));
+  EXPECT_FALSE(
+      nalloc_page_id_is_valid(table_.candidate_head[size_class.value]));
   EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, middle));
   EXPECT_TRUE(
       nalloc_active_slab_retire_empty(&table_, &arena_, &layout_, size_class));

@@ -227,7 +227,7 @@ BENCHMARK_DEFINE_F(DensityScanFixture, remote_poll_no_pending)
       state.SkipWithError("remote poll failed");
       break;
     }
-    benchmark::DoNotOptimize(table_.rescan_class_mask);
+    benchmark::DoNotOptimize(table_.policy_word);
   }
   state.SetItemsProcessed(state.iterations() * page_budget);
 }
@@ -327,7 +327,7 @@ protected:
 BENCHMARK_DEFINE_F(HintSelectionFixture, select_and_reset)
 (benchmark::State &state) {
   if (!ready_) {
-    state.SkipWithError("platform hint selection setup failed");
+    state.SkipWithError("platform candidate selection setup failed");
     return;
   }
   for (auto ignored : state) {
@@ -338,25 +338,26 @@ BENCHMARK_DEFINE_F(HintSelectionFixture, select_and_reset)
                                          size_class_, 0U, &policy_, &address);
     benchmark::DoNotOptimize(address);
     if (selected.outcome != NALLOC_SLAB_OK) {
-      state.SkipWithError("hint selection failed");
+      state.SkipWithError("candidate selection failed");
       break;
     }
     nalloc_slab_return_local_unchecked(&layout_, size_class_, old_, address);
     table_.by_class[size_class_.value] = current_;
-    table_.partial_hint[size_class_.value] = old_;
-    table_.rescan_class_mask = UINT64_C(0);
+    table_.candidate_head[size_class_.value] = old_;
+    table_.policy_word = UINT64_C(0);
   }
   state.SetItemsProcessed(state.iterations());
 }
 
 BENCHMARK_REGISTER_F(HintSelectionFixture, select_and_reset);
 
-class PartialIndexFixture : public benchmark::Fixture {
+class CandidateChainFixture : public benchmark::Fixture {
 public:
   void SetUp(const benchmark::State &state) override {
     backend_ = nalloc_vm_platform_backend();
     candidate_count_ = static_cast<std::size_t>(state.range(0));
-    size_class_ = nalloc_class_id_make(3U);
+    size_class_ =
+        nalloc_class_id_make(static_cast<std::uint8_t>(state.range(1)));
     const std::uint16_t slots =
         nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class_));
     policy_ = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U), false, 0U};
@@ -438,10 +439,10 @@ protected:
   bool ready_{};
 };
 
-BENCHMARK_DEFINE_F(PartialIndexFixture, repair_and_consume)
+BENCHMARK_DEFINE_F(CandidateChainFixture, reorder_and_consume)
 (benchmark::State &state) {
   if (!ready_) {
-    state.SkipWithError("platform partial-index setup failed");
+    state.SkipWithError("platform candidate-chain setup failed");
     return;
   }
   const std::uint64_t class_bit = UINT64_C(1) << size_class_.value;
@@ -449,8 +450,8 @@ BENCHMARK_DEFINE_F(PartialIndexFixture, repair_and_consume)
     static_cast<void>(ignored);
     state.PauseTiming();
     table_.by_class[size_class_.value] = parking_anchor_;
-    table_.partial_hint[size_class_.value] = nalloc_page_id_invalid();
-    table_.rescan_class_mask &= ~class_bit;
+    table_.candidate_head[size_class_.value] = nalloc_page_id_invalid();
+    table_.policy_word &= ~class_bit;
     for (std::size_t index = 0U; index < candidate_count_; ++index) {
       nalloc_active_slab_return_local_unchecked(&table_, &layout_, size_class_,
                                                 anchors_[index],
@@ -461,11 +462,12 @@ BENCHMARK_DEFINE_F(PartialIndexFixture, repair_and_consume)
     for (std::size_t index = 0U; index < candidate_count_; ++index) {
       std::uintptr_t address = 0U;
       const nalloc_slab_result selected =
-          nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_, nullptr,
-                                           size_class_, 0U, &policy_, &address);
+          nalloc_active_slab_allocate_refill_unchecked(
+              &table_, &arena_, &layout_, nullptr, size_class_, 0U, &policy_,
+              &address);
       benchmark::DoNotOptimize(address);
       if (selected.outcome != NALLOC_SLAB_OK) {
-        state.SkipWithError("partial-index selection failed");
+        state.SkipWithError("candidate-chain selection failed");
         return;
       }
     }
@@ -474,9 +476,12 @@ BENCHMARK_DEFINE_F(PartialIndexFixture, repair_and_consume)
                           static_cast<std::int64_t>(candidate_count_));
 }
 
-BENCHMARK_REGISTER_F(PartialIndexFixture, repair_and_consume)
-    ->Arg(2)
-    ->Arg(8)
-    ->Arg(32);
+BENCHMARK_REGISTER_F(CandidateChainFixture, reorder_and_consume)
+    ->Args({2, 3})
+    ->Args({8, 3})
+    ->Args({32, 3})
+    ->Args({2, NALLOC_SIZE_CLASS_COUNT - 1})
+    ->Args({8, NALLOC_SIZE_CLASS_COUNT - 1})
+    ->Args({32, NALLOC_SIZE_CLASS_COUNT - 1});
 
 } // namespace

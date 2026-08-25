@@ -114,12 +114,12 @@ bool nalloc_small_thread_initialize(nalloc_small_thread *thread) {
 
 static bool
 nalloc_small_active_is_empty(const nalloc_active_slab_table *active) {
-  if (active == NULL || active->rescan_class_mask != 0U) {
+  if (active == NULL || active->policy_word != 0U) {
     return false;
   }
   for (uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
     if (nalloc_page_id_is_valid(active->by_class[value]) ||
-        nalloc_page_id_is_valid(active->partial_hint[value])) {
+        nalloc_page_id_is_valid(active->candidate_head[value])) {
       return false;
     }
   }
@@ -184,7 +184,7 @@ static nalloc_slab_result nalloc_small_allocate_from_policy(
     const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
     nalloc_class_id size_class, const nalloc_slab_density_policy *policy,
     uint8_t start_entry, uintptr_t *address) {
-  return nalloc_active_slab_allocate_slow(
+  return nalloc_active_slab_allocate_refill_unchecked(
       &thread->active, &thread->domain.arena, runtime->layout, runtime->backend,
       size_class, start_entry, policy, address);
 }

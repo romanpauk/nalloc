@@ -109,7 +109,7 @@ A legitimate remote return performs only external metadata operations:
 3. Write the current compact head ID into the run record and release-publish
    `RETURNED`.
 4. Release-CAS `(version + 1, run_page_id)` into the registry head. A failed
-   CAS repairs the still-private external link and retries.
+   CAS rewrites the still-private external link and retries publication.
 5. Release the publication lease.
 
 The owner or sole adopter acquire-detaches the current head and follows
@@ -149,8 +149,8 @@ Ten focused GoogleTests cover compact tokens, exact layout and lock-free
 atomics; abandon/adopt/close/reuse; a paused publisher; integrated return and
 drain; eight-producer concurrent publication racing one drainer over 256 runs;
 return during abandonment/adoption; generation and queue-version exhaustion;
-and corruption/output stability. The existing run-head tests also cover link
-repair and quarantine from `RETURNED`. The complete 193-test development,
+and corruption/output stability. The existing run-head tests also cover
+still-private link rewrite and quarantine from `RETURNED`. The complete 193-test development,
 ASan+UBSan, and TSan suites pass, along with dependency-aware clang-tidy,
 clang-format, the dependency-free build, and MinGW Windows x64
 cross-compilation.

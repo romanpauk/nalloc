@@ -25,8 +25,9 @@ Mutation and cache-line ownership:
 - The process state and the relaxed thread-slot hint occupy separate cache
   lines. The slot hint pays one RMW per registering thread, never per
   allocation.
-- Each registered thread exclusively mutates its 416-byte initial-exec TLS
-  state. Existing isolated remote-return records remain the only shared slab
+- Each registered thread exclusively mutates 440 bytes of initial-exec TLS:
+  the pointer-free 416-byte small-thread state plus one 24-byte prepared return
+  lane. Existing isolated remote-return records remain the only shared slab
   free target.
 - The process composition root lives in the DSO's private data mapping. Node,
   geometry, and allocation metadata remain in their existing separately mapped
@@ -36,7 +37,7 @@ Input dimensions and production ceilings:
 
 - The first DSO is Linux-only and startup-preload-only.
 - One process runtime is 1,024 bytes on the supported 64-bit ABI. Each thread
-  adds 416 bytes of TLS state.
+  adds 440 bytes of TLS state.
 - The 4-KiB G1 bootstrap commits exactly 404 KiB of external allocator
   metadata: the 12-KiB geometry root, 120-KiB node pool, 256-KiB registry
   plane, one 4-KiB registry commit-state page, and 12-KiB large pool. It commits
@@ -51,9 +52,10 @@ Common-path atomics, locks, OS calls, and payload accesses:
 
 - After TLS registration, local `malloc` reaches the existing allocation path
   with no singleton atomic, lock, or OS call on an active-slab hit.
-- Same-owner `free` first performs an arithmetic payload-window ownership check,
-  then uses the existing metadata-only route with no atomic, lock, OS call, or
-  payload access. Cross-owner slab free retains its one release bitmap RMW.
+- Same-owner `free` first consumes a prepared recent-slab lane. A miss consumes
+  the slab's published dense page descriptor in an out-of-line route. Neither
+  path has an atomic, lock, OS call, or payload access. Cross-owner slab free
+  retains its one release bitmap RMW.
 - Bootstrap and first use of a thread are cold and may reserve/commit VM or use
   one relaxed slot-hint RMW. `calloc` and moving `realloc` access payload only
   for their specified user-visible semantics.
@@ -185,12 +187,13 @@ Commands, counter totals, environment, installed allocator versions, and the
 rejected experiment are recorded in
 [`benchmark-results/2026-08-25-preload-fast-path-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-fast-path-wsl2-aarch64.txt).
 
-## Owner-local partial-slab index
+## Predecessor owner-local partial-slab index
 
-The next measured slice replaces repeated exact repair scans with an index
-built by the first exact scan. Each candidate uses eight bytes of previously
-reserved padding in its external 64-byte owner-local slab record: a compact
-encoded next page ID, expected availability, and expected density category.
+The first measured index iteration replaced repeated exact repair scans with
+an index built by the first exact scan. Each candidate uses eight bytes of
+previously reserved padding in its external 64-byte owner-local slab record: a
+compact encoded next page ID, expected availability, and expected density
+category.
 The table's existing partial hint becomes the head. Dense candidates are
 ordered by increasing availability, followed by empty and then sparse slabs.
 Subsequent refill pops one head in O(1). Occupancy drift forces an exact rebuild,
@@ -215,11 +218,94 @@ Raw counters, focused Google Benchmark results, footprint, environment, and
 limitations are recorded in
 [`benchmark-results/2026-08-25-preload-partial-index-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-partial-index-wsl2-aarch64.txt).
 
+## Complete owner candidate chain
+
+The current iteration removes the reconstruction boundary itself. Every
+non-active full-to-partial transition prepends a compact page ID to one
+complete owner-only chain. Later occupancy changes set a reorder bit; refill
+derives occupancy from only those candidates and density-orders them. Cold
+retirement finds the target before mutation and unlinks it directly after the
+checked retirement succeeds. Corrupt topology is rejected instead of causing
+an arena-wide reconstruction.
+
+Each slab now uses only four padding bytes for its encoded next ID. The change
+adds no TLS, BSS, mapped metadata, atomic operation, or payload access. The
+Release DSO is 89,052 bytes of `.text`, 416 bytes of `.tbss`, and 1,224 bytes
+of `.bss`: `.text` is 1,696 bytes (+1.9%) above the predecessor index. This
+cost removes the repeated checked descriptor scan that dominated several
+larger-class preload workloads.
+
+Pinned measurements over five million allocation/free pairs reduced the
+4-KiB/batch-16 wall time from 311 ns/pair to about 8--9 ns/pair, and the
+16/32-KiB cases from 567/623 ns to about 20 ns. The 64-byte/batch-1,024 case
+used 165.1 million cycles versus 291.0 million for jemalloc, while the
+4-KiB/batch-16 case used 216.4 million versus 115.2 million for jemalloc.
+Nalloc remains slower for batch 1 and the upper one-slot classes. The result
+removes an algorithmic cliff; it does not establish a general lead.
+
+Raw commands, counters, predecessor timings, isolated reorder measurements,
+footprint, and limitations are recorded in
+[`benchmark-results/2026-08-25-preload-candidate-chain-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-candidate-chain-wsl2-aarch64.txt).
+
+## Prepared return epoch
+
+The next iteration prepares data for repeated consumption instead of decoding
+the same structure after each allocation. `malloc` classifies a request once
+and passes that route through allocation. A successful small allocation keeps
+one 24-byte TLS return lane for its slab: payload base, direct external local-
+bitmap address, reciprocal, slab-page count, and a shift for power-of-two
+classes. Same-slab `free` then performs one range test, shift or multiply-high,
+and ordinary bitmap return. It does not load the dense descriptor or recheck
+class, anchor, owner, shape, or policy.
+
+One lane alone favors immediate/recent return but cannot represent a FIFO batch
+spanning several slabs. Growing a linear recent-slab array would increase TLS
+and add a search to every free. Instead, a miss consumes the immutable eight-
+byte page descriptor already prepared by slab publication. That O(1) fallback
+is isolated in a 328-byte out-of-line function, keeping the 376-byte public
+`free` body and its lane-hit instruction footprint compact. Non-slab regime
+work remains in the generic out-of-line dispatcher.
+
+On the same pinned WSL2 AArch64 workload and complete-candidate-chain baseline,
+seven-run arithmetic means are:
+
+| Request / live batch | Baseline cycles | Prepared cycles | Change |
+|---|---:|---:|---:|
+| 64 / 1 | 279,029,887 | 192,701,900 | -30.9% |
+| 64 / 1,024 | 165,096,740 | 163,513,440 | -1.0% |
+| 4,096 / 16 | 216,439,992 | 213,681,504 | -1.3% |
+| 16,384 / 16 | 486,904,565 | 487,665,407 | +0.2% |
+| 32,768 / 16 | 487,858,239 | 484,497,021 | -0.7% |
+
+At 64 bytes/batch 1, nalloc now uses 23.9% fewer cycles than the same-session
+jemalloc result, but 32.7--32.8% more than mimalloc and the system allocator.
+At batch 1,024 it uses 43.9% fewer cycles than jemalloc and about 49% fewer than
+mimalloc/system. These remain narrow single-thread results, not a general
+ranking.
+
+The focused allocate/return Google Benchmark shows why both representations
+remain useful. Prepared power-of-two class medians improve from 5.94--6.19 ns
+to 5.51--5.72 ns. Representative reciprocal classes are neutral to modestly
+faster at 5.88--5.98 ns because their generic multiply-high was already cheap;
+their larger benefit in the public path is removal of descriptor and owner
+rediscovery.
+
+The GCC Release DSO has 90,268 bytes of `.text`, 440 bytes of `.tbss`, and
+1,224 bytes of `.bss`. Relative to the complete candidate chain this is +1,216
+text bytes (+1.4%), +24 TLS bytes, and no BSS or mapped-metadata growth.
+Splitting the registered `nalloc_thread` consumer from its noinline registration
+transition also prevents Clang from calling thread bootstrap on every malloc;
+Clang batch-1 falls from 297.5 million to 187.0 million cycles. AArch64
+inspection shows the lane hit as unsigned range arithmetic, a direct shift or
+`mul`/high-half shift, and ordinary owner-local bitmap stores. It has no atomic,
+call, descriptor load, or payload access. Full commands, counters, rejected
+layouts, footprint, and limitations are recorded in
+[`benchmark-results/2026-08-25-preload-prepared-return-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-prepared-return-wsl2-aarch64.txt).
+
 ## Next performance checkpoints
 
-1. Measure several live batches across all representative classes; reduce the
-   live byte ceiling for larger-class workloads so a benchmark cannot spend
-   minutes proving an already visible refill problem.
+1. Evaluate larger slab shapes for one-/few-slot upper classes against cycles,
+   retained/committed/RSS bytes, page faults, and DSO `.text`.
 2. Add multithread local scaling and producer/consumer remote-free child
    workloads, then compare system, jemalloc, mimalloc, and TCMalloc when it is
    locally available.

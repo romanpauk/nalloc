@@ -143,11 +143,39 @@ protected:
 
 TEST(Slab, HasCompactResultAndRejectsInvalidCreation) {
   EXPECT_EQ(sizeof(nalloc_slab_result), 2U);
+  EXPECT_EQ(sizeof(nalloc_slab_return_lane), 24U);
   nalloc_page_id output = nalloc_page_id_make(91U);
   const nalloc_slab_result result = nalloc_slab_create(
       nullptr, nullptr, nullptr, nalloc_class_id_make(0U), 0U, &output);
   EXPECT_EQ(result.outcome, NALLOC_SLAB_INVALID);
   EXPECT_EQ(output.value, 91U);
+}
+
+TEST_F(SlabPlatform, PreparedReturnLaneConsumesOnlyItsOwnerSlabRange) {
+  require_arena();
+  const nalloc_class_id size_class = nalloc_class_id_make(3U);
+  nalloc_page_id anchor = nalloc_page_id_invalid();
+  ASSERT_EQ(
+      nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U, &anchor)
+          .outcome,
+      NALLOC_SLAB_OK);
+  std::uintptr_t address = 0U;
+  ASSERT_TRUE(nalloc_slab_allocate_local_unchecked(&layout_, size_class, anchor,
+                                                   &address));
+
+  nalloc_slab_return_lane lane{};
+  nalloc_slab_return_lane_initialize(&lane);
+  EXPECT_FALSE(nalloc_slab_return_lane_try_unchecked(&lane, address));
+  nalloc_slab_return_lane_prepare_unchecked(&lane, &layout_, size_class,
+                                            anchor);
+  EXPECT_TRUE(nalloc_slab_return_lane_contains(&lane, address));
+  EXPECT_FALSE(nalloc_slab_return_lane_try_unchecked(
+      &lane, lane.payload_base - std::uintptr_t{1}));
+  EXPECT_FALSE(nalloc_slab_return_lane_try_unchecked(
+      &lane, lane.payload_base + (static_cast<std::uintptr_t>(lane.slab_pages)
+                                  << NALLOC_SIZE_CLASS_PAGE_SHIFT)));
+  EXPECT_TRUE(nalloc_slab_return_lane_try_unchecked(&lane, address));
+  EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
 }
 
 TEST_F(SlabPlatform, GuardedPlanePreparesAndResolvesExternalRecords) {
@@ -227,7 +255,12 @@ TEST_F(SlabPlatform, EveryGeneratedClassCompletesOwnerLocalLifecycle) {
     *reinterpret_cast<std::uint8_t *>(objects.back()) = UINT8_C(0xa5);
     // NOLINTEND(performance-no-int-to-ptr)
     std::reverse(objects.begin(), objects.end());
-    for (const std::uintptr_t address : objects) {
+    nalloc_slab_return_lane lane{};
+    nalloc_slab_return_lane_prepare_unchecked(&lane, &layout_, size_class,
+                                              anchor);
+    ASSERT_TRUE(nalloc_slab_return_lane_try_unchecked(&lane, objects.front()));
+    for (auto object = objects.begin() + 1; object != objects.end(); ++object) {
+      const std::uintptr_t address = *object;
       ASSERT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, address));
     }
     // NOLINTBEGIN(performance-no-int-to-ptr)

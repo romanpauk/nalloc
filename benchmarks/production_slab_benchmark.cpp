@@ -107,10 +107,46 @@ BENCHMARK_DEFINE_F(SlabFixture, local_allocate_return_checked)
   state.SetItemsProcessed(state.iterations());
 }
 
+BENCHMARK_DEFINE_F(SlabFixture, local_allocate_prepared_return)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform slab setup failed");
+    return;
+  }
+  nalloc_slab_return_lane lane{};
+  nalloc_slab_return_lane_prepare_unchecked(&lane, &layout_, size_class_,
+                                            anchor_);
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    std::uintptr_t address = 0U;
+    const bool allocated = nalloc_slab_allocate_local_unchecked(
+        &layout_, size_class_, anchor_, &address);
+    benchmark::DoNotOptimize(address);
+    const bool returned =
+        allocated && nalloc_slab_return_lane_try_unchecked(&lane, address);
+    if (!returned) {
+      state.SkipWithError("prepared local slab operation failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
 BENCHMARK_REGISTER_F(SlabFixture, local_allocate_return_unchecked)
     ->Arg(0)
+    ->Arg(2)
     ->Arg(3)
+    ->Arg(4)
     ->Arg(15)
+    ->Arg(17)
+    ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
+BENCHMARK_REGISTER_F(SlabFixture, local_allocate_prepared_return)
+    ->Arg(0)
+    ->Arg(2)
+    ->Arg(3)
+    ->Arg(4)
+    ->Arg(15)
+    ->Arg(17)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 BENCHMARK_REGISTER_F(SlabFixture, local_allocate_return_checked)->Arg(3);
 

@@ -122,6 +122,16 @@ static inline void nalloc_local_bitmap_return(nalloc_local_bitmap *bitmap,
   bitmap->nonempty_word_mask |= (uint8_t)(UINT8_C(1) << word_index);
 }
 
+static inline uint16_t
+nalloc_local_bitmap_available_unchecked(const nalloc_local_bitmap *bitmap) {
+  uint16_t available = 0U;
+  for (uint8_t word_index = 0U; word_index < bitmap->word_count; ++word_index) {
+    available = (uint16_t)(available + nalloc_u64_population_count(
+                                           bitmap->free_words[word_index]));
+  }
+  return available;
+}
+
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_local_bitmap_return_checked(nalloc_local_bitmap *bitmap,
                                    nalloc_slot_id slot);

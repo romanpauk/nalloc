@@ -180,6 +180,118 @@ Release builds may treat invalid pointers and double frees as language-level
 undefined behavior. Debug/hardened builds check bounds, alignment, kind, class,
 owner, generation, and bitmaps on cold/error paths.
 
+### 3.5 Complete owner state versus advisory shared state
+
+An exclusively owned policy structure must normally be complete, not a hint
+that depends on a second reconstruction algorithm. The owner observes every
+legal mutation, so it updates the authoritative structure at the transition,
+removes cold entries directly, and quarantines corrupt metadata. Normal refill
+must not fall back to scanning all owner metadata merely to recover information
+that the same owner discarded earlier.
+
+Advisory summaries are reserved for genuinely shared lock-free structures where
+a publisher may pause between changing an authoritative leaf and updating its
+summary. A consumer may repair such a summary only after validating the leaf,
+with bounded work and an explicit memory-order argument. The chunk-claim
+directory and abandoned-domain signal fit this exception; the owner-local slab
+candidate chain does not.
+
+The current mechanisms classify as follows:
+
+| Structure | Writers | Authoritative state | Required treatment |
+|---|---|---|---|
+| Active-slab candidate chain | one live owner | complete compact-ID chain | update on transition, reorder in place, unlink directly |
+| Exact slab arena scan | quiescent diagnostic caller | derived external-metadata view | separate archive oracle; absent from `libnalloc.so` |
+| Checked slab allocation adapters | test/untrusted caller | validated active state | separate archive object; trusted preload refill does not link it |
+| Owner page arena | one live owner | chunk list and page bitmaps | mutate directly; never reconstruct for allocation policy |
+| Slab remote-free record | many remote threads, one drainer | atomic return bitmap | release OR plus acquire exchange; no summary or repair |
+| Chunk/large-slot availability | many claimers and releasers | atomic leaf bitmaps | retain advisory-summary repair after leaf validation |
+| Returned medium runs | many publishers, one owner | MPSC registry head and externally linked records | retry private publication before success; reconcile only after acquire detach |
+| Abandoned-owner selection | many abandoners/adopters | registry state and immutable manifest | retain advisory selection repair/direct fallback |
+
+This rule also removes misleading terminology: changing a still-private
+returned-run link after a failed head CAS is publication retry, not repair of
+authoritative state. Conversely, atomic claim-summary repair remains a real
+and necessary operation because a shared publisher can stop between leaf and
+summary updates.
+
+Owner adoption, teardown, statistics, and corruption diagnosis may still scan
+bounded external metadata to establish a new quiescent view. Those scans are
+not allocation policy, never touch payload, and must not create a second mutable
+truth alongside a live owner's complete state.
+
+### 3.6 Prepare, consume, transition
+
+Every repeated production mechanism follows one lifecycle pattern:
+
+```text
+prepare
+  validate and normalize at the trust boundary
+  complete fallible VM/metadata work
+  construct complete stable execution state
+  publish last
+
+consume
+  trust the prepared epoch
+  use unchecked bounded arithmetic and direct state mutation
+  stop only on an explicit capacity/lifecycle signal
+
+transition
+  leave the hot path
+  drain, refill, reacquire, transfer, retire, or quarantine
+  prepare and publish the next epoch
+```
+
+Preparation may produce a compact ID, immutable base, bitmap mask, reciprocal,
+generation, or direct external-metadata pointer. It does not imply a pointer-
+heavy cache: compact IDs and fixed-base reconstruction remain the default, and
+a richer prepared lane is accepted only when optimized cycles and dependency
+depth justify its TLS, metadata, and `.text` cost. Prepared allocator state
+always remains out of payload pages.
+
+The consume phase does not repeatedly prove that its geometry, owner state,
+policy, bitmap shape, or metadata publication is canonical. Those are epoch
+preconditions. Size-to-class mapping and pointer-to-page/class routing are
+intrinsic classification of a new request, not permission to repeat structural
+validation. Release `free` assumes the C contract supplies null or an exact live
+allocation; debug/hardened boundaries may validate that contract out of line.
+
+An epoch ends at a precise signal such as an empty local bitmap, full run,
+generation mismatch, unavailable atomic claim, ownership transition, detached
+remote-return batch, or reclamation threshold. The consumer never scans or
+repairs broad state merely because its prepared capacity ended. The transition
+owner establishes the next complete state and publishes it only after all
+fallible prerequisites succeed.
+
+Shared state cannot use an owner-only unchecked epoch across concurrent
+mutation. Its prepared unit is instead an acquired/versioned snapshot or a
+successfully claimed atomic state. Advisory-summary repair remains confined to
+the shared exceptions in section 3.5. Public API normalization, process/thread
+bootstrap, diagnostics, corruption handling, and quiescent teardown are also
+deliberate preparation or transition boundaries rather than hot consumers.
+
+Applied to the allocator regimes:
+
+| Mechanism | Prepared state | Consume operation | Epoch-ending signal |
+|---|---|---|---|
+| Geometry/shadow mapping | immutable checked layout and fixed bases | unchecked ID/address arithmetic | runtime release or profile replacement |
+| Small allocation | class lane with active slab and published local record | bitmap select/clear and address construction | local bitmap empty |
+| Same-owner small return | prepared active-slab range/route when it matches | slot arithmetic and local bit set | non-active pointer or slab transition |
+| General/remote small return | published dense descriptor and remote record | arithmetic route or one release OR | owner drain/ownership lifecycle |
+| Owner page arena | owned chunk entries and complete local bitmaps | local page/run bit operations | no suitable local run |
+| Medium allocation | claimed run plus prepared external head/descriptors | publish/use the contiguous run | return, resize, or ownership recovery |
+| Large allocation | successfully claimed zone slot and external extent head | direct extent use | return or extent transition |
+| Remote drain | acquire-detached bitmap/list snapshot | owner-only merge/reconcile | detached batch consumed |
+| Reclamation | quiescent exact retained selection | one bounded VM transaction | transaction completion or failure |
+
+The initial preload adapter only partially meets this rule. Its active bitmap
+consumer is unchecked, but the public `malloc`/`free` entries still repeat TLS,
+runtime, range, and generic routing work. The next entry-path work must move
+stable facts into a prepared thread/lane epoch and give same-owner active-slab
+return a short prepared route. It must preserve a general descriptor fallback
+for non-active and cross-owner pointers. This is a measured optimization target,
+not evidence for pointer tagging, payload headers, or intrusive free objects.
+
 ## 4. Virtual-address geometry
 
 ### 4.1 Baseline
@@ -603,8 +715,8 @@ remote record (isolated shared line)
 
 owner policy table (thread-owned, separate from slab records)
   active[40]             32-bit selected anchor IDs
-  partial_hint[40]       32-bit full-to-partial anchor hints
-  policy word            repair mask plus bounded remote cursor
+  candidate_head[40]     32-bit candidate-chain heads
+  policy word            density-reorder mask plus bounded remote cursor
 ```
 
 Unused words disappear from specialized operations, though baseline direct
@@ -625,7 +737,7 @@ mapping, creation, owner-local allocation/free, and empty retirement are
 implemented in [implementation/slab.md](implementation/slab.md). Lifecycle
 remains later work. Density is deliberately not persisted in each slab record:
 owner policy derives it from exact external bitmap occupancy. The 328-byte
-active/hint table and its cold refill transaction are implemented in
+active/candidate table and its cold refill transaction are implemented in
 [implementation/active-slab.md](implementation/active-slab.md). The
 explicit-context integration of owner registration, automatic chunk refill,
 generic local-free routing, and complete close is implemented in
@@ -634,7 +746,7 @@ generic local-free routing, and complete close is implemented in
 ### 8.2 Local allocation
 
 The implemented owner-thread state is exactly 416 bytes and contains no
-pointer: a 328-byte active/hint policy table first, an 80-byte owner domain,
+pointer: a 328-byte active/candidate policy table first, an 80-byte owner domain,
 and eight bytes of bounded claim cursor and lifecycle state. The future TLS
 wrapper can embed this representation without changing active-ID offset zero;
 the current engine accepts it explicitly so no global singleton or TLS model is
@@ -642,9 +754,12 @@ prematurely fixed. Geometry, node pool, VM backend, and 40 density records live
 in a separate read-only context that outlives registered threads. There is no
 object-pointer cache. A complete descriptor/bitmap scan was rejected as the
 ordinary refill path after measuring 3.80 us for one described chunk and 31.4
-us for eight with optimized GCC. The accepted direct hint costs 110 ns; bounded
-remote polling visits only one generated slab-page budget and reserves a
-complete scan for hard owner capacity.
+us for eight with optimized GCC. Full-to-partial transitions instead maintain
+a complete owner-only compact-ID chain in existing local-record padding.
+Density changes set one owner bit; refill reorders only that chain, and cold
+retirement unlinks its target directly. Bounded remote polling reserves a
+complete descriptor sweep only for hard-capacity remote discovery, not local
+candidate reconstruction.
 
 The inline integrated attempt performs generic size-to-class mapping, adds one
 indexed ID load, and then uses the existing local bitmap path. Cold refill
@@ -655,11 +770,11 @@ and one slab retry; it does not poll another allocator thread. Each owner holds
 at most eight 2-MiB chunks. Sparse fallback is suppressed while the arena can
 still grow so allocation prefers physically denser existing pages before
 accepting sparse reuse at the hard owner-capacity boundary.
-When a non-active full slab first becomes partial, same-owner free publishes its
-anchor into the class hint. Overwriting a different unconsumed hint sets the
-class repair bit, so a later cold exact scan cannot permanently lose the older
-candidate. The active-ID array remains first and common active allocation does
-not touch hint state.
+When a non-active full slab first becomes partial, same-owner free prepends its
+anchor to the class candidate chain. Later returns to a linked slab set the
+class density-reorder bit. No candidate is overwritten or rediscovered by an
+arena scan. The active-ID array remains first and common active allocation does
+not touch chain state.
 
 ```c
 word_index = ctz(local->nonempty_word_mask);
@@ -680,10 +795,11 @@ equals TLS, generated bounded reciprocal/constant arithmetic finds the slot and
 sets the local bit. No atomic or payload access occurs. Debug validates the
 slab bound, exact object start, slot count, and that the bit was clear.
 
-The common return to the active slab changes only its owner-local bitmap line.
-A return that changes a non-active slab from full to partial additionally writes
-the owner thread's compact hint table. Competing returned slabs set an ordinary
-owner-only repair bit; they never mutate shared/global policy state.
+The common return to the active slab changes its owner-local bitmap and reads
+the owner table to distinguish it from linked non-active state. A non-active
+full-to-partial return additionally prepends one compact link; later returns to
+that candidate set an ordinary owner-only reorder bit. No atomic, payload, or
+shared/global policy state is involved.
 
 ### 8.4 Remote free and drain
 
@@ -789,8 +905,8 @@ sparse        below threshold; allocation disabled
 empty         all valid bits local, remote empty
 ```
 
-Refill chooses an eligible dense hint; an exact repair scan chooses the fullest
-dense partial. It then reuses an empty slab or creates a slab. Sparse candidates
+Refill density-orders the complete owner candidate chain and chooses the
+fullest dense partial. It then reuses an empty slab or creates a slab. Sparse candidates
 receive no new allocations so live objects can die naturally. An explicit
 policy flag may select the fullest known sparse candidate only after creation
 reports logical arena exhaustion:
@@ -801,7 +917,8 @@ sparse old slabs -> no new allocations -> eventually empty -> reclaim/cache
 ```
 
 The initial policy has no hysteresis field; categories are derived rather than
-stored, and only full-to-partial transitions publish hints. Per-class thresholds
+stored. Full-to-partial transitions publish links and later candidate returns
+publish only a reorder bit. Per-class thresholds
 and future hysteresis may vary by lifetime and memory pressure without changing
 the bitmap mechanism. Nonmoving policy cannot repair one immortal survivor;
 metrics must expose that honestly.
@@ -1605,7 +1722,9 @@ small/medium/large/allocation contexts. It lives in allocator-private data;
 mutable node and allocation metadata remains in separately guarded mappings.
 The DSO CAS-elects one bootstrap owner and release-publishes only a canonical
 root. Registered threads use the existing 416-byte state in initial-exec TLS.
-The relaxed global slot-hint RMW occurs once per thread, while ordinary local
+The preload adapter appends one 24-byte recent-slab return lane, for 440 TLS
+bytes total; the reusable explicit-context state remains pointer-free. The
+relaxed global slot-hint RMW occurs once per thread, while ordinary local
 malloc/free after registration does not read the singleton publication word.
 
 ```c
