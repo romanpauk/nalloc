@@ -113,8 +113,8 @@ Commands, compiler versions, variability, and footprint accounting are in
 ## Next boundary
 
 Phase 6 now has an exact owner-retained eager transaction documented in
-[retained-reclamation.md](retained-reclamation.md). These snapshots can validate
-its later threshold and density policy without becoming mandatory counters.
-Persistent high-water marks, purge hooks, and OS-backed RSS/residency telemetry
-remain optional work and must not silently add writes to normal allocation/free
-paths.
+[retained-reclamation.md](retained-reclamation.md) and compact bounded selection
+in [retention-policy.md](retention-policy.md). These snapshots can validate the
+eventual runtime thresholds without becoming mandatory counters. Persistent
+high-water marks, purge hooks, and OS-backed RSS/residency telemetry remain
+optional work and must not silently add writes to normal allocation/free paths.

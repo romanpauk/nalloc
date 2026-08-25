@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 6 exact eager retained-run reclamation implemented; threshold and
-density selection next, 2026-08-25
+Status: Phase 6 bounded owner retention policy implemented; RSS/pressure tuning
+and process hooks next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -18,7 +18,7 @@ the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the Phase 5
 explicit-context three-regime runtime through checked allocation, `calloc`,
 `realloc`, medium in-place resize, `aligned_alloc`, and POSIX-alignment
 semantics, followed by the first Phase 6 owner-exclusive eager payload
-reclamation transaction.
+reclamation transaction and bounded retention-selection policy.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1411,16 +1411,36 @@ Decommit success or uncertainty clears that chunk's successful huge-page
 advice hint because the prior backing can no longer be assumed; a later fully
 dense refill may advise the complete huge-aligned range again.
 
-This exact transaction is mechanism, not retention policy. Its current caller
-must provide owner quiescence and choose the span explicitly. Threshold/epoch
-selection, whole-empty-chunk preference, a lock-free maintenance-work signal,
-manual process purge, and pressure integration remain later Phase 6 policy.
-Logical free therefore still completes without a VM operation. A stopped or
-absent reclaimer merely increases retained memory and cannot prevent another
-thread from using already available memory. Allocation may perform its own VM
-call when no provisioned capacity remains, under the limited progress contract
-in Section 2.1. Details and measurements are in
-[implementation/retained-reclamation.md](implementation/retained-reclamation.md).
+The exact transaction remains mechanism rather than retention policy. Above it,
+an implemented eight-byte read-only policy supplies a soft retained-page limit,
+per-pass page and run budgets, and a minimum retained-run length. One
+owner-exclusive call validates and captures the complete eight-chunk arena
+before its first VM operation. It selects fully retained chunks first, then
+descriptor-order partial runs. A fully retained 512-page chunk is not split
+merely to meet a smaller soft excess: preserving complete backing and future
+huge-page opportunity takes priority over satisfying a soft byte target.
+
+The scan uses a 64-byte stack summary containing compact chunk IDs and adds no
+persistent metadata. It is bounded by 4,096 owner pages, eight exact
+transactions, and at most 4,096 selected pages per pass. Canonical validation,
+capture, partial selection, and the exact mechanisms together can inspect at
+most roughly five complete owner arenas' worth of descriptors in the worst
+case; this is deliberately cold work, not a malloc/free path. The result
+reports observed, attempted, and reclaimed pages/runs and distinguishes no
+work, successful target satisfaction, bounded partial progress, quarantine,
+and invalid state. Exact failure quarantine remains owned by the mechanism.
+
+The caller still supplies quiescence and explicit policy. Default thresholds,
+epochs, a lock-free maintenance-work signal, manual process purge, RSS/pressure
+integration, and automatic scheduling remain later Phase 6 work. Logical free
+therefore still completes without a VM operation. A stopped or absent reclaimer
+merely increases retained memory and cannot prevent another thread from using
+already available memory. Allocation may perform its own VM call when no
+provisioned capacity remains, under the limited progress contract in Section
+2.1. Exact mechanism details are in
+[implementation/retained-reclamation.md](implementation/retained-reclamation.md);
+selection details and measurements are in
+[implementation/retention-policy.md](implementation/retention-policy.md).
 
 The initial [discard experiment](experiments/discard.md) requires telemetry to
 distinguish three physical states:

@@ -82,6 +82,13 @@ nalloc_chunk_page_bitmap_can_allocate(const nalloc_chunk_page_bitmap *bitmap,
          bitmap->free_longest >= page_count;
 }
 
+/* Requires a canonical bitmap and page < valid_page_count. */
+static inline bool nalloc_chunk_page_bitmap_page_is_available_unchecked(
+    const nalloc_chunk_page_bitmap *bitmap, uint16_t page) {
+  return (bitmap->free_words[page / UINT16_C(64)] &
+          (UINT64_C(1) << (page % UINT16_C(64)))) != 0U;
+}
+
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_page_bitmap_is_canonical(const nalloc_chunk_page_bitmap *bitmap);
 NALLOC_NOINLINE NALLOC_COLD uint16_t

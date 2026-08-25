@@ -40,6 +40,7 @@ add_executable(
   owner_registry_test.cpp
   registry_plane_test.cpp
   registry_slot_pool_test.cpp
+  retention_policy_test.cpp
   run_head_test.cpp
   run_plane_test.cpp
   slab_test.cpp

@@ -5,6 +5,7 @@
 #include "nalloc/internal/descriptor_span.h"
 #include "nalloc/internal/geometry_bootstrap.h"
 #include "nalloc/internal/page_arena.h"
+#include "nalloc/internal/retention_policy.h"
 #include "test-support/chunk_claim_groups.h"
 
 namespace {
@@ -340,6 +341,107 @@ BENCHMARK_DEFINE_F(PageArenaFixture, retained_run_decommit_recommit)
   state.counters["pages"] = static_cast<double>(page_count);
 }
 
+BENCHMARK_DEFINE_F(PageArenaFixture, retention_policy_no_work_scan)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform arena setup failed");
+    return;
+  }
+  const auto chunk_count = static_cast<std::uint8_t>(state.range(0));
+  while (arena_.chunk_count < chunk_count) {
+    nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+    if (nalloc_page_arena_acquire_chunk(
+            &arena_, nalloc_test_chunk_claim_directory(),
+            nalloc_test_chunk_claim_groups(), benchmark_group_count, &layout_,
+            backend_, 0U, arena_.chunk_count, benchmark_group_count, &chunk)
+            .outcome != NALLOC_PAGE_ARENA_OK) {
+      state.SkipWithError("policy scan chunk setup failed");
+      return;
+    }
+    nalloc_page_id page = nalloc_page_id_invalid();
+    nalloc_page_descriptor descriptor{};
+    if (!nalloc_geometry_chunk_first_page_checked(&layout_.geometry, chunk,
+                                                  &page) ||
+        !nalloc_page_arena_claim_run_checked(&arena_, &layout_, page, 1U) ||
+        !nalloc_page_descriptor_make_page_run({page, 1U, 0U}, &descriptor) ||
+        nalloc_page_arena_publish_reserved_run(&arena_, &layout_, backend_,
+                                               page, 1U, descriptor)
+                .outcome != NALLOC_PAGE_ARENA_OK ||
+        !nalloc_page_arena_release_described_run_checked(&arena_, &layout_,
+                                                         page, 1U)) {
+      state.SkipWithError("policy scan descriptor setup failed");
+      return;
+    }
+  }
+  const nalloc_retention_policy policy{NALLOC_RETENTION_OWNER_PAGE_CAPACITY,
+                                       NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
+                                       NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U};
+  nalloc_retention_result result{};
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    result =
+        nalloc_retention_reclaim_owner(&policy, &arena_, &layout_, backend_);
+    benchmark::DoNotOptimize(result);
+    if (result.outcome != NALLOC_RETENTION_NO_WORK) {
+      state.SkipWithError("retention policy scan failed");
+      break;
+    }
+  }
+  state.counters["chunks"] = static_cast<double>(arena_.chunk_count);
+  state.SetItemsProcessed(state.iterations() * arena_.chunk_count);
+}
+
+BENCHMARK_DEFINE_F(PageArenaFixture, retention_policy_whole_chunk_lifecycle)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform arena setup failed");
+    return;
+  }
+  nalloc_page_id first = nalloc_page_id_invalid();
+  if (!nalloc_geometry_chunk_first_page_checked(
+          &layout_.geometry, arena_.entries[0].chunk, &first)) {
+    state.SkipWithError("policy lifecycle geometry failed");
+    return;
+  }
+  const std::uintptr_t payload =
+      nalloc_geometry_page_address_unchecked(&layout_.geometry, first);
+  const std::size_t bytes = layout_.page_size * NALLOC_CHUNK_PAGES;
+  nalloc_page_descriptor descriptor{};
+  const auto prepare_retained = [&] {
+    return nalloc_page_arena_claim_run_checked(&arena_, &layout_, first,
+                                               NALLOC_CHUNK_PAGES) &&
+           nalloc_vm_commit(backend_, payload, bytes) == NALLOC_VM_OK &&
+           nalloc_page_descriptor_make_page_run(
+               {first, NALLOC_CHUNK_PAGES,
+                NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
+               &descriptor) &&
+           nalloc_page_arena_publish_prepared_run(
+               &arena_, &layout_, first, NALLOC_CHUNK_PAGES, descriptor)
+                   .outcome == NALLOC_PAGE_ARENA_OK &&
+           nalloc_page_arena_release_described_run_checked(
+               &arena_, &layout_, first, NALLOC_CHUNK_PAGES);
+  };
+  if (!prepare_retained()) {
+    state.SkipWithError("policy lifecycle retained setup failed");
+    return;
+  }
+  const nalloc_retention_policy policy{0U, NALLOC_CHUNK_PAGES, 1U, 1U, 0U};
+  nalloc_retention_result result{};
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    result =
+        nalloc_retention_reclaim_owner(&policy, &arena_, &layout_, backend_);
+    const bool restored =
+        result.outcome == NALLOC_RETENTION_OK && prepare_retained();
+    benchmark::DoNotOptimize(result);
+    if (!restored) {
+      state.SkipWithError("retention policy lifecycle failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() * NALLOC_CHUNK_PAGES);
+}
+
 BENCHMARK(claim_directory_select_release);
 BENCHMARK(claim_directory_ceiling_empty);
 BENCHMARK_REGISTER_F(PageArenaFixture, local_page_allocate_release);
@@ -364,5 +466,9 @@ BENCHMARK_REGISTER_F(PageArenaFixture, retained_run_decommit_recommit)
     ->Arg(1)
     ->Arg(32)
     ->Arg(NALLOC_CHUNK_PAGES);
+BENCHMARK_REGISTER_F(PageArenaFixture, retention_policy_no_work_scan)
+    ->Arg(1)
+    ->Arg(NALLOC_PAGE_ARENA_CHUNK_CAPACITY);
+BENCHMARK_REGISTER_F(PageArenaFixture, retention_policy_whole_chunk_lifecycle);
 
 } // namespace

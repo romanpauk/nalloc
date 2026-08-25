@@ -148,6 +148,7 @@ add_library(
     include/nalloc/internal/page_pool.h
     include/nalloc/internal/registry_plane.h
     include/nalloc/internal/registry_slot_pool.h
+    include/nalloc/internal/retention_policy.h
     include/nalloc/internal/run_head.h
     include/nalloc/internal/run_plane.h
     include/nalloc/internal/returned_run.h
@@ -196,6 +197,7 @@ add_library(
     src/page_pool.c
     src/registry_plane.c
     src/registry_slot_pool.c
+    src/retention_policy.c
     src/run_head.c
     src/run_plane.c
     src/returned_run.c

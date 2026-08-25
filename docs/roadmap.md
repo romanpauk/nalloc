@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 6 exact eager retained-run reclamation implemented; threshold and
-density selection next, 2026-08-25
+Status: Phase 6 bounded owner retention policy implemented; RSS/pressure tuning
+and process hooks next, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -105,7 +105,10 @@ Phase 6 now has its first physical-reclamation mechanism: an owner-exclusive
 exact retained-run transaction claims 1--512 ordinary pages before one batched
 decommit, publishes fresh descriptors before restoring availability, and
 quarantines the retained claim on uncertain VM failure. No normal allocation,
-free, or remote-return path changes.
+free, or remote-return path changes. A compact caller-owned policy now performs
+one bounded, quiescent owner scan, prefers whole retained chunks, and invokes at
+most eight exact transactions over at most 4,096 pages. It adds no persistent
+metadata or default automatic reclamation threshold.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -590,6 +593,11 @@ layout grows. See
   complete for ordinary 1--512-page runs, including failure quarantine and
   huge-advice invalidation; see
   [implementation/retained-reclamation.md](implementation/retained-reclamation.md).
+- Compact bounded retention selection. Initial checkpoint complete with an
+  eight-byte caller policy, 12-byte result, complete pre-VM arena validation,
+  whole-retained-chunk preference, partial-run minimum/budgets, and no
+  persistent state; see
+  [implementation/retention-policy.md](implementation/retention-policy.md).
 - Reserved/committed/retained-dirty/lazy-reclaimable/eagerly-discarded and
   resident-estimated payload/metadata telemetry.
 - THP/chunk policy hook. Initial checkpoint complete: the VM backend exposes
@@ -614,7 +622,12 @@ not a discard threshold. On the measured WSL2 AArch64 host, a complete
 decommit+recommit lifecycle costs about 1.36 microseconds for one page and
 2.18--2.21 microseconds for a 512-page/2-MiB run, excluding later payload
 faults. The small marginal cost supports preferential whole-chunk batching, but
-the policy remains gated on RSS, reuse, and refault workloads.
+the automatic policy remains gated on RSS, reuse, and refault workloads. The
+implemented selection pass costs 1.55--1.58 microseconds to validate/capture one
+chunk and 12.48--12.98 microseconds at the eight-chunk ceiling. A complete
+whole-chunk select/decommit/recommit lifecycle costs 4.72--4.84 microseconds,
+again excluding later payload faults. These are bounded cold-path costs, not
+malloc/free overhead.
 
 ## 10. Phase 7: interposition and C++
 

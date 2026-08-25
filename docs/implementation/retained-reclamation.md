@@ -3,7 +3,8 @@
 Date: 2026-08-25
 
 Status: Phase 6 owner-exclusive eager ordinary-page transaction implemented;
-selection and pressure policy remain open
+bounded owner selection is implemented separately and pressure policy remains
+open
 
 ## Boundary
 
@@ -117,9 +118,9 @@ Commands, variability, footprint, and symbol-size evidence are in
 
 ## Next boundary
 
-Add a compact replaceable retention-policy record and bounded owner scan that
-selects exact retained spans, preferring complete empty chunks. Then compose a
-manual owner purge and measure retained/committed/RSS/refault behavior under
-reuse and pressure. Lazy discard needs an explicit externally represented
-physical state before it can join allocation reuse; large retained-prefix
-shrink remains a separate shared-head transaction.
+The compact replaceable retention record and bounded owner scan are now in
+[retention-policy.md](retention-policy.md). Next compose a manual owner purge
+and measure retained/committed/RSS/refault behavior under reuse and pressure.
+Lazy discard needs an explicit externally represented physical state before it
+can join allocation reuse; large retained-prefix shrink remains a separate
+shared-head transaction.
