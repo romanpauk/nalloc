@@ -89,7 +89,7 @@ static uint64_t remote_return(nalloc_remote_bitmap *bitmap,
 
 void nalloc_remote_bitmap_return(nalloc_remote_bitmap *bitmap,
                                  nalloc_slot_id slot) {
-  (void)remote_return(bitmap, slot);
+  nalloc_remote_bitmap_return_unchecked_inline(bitmap, slot);
 }
 
 bool nalloc_remote_bitmap_return_checked(nalloc_remote_bitmap *bitmap,

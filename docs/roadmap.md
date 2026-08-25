@@ -1,8 +1,8 @@
 # nalloc implementation roadmap
 
-Status: implemented through Phase 3, 2026-08-25
+Status: Phase 4 in progress, 2026-08-25
 
-Implementation status: Phases 0 through 3 are complete; Phase 4 is next.
+Implementation status: Phases 0 through 3 are complete; Phase 4 is in progress.
 Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
 slot-index, and Linux discard/refault results; cross-platform runtime probes
@@ -49,6 +49,13 @@ with the owner domain, bounded chunk refill, generic local-free routing, and
 complete close in an exact 416-byte owner-thread state. Normal-signature C
 allocation symbols, implicit process bootstrap, and TLS placement deliberately
 remain Phase 7 work so validation executables cannot interpose themselves.
+The first Phase 4 checkpoint now routes cross-owner slab frees through the
+immutable descriptor to one release RMW in the isolated remote bitmap. The
+owner acquire-drains the active slab only after local exhaustion, and final
+close drains every described slab. Four-thread integrated fan-in, the existing
+OR/exchange race model, Release assembly, and footprint evidence are recorded.
+Remote discovery for older full slabs during continued allocation and
+abandoned-owner slab reclamation remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -329,6 +336,14 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 
 ## 7. Phase 4: remote free and thread lifecycle
 
+Progress: cache-line-isolated multiword remote records, one-release-RMW routing,
+checked duplicate/overlap diagnostics, active-exhaustion acquire drain, and
+bounded final-close drain are implemented in
+[implementation/remote-active-slab.md](implementation/remote-active-slab.md).
+The implementation adds no metadata bytes and preserves the local fast path.
+Notification/discovery for older full slabs and adopter-side slab reclamation
+remain before Phase 4 is complete.
+
 ### Deliverables
 
 - Cache-line-isolated atomic remote shadow.
@@ -559,6 +574,10 @@ flags, allocator revision, affinity, page size, and THP state.
     nonzero-range abandoned discovery are also complete. The guarded node pool
     prepares its complete range before publishing direct scanning, and compact
     owner-domain registration/final close now consume it without fixtures.
+14. **Active remote return:** immutable descriptor routing, one release bitmap
+    RMW, exhaustion-triggered owner drain, routed small-runtime free, and final
+    close drain are implemented without new persistent metadata. Older-full-
+    slab discovery and abandoned-owner slab reclamation remain Phase 4 work.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.

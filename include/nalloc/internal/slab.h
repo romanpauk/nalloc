@@ -73,6 +73,30 @@ nalloc_slab_local_record_unchecked(const nalloc_geometry_layout *layout,
   return (nalloc_local_bitmap *)address;
 }
 
+static inline nalloc_remote_bitmap *
+nalloc_slab_remote_record_unchecked(const nalloc_geometry_layout *layout,
+                                    nalloc_page_id anchor) {
+  const uintptr_t address =
+      layout->bases[NALLOC_GEOMETRY_REGION_REMOTE] +
+      (uintptr_t)anchor.value * (uintptr_t)NALLOC_GEOMETRY_REMOTE_RECORD_BYTES;
+  // Descriptor publication proves this external record page accessible.
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  return (nalloc_remote_bitmap *)address;
+}
+
+static inline nalloc_slot_id
+nalloc_slab_slot_unchecked(const nalloc_geometry_layout *layout,
+                           nalloc_class_id size_class, nalloc_page_id anchor,
+                           uintptr_t address) {
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  const uintptr_t slab_base =
+      nalloc_geometry_page_address_unchecked(&layout->geometry, anchor);
+  const uint32_t offset = (uint32_t)(address - slab_base);
+  return nalloc_slot_id_make(
+      (uint16_t)nalloc_size_class_slot_from_offset(record, offset));
+}
+
 /* Common owner-only paths. The caller has already validated the descriptor,
  * class, anchor, exact object start, and owner token. Neither helper touches
  * payload bytes or shared metadata. */
@@ -96,16 +120,24 @@ static inline void
 nalloc_slab_return_local_unchecked(const nalloc_geometry_layout *layout,
                                    nalloc_class_id size_class,
                                    nalloc_page_id anchor, uintptr_t address) {
-  const nalloc_size_class_record *const record =
-      nalloc_size_class_record_for(size_class);
-  const uintptr_t slab_base =
-      nalloc_geometry_page_address_unchecked(&layout->geometry, anchor);
-  const uint32_t offset = (uint32_t)(address - slab_base);
-  const nalloc_slot_id slot = nalloc_slot_id_make(
-      (uint16_t)nalloc_size_class_slot_from_offset(record, offset));
+  const nalloc_slot_id slot =
+      nalloc_slab_slot_unchecked(layout, size_class, anchor, address);
   nalloc_local_bitmap_return(nalloc_slab_local_record_unchecked(layout, anchor),
                              slot);
 }
+
+#if !defined(__cplusplus)
+/* Valid live cross-owner object contract. This touches only the isolated remote
+ * record and performs one release RMW. */
+static inline void
+nalloc_slab_return_remote_unchecked(const nalloc_geometry_layout *layout,
+                                    nalloc_class_id size_class,
+                                    nalloc_page_id anchor, uintptr_t address) {
+  nalloc_remote_bitmap_return_unchecked_inline(
+      nalloc_slab_remote_record_unchecked(layout, anchor),
+      nalloc_slab_slot_unchecked(layout, size_class, anchor, address));
+}
+#endif
 
 /* Creation currently requires the generated 4-KiB page geometry. It reserves
  * logical pages from an already populated owner arena,
@@ -143,10 +175,24 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_return_local_routed_checked(
     const nalloc_geometry_layout *layout, nalloc_owner_token owner,
     uintptr_t address, nalloc_slab_local_return *returned);
 
-/* Phase 3 exposes no remote-free entry point. Retirement is safe only under
- * owner-local use and still verifies that the prepared remote bitmap is empty.
- * Phase 4 must add the shared slab lifecycle before concurrent remote return.
- */
+/* Checked cross-owner routing validates the immutable descriptor and exact
+ * object start without reading owner-local state or payload. Duplicate
+ * detection is exact until the owner drains the remote word. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_slab_return_remote_checked(const nalloc_geometry_layout *layout,
+                                  nalloc_owner_token current_owner,
+                                  uintptr_t address);
+
+/* The owner alone drains a known slab. An overlap reports corruption after the
+ * returned words have been conservatively merged into owner-local state. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_drain_remote_checked(
+    const nalloc_geometry_layout *layout, nalloc_owner_token owner,
+    nalloc_class_id size_class, nalloc_page_id anchor,
+    nalloc_bitmap_drain_result *result);
+
+/* Retirement requires every local bit and no pending remote bit. A live legal
+ * remote return is represented in exactly one of those planes across drain, so
+ * an empty slab cannot retire around it. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_slab_retire_empty(nalloc_page_arena *arena,
                          const nalloc_geometry_layout *layout,

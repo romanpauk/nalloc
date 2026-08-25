@@ -99,6 +99,14 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_allocate_slow(
     const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
     size_t size, uintptr_t *address);
 
+/* Normal refill after the inline attempt failed. Requires the same registered
+ * canonical-thread and supported-small-size contract already established by
+ * the runtime dispatcher; unlike the checked boundary it does not rescan the
+ * complete owner domain. */
+NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_refill_unchecked(
+    const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
+    size_t size, uintptr_t *address);
+
 /* Valid live same-owner slab pointer contract. All routing and bookkeeping
  * remain in external metadata; no payload byte is accessed. */
 static inline void
@@ -122,12 +130,21 @@ nalloc_small_deallocate_unchecked(nalloc_small_thread *thread,
                                             anchor, address);
 }
 
+/* Valid live slab object contract. Routes same-owner returns to owner-local
+ * state and cross-owner returns to one release RMW in the isolated remote
+ * shadow. The freeing thread must be registered but does not otherwise mutate
+ * its own state. */
+void nalloc_small_deallocate_routed_unchecked(
+    nalloc_small_thread *thread, const nalloc_geometry_layout *layout,
+    uintptr_t address);
+
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_small_deallocate_checked(const nalloc_small_runtime *runtime,
                                 nalloc_small_thread *thread, uintptr_t address);
 
-/* Close first proves that every described allocation is an empty slab, then
- * retires slabs/chunks and finally releases the owner-domain slot. */
+/* Close drains each bounded external remote record, proves that every described
+ * allocation is an empty slab, then retires slabs/chunks and finally releases
+ * the owner-domain slot. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_thread_close(
     const nalloc_small_runtime *runtime, nalloc_small_thread *thread);
 

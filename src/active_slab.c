@@ -221,6 +221,21 @@ nalloc_slab_result nalloc_active_slab_allocate_slow(
       *address = candidate;
       return nalloc_active_slab_result(NALLOC_SLAB_OK, NALLOC_VM_OK);
     }
+    nalloc_bitmap_drain_result drained;
+    if (!nalloc_slab_drain_remote_checked(layout, arena->owner, size_class,
+                                          prior, &drained) ||
+        drained.overlap_with_local) {
+      return nalloc_active_slab_result(NALLOC_SLAB_QUARANTINED, NALLOC_VM_OK);
+    }
+    if (drained.returned_count != 0U) {
+      uintptr_t candidate = 0U;
+      if (!nalloc_slab_allocate_local_unchecked(layout, size_class, prior,
+                                                &candidate)) {
+        return nalloc_active_slab_result(NALLOC_SLAB_QUARANTINED, NALLOC_VM_OK);
+      }
+      *address = candidate;
+      return nalloc_active_slab_result(NALLOC_SLAB_OK, NALLOC_VM_OK);
+    }
   }
 
   nalloc_active_slab_candidates candidates = nalloc_active_slab_no_candidates();

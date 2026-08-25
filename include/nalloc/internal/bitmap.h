@@ -126,6 +126,16 @@ void nalloc_remote_bitmap_initialize(nalloc_remote_bitmap *bitmap);
 /*
  * Fast return requires a slot below 256 and performs exactly one release RMW.
  */
+#if !defined(__cplusplus)
+static inline void
+nalloc_remote_bitmap_return_unchecked_inline(nalloc_remote_bitmap *bitmap,
+                                             nalloc_slot_id slot) {
+  const uint8_t word_index = (uint8_t)(slot.value / NALLOC_BITMAP_WORD_BITS);
+  const uint64_t bit = UINT64_C(1) << (slot.value % NALLOC_BITMAP_WORD_BITS);
+  (void)atomic_fetch_or_explicit(&bitmap->returned_words[word_index], bit,
+                                 memory_order_release);
+}
+#endif
 void nalloc_remote_bitmap_return(nalloc_remote_bitmap *bitmap,
                                  nalloc_slot_id slot);
 NALLOC_NOINLINE NALLOC_COLD bool

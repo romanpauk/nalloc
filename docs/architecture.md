@@ -1,6 +1,6 @@
 # nalloc architecture
 
-Status: implemented through Phase 3, 2026-08-25
+Status: Phase 4 in progress, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -671,6 +671,26 @@ local_free[word] |= remote;
 Release/acquire orders reuse after remote free. Sequential consistency is not
 needed. A pre-exchange OR is consumed; a post-exchange OR remains pending and
 unavailable until the next drain. No return is lost.
+
+The first Phase 4 integration is implemented in
+[implementation/remote-active-slab.md](implementation/remote-active-slab.md).
+The immutable descriptor routes a cross-owner pointer to one remote word; the
+selected owner drains at local exhaustion, never on an ordinary allocation.
+Final thread close drains every described slab in its existing bounded scan.
+The normal routed same-owner path remains ordinary owner-local mutation and has
+no measured regression beyond run variation.
+
+A separate per-slab lifecycle/generation word is not needed for safe legal
+remote return and empty retirement. Before the release OR, the slot remains
+allocated in the local bitmap, so empty retirement fails. After the OR, the bit
+is pending remotely or has been acquire-merged locally. Only all local bits plus
+zero remote bits permit retirement. This does not make delayed duplicate free
+valid; the checked path reports duplicates before drain and overlap at drain.
+
+Remote returns to an older full slab are safe and final close consumes them,
+but continued allocation does not yet discover them cheaply. Phase 4 must
+compare remote-only scans and first-return notification before accepting a
+second shared operation on the remote path.
 
 Many writers to one word can contend. Four words distribute atomic modification
 order but, when packed into the baseline remote line, do not distribute

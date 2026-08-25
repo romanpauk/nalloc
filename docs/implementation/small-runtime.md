@@ -2,8 +2,9 @@
 
 Date: 2026-08-25
 
-Status: implemented Phase 3 integration for every generated C40 class; remote
-free is Phase 4 and normal-signature allocation/TLS bootstrap is Phase 7
+Status: implemented Phase 3 integration for every generated C40 class; the
+first Phase 4 remote-return extension is integrated separately and normal-
+signature allocation/TLS bootstrap is Phase 7
 
 ## Boundary and state
 
@@ -51,9 +52,11 @@ nalloc_small_thread_initialize(thread);
 nalloc_small_thread_register(runtime, start_slot, thread);
 
 if (!nalloc_small_allocate_unchecked(thread, layout, size, &address))
-  result = nalloc_small_allocate_slow(runtime, thread, size, &address);
+  result = nalloc_small_allocate_refill_unchecked(runtime, thread, size,
+                                                   &address);
 
 nalloc_small_deallocate_unchecked(thread, layout, address);
+nalloc_small_deallocate_routed_unchecked(thread, layout, address);
 nalloc_small_thread_close(runtime, thread);
 ```
 
@@ -63,7 +66,11 @@ requires a valid live exact object start in a slab owned by that same thread.
 Those preconditions let the hot path omit repeated bounds, ownership, shape,
 and duplicate-free checks. The cold checked return proves the descriptor page
 accessible, validates owner/class/anchor and exact reciprocal slot arithmetic,
-then diagnoses an invalid or duplicate local return without touching payload.
+then diagnoses an invalid or duplicate local/undrained-remote return without
+touching payload.
+The Phase 4 routed helper preserves the local path and sends a different-owner
+pointer to its external atomic remote bitmap; details and current measurements
+are in [remote-active-slab.md](remote-active-slab.md).
 
 The implementation uses unsigned `uintptr_t` for address ordering, checked
 boundaries, and subtraction. `intptr_t` would not prevent overflow: signed
@@ -96,7 +103,8 @@ Both paths contain no lock, atomic operation, global write, OS call, tree/hash
 lookup, retry loop, or payload dereference. The only normally modified cache
 line is the selected slab's owner-local bitmap; a non-active full-to-partial
 return can additionally modify the same thread's hint table. Remote writers do
-not yet use this API.
+not modify either line. Their routed helper performs one release RMW in the
+separately mapped remote record.
 
 ## Bounded refill and density policy
 
@@ -122,7 +130,8 @@ publication, and chunk claiming remain mechanisms.
 ## Close and failure ownership
 
 Close is a bounded two-pass transaction over at most eight described chunks,
-or 4,096 payload pages:
+or 4,096 payload pages. Since the Phase 4 checkpoint it first acquire-drains
+each slab's external remote words:
 
 1. Snapshot each external descriptor/slab record without mutation. Any live
    slot, pending remote bit, or other allocation regime returns `NOT_EMPTY`;
@@ -132,7 +141,9 @@ or 4,096 payload pages:
 3. Close the owner domain and release its registry slot. A paused publisher
    returns `RETRYABLE`; close never waits or spins.
 
-Preflight preserves the complete thread state when it finds a live object.
+Preflight preserves ownership and all live allocation states when it finds a
+live object; it may conservatively merge remote-return bits into their owner-
+local bitmaps before reaching that conclusion.
 After destructive cleanup begins, any uncertain publication or cleanup boundary
 retains or quarantines exact ownership instead of fabricating successful
 release. If domain close has already cleared registration, the thread is reset
@@ -142,7 +153,8 @@ close.
 
 ## Verification and measured cost
 
-Focused GoogleTests freeze layout and lifecycle, exercise registration and
+At the Phase 3 checkpoint, focused GoogleTests freeze layout and lifecycle,
+exercise registration and
 automatic first refill, preserve payload bytes across return, reject invalid
 contexts/foreign descriptors/unsupported sizes, allocate every C40 class,
 preflight live close without mutation, quarantine a wrong-owner slab descriptor,
@@ -186,7 +198,7 @@ Raw environment, commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-Phase 4 adds cache-line-isolated remote-free publication/drain and the explicit
-abandon/recover thread lifecycle without changing this owner-local fast path.
-Normal-signature C allocation, process bootstrap, TLS selection, and optional
-interposition remain Phase 7.
+The first Phase 4 remote-free/drain checkpoint is complete in
+[remote-active-slab.md](remote-active-slab.md). Older-full-slab discovery and
+abandoned-owner reclamation are next. Normal-signature C allocation, process
+bootstrap, TLS selection, and optional interposition remain Phase 7.

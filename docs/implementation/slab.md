@@ -2,16 +2,16 @@
 
 Date: 2026-08-25
 
-Status: implemented mechanism for all generated C40 classes and composed into
-the explicit small runtime; remote-free lifecycle and public API remain later
-work
+Status: implemented mechanism for all generated C40 classes, composed into the
+explicit small runtime, and extended with Phase 4 remote routing/drain; public
+API remains later work
 
 ## Boundary and ownership
 
-This Phase 3 package connects generated size classes, owner-local page runs,
+The Phase 3 mechanism connects generated size classes, owner-local page runs,
 guarded slab shadows, payload commitment, immutable descriptors, and the local
-bitmap primitive. It deliberately does not select an active slab or expose a
-remote-free operation yet.
+bitmap primitive. The Phase 4 extension adds checked remote routing and owner
+drain while leaving active-slab selection to the layer above.
 
 The current C40 table is generated for 4-KiB native payload pages. Slab
 creation rejects other native page geometries instead of silently multiplying
@@ -30,8 +30,10 @@ remote_base + anchor * 64  explicitly shared atomic bitmap cache line
 The owner alone initializes and modifies the local record. This phase also
 initializes the remote record while the descriptor is absent, then only reads
 it under exclusive retirement to prove that no remote return is pending.
-Phase 4 will add the shared lifecycle and memory-ordering protocol before it
-exposes concurrent remote return. Live-slab migration is still prohibited.
+Phase 4 now exposes concurrent remote return and owner drain without adding a
+per-slab lifecycle word; the bitmap conservation proof is recorded in
+[remote-active-slab.md](remote-active-slab.md). Live-slab migration is still
+prohibited.
 
 The fast owner-local allocation/return helpers write only the selected local
 cache line. They contain no atomic operation, lock, global mutation, VM call,
@@ -138,26 +140,28 @@ This package fixes only these mechanisms:
 - sparse guarded metadata preparation and resolution;
 - class-shaped slab creation and immutable descriptor publication;
 - owner-local bitmap allocation/return;
+- remote bitmap return/drain;
 - exact empty retirement.
 
 The compact active/hint table, derived density categories, older-partial
 selection, and exact repair scan are implemented above this mechanism in
-[active-slab.md](active-slab.md). Remote drain thresholds and abandonment remain
-Phase 4. Keeping policy out of slab mechanics allows density experiments without
-changing mapping, publication, or bitmap correctness.
+[active-slab.md](active-slab.md). Older-full-slab discovery and abandonment
+remain Phase 4 policy. Keeping policy out of slab mechanics allows density
+experiments without changing mapping, publication, or bitmap correctness.
 
 ## Verification and measured cost
 
 Focused platform tests fill, exhaust, reverse-free, and retire every generated
 class. They verify exact addresses and alignment, unchanged output on failure,
 nonempty retirement rejection, duplicate/interior/wrong-owner/wrong-class
-rejection, safe rejection through an uncommitted descriptor page, payload-byte
-preservation across free, payload-commit failure rollback, and successful
-reuse. Geometry tests freeze G16/4-KiB and G1/64-KiB state sizes plus first/last
-local and remote mappings. The reusable deep-transaction tests cover failure at
-each VM level and skip-without-polling behavior.
+rejection, safe rejection through an uncommitted descriptor page, checked
+remote owner/corruption/duplicate rejection, external-only return/drain,
+payload-byte preservation across free, payload-commit failure rollback, and
+successful reuse. Geometry tests freeze G16/4-KiB and G1/64-KiB state sizes plus
+first/last local and remote mappings. The reusable deep-transaction tests cover
+failure at each VM level and skip-without-polling behavior.
 
-The complete 267-test development, ASan+UBSan, and TSan suites pass, along with
+The complete 294-test development, ASan+UBSan, and TSan suites pass, along with
 dependency-aware clang-tidy, clang-format, the dependency-free Release build,
 and MinGW Windows x64 cross-compilation.
 
@@ -192,7 +196,8 @@ Raw environment, commands, variability, footprint, and assembly notes are in
 The active-slab package supplies the compact C40 active/hint arrays,
 selected-slab reuse, density selection, exact repair, randomized single-thread
 coverage, assembly inspection, and `.text` comparison. The
-[small-runtime integration](small-runtime.md) now composes it with the
-production owner domain and bounded node-backed refill. Concurrent remote free
-remains explicitly deferred to Phase 4; normal-signature allocation remains
-Phase 7.
+[small-runtime integration](small-runtime.md) composes it with the production
+owner domain and bounded node-backed refill. The first Phase 4 remote-return
+checkpoint is implemented in [remote-active-slab.md](remote-active-slab.md).
+Older-full-slab discovery and abandoned-owner reclamation remain; normal-
+signature allocation remains Phase 7.

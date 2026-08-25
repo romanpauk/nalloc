@@ -45,8 +45,13 @@ close proves publishers and returned runs quiescent. Phase 3 now composes these
 pieces with every generated C40 slab class in an explicit-context small-runtime
 engine: an exact 416-byte pointer-free owner state, bounded automatic chunk
 refill, arithmetic same-owner free routing, density policy, and complete close.
-Remote free and normal-signature allocation/TLS bootstrap remain later phases;
-no public allocation API exists yet.
+The complete remote/thread lifecycle and normal-signature allocation/TLS
+bootstrap remain later work. The first Phase 4 checkpoint routes cross-owner
+frees to one release RMW in the isolated remote slab shadow, acquire-drains the
+active slab on exhaustion,
+and drains every slab during final close without adding metadata. Older-full-
+slab discovery and abandoned-owner reclamation remain. No public allocation API
+exists yet.
 
 Start with:
 

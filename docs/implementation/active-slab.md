@@ -3,7 +3,8 @@
 Date: 2026-08-25
 
 Status: implemented selected-slab lookup, owner-local density hints, exact
-overflow repair, refill, empty retirement, and small-runtime composition
+overflow repair, refill, empty retirement, small-runtime composition, and
+active-exhaustion remote drain
 
 ## Boundary and ownership
 
@@ -88,9 +89,10 @@ hint repair, dense-over-empty repair ordering, sparse draining, empty reuse,
 explicit no-capacity sparse fallback, known retirement, every C40 class, and
 5,000 deterministic randomized allocations/frees against an independent
 live-address set. A 32-slab randomized occupancy model independently predicts
-exact candidates and counts. All 280 development, ASan+UBSan, and TSan tests
-pass. Dependency-aware clang-tidy and clang-format, the dependency-free Release
-build, and MinGW Windows x64 cross-compilation also pass.
+exact candidates and counts. An exhausted one-slot active slab verifies remote
+drain and exact reuse without refill. All 294 development, ASan+UBSan, and TSan
+tests pass. Dependency-aware clang-tidy and clang-format, the dependency-free
+Release build, and MinGW Windows x64 cross-compilation also pass.
 
 Cold structural validation scans exactly 80 IDs. Selected availability scans
 at most four bitmap words, and creation searches at most the arena's eight
@@ -139,6 +141,8 @@ Current density results are in
 
 The active/density table is now joined with owner registration, node-pool
 resolution, bounded arena refill, generic free routing, and complete close in
-[small-runtime.md](small-runtime.md). The next boundary is Phase 4's remote
-return and thread-abandonment lifecycle. Threshold tables and hysteresis remain
+[small-runtime.md](small-runtime.md). The selected slab now acquire-drains its
+isolated remote bitmap only after local exhaustion, as recorded in
+[remote-active-slab.md](remote-active-slab.md). Older-full-slab discovery and
+abandoned-owner reclamation are next. Threshold tables and hysteresis remain
 tunable policy; normal-signature allocation and TLS bootstrap remain Phase 7.

@@ -263,6 +263,72 @@ TEST_F(SlabPlatform, CheckedPathsRejectWrongRoutingAndInteriorPointers) {
   EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
 }
 
+TEST_F(SlabPlatform, RemoteReturnStaysExternalUntilOwnerDrain) {
+  require_arena();
+  const nalloc_owner_token owner = nalloc_owner_token_make(owner_value);
+  const nalloc_owner_token remote_owner =
+      nalloc_owner_token_make(owner_value + 1U);
+  const nalloc_class_id size_class = nalloc_class_id_make(3U);
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  nalloc_page_id anchor = nalloc_page_id_invalid();
+  ASSERT_EQ(
+      nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U, &anchor)
+          .outcome,
+      NALLOC_SLAB_OK);
+  std::uintptr_t object = 0U;
+  ASSERT_TRUE(nalloc_slab_allocate_local_checked(&layout_, owner, size_class,
+                                                 anchor, &object));
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  *reinterpret_cast<std::uint8_t *>(object) = UINT8_C(0x6d);
+  // NOLINTEND(performance-no-int-to-ptr)
+
+  EXPECT_FALSE(nalloc_slab_return_remote_checked(&layout_, owner, object));
+  const nalloc_page_id object_page =
+      nalloc_geometry_page_id_unchecked(&layout_.geometry, object);
+  const std::uintptr_t descriptor_address =
+      nalloc_geometry_descriptor_unchecked(&layout_.geometry, object_page);
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  auto *const descriptor =
+      reinterpret_cast<nalloc_page_descriptor *>(descriptor_address);
+  // NOLINTEND(performance-no-int-to-ptr)
+  const nalloc_page_descriptor saved_descriptor = *descriptor;
+  *descriptor = nalloc_page_descriptor_from_raw(
+      nalloc_page_descriptor_raw(saved_descriptor) |
+      NALLOC_DESCRIPTOR_SLAB_OWNER_MASK);
+  EXPECT_FALSE(
+      nalloc_slab_return_remote_checked(&layout_, remote_owner, object));
+  *descriptor = saved_descriptor;
+  EXPECT_TRUE(
+      nalloc_slab_return_remote_checked(&layout_, remote_owner, object));
+  EXPECT_FALSE(
+      nalloc_slab_return_remote_checked(&layout_, remote_owner, object));
+
+  nalloc_slab_plane_records records{};
+  ASSERT_TRUE(nalloc_slab_plane_resolve(&layout_, anchor, &records));
+  EXPECT_EQ(nalloc_local_bitmap_available(records.local),
+            nalloc_size_class_slot_count(record) - 1U);
+  EXPECT_EQ(
+      nalloc_remote_bitmap_pending(records.remote, records.local->word_count),
+      1U);
+  EXPECT_FALSE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
+
+  nalloc_bitmap_drain_result drained{};
+  ASSERT_TRUE(nalloc_slab_drain_remote_checked(&layout_, owner, size_class,
+                                               anchor, &drained));
+  EXPECT_EQ(drained.returned_count, 1U);
+  EXPECT_FALSE(drained.overlap_with_local);
+  EXPECT_EQ(nalloc_local_bitmap_available(records.local),
+            nalloc_size_class_slot_count(record));
+  EXPECT_EQ(
+      nalloc_remote_bitmap_pending(records.remote, records.local->word_count),
+      0U);
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  EXPECT_EQ(*reinterpret_cast<const std::uint8_t *>(object), UINT8_C(0x6d));
+  // NOLINTEND(performance-no-int-to-ptr)
+  EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
+}
+
 TEST_F(SlabPlatform, PayloadCommitFailureReturnsLogicalPages) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);

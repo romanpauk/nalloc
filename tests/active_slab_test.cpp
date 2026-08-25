@@ -131,6 +131,40 @@ TEST_F(ActiveSlabPlatform, SlowCreateThenFastReusePreservesSelection) {
   EXPECT_FALSE(nalloc_page_id_is_valid(table_.by_class[size_class.value]));
 }
 
+TEST_F(ActiveSlabPlatform, ExhaustedActiveSlabDrainsRemoteBeforeRefill) {
+  require_arena();
+  const nalloc_class_id size_class =
+      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - 1U);
+  const nalloc_slab_density_policy policy = density_policy(size_class);
+  std::uintptr_t first = 0U;
+  ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             backend_, size_class, 0U, &policy,
+                                             &first)
+                .outcome,
+            NALLOC_SLAB_OK);
+  const nalloc_page_id anchor = table_.by_class[size_class.value];
+  std::uintptr_t exhausted = 0U;
+  EXPECT_FALSE(nalloc_active_slab_allocate_unchecked(&table_, &layout_,
+                                                     size_class, &exhausted));
+  ASSERT_TRUE(nalloc_slab_return_remote_checked(
+      &layout_, nalloc_owner_token_make(owner_value + 1U), first));
+
+  std::uintptr_t reused = 0U;
+  ASSERT_EQ(nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_,
+                                             nullptr, size_class, 0U, &policy,
+                                             &reused)
+                .outcome,
+            NALLOC_SLAB_OK);
+  EXPECT_EQ(reused, first);
+  EXPECT_EQ(table_.by_class[size_class.value].value, anchor.value);
+  EXPECT_EQ(arena_.chunk_count, 1U);
+
+  ASSERT_TRUE(nalloc_active_slab_return_local_checked(
+      &table_, &layout_, nalloc_owner_token_make(owner_value), reused));
+  EXPECT_TRUE(
+      nalloc_active_slab_retire_empty(&table_, &arena_, &layout_, size_class));
+}
+
 TEST_F(ActiveSlabPlatform, ExhaustionPublishesReplacementOnlyAfterSuccess) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);

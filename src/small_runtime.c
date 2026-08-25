@@ -185,21 +185,9 @@ static nalloc_slab_result nalloc_small_allocate_from_policy(
       size_class, start_entry, policy, address);
 }
 
-nalloc_small_result
-nalloc_small_allocate_slow(const nalloc_small_runtime *runtime,
-                           nalloc_small_thread *thread, size_t size,
-                           uintptr_t *address) {
-  const nalloc_class_id size_class = nalloc_size_class_map(size);
-  if (address == NULL || !nalloc_small_thread_is_canonical(runtime, thread) ||
-      thread->state != NALLOC_SMALL_THREAD_REGISTERED) {
-    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
-                                    NALLOC_VM_INVALID_ARGUMENT);
-  }
-  if (!nalloc_class_id_is_valid(size_class)) {
-    return nalloc_small_result_make(NALLOC_SMALL_UNSUPPORTED_SIZE,
-                                    NALLOC_VM_OK);
-  }
-
+static nalloc_small_result nalloc_small_allocate_refill_class(
+    const nalloc_small_runtime *runtime, nalloc_small_thread *thread,
+    nalloc_class_id size_class, uintptr_t *address) {
   const nalloc_slab_density_policy policy = runtime->density[size_class.value];
   nalloc_slab_density_policy growth_policy = policy;
   growth_policy.allow_sparse_fallback = false;
@@ -249,20 +237,73 @@ nalloc_small_allocate_slow(const nalloc_small_runtime *runtime,
   return nalloc_small_slab_result(allocated);
 }
 
+nalloc_small_result
+nalloc_small_allocate_slow(const nalloc_small_runtime *runtime,
+                           nalloc_small_thread *thread, size_t size,
+                           uintptr_t *address) {
+  const nalloc_class_id size_class = nalloc_size_class_map(size);
+  if (address == NULL || !nalloc_small_thread_is_canonical(runtime, thread) ||
+      thread->state != NALLOC_SMALL_THREAD_REGISTERED) {
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    NALLOC_VM_INVALID_ARGUMENT);
+  }
+  if (!nalloc_class_id_is_valid(size_class)) {
+    return nalloc_small_result_make(NALLOC_SMALL_UNSUPPORTED_SIZE,
+                                    NALLOC_VM_OK);
+  }
+  return nalloc_small_allocate_refill_class(runtime, thread, size_class,
+                                            address);
+}
+
+nalloc_small_result
+nalloc_small_allocate_refill_unchecked(const nalloc_small_runtime *runtime,
+                                       nalloc_small_thread *thread, size_t size,
+                                       uintptr_t *address) {
+  return nalloc_small_allocate_refill_class(
+      runtime, thread, nalloc_size_class_map_small(size), address);
+}
+
+void nalloc_small_deallocate_routed_unchecked(
+    nalloc_small_thread *thread, const nalloc_geometry_layout *layout,
+    uintptr_t address) {
+  const nalloc_page_id page =
+      nalloc_geometry_page_id_unchecked(&layout->geometry, address);
+  const uintptr_t descriptor_address =
+      nalloc_geometry_descriptor_unchecked(&layout->geometry, page);
+  // Descriptor publication proves this external page accessible.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const nalloc_page_descriptor descriptor =
+      *(const nalloc_page_descriptor *)descriptor_address;
+  // NOLINTEND(performance-no-int-to-ptr)
+  const nalloc_class_id size_class =
+      nalloc_page_descriptor_slab_class(descriptor);
+  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
+      page, nalloc_page_descriptor_slab_anchor(descriptor));
+  if (nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
+                               thread->domain.arena.owner)) {
+    nalloc_active_slab_return_local_unchecked(&thread->active, layout,
+                                              size_class, anchor, address);
+    return;
+  }
+  nalloc_slab_return_remote_unchecked(layout, size_class, anchor, address);
+}
+
 bool nalloc_small_deallocate_checked(const nalloc_small_runtime *runtime,
                                      nalloc_small_thread *thread,
                                      uintptr_t address) {
   return nalloc_small_thread_is_canonical(runtime, thread) &&
          thread->state == NALLOC_SMALL_THREAD_REGISTERED &&
-         nalloc_active_slab_return_local_checked(
-             &thread->active, runtime->layout, thread->domain.arena.owner,
-             address);
+         (nalloc_active_slab_return_local_checked(
+              &thread->active, runtime->layout, thread->domain.arena.owner,
+              address) ||
+          nalloc_slab_return_remote_checked(
+              runtime->layout, thread->domain.arena.owner, address));
 }
 
 static nalloc_small_result
 nalloc_small_preflight_close(const nalloc_small_runtime *runtime,
-                             const nalloc_small_thread *thread) {
-  const nalloc_page_arena *const arena = &thread->domain.arena;
+                             nalloc_small_thread *thread) {
+  nalloc_page_arena *const arena = &thread->domain.arena;
   for (uint8_t entry = 0U; entry < arena->chunk_count; ++entry) {
     if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U) {
       continue;
@@ -285,6 +326,17 @@ nalloc_small_preflight_close(const nalloc_small_runtime *runtime,
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
       if (outcome == NALLOC_SLAB_PROBE_READY) {
+        nalloc_bitmap_drain_result drained;
+        if (!nalloc_slab_drain_remote_checked(runtime->layout, arena->owner,
+                                              snapshot.size_class,
+                                              snapshot.anchor, &drained) ||
+            drained.overlap_with_local ||
+            nalloc_slab_snapshot_checked(runtime->layout, arena->owner,
+                                         snapshot.anchor, &snapshot) !=
+                NALLOC_SLAB_PROBE_READY) {
+          return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
+                                          NALLOC_VM_OK);
+        }
         const nalloc_size_class_record *const record =
             nalloc_size_class_record_for(snapshot.size_class);
         if (snapshot.available != nalloc_size_class_slot_count(record) ||

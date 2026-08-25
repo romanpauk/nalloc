@@ -33,7 +33,10 @@ public:
     std::uintptr_t address = 0U;
     size_ = nalloc_size_class_size(nalloc_size_class_record_for(size_class_));
     ready_ = nalloc_small_thread_initialize(&thread_) &&
+             nalloc_small_thread_initialize(&peer_) &&
              nalloc_small_thread_register(&runtime_, 0U, &thread_).outcome ==
+                 NALLOC_SMALL_OK &&
+             nalloc_small_thread_register(&runtime_, 1U, &peer_).outcome ==
                  NALLOC_SMALL_OK &&
              nalloc_small_allocate_slow(&runtime_, &thread_, size_, &address)
                      .outcome == NALLOC_SMALL_OK;
@@ -43,7 +46,10 @@ public:
   }
 
   void TearDown(const benchmark::State &) override {
-    if (ready_) {
+    if (peer_.state == NALLOC_SMALL_THREAD_REGISTERED) {
+      benchmark::DoNotOptimize(nalloc_small_thread_close(&runtime_, &peer_));
+    }
+    if (thread_.state == NALLOC_SMALL_THREAD_REGISTERED) {
       benchmark::DoNotOptimize(nalloc_small_thread_close(&runtime_, &thread_));
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
@@ -62,6 +68,7 @@ protected:
   std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
   nalloc_small_runtime runtime_{};
   nalloc_small_thread thread_{};
+  nalloc_small_thread peer_{};
   nalloc_class_id size_class_{nalloc_class_id_invalid()};
   std::size_t size_{};
   bool ready_{};
@@ -90,6 +97,89 @@ BENCHMARK_REGISTER_F(SmallRuntimeFixture, allocate_return_unchecked)
     ->Arg(0)
     ->Arg(3)
     ->Arg(15)
+    ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
+
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return_routed)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("small-runtime setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    std::uintptr_t address = 0U;
+    if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+      state.SkipWithError("small-runtime active allocation failed");
+      break;
+    }
+    benchmark::DoNotOptimize(address);
+    nalloc_small_deallocate_routed_unchecked(&thread_, &layout_, address);
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, allocate_return_routed)
+    ->Arg(0)
+    ->Arg(3)
+    ->Arg(15)
+    ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
+
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_return_routed_contended)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("small-runtime setup failed");
+    return;
+  }
+  std::uintptr_t address = 0U;
+  if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+    state.SkipWithError("small-runtime active allocation failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    nalloc_small_deallocate_routed_unchecked(&peer_, &layout_, address);
+    benchmark::ClobberMemory();
+  }
+  nalloc_bitmap_drain_result drained{};
+  benchmark::DoNotOptimize(nalloc_slab_drain_remote_checked(
+      &layout_, thread_.domain.arena.owner, size_class_,
+      thread_.active.by_class[size_class_.value], &drained));
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_return_routed_contended)
+    ->Arg(0)
+    ->Arg(3)
+    ->Arg(15)
+    ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
+
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_one_slot)
+(benchmark::State &state) {
+  if (!ready_ || size_class_.value != NALLOC_SIZE_CLASS_COUNT - 1U) {
+    state.SkipWithError("one-slot small-runtime setup failed");
+    return;
+  }
+  std::uintptr_t address = 0U;
+  if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+    state.SkipWithError("one-slot active allocation failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    nalloc_small_deallocate_routed_unchecked(&peer_, &layout_, address);
+    if (nalloc_small_allocate_refill_unchecked(&runtime_, &thread_, size_,
+                                               &address)
+            .outcome != NALLOC_SMALL_OK) {
+      state.SkipWithError("one-slot remote drain failed");
+      break;
+    }
+    benchmark::DoNotOptimize(address);
+  }
+  nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_drain_reuse_one_slot)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
 } // namespace
