@@ -82,7 +82,12 @@ Cold owner and global-large statistics now derive live, remote-pending,
 retained, committed, quarantined, and unresolved state from existing external
 metadata without hot-path counters. Distinct explicit-context `aligned_alloc`
 and POSIX rules route exact alignments through the same mechanisms without
-headers.
+headers. Phase 6 now begins with an owner-exclusive eager-reclamation
+transaction: it removes an exact retained ordinary-page run from selection,
+decommits it in one batch, publishes fresh external descriptors, and restores
+logical availability; uncertain VM failure quarantines the exact claim. It also
+invalidates the old huge-page advice hint so a later dense refill can request
+huge backing again.
 The public normal-signature allocation API remains later work. No public
 allocation API exists yet.
 

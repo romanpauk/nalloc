@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 5 explicit-context allocation/inspection scope complete; Phase 6
-density and reclamation policy next, 2026-08-25
+Status: Phase 6 exact eager retained-run reclamation implemented; threshold and
+density selection next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -17,7 +17,8 @@ production mechanisms, the Phase 3 explicit-context small-runtime engine, and
 the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the Phase 5
 explicit-context three-regime runtime through checked allocation, `calloc`,
 `realloc`, medium in-place resize, `aligned_alloc`, and POSIX-alignment
-semantics.
+semantics, followed by the first Phase 6 owner-exclusive eager payload
+reclamation transaction.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1397,18 +1398,29 @@ eight-byte descriptor rather than reserving another one-bit-per-page shadow.
 An owner captures at most 512 descriptors while holding the matching logical
 page bits. `UNUSED`, `RETAINED`, and `QUARANTINED` therefore remain available
 when payload is inaccessible. This adds zero metadata bytes and no geometry
-region. A future decommit transaction must first remove the run from logical
-selection, decommit it, and only after success publish `UNUSED`; failed or
-uncertain decommit retains the reservation and publishes `QUARANTINED` where
-possible. Reclamation may never decommit a free/selectable `RETAINED` page in
-place.
+region.
 
-Logical retirement publishes reclaim work through a lock-free external queue
-and completes without waiting for a VM operation. A caller or maintenance
-thread may process that work, but a stopped reclaimer merely increases retained
-memory; it cannot prevent allocation from already available chunks. Allocation
-may perform its own VM call when no provisioned capacity remains, under the
-limited progress contract in Section 2.1.
+The implemented ordinary-page eager transaction operates on one exact
+owner-exclusive all-`RETAINED` run of 1--512 pages. It exact-claims the free
+page bits before VM work, issues one contiguous decommit, publishes `UNUSED`
+only after success, and then returns the page bits. A failed or uncertain VM
+operation publishes `QUARANTINED` and retains the exact logical claim. It never
+decommits a selectable `RETAINED` page in place, accesses payload, or waits for
+another allocator thread. The OS operation may block under Section 2.1.
+Decommit success or uncertainty clears that chunk's successful huge-page
+advice hint because the prior backing can no longer be assumed; a later fully
+dense refill may advise the complete huge-aligned range again.
+
+This exact transaction is mechanism, not retention policy. Its current caller
+must provide owner quiescence and choose the span explicitly. Threshold/epoch
+selection, whole-empty-chunk preference, a lock-free maintenance-work signal,
+manual process purge, and pressure integration remain later Phase 6 policy.
+Logical free therefore still completes without a VM operation. A stopped or
+absent reclaimer merely increases retained memory and cannot prevent another
+thread from using already available memory. Allocation may perform its own VM
+call when no provisioned capacity remains, under the limited progress contract
+in Section 2.1. Details and measurements are in
+[implementation/retained-reclamation.md](implementation/retained-reclamation.md).
 
 The initial [discard experiment](experiments/discard.md) requires telemetry to
 distinguish three physical states:

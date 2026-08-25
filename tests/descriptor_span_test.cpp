@@ -161,6 +161,39 @@ TEST_F(DescriptorSpan, TracksFreshRetainedMixedAndQuarantinedPagesExternally) {
       nalloc_descriptor_chunk_is_canonical(&layout_, nalloc_chunk_id_make(0U)));
 }
 
+TEST_F(DescriptorSpan, PublishesExactDecommitCompletionOrAbortState) {
+  configure(4096U, NALLOC_CHUNK_PAGES);
+  const nalloc_page_id first = nalloc_page_id_make(64U);
+  constexpr std::uint16_t count = 16U;
+  const nalloc_page_descriptor committed =
+      page_run(first.value, count, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
+  ASSERT_TRUE(nalloc_descriptor_span_publish_checked(&layout_, first, count,
+                                                     committed));
+  ASSERT_TRUE(
+      nalloc_descriptor_span_retire_checked(&layout_, first, count, committed));
+
+  EXPECT_FALSE(nalloc_descriptor_span_finish_decommit_checked(
+      &layout_, nalloc_page_id_make(first.value - 1U), count));
+  EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(first.value)),
+            NALLOC_PAGE_KIND_RETAINED);
+  ASSERT_TRUE(nalloc_descriptor_span_finish_decommit_checked(&layout_, first,
+                                                             count / 2U));
+  for (std::uint32_t page = first.value; page < first.value + count / 2U;
+       ++page) {
+    EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(page)),
+              NALLOC_PAGE_KIND_UNUSED);
+  }
+  ASSERT_TRUE(nalloc_descriptor_span_abort_decommit_checked(
+      &layout_, nalloc_page_id_make(first.value + count / 2U), count / 2U));
+  for (std::uint32_t page = first.value + count / 2U;
+       page < first.value + count; ++page) {
+    EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(page)),
+              NALLOC_PAGE_KIND_QUARANTINED);
+  }
+  EXPECT_FALSE(
+      nalloc_descriptor_span_abort_decommit_checked(&layout_, first, count));
+}
+
 TEST_F(DescriptorSpan, ResizesLiveRunAfterCompletePreflight) {
   configure(4096U, NALLOC_CHUNK_PAGES);
   const nalloc_page_id first = nalloc_page_id_make(64U);

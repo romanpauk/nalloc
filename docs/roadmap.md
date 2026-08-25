@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 5 explicit-context allocation/inspection scope complete; Phase 6
-density and reclamation policy next, 2026-08-25
+Status: Phase 6 exact eager retained-run reclamation implemented; threshold and
+density selection next, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -101,6 +101,11 @@ exact-claim or return an adjacent owner-local suffix without payload
 bookkeeping or metadata growth. Exact owner and global-large statistics now
 derive live, remote-pending, retained, committed, quarantined, and unresolved
 state without persistent counters or payload access.
+Phase 6 now has its first physical-reclamation mechanism: an owner-exclusive
+exact retained-run transaction claims 1--512 ordinary pages before one batched
+decommit, publishes fresh descriptors before restoring availability, and
+quarantines the retained claim on uncertain VM failure. No normal allocation,
+free, or remote-return path changes.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -581,6 +586,10 @@ layout grows. See
 - Node-local retained empty page/chunk cache.
 - Threshold/epoch reclamation with Linux/Windows policy adapters.
 - Manual purge/pressure hooks.
+- Exact owner-exclusive eager retained-run transaction. Initial checkpoint
+  complete for ordinary 1--512-page runs, including failure quarantine and
+  huge-advice invalidation; see
+  [implementation/retained-reclamation.md](implementation/retained-reclamation.md).
 - Reserved/committed/retained-dirty/lazy-reclaimable/eagerly-discarded and
   resident-estimated payload/metadata telemetry.
 - THP/chunk policy hook. Initial checkpoint complete: the VM backend exposes
@@ -599,6 +608,13 @@ layout grows. See
 - Improve target sparse-survivor RSS/page density within a recorded throughput
   budget.
 - Avoid pathological discard/refault loops and bound metadata RSS under churn.
+
+The first checkpoint freezes the policy-neutral inverse payload transaction,
+not a discard threshold. On the measured WSL2 AArch64 host, a complete
+decommit+recommit lifecycle costs about 1.36 microseconds for one page and
+2.18--2.21 microseconds for a 512-page/2-MiB run, excluding later payload
+faults. The small marginal cost supports preferential whole-chunk batching, but
+the policy remains gated on RSS, reuse, and refault workloads.
 
 ## 10. Phase 7: interposition and C++
 

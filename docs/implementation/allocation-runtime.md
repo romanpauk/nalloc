@@ -268,9 +268,11 @@ The separate cold statistics scopes and costs are in
 
 ## Next boundary
 
-Begin Phase 6 with replaceable retained-page thresholds and empty chunk/page
-cache policy, using exact snapshots as validation rather than adding mandatory
-operation counters. Keep normal-signature symbols, implicit process bootstrap,
-and TLS in Phase 7. Large fixed-zone allocations continue to reuse only their
-already committed/requested capacity until a separately justified head resize
-protocol exists.
+The first Phase 6 exact owner-retained decommit transaction is in
+[retained-reclamation.md](retained-reclamation.md). Continue with replaceable
+retained-page thresholds and empty chunk/page cache selection, using exact
+snapshots as validation rather than adding mandatory operation counters. Keep
+normal-signature symbols, implicit process bootstrap, and TLS in Phase 7. Large
+fixed-zone allocations continue to reuse only their already
+committed/requested capacity until a separately justified head resize protocol
+exists.

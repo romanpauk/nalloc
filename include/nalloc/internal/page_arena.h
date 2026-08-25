@@ -132,6 +132,18 @@ nalloc_page_arena_release_described_run_checked(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);
 
+/* Owner-exclusive Phase 6 eager reclamation. The exact all-RETAINED run is
+ * removed from logical selection before one batched payload decommit. Success
+ * republishes UNUSED and returns the logical pages; uncertain VM failure
+ * publishes QUARANTINED and keeps the exact claim unavailable. No payload byte
+ * is accessed. Policy chooses when and which retained run to reclaim. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
+nalloc_page_arena_reclaim_retained_run(nalloc_page_arena *arena,
+                                       const nalloc_geometry_layout *layout,
+                                       const nalloc_vm_backend *backend,
+                                       nalloc_page_id first_page,
+                                       uint16_t page_count);
+
 /* The head lifecycle must already exclude return publishers. Growth requires
  * the adjacent suffix to have been claimed; shrink releases its suffix only
  * after the complete descriptor replacement succeeds. */

@@ -358,6 +358,73 @@ bool nalloc_page_arena_release_described_run_checked(
   return false;
 }
 
+nalloc_page_arena_result nalloc_page_arena_reclaim_retained_run(
+    nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
+    const nalloc_vm_backend *backend, nalloc_page_id first_page,
+    uint16_t page_count) {
+  uint8_t entry = 0U;
+  nalloc_chunk_page_id local = nalloc_chunk_page_id_invalid();
+  nalloc_chunk_page_bitmap *bitmap = NULL;
+  uintptr_t payload = 0U;
+  size_t bytes = 0U;
+  if (!nalloc_vm_backend_is_complete(backend) ||
+      !nalloc_page_arena_find_run(arena, layout, first_page, page_count, &entry,
+                                  &local, &bitmap) ||
+      (arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U ||
+      !nalloc_geometry_page_address_checked(&layout->geometry, first_page,
+                                            &payload) ||
+      !nalloc_size_multiply_checked((size_t)page_count, layout->page_size,
+                                    &bytes)) {
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_INVALID,
+                                         NALLOC_VM_INVALID_ARGUMENT);
+  }
+  if (!nalloc_chunk_page_bitmap_claim_run_checked(bitmap, local, page_count)) {
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_UNAVAILABLE,
+                                         NALLOC_VM_OK);
+  }
+
+  nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_FRESH;
+  if (!nalloc_descriptor_span_free_state_checked(layout, first_page, page_count,
+                                                 &state)) {
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
+                                         NALLOC_VM_OK);
+  }
+  if (state != NALLOC_DESCRIPTOR_SPAN_RETAINED) {
+    if (!nalloc_chunk_page_bitmap_release_run_checked(bitmap, local,
+                                                      page_count)) {
+      return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
+                                           NALLOC_VM_OK);
+    }
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_UNAVAILABLE,
+                                         NALLOC_VM_OK);
+  }
+
+  const nalloc_vm_status decommitted =
+      nalloc_vm_decommit(backend, payload, bytes);
+  bitmap->huge_page_advised = 0U;
+  if (decommitted != NALLOC_VM_OK) {
+    (void)nalloc_descriptor_span_abort_decommit_checked(layout, first_page,
+                                                        page_count);
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
+                                         decommitted);
+  }
+  if (!nalloc_descriptor_span_finish_decommit_checked(layout, first_page,
+                                                      page_count)) {
+    (void)nalloc_descriptor_span_abort_decommit_checked(layout, first_page,
+                                                        page_count);
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
+                                         NALLOC_VM_OK);
+  }
+  if (!nalloc_chunk_page_bitmap_release_run_checked(bitmap, local,
+                                                    page_count)) {
+    (void)nalloc_descriptor_span_quarantine_checked(layout, first_page,
+                                                    page_count);
+    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
+                                         NALLOC_VM_OK);
+  }
+  return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_OK, NALLOC_VM_OK);
+}
+
 bool nalloc_page_arena_resize_described_run_checked(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t old_page_count,

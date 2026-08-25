@@ -112,8 +112,9 @@ Commands, compiler versions, variability, and footprint accounting are in
 
 ## Next boundary
 
-Phase 6 can use these exact mechanism snapshots as validation or sampling
-inputs while it designs retained-page thresholds, density hysteresis, purge
-hooks, and OS-backed RSS/residency telemetry. Persistent high-water marks or
-enabled profiling must remain optional and must not silently add writes to the
-normal allocation/free paths.
+Phase 6 now has an exact owner-retained eager transaction documented in
+[retained-reclamation.md](retained-reclamation.md). These snapshots can validate
+its later threshold and density policy without becoming mandatory counters.
+Persistent high-water marks, purge hooks, and OS-backed RSS/residency telemetry
+remain optional work and must not silently add writes to normal allocation/free
+paths.
