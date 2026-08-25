@@ -25,6 +25,11 @@ typedef uint8_t nalloc_thp_mode;
 #define NALLOC_THP_DISABLE UINT8_C(1)
 #define NALLOC_THP_ENABLE UINT8_C(2)
 
+typedef uint8_t nalloc_discard_reclaim_mode;
+
+#define NALLOC_DISCARD_RECLAIM_NONE UINT8_C(0)
+#define NALLOC_DISCARD_RECLAIM_PAGEOUT UINT8_C(1)
+
 typedef struct {
   void *base;
   size_t bytes;
@@ -62,6 +67,7 @@ typedef struct {
 
 const char *nalloc_discard_mode_name(nalloc_discard_mode mode);
 const char *nalloc_thp_mode_name(nalloc_thp_mode mode);
+const char *nalloc_discard_reclaim_mode_name(nalloc_discard_reclaim_mode mode);
 
 size_t nalloc_system_page_size(void);
 
@@ -71,6 +77,12 @@ void nalloc_discard_region_destroy(nalloc_discard_region *region);
 bool nalloc_discard_region_fill(nalloc_discard_region *region, uint8_t value);
 bool nalloc_discard_region_apply(nalloc_discard_region *region,
                                  nalloc_discard_mode mode, int *error_code);
+/* Experiment-only targeted reclamation. PAGEOUT asks a supported kernel to
+ * reclaim this guarded payload mapping; it does not represent a process-wide
+ * or node-wide memory-pressure signal. */
+bool nalloc_discard_region_reclaim(nalloc_discard_region *region,
+                                   nalloc_discard_reclaim_mode mode,
+                                   int *error_code);
 bool nalloc_discard_region_retouch(nalloc_discard_region *region,
                                    nalloc_retouch_pattern pattern,
                                    nalloc_content_observation *observation);

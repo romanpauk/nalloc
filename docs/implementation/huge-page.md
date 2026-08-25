@@ -148,6 +148,14 @@ confirms the favorable whole-chunk case across eight chunks: retaining N chunks
 preserves exactly N huge pages, while each reclaimed full chunk immediately
 refills with one huge-page fault and regains huge backing.
 
+The [targeted pageout workload](../experiments/targeted-pageout.md) shows that
+kernel selection matters independently of allocator retention state. Whole-THP
+lazy pageout returned zero and regained 32 MiB of huge backing after 16
+write-only faults. Retained-dirty pageout preserved contents and used 16 faults
+but did not immediately regain huge backing. Pressure policy must therefore
+observe refill behavior rather than assume retained THP identity survives
+kernel reclamation.
+
 ## Remaining policy work
 
 The success bit records VMA policy, not current physical backing. Phase 6 still

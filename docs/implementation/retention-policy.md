@@ -3,7 +3,7 @@
 Date: 2026-08-25
 
 Status: Phase 6 compact quiescent owner selection and checked runtime hook
-implemented; automatic scheduling and RSS/pressure tuning remain open
+implemented; aggregate planner and automatic scheduling remain open
 
 ## Boundary
 
@@ -134,7 +134,12 @@ delay, eight-cycle churn, and delayed huge-page collapse are now measured in
 [retention-delay.md](../experiments/retention-delay.md). The complete owner
 ceiling is measured in
 [retention-ceiling.md](../experiments/retention-ceiling.md): every retained
-chunk preserves exactly 2 MiB and saves one refill fault. Next measure induced
-pressure and aggregate node budgets. A process-wide trigger must remain
-nonblocking for allocator threads, and large retained-prefix shrink remains a
-separate shared-head transaction.
+chunk preserves exactly 2 MiB and saves one refill fault. A process-wide trigger
+must remain nonblocking for allocator threads, and large retained-prefix shrink
+remains a separate shared-head transaction.
+
+The safe mapping-scoped reclamation consequences are now measured in
+[targeted-pageout.md](../experiments/targeted-pageout.md). The stateless
+aggregate apportionment and no-wait coordination contract are frozen in
+[node-retention-budget.md](node-retention-budget.md); implement its pure planner
+before adding a shared maintenance signal or OS adapter.

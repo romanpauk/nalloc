@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: Phase 6 checked quiescent-owner maintenance boundary plus immediate,
-delayed, phase-churn, THP-collapse, and full retained-ceiling workloads
-complete; process scheduling and pressure policy remain open
+Status: Phase 6 checked quiescent-owner maintenance boundary plus initial
+workload matrix and targeted pageout evidence complete; aggregate planning and
+process scheduling remain open
 
 ## Boundary
 
@@ -120,7 +120,12 @@ The full owner-arena ceiling profile is now recorded in
 through eight retained chunks produce exact 2-MiB RSS/huge-page and one-fault
 increments without policy drift.
 
-Next add isolated induced pressure and aggregate node-level budgets. Use their
-RSS and refault curves to select pressure/age policies and decide whether a
-trusted batch form is warranted. Process-wide coordination must skip active
-owners rather than wait for them.
+Targeted mapping-scoped pageout behavior is recorded in
+[targeted-pageout.md](../experiments/targeted-pageout.md). It bounds
+selected-page RSS/refault behavior without claiming a real pressure signal.
+
+Next implement the stateless aggregate planner specified in
+[node-retention-budget.md](node-retention-budget.md). Only after its linear
+ceiling behavior and footprint are accepted should a level-triggered process
+coordinator and isolated platform pressure adapters be added. Coordination must
+skip active owners rather than wait for them.

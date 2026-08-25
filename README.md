@@ -103,7 +103,10 @@ show that time alone does not release retained RSS, every sparse reclamation
 repeats 448 faults under churn, and a refilled sparse chunk may take tens of
 seconds to regain huge backing asynchronously. A full eight-chunk owner
 workload now shows exact retained ceilings: each retained chunk preserves 2 MiB
-of RSS/huge backing and saves one immediate huge-page refill fault.
+of RSS/huge backing and saves one immediate huge-page refill fault. Targeted
+`MADV_PAGEOUT` measurements now bound the other side: reclaimed lazy pages
+become fresh-zero/refault state, while reclaimed retained-dirty pages preserve
+content but still fault and may lose huge backing.
 The public normal-signature allocation API remains later work. No public
 allocation API exists yet.
 
@@ -144,6 +147,8 @@ build/experiment/experiments/nalloc_retention_workload_probe \
   --collapse-delay-ms=30000 --scenario=sparse
 build/experiment/experiments/nalloc_retention_workload_probe \
   --scenario=ceiling --retained-chunks=4
+build/experiment/experiments/nalloc_discard_probe \
+  --bytes-mib=32 --iterations=7 --thp=all --reclaim=pageout
 ```
 
 Recorded experiment reports live under [docs/experiments](docs/experiments/).

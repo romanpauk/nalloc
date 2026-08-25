@@ -67,6 +67,17 @@ const char *nalloc_thp_mode_name(nalloc_thp_mode mode) {
   }
 }
 
+const char *nalloc_discard_reclaim_mode_name(nalloc_discard_reclaim_mode mode) {
+  switch (mode) {
+  case NALLOC_DISCARD_RECLAIM_NONE:
+    return "none";
+  case NALLOC_DISCARD_RECLAIM_PAGEOUT:
+    return "pageout";
+  default:
+    return "invalid";
+  }
+}
+
 size_t nalloc_system_page_size(void) {
 #if defined(_WIN32)
   SYSTEM_INFO information;
@@ -248,6 +259,46 @@ bool nalloc_discard_region_apply(nalloc_discard_region *region,
 #endif
   }
   if (madvise(region->base, region->bytes, advice) == 0) {
+    return true;
+  }
+  if (error_code != NULL) {
+    *error_code = errno;
+  }
+  return false;
+#else
+  if (error_code != NULL) {
+    *error_code = ENOTSUP;
+  }
+  return false;
+#endif
+}
+
+bool nalloc_discard_region_reclaim(nalloc_discard_region *region,
+                                   nalloc_discard_reclaim_mode mode,
+                                   int *error_code) {
+  if (error_code != NULL) {
+    *error_code = 0;
+  }
+  if (region == NULL || region->base == NULL ||
+      (mode != NALLOC_DISCARD_RECLAIM_NONE &&
+       mode != NALLOC_DISCARD_RECLAIM_PAGEOUT)) {
+    if (error_code != NULL) {
+      *error_code = EINVAL;
+    }
+    return false;
+  }
+  if (mode == NALLOC_DISCARD_RECLAIM_NONE) {
+    return true;
+  }
+
+#if defined(__linux__) && defined(MADV_PAGEOUT)
+  if (region->needs_commit) {
+    if (error_code != NULL) {
+      *error_code = EINVAL;
+    }
+    return false;
+  }
+  if (madvise(region->base, region->bytes, MADV_PAGEOUT) == 0) {
     return true;
   }
   if (error_code != NULL) {

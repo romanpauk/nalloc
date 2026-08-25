@@ -11,6 +11,11 @@ TEST(DiscardModel, NamesMechanismsAndPoliciesExplicitly) {
   EXPECT_STREQ(nalloc_discard_mode_name(NALLOC_DISCARD_RETAIN), "retain");
   EXPECT_STREQ(nalloc_discard_mode_name(NALLOC_DISCARD_LAZY), "lazy");
   EXPECT_STREQ(nalloc_discard_mode_name(NALLOC_DISCARD_EAGER), "eager");
+  EXPECT_STREQ(nalloc_discard_reclaim_mode_name(NALLOC_DISCARD_RECLAIM_NONE),
+               "none");
+  EXPECT_STREQ(nalloc_discard_reclaim_mode_name(NALLOC_DISCARD_RECLAIM_PAGEOUT),
+               "pageout");
+  EXPECT_STREQ(nalloc_discard_reclaim_mode_name(UINT8_MAX), "invalid");
   EXPECT_STREQ(nalloc_discard_mode_name(UINT8_MAX), "invalid");
   EXPECT_STREQ(nalloc_thp_mode_name(NALLOC_THP_DEFAULT), "default");
   EXPECT_STREQ(nalloc_thp_mode_name(NALLOC_THP_DISABLE), "nohuge");
@@ -126,6 +131,31 @@ TEST(DiscardModel, LazyDiscardReturnsOnlyPreservedOrZeroPages) {
   nalloc_discard_region_destroy(&region);
 }
 
+TEST(DiscardModel, TargetedPageoutNeverInventsPayloadContent) {
+  const std::size_t page_size = nalloc_system_page_size();
+  nalloc_discard_region region{};
+  ASSERT_TRUE(nalloc_discard_region_create(page_size * 8U, &region));
+  ASSERT_TRUE(nalloc_discard_region_fill(&region, NALLOC_DISCARD_PATTERN));
+  int error_code = -1;
+  if (!nalloc_discard_region_apply(&region, NALLOC_DISCARD_LAZY, &error_code) ||
+      !nalloc_discard_region_reclaim(&region, NALLOC_DISCARD_RECLAIM_PAGEOUT,
+                                     &error_code)) {
+    nalloc_discard_region_destroy(&region);
+    GTEST_SKIP() << "lazy pageout unsupported, error=" << error_code;
+  }
+
+  nalloc_content_observation content{};
+  ASSERT_TRUE(nalloc_discard_region_retouch(
+      &region,
+      nalloc_retouch_pattern{NALLOC_DISCARD_PATTERN,
+                             NALLOC_DISCARD_RETOUCH_PATTERN},
+      &content));
+  EXPECT_EQ(content.page_count, 8U);
+  EXPECT_EQ(content.preserved_pages + content.zero_pages, 8U);
+  EXPECT_EQ(content.other_pages, 0U);
+  nalloc_discard_region_destroy(&region);
+}
+
 TEST(DiscardModel, FaultDeltasAreCheckedAndMonotonic) {
   nalloc_fault_count before{};
   nalloc_fault_count after{};
@@ -146,6 +176,11 @@ TEST(DiscardModel, RejectsInvalidAdvice) {
   ASSERT_TRUE(nalloc_discard_region_create(page_size, &region));
   int error_code = 0;
   EXPECT_FALSE(nalloc_discard_region_apply(&region, UINT8_MAX, &error_code));
+  EXPECT_NE(error_code, 0);
+  EXPECT_TRUE(nalloc_discard_region_reclaim(
+      &region, NALLOC_DISCARD_RECLAIM_NONE, &error_code));
+  EXPECT_EQ(error_code, 0);
+  EXPECT_FALSE(nalloc_discard_region_reclaim(&region, UINT8_MAX, &error_code));
   EXPECT_NE(error_code, 0);
   EXPECT_TRUE(nalloc_discard_region_advise_thp(&region, NALLOC_THP_DEFAULT,
                                                &error_code));

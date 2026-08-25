@@ -1,8 +1,8 @@
 # nalloc architecture
 
-Status: Phase 6 explicit owner reclamation hook plus immediate, delayed,
-phase-churn, THP-collapse, and full retained-ceiling workloads complete;
-pressure policy and process scheduling next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook, initial workload matrix, and
+targeted pageout evidence complete; node-budget planner and process scheduling
+next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -20,8 +20,8 @@ explicit-context three-regime runtime through checked allocation, `calloc`,
 `realloc`, medium in-place resize, `aligned_alloc`, and POSIX-alignment
 semantics, followed by the first Phase 6 owner-exclusive eager payload
 reclamation transaction, bounded retention-selection policy, and initial
-real-runtime immediate/delayed RSS, refault, phase-churn, THP-collapse, and
-full-owner retained-ceiling evidence.
+real-runtime immediate/delayed RSS, refault, phase-churn, THP-collapse,
+full-owner retained-ceiling, and targeted pageout evidence.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1505,6 +1505,25 @@ the existing compact policy can enforce a caller-supplied owner budget without
 new metadata, but it does not choose how a process/node budget is apportioned
 among owners. See
 [experiments/retention-ceiling.md](experiments/retention-ceiling.md).
+
+Targeted `MADV_PAGEOUT` measurements safely approximate kernel selection
+without inducing host-wide pressure. Pageout dropped mapping RSS for both
+retained-dirty and `MADV_FREE` payload. Retained pages preserved content but
+still faulted on reuse and did not immediately regain THP backing; lazy pages
+returned zero and paid the same write-fault count as eager discard. On this
+WSL2 host, `mincore` continued to mark retained/pageout pages resident while
+`smaps` reported zero RSS and later access faulted, so it cannot be the sole
+working-set signal. See
+[experiments/targeted-pageout.md](experiments/targeted-pageout.md).
+
+The aggregate node budget is now specified as a stateless two-pass planner over
+caller-owned compact observations. It counts ineligible owners against the
+node limit, preserves caller-supplied hot floors, and uses cumulative
+proportional apportionment without sorting or quadratic remainder work. A
+future level-triggered coordinator asks owners to reclaim only at cold safe
+points and skips active/paused owners rather than waiting. The design contract
+and production ceilings are in
+[implementation/node-retention-budget.md](implementation/node-retention-budget.md).
 Explicit huge pages remain specialized large-allocation work.
 
 ## 13. Mechanism versus policy

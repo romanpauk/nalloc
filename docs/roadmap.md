@@ -1,8 +1,8 @@
 # nalloc implementation roadmap
 
-Status: Phase 6 explicit owner reclamation hook plus immediate, delayed,
-phase-churn, THP-collapse, and full retained-ceiling workloads complete;
-pressure policy and process scheduling next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook, initial workload matrix, and
+targeted pageout evidence complete; node-budget planner and process scheduling
+next, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -124,6 +124,10 @@ seconds on the measured host.
 The full eight-chunk owner workload now validates exact 0..16-MiB retained
 ceilings in whole-chunk steps: every retained chunk preserves 2 MiB of RSS and
 huge backing and saves one immediate refill fault.
+Targeted pageout now measures safe mapping-scoped kernel reclamation: lazy pages
+become fresh-zero/refault state, retained-dirty pages preserve content but still
+fault, and retained THP backing is not immediately recovered. The aggregate
+node-budget planner contract is frozen without adding persistent metadata.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -616,6 +620,11 @@ layout grows. See
   whole-retained-chunk preference, partial-run minimum/budgets, and no
   persistent state; see
   [implementation/retention-policy.md](implementation/retention-policy.md).
+- Aggregate node retained-page budget. Stateless linear apportionment,
+  protected-floor behavior, active-owner skip rules, production ceilings, and
+  the level-triggered coordination boundary are specified; implementation is
+  next. See
+  [implementation/node-retention-budget.md](implementation/node-retention-budget.md).
 - Reserved/committed/retained-dirty/lazy-reclaimable/eagerly-discarded and
   resident-estimated payload/metadata telemetry.
 - THP/chunk policy hook. Initial checkpoint complete: the VM backend exposes
@@ -635,15 +644,17 @@ layout grows. See
   budget.
 - Avoid pathological discard/refault loops and bound metadata RSS under churn.
 
-The initial immediate-reuse, reuse-delay, phase-change, huge-page-hole, and
-full-owner retained-ceiling workloads are complete; see
+The initial immediate-reuse, reuse-delay, phase-change, huge-page-hole,
+full-owner retained-ceiling, and targeted pageout workloads are complete; see
 [experiments/retention-workloads.md](experiments/retention-workloads.md) and
 [experiments/retention-delay.md](experiments/retention-delay.md), and
-[experiments/retention-ceiling.md](experiments/retention-ceiling.md). They
+[experiments/retention-ceiling.md](experiments/retention-ceiling.md), and
+[experiments/targeted-pageout.md](experiments/targeted-pageout.md). They
 validate exact logical/committed/RSS accounting and preserve the existing
-whole-retained-chunk selection priority. Isolated induced pressure, aggregate
-node budgets, broader phase distributions, TLB counters, and cross-platform
-runs remain before an automatic policy can be selected.
+whole-retained-chunk selection priority. Targeted pageout is not a true
+pressure signal: delegated-cgroup pressure, the node-budget implementation,
+broader phase distributions, TLB counters, and cross-platform runs remain
+before an automatic policy can be selected.
 
 The first checkpoint freezes the policy-neutral inverse payload transaction,
 not a discard threshold. On the measured WSL2 AArch64 host, a complete
