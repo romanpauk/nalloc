@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context medium and
-large allocation/free through retained payload VM composition, 2026-08-25
+large allocation/free plus a measured 1-MiB cutover, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -438,7 +438,8 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   a 24-byte explicit-context runtime now composes suffix-only payload commit,
   descriptor/head publication, retained logical free, huge-page advice, and
   exact extent release.
-- Experimental regime thresholds.
+- Experimental regime thresholds. The 4-KiB profile now selects the measured
+  1-MiB medium ceiling while retaining the 256-KiB candidate for comparison.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking is implemented for slab/medium page lifetimes;
   in-place medium resize remains.
@@ -501,9 +502,13 @@ Free from any thread rejects interior pointers before `RETIRING`, retires all
 descriptors, release-publishes the extent, and preserves committed/huge-page
 physical facts without a VM call or payload access. Complete huge-aligned
 subranges are advised only after commitment and not again until the prefix
-grows. Initial retained comparisons modestly favor large zones at 256 KiB, but
-1 MiB is compiler dependent; mixed-lifetime density and contention data must
-select the final cutover. See
+grows. Mixed-phase and sparse-survivor Release benchmarks now select the 1-MiB
+medium ceiling: it reuses one owner-local chunk where the 256-KiB candidate
+retains five size-segregated cells, reducing measured resident pages from 736
+to 256/320 and improving both GCC and Clang lifecycle time. Shared-group claim
+contention still scales poorly at one deliberately shared line, so public
+cursor policy must distribute groups. Both generated records remain available
+for experiments, but the generated default is frozen. See
 [implementation/large-runtime.md](implementation/large-runtime.md).
 
 ## 9. Phase 6: density and reclamation policy
@@ -688,8 +693,8 @@ flags, allocator revision, affinity, page size, and THP state.
 15. **Medium and regime policy:** explicit 2..512-page owner-local runs,
     retained payload state, remote return/drain, abandoned reconciliation, and
     generated size/alignment routing are complete. The measured 32-KiB small
-    boundary is selected; 256-KiB and 1-MiB large cutovers remain generated
-    candidates until the large-zone mechanism can be compared.
+    boundary and 1-MiB medium/large cutover are selected; the 256-KiB record
+    remains generated for controlled comparisons.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.
@@ -705,7 +710,7 @@ GoogleTest/Benchmark and sanitizer processes independent during validation.
 | Slots/slab | at most 256 | Phase 0A |
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
-| Large threshold | generated 256 KiB and 1 MiB candidates; retained latency measured | Phase 5 mixed-lifetime density/contention |
+| Large threshold | 1 MiB selected for 4-KiB profile; 256 KiB retained as experiment | Phase 5 measured |
 | Extra partial hints | one 32-bit ID/class plus 64-bit repair/cursor word | Phase 4 polling complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |

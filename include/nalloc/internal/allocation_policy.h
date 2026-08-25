@@ -24,6 +24,7 @@ typedef uint8_t nalloc_allocation_policy_id;
 
 #define NALLOC_ALLOCATION_POLICY_MEDIUM_256K UINT8_C(0)
 #define NALLOC_ALLOCATION_POLICY_MEDIUM_1M UINT8_C(1)
+#define NALLOC_ALLOCATION_POLICY_DEFAULT NALLOC_ALLOCATION_POLICY_DEFAULT_ID
 
 typedef struct {
   uint16_t medium_max_pages;
@@ -67,12 +68,26 @@ _Static_assert(NALLOC_ALLOCATION_POLICY_MAX_ALIGNMENT ==
                "slab and medium alignment ends at one native page");
 #endif
 
+#if defined(__cplusplus)
+static_assert(NALLOC_ALLOCATION_POLICY_DEFAULT ==
+              NALLOC_ALLOCATION_POLICY_MEDIUM_1M);
+#else
+_Static_assert(NALLOC_ALLOCATION_POLICY_DEFAULT ==
+                   NALLOC_ALLOCATION_POLICY_MEDIUM_1M,
+               "the measured default medium ceiling is 1 MiB");
+#endif
+
 extern const nalloc_allocation_policy_record
     nalloc_allocation_policy_records[NALLOC_ALLOCATION_POLICY_COUNT];
 
 static inline const nalloc_allocation_policy_record *
 nalloc_allocation_policy_record_for(nalloc_allocation_policy_id policy) {
   return &nalloc_allocation_policy_records[policy];
+}
+
+static inline const nalloc_allocation_policy_record *
+nalloc_allocation_policy_default(void) {
+  return nalloc_allocation_policy_record_for(NALLOC_ALLOCATION_POLICY_DEFAULT);
 }
 
 static inline size_t nalloc_allocation_policy_medium_limit(

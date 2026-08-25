@@ -149,10 +149,10 @@ Raw commands, variability, footprint, and assembly notes are in
 ## Next boundary
 
 Generated regime/alignment routing and the selected 32-KiB small boundary are
-recorded in [allocation-policy.md](allocation-policy.md). Add fixed-geometry
-large extent zones, compare the generated 256-KiB and 1-MiB cutovers, and only
-then compose public C allocation semantics, usable-size queries, `calloc`, and
-`realloc`.
+recorded in [allocation-policy.md](allocation-policy.md). Fixed-geometry large
+zones and mixed-lifetime measurements now select the 1-MiB medium ceiling.
+Next compose prefixed C allocation semantics and usable-size queries before
+adding `calloc` and `realloc`.
 
 Abandoned-owner composition is complete and recorded in
 [abandoned-medium.md](abandoned-medium.md).

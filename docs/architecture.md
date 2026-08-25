@@ -1,7 +1,7 @@
 # nalloc architecture
 
 Status: Phase 4 complete; Phase 5 medium and large explicit-context runtimes
-implemented through retained payload VM composition, 2026-08-25
+implemented with a measured 1-MiB cutover, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -1222,10 +1222,18 @@ when the complete payload is inaccessible. See
 [implementation/large-runtime.md](implementation/large-runtime.md).
 
 Non-4-KiB profiles remain wholly ordinary until they receive page-size-specific
-large geometry. The 256-KiB/1-MiB cutover remains open pending mixed-lifetime
-density and contention data. Requests above 1 GiB remain unsupported. See
+large geometry. For the 4-KiB profile, mixed-phase and sparse-survivor
+measurements select a 1-MiB medium ceiling. Reusing owner-local pages across
+64/96/128/192/256-page phases retained 256 pages in one selected chunk versus
+736 pages across five cells with the 256-KiB cutover. Keeping a 64-page
+survivor while the other sizes churn retained 320 versus 736 pages. The 1-MiB
+candidate was also 6--13% faster across both compilers and workloads in the
+recorded run. This is a measured initial policy, not a claim that all workload
+distributions prefer it; both generated records remain benchmarkable.
+Requests above 1 GiB remain unsupported. See
 [implementation/large-zone.md](implementation/large-zone.md) and
-[implementation/large-partition.md](implementation/large-partition.md).
+[implementation/large-partition.md](implementation/large-partition.md), plus
+[implementation/allocation-policy.md](implementation/allocation-policy.md).
 
 This deliberately trades some large-allocation internal and virtual-space
 fragmentation for a single-word claim protocol. Lock-free arbitrary best-fit

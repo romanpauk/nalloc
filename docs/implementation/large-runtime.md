@@ -3,7 +3,7 @@
 Date: 2026-08-25
 
 Status: payload VM, retained-prefix, descriptor/head, and extent transactions
-implemented through 1 GiB; public dispatch and final cutover remain
+implemented through 1 GiB; 1-MiB cutover selected and public dispatch remains
 
 ## Boundary
 
@@ -149,17 +149,18 @@ lifecycles measured as follows:
 | 1 MiB | 741 / 747 ns | 698 / 872 ns |
 
 The 256-KiB result modestly favors large zones, while 1 MiB is compiler
-dependent. This does not yet select the public threshold: medium allocations
-can share unused pages in an owned chunk, whereas a large cell's stride is
-dedicated virtual capacity. Mixed-lifetime RSS/page-density and contended claim
-measurements remain necessary.
+dependent in this single-size comparison. The subsequent mixed-phase benchmark
+captures the missing owner-chunk reuse and retained residency. It selects the
+1-MiB medium ceiling, as recorded in
+[allocation-policy.md](allocation-policy.md).
 
 Commands, variability, scope, and footprint are in
 [`benchmark-results/2026-08-25-large-runtime-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-large-runtime-wsl2-aarch64.txt).
 
 ## Next boundary
 
-Run mixed-lifetime threshold and fragmentation sweeps for the 256-KiB and 1-MiB
-candidates, including contended large-group cursors. Then freeze the generated
-cutover and add prefixed C dispatch/usable-size semantics. Physical decommit,
-pressure response, and retained-prefix shrink remain Phase 6 policy.
+The mixed-lifetime threshold checkpoint is recorded in
+[allocation-policy.md](allocation-policy.md) and selects a 1-MiB medium ceiling.
+Next add prefixed C dispatch and usable-size semantics over the three explicit
+runtimes. Physical decommit, pressure response, and retained-prefix shrink
+remain Phase 6 policy.

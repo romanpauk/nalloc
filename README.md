@@ -70,8 +70,11 @@ lock-free shared lifetime and retained committed-prefix state without thread
 ownership. Its shared-shadow lazy plane and bounded cross-chunk descriptor
 publication now compose with suffix-only payload commitment, exact retained
 reuse, metadata-only cross-thread free, and complete-subrange huge-page
-preference through the 1-GiB ceiling. Final regime thresholds and the public
-allocation API remain later Phase 5 work. No public allocation API exists yet.
+preference through the 1-GiB ceiling. Mixed-phase retained-residency and contention
+measurements now select a 1-MiB medium/large cutover for the 4-KiB profile while
+retaining both generated candidates for experiments. Prefixed C dispatch and
+the public allocation API remain later Phase 5 work. No public allocation API
+exists yet.
 
 Start with:
 

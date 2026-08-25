@@ -30,6 +30,9 @@ TEST(AllocationPolicy, FreezesCompactGeneratedCandidates) {
   EXPECT_EQ(long_medium->medium_max_pages, 256U);
   EXPECT_EQ(nalloc_allocation_policy_medium_limit(short_medium), medium_256k);
   EXPECT_EQ(nalloc_allocation_policy_medium_limit(long_medium), medium_1m);
+  EXPECT_EQ(NALLOC_ALLOCATION_POLICY_DEFAULT,
+            NALLOC_ALLOCATION_POLICY_MEDIUM_1M);
+  EXPECT_EQ(nalloc_allocation_policy_default(), long_medium);
 }
 
 TEST(AllocationPolicy, SelectsAlignedSmallClassesExhaustively) {

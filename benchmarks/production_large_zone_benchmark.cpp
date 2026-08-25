@@ -105,6 +105,24 @@ void large_zone_shared_group(benchmark::State &state) {
   }
 }
 
+void large_zone_shared_group_same_cursor(benchmark::State &state) {
+  nalloc_large_zone_group *const group = shared_group();
+  if (group == nullptr) {
+    state.SkipWithError("shared large-zone initialization failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    auto extent = nalloc_extent_id_invalid();
+    auto page = nalloc_page_id_invalid();
+    bool claimed = nalloc_large_zone_group_try_claim(
+        group, nalloc_extent_id_make(0U), &extent, &page);
+    bool released =
+        claimed && nalloc_large_zone_group_release_checked(group, page);
+    benchmark::DoNotOptimize(released);
+  }
+}
+
 BENCHMARK(large_zone_map);
 BENCHMARK(large_zone_claim_release);
 BENCHMARK(large_zone_independent_groups)
@@ -113,6 +131,11 @@ BENCHMARK(large_zone_independent_groups)
     ->Threads(4)
     ->Threads(8);
 BENCHMARK(large_zone_shared_group)
+    ->Threads(1)
+    ->Threads(2)
+    ->Threads(4)
+    ->Threads(8);
+BENCHMARK(large_zone_shared_group_same_cursor)
     ->Threads(1)
     ->Threads(2)
     ->Threads(4)

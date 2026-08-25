@@ -5,6 +5,8 @@
 
 #define NALLOC_ALLOCATION_POLICY_COUNT                                       \
   UINT8_C(@NALLOC_ALLOCATION_POLICY_COUNT@)
+#define NALLOC_ALLOCATION_POLICY_DEFAULT_ID                                  \
+  UINT8_C(@NALLOC_ALLOCATION_POLICY_DEFAULT_ID@)
 #define NALLOC_ALLOCATION_POLICY_PAGE_BYTES                                  \
   UINT32_C(@NALLOC_ALLOCATION_POLICY_PAGE_BYTES@)
 #define NALLOC_ALLOCATION_POLICY_PAGE_SHIFT                                  \

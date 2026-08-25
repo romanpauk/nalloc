@@ -2,8 +2,8 @@
 
 Date: 2026-08-25
 
-Status: small threshold selected; medium/large candidates generated pending the
-large-zone mechanism
+Status: 32-KiB small and 1-MiB medium ceilings selected for the 4-KiB profile;
+both medium/large candidates remain generated for experiments
 
 ## Boundary
 
@@ -27,7 +27,7 @@ ceiling. Two records occupy four bytes:
 
 ```text
 candidate 0:  64 pages = 256 KiB
-candidate 1: 256 pages =   1 MiB
+candidate 1: 256 pages =   1 MiB  (generated default)
 ```
 
 The 32-KiB small ceiling, 4-KiB page geometry, and 16-byte fundamental
@@ -72,7 +72,8 @@ The production object is 460 bytes with GCC and 436 bytes with Clang, including
 the four-byte candidate table and three checked/cold functions. The complete
 core archive grows by exactly that object: 75,924 to 76,384 bytes with GCC and
 86,331 to 86,767 bytes with Clang. No per-thread, per-page, or per-allocation
-state grows.
+state grows. Selecting the default adds no table byte, instruction, mutable
+state, or archive text; it is a generated constant and inline record address.
 
 ## Decision evidence
 
@@ -95,18 +96,53 @@ and constant over-aligned routes fold to about 0.22 ns benchmark-loop overhead.
 Mixed-regime routing is below 1.1 ns. GCC removes unreachable medium/large work
 from the bounded random-small loop; both compilers fold fixed routes.
 
-The 256-KiB and 1-MiB cutovers remain candidates, not a selection. Current
-medium local lifecycle grows from 223/264 ns at 256 KiB to 448/581 ns at 1 MiB,
-but there is no large-zone latency, contention, or fragmentation result to
-compare yet. Selecting either now would turn an incomplete comparison into
-policy.
+The first retained single-size comparison was deliberately inconclusive. At
+256 KiB, large was 3--7% faster than medium; at 1 MiB, GCC was effectively tied
+and Clang medium was 20% faster. It did not measure reuse between size phases,
+selected virtual cells, or retained physical pages.
+
+The completed threshold benchmark composes the actual medium and large
+runtimes through each candidate. Its phase workload cycles page-rounded
+64/96/128/192/256-page requests, warming and touching each payload page before
+timing retained allocator-only lifecycles. Its sparse-survivor workload keeps a
+64-page allocation live while 96/128/192/256-page requests churn. The payload
+touch is user-side, untimed setup; allocation/free itself continues to avoid
+payload access. Platform residency is read over the exact merged committed
+ranges after logical free.
+
+Seven-repetition WSL2 AArch64 Release medians are:
+
+| Workload / medium ceiling | GCC | Clang | Resident pages | Selected cells |
+|---|---:|---:|---:|---:|
+| phase reuse / 256 KiB | 359 ns | 424 ns | 736 | 5 / 2,560 pages |
+| phase reuse / 1 MiB | 337 ns | 375 ns | 256 | 1 / 512 pages |
+| sparse survivor / 256 KiB | 388 ns | 468 ns | 736 | 5 / 2,560 pages |
+| sparse survivor / 1 MiB | 366 ns | 406 ns | 320 | 1 / 512 pages |
+
+Thus the 1-MiB ceiling is 6--13% faster in these mixed workloads and reduces
+retained resident pages by 56--65%. Medium pages can be reused across request
+sizes inside one owner-local chunk, while the earlier cutover retains one
+physical prefix in each selected size-segregated large cell. This directly
+matches the allocator's physical-density priority and selects candidate 1 as
+the initial generated default. Both records remain so later distribution- and
+platform-specific experiments can challenge the choice without changing the
+mechanism.
+
+The shared large-group claim line remains a separate scaling constraint.
+Distributed versus identical extent cursors both rise from roughly 12--14 ns
+at one thread to 0.9--1.1 us at eight threads on this host. Cursor dispersion
+helps some eight-thread runs but cannot remove ownership-line contention;
+public policy must distribute threads across independent groups rather than
+concentrate them on one group.
 
 Raw environment, commands, variability, alignment sweeps, assembly, and
 footprint are in
-[`benchmark-results/2026-08-25-allocation-policy-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-allocation-policy-wsl2-aarch64.txt).
+[`benchmark-results/2026-08-25-allocation-policy-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-allocation-policy-wsl2-aarch64.txt)
+and the final cutover evidence is in
+[`benchmark-results/2026-08-25-threshold-selection-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-threshold-selection-wsl2-aarch64.txt).
 
 ## Next boundary
 
-Implement size-segregated fixed-geometry large extent zones, benchmark both
-generated cutovers against medium, and select one profile before public C
-dispatch is composed.
+Compose prefixed C allocation/free dispatch over the selected policy and the
+three explicit runtimes. Keep zero-size and alignment conformance at that
+checked boundary; do not copy the candidate decision into runtime mechanisms.
