@@ -17,7 +17,7 @@ struct RunPlaneStorage {
   alignas(page_size) std::array<std::byte, page_size> root{};
   alignas(page_size) std::array<std::byte, page_size> commit_state{};
   alignas(page_size) std::array<std::byte, page_size> run_state{};
-  alignas(page_size) std::array<std::byte, 2U * page_size> run{};
+  alignas(page_size) std::array<std::byte, 5U * page_size> run{};
 };
 
 struct RunPlaneVm {
@@ -95,6 +95,8 @@ nalloc_geometry_layout run_plane_layout(RunPlaneStorage &storage) {
   layout.page_size = page_size;
   layout.geometry.page_count = static_cast<std::uint32_t>(
       storage.run.size() / NALLOC_GEOMETRY_RUN_RECORD_BYTES);
+  layout.geometry.chunk_count = 2U;
+  layout.ordinary_chunk_count = 1U;
   layout.bases[NALLOC_GEOMETRY_REGION_LIFECYCLE] = std::uintptr_t{0x10000000U};
   layout.usable_bytes[NALLOC_GEOMETRY_REGION_LIFECYCLE] = page_size;
   layout.bases[NALLOC_GEOMETRY_REGION_CHUNK] = std::uintptr_t{0x20000000U};
@@ -263,6 +265,15 @@ TEST(RunPlane, RejectsInvalidRequestsAndPreservesOutputs) {
       &layout, nalloc_page_id_make(layout.geometry.page_count), &record));
   EXPECT_EQ(record, unchanged);
   EXPECT_EQ(vm.commit_calls.load(std::memory_order_relaxed), 0U);
+
+  EXPECT_EQ(
+      nalloc_run_plane_prepare(&layout, nalloc_page_id_make(NALLOC_CHUNK_PAGES),
+                               nalloc_owner_token_make(6U), &backend, &record)
+          .outcome,
+      NALLOC_METADATA_TRANSACTION_INVALID);
+  EXPECT_FALSE(nalloc_run_plane_resolve(
+      &layout, nalloc_page_id_make(NALLOC_CHUNK_PAGES), &record));
+  EXPECT_EQ(record, unchanged);
 }
 
 } // namespace

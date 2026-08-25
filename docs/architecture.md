@@ -1,8 +1,8 @@
 # nalloc architecture
 
 Status: Phase 4 complete; Phase 5 medium runtime, guarded fixed-partition
-large-zone group pool, and external large-head lifecycle implemented,
-2026-08-25
+large-zone group pool, external large-head lifecycle, lazy plane, and
+cross-chunk descriptors implemented, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -1187,12 +1187,26 @@ generation could rewrite. Exact rollback or retirement publishes `AVAILABLE`,
 while uncertain VM work publishes `QUARANTINED` and keeps the extent claimed.
 There is no thread owner, remote queue, lock, OS call, stored pointer, or payload
 access in this state mechanism. Its stride matches the existing page-indexed
-allocation-head shadow, so it adds no virtual region; the lazy plane adapter is
-the next checkpoint. See
-[implementation/large-head.md](implementation/large-head.md).
+allocation-head shadow, so it adds no virtual region. The implemented large
+adapter accepts only chunk-aligned anchors in the fixed large tail, while the
+medium adapter now rejects that tail. This prevents either API from
+initializing a native head page as the other C record type. See
+[implementation/large-head.md](implementation/large-head.md) and
+[implementation/large-metadata.md](implementation/large-metadata.md).
+
+Large descriptors now span 1 through 262,144 requested pages without changing
+their eight-byte format. Preparation divides the range into at most 512
+chunk-local descriptor pages and proves every page accessible before ordinary
+descriptor access. Publication and retirement each validate the complete range
+before mutation, so corruption cannot leave a partial descriptor span. The
+uniform descriptor carries only `LARGE(anchor, flags)`; exact requested and
+committed lengths remain in the generation-owned head. A free-side resolver
+acquire-checks descriptor-page readiness before reading the anchor. These are
+bounded large slow paths with no payload access; they add no virtual region or
+per-thread state.
 
 Non-4-KiB profiles remain wholly ordinary until they receive page-size-specific
-large geometry. Payload commit, large descriptor/head publication, and the
+large geometry. Payload commit, complete large-runtime publication, and the
 256-KiB/1-MiB cutover remain incomplete. Requests above 1 GiB remain
 unsupported. See [implementation/large-zone.md](implementation/large-zone.md)
 and [implementation/large-partition.md](implementation/large-partition.md).
@@ -1221,6 +1235,13 @@ release-publishes `AVAILABLE`; uncertain work release-publishes `QUARANTINED`.
 The composed free may release-publish the extent while the head is still
 `RETIRING`; a racing claimant skips that record rather than waiting, and the
 freeing thread then publishes `AVAILABLE`.
+
+Large descriptor records are non-atomic and immutable during a live lifetime.
+The claimed extent and exact head transition provide one transaction owner for
+their validation and mutation. Every descriptor metadata page is
+acquire-proved accessible before a read, and all pages are prepared before a
+publication write. A valid application pointer handoff supplies cross-thread
+synchronization before free; duplicate free and use-after-free remain invalid.
 
 Lifecycle transitions that publish an owner, abandonment, or adoption use
 release or acquire-release CAS as appropriate; observers use acquire before

@@ -67,9 +67,10 @@ the final geometry eighth, exclude it from ordinary node pools, and materialize
 all atomic extent groups in a guarded external metadata pool with a page-
 separated immutable directory. A 32-byte external large head now provides
 lock-free shared lifetime and retained committed-prefix state without thread
-ownership. Its lazy plane, descriptor/VM composition, final regime thresholds,
-and the public allocation API remain later Phase 5 work. No public allocation
-API exists yet.
+ownership. Its shared-shadow lazy plane and bounded cross-chunk descriptor
+publication are now implemented through the 1-GiB ceiling. Payload VM
+composition, final regime thresholds, and the public allocation API remain
+later Phase 5 work. No public allocation API exists yet.
 
 Start with:
 

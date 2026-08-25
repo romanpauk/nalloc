@@ -18,7 +18,9 @@ add_executable(
   core_geometry_test.cpp
   geometry_arithmetic_test.cpp
   id_test.cpp
+  large_descriptor_test.cpp
   large_head_test.cpp
+  large_plane_test.cpp
   large_partition_test.cpp
   large_pool_test.cpp
   large_zone_test.cpp

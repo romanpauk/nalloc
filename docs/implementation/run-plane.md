@@ -3,7 +3,7 @@
 Date: 2026-08-25
 
 Status: implemented three-level lazy commitment and production arithmetic
-resolver
+resolver; ordinary/large record-type boundary enforced
 
 ## Decision
 
@@ -81,6 +81,12 @@ release-publishes `COMMITTED`. Another thread observing `COMMITTING` or
 `ROLLING_BACK` returns `SKIPPED` immediately; it never polls. A failed or
 uncertain commit quarantines only that exact metadata unit. Output remains
 unchanged unless all three levels report `READY`.
+
+The adapter now accepts only page IDs below the layout's ordinary-chunk
+boundary. The [large-plane adapter](large-metadata.md) uses the same geometry
+and hierarchy above that chunk-aligned boundary but initializes complete target
+pages as `nalloc_large_head_record`. The two adapters therefore cannot create
+conflicting C object types in one native metadata page.
 
 `nalloc_run_plane_resolve` is non-mutating. It acquire-checks top, root, and
 state records in order and forms no child pointer until its parent publication

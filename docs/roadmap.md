@@ -430,8 +430,9 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   ordinary-pool boundary are also implemented. A guarded external metadata pool
   now materializes every generated group behind a page-separated immutable
   directory. A pointer-free 32-byte large head now provides lock-free shared
-  activation/retirement and retained physical-prefix state; its lazy plane,
-  descriptors, and payload VM composition remain.
+  activation/retirement and retained physical-prefix state. Its shared-shadow
+  lazy plane and cross-chunk descriptors are implemented through 262,144 pages;
+  payload VM composition remains.
 - Experimental regime thresholds.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking is implemented for slab/medium page lifetimes;
@@ -484,9 +485,14 @@ lifetime from a retained committed prefix. Any freeing thread may claim
 `AVAILABLE`, while uncertain work quarantines the generation and keeps its
 extent claimed. Its 32-byte stride is compatible with the existing page-indexed
 allocation-head shadow, and large/ordinary metadata pages cannot mix at the
-chunk-aligned boundary. The next checkpoint adds the lazy plane, cross-chunk
-descriptors, VM commit rollback, and complete-subrange huge-page preference,
-then compares the two cutovers with lifecycle and fragmentation data.
+chunk-aligned boundary. The large-only lazy adapter now enforces that type
+boundary and reuses the existing three-level commit hierarchy. Cross-chunk
+descriptor preparation is bounded by 512 metadata pages; complete-range
+validation precedes publication or retirement, including at the 1-GiB ceiling.
+The next checkpoint composes VM commit rollback and complete-subrange huge-page
+preference into the runtime, then compares the two cutovers with lifecycle and
+fragmentation data. See
+[implementation/large-metadata.md](implementation/large-metadata.md).
 
 ## 9. Phase 6: density and reclamation policy
 

@@ -13,6 +13,7 @@ add_executable(
   production_bitmap_benchmark.cpp
   discard_benchmark.cpp
   geometry_benchmark.cpp
+  production_large_metadata_benchmark.cpp
   production_manifest_plane_benchmark.cpp
   production_large_head_benchmark.cpp
   production_large_partition_benchmark.cpp

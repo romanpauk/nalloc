@@ -10,6 +10,17 @@ nalloc_run_plane_invalid_result(void) {
   };
 }
 
+static bool
+nalloc_run_plane_page_is_ordinary(const nalloc_geometry_layout *layout,
+                                  nalloc_page_id page) {
+  return layout != NULL && nalloc_page_id_is_valid(page) &&
+         page.value < layout->geometry.page_count &&
+         layout->ordinary_chunk_count != 0U &&
+         layout->ordinary_chunk_count <= layout->geometry.chunk_count &&
+         nalloc_geometry_chunk_id_unchecked(page).value <
+             layout->ordinary_chunk_count;
+}
+
 // Callback parameters retain the VM initializer ABI.
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
 static nalloc_vm_status nalloc_run_plane_page_initialize(void *context,
@@ -35,8 +46,9 @@ nalloc_run_plane_prepare(const nalloc_geometry_layout *layout,
                          const nalloc_vm_backend *backend,
                          nalloc_run_head_record **record) {
   nalloc_geometry_run_commit_location location;
-  if (record == NULL || !nalloc_geometry_layout_run_commit_location_checked(
-                            layout, page, &location)) {
+  if (record == NULL || !nalloc_run_plane_page_is_ordinary(layout, page) ||
+      !nalloc_geometry_layout_run_commit_location_checked(layout, page,
+                                                          &location)) {
     return nalloc_run_plane_invalid_result();
   }
 
@@ -57,7 +69,7 @@ bool nalloc_run_plane_resolve(void *context, nalloc_page_id page,
   const nalloc_geometry_layout *const layout =
       (const nalloc_geometry_layout *)context;
   nalloc_geometry_run_commit_location location;
-  if (record == NULL ||
+  if (record == NULL || !nalloc_run_plane_page_is_ordinary(layout, page) ||
       !nalloc_geometry_layout_run_commit_location_checked(layout, page,
                                                           &location) ||
       !nalloc_metadata_deep_page_is_ready(&location)) {

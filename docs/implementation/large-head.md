@@ -2,8 +2,9 @@
 
 Date: 2026-08-25
 
-Status: compact lock-free lifetime/retention mechanism implemented; lazy plane,
-cross-chunk descriptors, payload VM transaction, and public routing remain
+Status: compact lock-free lifetime/retention mechanism implemented; lazy plane
+and cross-chunk descriptors implemented separately; payload VM transaction and
+public routing remain
 
 ## Contract and representation
 
@@ -27,14 +28,17 @@ metadata pages with the correct record type without adding another virtual
 region. It must not access a page initialized as the other C type. A 4-KiB
 metadata page contains 128 records and corresponds to 128 payload pages; the
 ordinary/large boundary is 512-page chunk aligned, so record types never share
-a metadata page at that boundary. This is 0.78125% dense committed-shadow
-overhead for the governed payload range, with commitment remaining lazy. The
-head itself costs 32 bytes per live extent and adds no virtual reservation to
-the existing allocation-head shadow.
+a metadata page at that boundary. A completely committed shadow would cost
+0.78125% of its governed payload range, but large anchors are chunk aligned and
+only their exact metadata pages are committed lazily. One active anchor
+therefore commits one 4-KiB head page: 1.5625% of the smallest 256-KiB usable
+extent, or 0.195% of its 2-MiB virtual stride. The head itself is one 32-byte
+record and adds no virtual reservation to the existing allocation-head shadow.
 
 Although records are densely addressable, simultaneously live large heads
-cannot false-share: the smallest generated extent stride is 64 payload pages,
-which separates its 32-byte shadow records by at least 2 KiB. The atomic line is
+cannot false-share: the smallest generated usable extent is 64 payload pages,
+but every extent anchor is chunk aligned. Adjacent head records are therefore
+512 payload-page IDs, or 16 KiB in the 32-byte shadow, apart. The atomic line is
 explicitly shared by allocation and any freeing thread; it is not owner-local
 small-allocation state.
 
@@ -124,9 +128,9 @@ checkpoint. Commands and raw aggregate results are in
 
 ## Next boundary
 
-The next checkpoint adds the large-plane adapter and cross-chunk descriptor
-mechanism. It must prepare every required metadata page before ordinary writes,
-publish a uniform `LARGE(anchor, flags)` descriptor across the requested page
-range, and retire it without touching payload. Full VM composition follows with
-failure injection at head preparation, every descriptor metadata unit, payload
-commit, optional huge-page advice, publication, rollback, and cleanup.
+The [large-plane and cross-chunk descriptor checkpoint](large-metadata.md) now
+prepares every required metadata page before ordinary writes and retires a
+uniform `LARGE(anchor, flags)` range without touching payload. Full VM
+composition follows with failure injection at head preparation, every
+descriptor metadata unit, payload commit, optional huge-page advice,
+publication, rollback, and cleanup.

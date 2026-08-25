@@ -103,11 +103,12 @@ results are in
 
 ## Next transaction
 
-The external [large-head mechanism](large-head.md) is now implemented. The next
-checkpoint adds its lazy plane adapter and cross-chunk descriptor publication.
-Allocation must claim the extent, prepare all external
-metadata, commit only requested payload pages, publish descriptors/head last,
-and roll back or quarantine every failed VM step. Free must arithmetically
+The external [large-head mechanism](large-head.md),
+[lazy plane, and cross-chunk descriptors](large-metadata.md) are now
+implemented. The next checkpoint composes them with payload VM work. Allocation
+must claim the extent, prepare all external metadata, commit only requested
+payload pages, publish descriptors/head last, and roll back or quarantine every
+failed VM step. Free must arithmetically
 validate the exact base, retire descriptors/head, decide retention separately
 from logical free, and only then release-publish the extent bit. Protected cold
 payload tests must prove both local and cross-thread free remain metadata-only.
