@@ -394,6 +394,43 @@ TEST_F(SmallRuntimePlatform, OneSlotClassAutomaticallyGrowsPastOneChunk) {
             NALLOC_SMALL_OK);
 }
 
+TEST_F(SmallRuntimePlatform,
+       HardCapacitySweepFindsAnOlderRemoteReturnBeforeFailure) {
+  require_runtime();
+  nalloc_small_thread peer{};
+  ASSERT_TRUE(nalloc_small_thread_initialize(&peer));
+  ASSERT_EQ(nalloc_small_thread_register(&runtime_, 1U, &peer).outcome,
+            NALLOC_SMALL_OK);
+
+  const nalloc_size_class_record *const record = nalloc_size_class_record_for(
+      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - 1U));
+  const std::size_t object_count =
+      static_cast<std::size_t>(NALLOC_PAGE_ARENA_CHUNK_CAPACITY) *
+      NALLOC_CHUNK_PAGES / record->slab_pages;
+  std::vector<std::uintptr_t> objects;
+  objects.reserve(object_count);
+  for (std::size_t index = 0U; index < object_count; ++index) {
+    const std::uintptr_t address = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
+    ASSERT_NE(address, 0U);
+    objects.push_back(address);
+  }
+  ASSERT_EQ(thread_.domain.arena.chunk_count, NALLOC_PAGE_ARENA_CHUNK_CAPACITY);
+
+  const std::uintptr_t oldest = objects.front();
+  nalloc_small_deallocate_routed_unchecked(&peer, &layout_, oldest);
+  const std::uintptr_t reused = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
+  EXPECT_EQ(reused, oldest);
+
+  objects.front() = reused;
+  for (const std::uintptr_t address : objects) {
+    nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+  }
+  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &peer).outcome,
+            NALLOC_SMALL_OK);
+  EXPECT_EQ(nalloc_small_thread_close(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_OK);
+}
+
 TEST_F(SmallRuntimePlatform, RandomOperationsMatchIndependentLiveSet) {
   require_runtime();
   struct Live {

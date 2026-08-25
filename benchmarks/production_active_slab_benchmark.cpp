@@ -135,6 +135,7 @@ public:
         nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class_));
     policy_ = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U), false, 0U};
     if (backend_ == nullptr || !reset_claim_plane() ||
+        !nalloc_active_slab_table_initialize(&table_) ||
         nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
                                          &layout_) != NALLOC_VM_OK ||
         !nalloc_page_arena_initialize(
@@ -180,6 +181,7 @@ protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_page_arena arena_{};
+  nalloc_active_slab_table table_{};
   nalloc_slab_density_policy policy_{};
   nalloc_page_id anchors_[NALLOC_PAGE_ARENA_CHUNK_CAPACITY]{};
   nalloc_class_id size_class_{nalloc_class_id_invalid()};
@@ -210,6 +212,32 @@ BENCHMARK_DEFINE_F(DensityScanFixture, candidates)
 }
 
 BENCHMARK_REGISTER_F(DensityScanFixture, candidates)->Arg(1)->Arg(8);
+
+BENCHMARK_DEFINE_F(DensityScanFixture, remote_poll_no_pending)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform remote poll setup failed");
+    return;
+  }
+  const auto page_budget = static_cast<std::uint16_t>(state.range(1));
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    if (!nalloc_active_slab_poll_remote(&table_, &arena_, &layout_,
+                                        page_budget)) {
+      state.SkipWithError("remote poll failed");
+      break;
+    }
+    benchmark::DoNotOptimize(table_.rescan_class_mask);
+  }
+  state.SetItemsProcessed(state.iterations() * page_budget);
+}
+
+BENCHMARK_REGISTER_F(DensityScanFixture, remote_poll_no_pending)
+    ->Args({1, 1})
+    ->Args({1, 8})
+    ->Args({1, 32})
+    ->Args({8, static_cast<std::int64_t>(
+                   NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_CAPACITY)});
 
 class HintSelectionFixture : public benchmark::Fixture {
 public:

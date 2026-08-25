@@ -234,6 +234,16 @@ static nalloc_small_result nalloc_small_allocate_refill_class(
 
   allocated = nalloc_small_allocate_from_policy(runtime, thread, size_class,
                                                 &policy, start_entry, address);
+  if (allocated.outcome == NALLOC_SLAB_NO_CAPACITY &&
+      !nalloc_active_slab_poll_remote(
+          &thread->active, &thread->domain.arena, runtime->layout,
+          NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_CAPACITY)) {
+    return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+  }
+  if (allocated.outcome == NALLOC_SLAB_NO_CAPACITY) {
+    allocated = nalloc_small_allocate_from_policy(
+        runtime, thread, size_class, &policy, start_entry, address);
+  }
   return nalloc_small_slab_result(allocated);
 }
 

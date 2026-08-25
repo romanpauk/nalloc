@@ -54,8 +54,9 @@ immutable descriptor to one release RMW in the isolated remote bitmap. The
 owner acquire-drains the active slab only after local exhaustion, and final
 close drains every described slab. Four-thread integrated fan-in, the existing
 OR/exchange race model, Release assembly, and footprint evidence are recorded.
-Remote discovery for older full slabs during continued allocation and
-abandoned-owner slab reclamation remain.
+Bounded owner-side polling now discovers older full slabs during continued
+allocation without changing remote free. Abandoned-owner slab reclamation
+remains.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -305,7 +306,8 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 
 - Generated slab-shape table and direct owner-local shadow.
 - Thread state with owner token, one active page ID/class, one partial hint per
-  class, and a repair mask. The 328-byte policy table is first in the exact
+  class, and a packed repair/cursor word. The 328-byte policy table is first in
+  the exact
   416-byte pointer-free owner-thread state.
 - Slab create/publish, local allocate/free, selected-slab refill, and active
   empty reuse are implemented.
@@ -330,7 +332,8 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
   bookkeeping access.
 - The future TLS object can use the implemented layout directly: the 160-byte
   active array remains first, followed by the measured 160-byte hint array,
-  eight-byte repair mask, 80-byte owner domain, and eight-byte cursor/state.
+  eight-byte repair/cursor word, 80-byte owner domain, and eight-byte
+  claim/state tail.
 - No per-object pointer cache.
 - Fast-path code fits the Phase 0A budget.
 
@@ -341,8 +344,9 @@ checked duplicate/overlap diagnostics, active-exhaustion acquire drain, and
 bounded final-close drain are implemented in
 [implementation/remote-active-slab.md](implementation/remote-active-slab.md).
 The implementation adds no metadata bytes and preserves the local fast path.
-Notification/discovery for older full slabs and adopter-side slab reclamation
-remain before Phase 4 is complete.
+Bounded one-RMW-preserving discovery for older full slabs is implemented in
+[implementation/remote-polling.md](implementation/remote-polling.md).
+Adopter-side slab reclamation remains before Phase 4 is complete.
 
 ### Deliverables
 
@@ -575,9 +579,9 @@ flags, allocator revision, affinity, page size, and THP state.
     prepares its complete range before publishing direct scanning, and compact
     owner-domain registration/final close now consume it without fixtures.
 14. **Active remote return:** immutable descriptor routing, one release bitmap
-    RMW, exhaustion-triggered owner drain, routed small-runtime free, and final
-    close drain are implemented without new persistent metadata. Older-full-
-    slab discovery and abandoned-owner slab reclamation remain Phase 4 work.
+    RMW, exhaustion-triggered owner drain, routed small-runtime free, bounded
+    non-active polling, and final close drain are implemented without new
+    persistent metadata. Abandoned-owner slab reclamation remains Phase 4 work.
 
 No package introduces public malloc interposition before Phase 7. This keeps
 GoogleTest/Benchmark and sanitizer processes independent during validation.
@@ -594,7 +598,7 @@ GoogleTest/Benchmark and sanitizer processes independent during validation.
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB candidate | Phase 0A/5 |
 | Large threshold | 256 KiB and 1 MiB candidates | Phase 5 |
-| Extra partial hints | one 32-bit ID/class plus 64-bit repair mask | Phase 3 complete |
+| Extra partial hints | one 32-bit ID/class plus 64-bit repair/cursor word | Phase 4 polling complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |
 | Density thresholds | unset per-class policy | Phase 6 |

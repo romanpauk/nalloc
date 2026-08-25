@@ -24,7 +24,7 @@ Each allocator thread exclusively owns this exact pointer-free state:
 ```text
 active slab IDs                 160 bytes  offset   0
 partial slab hints              160 bytes  offset 160
-density repair mask               8 bytes  offset 320
+density repair + remote cursor    8 bytes  offset 320
 owner domain                     80 bytes  offset 328
 claim group/local cursor          6 bytes  offset 408
 lifecycle + reserved              2 bytes  offset 414

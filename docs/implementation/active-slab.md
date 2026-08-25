@@ -3,18 +3,18 @@
 Date: 2026-08-25
 
 Status: implemented selected-slab lookup, owner-local density hints, exact
-overflow repair, refill, empty retirement, small-runtime composition, and
-active-exhaustion remote drain
+overflow repair, refill, empty retirement, small-runtime composition,
+active-exhaustion remote drain, and bounded non-active polling
 
 ## Boundary and ownership
 
-`nalloc_active_slab_table` is owner-thread state containing two compact
-ID arrays and one overflow mask:
+`nalloc_active_slab_table` is owner-thread state containing two compact ID
+arrays and one packed policy word:
 
 ```text
 active IDs          40 * 4 bytes = 160 bytes
 partial hints       40 * 4 bytes = 160 bytes
-repair-needed mask                  8 bytes
+repair mask + remote cursor         8 bytes
 total                             328 bytes
 ```
 
@@ -24,7 +24,8 @@ pointer-free 416-byte state beside the 80-byte owner domain and an eight-byte
 bounded claim cursor/lifecycle tail. A later TLS wrapper can embed that exact
 representation. Different threads' mutable states must not share a cache line.
 The active array remains first, so its common indexed load is unchanged by the
-cold hint state.
+cold hint/polling state. The upper 12 policy bits encode the bounded owner-only
+remote cursor; see [remote-polling.md](remote-polling.md).
 
 The registered owner thread exclusively writes the table, its page arena, and
 the selected slab's local bitmap. Refill and retirement are cold policy calls.
@@ -90,9 +91,11 @@ explicit no-capacity sparse fallback, known retirement, every C40 class, and
 5,000 deterministic randomized allocations/frees against an independent
 live-address set. A 32-slab randomized occupancy model independently predicts
 exact candidates and counts. An exhausted one-slot active slab verifies remote
-drain and exact reuse without refill. All 294 development, ASan+UBSan, and TSan
-tests pass. Dependency-aware clang-tidy and clang-format, the dependency-free
-Release build, and MinGW Windows x64 cross-compilation also pass.
+drain and exact reuse without refill. Cursor packing/bounds, prior-slab polling,
+and hard-capacity recovery are also covered. All 297 development, ASan+UBSan,
+and TSan tests pass. Dependency-aware clang-tidy and clang-format, the
+dependency-free Release build, and MinGW Windows x64 cross-compilation also
+pass.
 
 Cold structural validation scans exactly 80 IDs. Selected availability scans
 at most four bitmap words, and creation searches at most the arena's eight
@@ -143,6 +146,8 @@ The active/density table is now joined with owner registration, node-pool
 resolution, bounded arena refill, generic free routing, and complete close in
 [small-runtime.md](small-runtime.md). The selected slab now acquire-drains its
 isolated remote bitmap only after local exhaustion, as recorded in
-[remote-active-slab.md](remote-active-slab.md). Older-full-slab discovery and
-abandoned-owner reclamation are next. Threshold tables and hysteresis remain
-tunable policy; normal-signature allocation and TLS bootstrap remain Phase 7.
+[remote-active-slab.md](remote-active-slab.md).
+[remote-polling.md](remote-polling.md) supplies bounded older-full-slab
+discovery. Abandoned-owner reclamation is next. Threshold tables and hysteresis
+remain tunable policy; normal-signature allocation and TLS bootstrap remain
+Phase 7.

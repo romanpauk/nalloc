@@ -48,10 +48,11 @@ refill, arithmetic same-owner free routing, density policy, and complete close.
 The complete remote/thread lifecycle and normal-signature allocation/TLS
 bootstrap remain later work. The first Phase 4 checkpoint routes cross-owner
 frees to one release RMW in the isolated remote slab shadow, acquire-drains the
-active slab on exhaustion,
-and drains every slab during final close without adding metadata. Older-full-
-slab discovery and abandoned-owner reclamation remain. No public allocation API
-exists yet.
+active slab on exhaustion, and drains every slab during final close without
+adding metadata. Bounded owner-side metadata polling now discovers non-active
+remote returns without adding a second remote-free atomic or growing the
+416-byte thread state. Abandoned-owner slab reclamation remains the next Phase
+4 boundary. No public allocation API exists yet.
 
 Start with:
 

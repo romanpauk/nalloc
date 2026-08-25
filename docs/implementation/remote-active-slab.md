@@ -2,8 +2,8 @@
 
 Date: 2026-08-25
 
-Status: implemented first Phase 4 checkpoint; non-active allocation discovery
-and abandoned-owner reclamation remain
+Status: implemented first Phase 4 checkpoint; bounded non-active discovery is
+now implemented separately and abandoned-owner reclamation remains
 
 ## Boundary and ownership
 
@@ -92,12 +92,10 @@ available. The measured one-slot cycle fell to 116/121 ns with GCC/Clang.
 ## Deliberate limitation
 
 Remote returns to the current active slab are discovered on exhaustion, and
-thread close drains every described slab. A remote return to an older full slab
-does not yet notify the owner during continued allocation. Adding an owner-wide
-atomic class hint would make the normal remote path perform a second shared RMW;
-this checkpoint does not accept that cost without evidence. The next Phase 4
-package will compare bounded remote-only scans, first-return notification, and
-metadata-only queued hints under producer/consumer workloads.
+thread close drains every described slab. Continued allocation now discovers
+older returns through the one-RMW-preserving owner cursor in
+[remote-polling.md](remote-polling.md); no owner-wide notification atomic was
+added.
 
 Abandoned-domain adoption already preserves the external slab records and
 immutable descriptor owner token, but its reaper does not yet drain/reclassify
@@ -149,7 +147,5 @@ Raw commands, variability, sizes, and assembly notes are in
 
 ## Next boundary
 
-Measure and select notification/discovery for remote returns to older full
-slabs, then connect the winning mechanism to abandoned-domain adoption and
-reclamation. Preserve one-RMW remote return unless a measured second operation
-improves end-to-end density or throughput enough to justify it.
+Connect the same external drain and empty proof to abandoned-domain adoption
+and reclamation while preserving empty-only lifetime transfer.

@@ -12,9 +12,21 @@ extern "C" {
   ((size_t)NALLOC_SIZE_CLASS_COUNT * sizeof(nalloc_page_id))
 #define NALLOC_ACTIVE_SLAB_TABLE_BYTES                                         \
   (NALLOC_ACTIVE_SLAB_ID_BYTES * 2U + sizeof(uint64_t))
+#define NALLOC_ACTIVE_SLAB_RESCAN_MASK                                         \
+  ((UINT64_C(1) << NALLOC_SIZE_CLASS_COUNT) - UINT64_C(1))
+#define NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_SHIFT NALLOC_SIZE_CLASS_COUNT
+#define NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_CAPACITY                              \
+  ((uint16_t)NALLOC_PAGE_ARENA_CHUNK_CAPACITY * (uint16_t)NALLOC_CHUNK_PAGES)
+#define NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_MASK                                  \
+  ((uint64_t)(NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_CAPACITY - UINT16_C(1))         \
+   << NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_SHIFT)
+#define NALLOC_ACTIVE_SLAB_POLICY_MASK                                         \
+  (NALLOC_ACTIVE_SLAB_RESCAN_MASK | NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_MASK)
 
 /* Caller-owned thread-local policy state. Compact IDs keep the active C40
- * subarray at 160 bytes and the complete active/hint table at 328 bytes.
+ * subarray at 160 bytes and the complete active/hint table at 328 bytes. The
+ * high 12 bits used in rescan_class_mask encode an owner-only remote polling
+ * cursor; the low C40 bits remain exact-repair flags.
  * Placement must keep different threads' mutable tables from sharing lines. */
 typedef struct {
   nalloc_page_id by_class[NALLOC_SIZE_CLASS_COUNT];
@@ -35,11 +47,14 @@ typedef struct {
 } nalloc_active_slab_candidates;
 
 #if defined(__cplusplus)
+static_assert(NALLOC_SIZE_CLASS_COUNT + 12U <= 64U);
 static_assert(sizeof(nalloc_active_slab_table) ==
               NALLOC_ACTIVE_SLAB_TABLE_BYTES);
 static_assert(NALLOC_ACTIVE_SLAB_ID_BYTES == 160U);
 static_assert(sizeof(nalloc_active_slab_candidates) == 24U);
 #else
+_Static_assert(NALLOC_SIZE_CLASS_COUNT + 12U <= 64U,
+               "repair flags and remote cursor fit one policy word");
 _Static_assert(sizeof(nalloc_active_slab_table) ==
                    NALLOC_ACTIVE_SLAB_TABLE_BYTES,
                "active slabs require exactly one page ID per class");
@@ -48,6 +63,18 @@ _Static_assert(NALLOC_ACTIVE_SLAB_ID_BYTES == 160U,
 _Static_assert(sizeof(nalloc_active_slab_candidates) == 24U,
                "density scan returns three compact candidate IDs");
 #endif
+
+static inline uint64_t
+nalloc_active_slab_rescan_mask(const nalloc_active_slab_table *table) {
+  return table->rescan_class_mask & NALLOC_ACTIVE_SLAB_RESCAN_MASK;
+}
+
+static inline uint16_t
+nalloc_active_slab_remote_cursor(const nalloc_active_slab_table *table) {
+  return (uint16_t)((table->rescan_class_mask &
+                     NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_MASK) >>
+                    NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_SHIFT);
+}
 
 bool nalloc_active_slab_table_initialize(nalloc_active_slab_table *table);
 NALLOC_NOINLINE NALLOC_COLD bool
@@ -123,6 +150,15 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_active_slab_candidates_scan(
     nalloc_class_id size_class, nalloc_page_id excluded,
     const nalloc_slab_density_policy *policy,
     nalloc_active_slab_candidates *candidates);
+
+/* Owner-only metadata polling visits at most page_budget page descriptors,
+ * acquire-drains pending slab returns, and updates existing partial hints. The
+ * cursor is compact owner policy; remote free remains one RMW. Successful
+ * drains before a later corrupt page are conservative and are not rolled back.
+ */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_active_slab_poll_remote(
+    nalloc_active_slab_table *table, const nalloc_page_arena *arena,
+    const nalloc_geometry_layout *layout, uint16_t page_budget);
 
 /* Reuses a valid non-full active slab. Otherwise creates a slab from the
  * already populated owner arena and publishes its ID only after the first

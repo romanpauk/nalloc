@@ -199,5 +199,6 @@ coverage, assembly inspection, and `.text` comparison. The
 [small-runtime integration](small-runtime.md) composes it with the production
 owner domain and bounded node-backed refill. The first Phase 4 remote-return
 checkpoint is implemented in [remote-active-slab.md](remote-active-slab.md).
-Older-full-slab discovery and abandoned-owner reclamation remain; normal-
-signature allocation remains Phase 7.
+Bounded older-full-slab discovery is implemented in
+[remote-polling.md](remote-polling.md). Abandoned-owner reclamation remains;
+normal-signature allocation remains Phase 7.

@@ -570,7 +570,7 @@ remote record (isolated shared line)
 owner policy table (thread-owned, separate from slab records)
   active[40]             32-bit selected anchor IDs
   partial_hint[40]       32-bit full-to-partial anchor hints
-  repair mask            classes requiring exact candidate scan
+  policy word            repair mask plus bounded remote cursor
 ```
 
 Unused words disappear from specialized operations, though baseline direct
@@ -606,10 +606,11 @@ wrapper can embed this representation without changing active-ID offset zero;
 the current engine accepts it explicitly so no global singleton or TLS model is
 prematurely fixed. Geometry, node pool, VM backend, and 40 density records live
 in a separate read-only context that outlives registered threads. There is no
-object-pointer cache. Exact descriptor/bitmap scanning was
-rejected as the ordinary refill path after measuring 3.80 us for one described
-chunk and 31.4 us for eight with optimized GCC. The accepted direct hint plus
-owner-only benchmark reset costs 110 ns and does not change active allocation.
+object-pointer cache. A complete descriptor/bitmap scan was rejected as the
+ordinary refill path after measuring 3.80 us for one described chunk and 31.4
+us for eight with optimized GCC. The accepted direct hint costs 110 ns; bounded
+remote polling visits only one generated slab-page budget and reserves a
+complete scan for hard owner capacity.
 
 The inline integrated attempt performs generic size-to-class mapping, adds one
 indexed ID load, and then uses the existing local bitmap path. Cold refill
@@ -688,9 +689,12 @@ zero remote bits permit retirement. This does not make delayed duplicate free
 valid; the checked path reports duplicates before drain and overlap at drain.
 
 Remote returns to an older full slab are safe and final close consumes them,
-but continued allocation does not yet discover them cheaply. Phase 4 must
-compare remote-only scans and first-return notification before accepting a
-second shared operation on the remote path.
+and continued allocation now discovers them through the bounded owner-only
+cursor described in
+[implementation/remote-polling.md](implementation/remote-polling.md). Normal
+refill polls one generated slab's page count; hard owner capacity permits one
+complete 4,096-page sweep. The cursor uses spare active-policy bits, so no
+second remote atomic or metadata growth was accepted.
 
 Many writers to one word can contend. Four words distribute atomic modification
 order but, when packed into the baseline remote line, do not distribute
