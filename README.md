@@ -65,9 +65,11 @@ protected payload pages. Retained commitment/fresh-zero state and abandoned-
 owner medium reconciliation are now integrated. Generated large zones reserve
 the final geometry eighth, exclude it from ordinary node pools, and materialize
 all atomic extent groups in a guarded external metadata pool with a page-
-separated immutable directory. Large heads, descriptor/VM composition, final
-regime thresholds, and the public allocation API remain later Phase 5 work. No
-public allocation API exists yet.
+separated immutable directory. A 32-byte external large head now provides
+lock-free shared lifetime and retained committed-prefix state without thread
+ownership. Its lazy plane, descriptor/VM composition, final regime thresholds,
+and the public allocation API remain later Phase 5 work. No public allocation
+API exists yet.
 
 Start with:
 

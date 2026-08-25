@@ -18,6 +18,7 @@ add_executable(
   core_geometry_test.cpp
   geometry_arithmetic_test.cpp
   id_test.cpp
+  large_head_test.cpp
   large_partition_test.cpp
   large_pool_test.cpp
   large_zone_test.cpp
@@ -56,6 +57,7 @@ target_link_libraries(
     nalloc_bitmap_record_fixture
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
+    nalloc_large_head_fixture
     nalloc_large_zone_fixture
     nalloc_metadata_commit_fixture
     nalloc_owner_registry_fixture

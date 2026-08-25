@@ -1,7 +1,8 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 medium runtime and guarded fixed-partition
-large-zone group pool implemented, 2026-08-25
+Status: Phase 4 complete; Phase 5 medium runtime, guarded fixed-partition
+large-zone group pool, and external large-head lifecycle implemented,
+2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -334,7 +335,7 @@ reserved shadows use anchor page ID arithmetic for:
 
 - owner-local slab control;
 - shared remote-return control;
-- page-run head records;
+- page-run and large-allocation head records;
 - optional debug state;
 - cold chunk/reclamation records.
 
@@ -368,7 +369,10 @@ pages in the lifecycle, chunk-record, and dense-descriptor planes. Fixed plane b
 arithmetic lookup without changing owner-local record geometry. Run-record
 pages add one deeper lazy level: appended records in the ordinary commit-state
 plane govern a separate run commit-state plane, whose records govern native
-run-record pages. The much larger local and remote slab shadows use the same
+allocation-head pages. The chunk-aligned ordinary/large partition guarantees a
+native metadata page is initialized entirely as 32-byte medium heads or
+entirely as 32-byte large heads, preserving C object type without another
+region. The much larger local and remote slab shadows use the same
 three-level mechanism through a separate slab commit-state plane.
 The 64-byte owned-chunk manifests occupy a 256-KiB guarded slot-indexed plane
 governed by the same primary hierarchy.
@@ -1174,6 +1178,19 @@ exact cleanup-only reservation handle. Normal claim/release performs no lock,
 OS call, stored-pointer traversal, or payload access. See
 [implementation/large-pool.md](implementation/large-pool.md).
 
+One pointer-free 32-byte external head now owns each selected large anchor's
+logical generation and retained committed-prefix facts. The extent claimant
+acquire-claims `INITIALIZING` and release-publishes immutable `LIVE` fields only
+after later payload and descriptor preparation. Any freeing thread may
+acquire-release claim `RETIRING`; losing frees never read fields that a later
+generation could rewrite. Exact rollback or retirement publishes `AVAILABLE`,
+while uncertain VM work publishes `QUARANTINED` and keeps the extent claimed.
+There is no thread owner, remote queue, lock, OS call, stored pointer, or payload
+access in this state mechanism. Its stride matches the existing page-indexed
+allocation-head shadow, so it adds no virtual region; the lazy plane adapter is
+the next checkpoint. See
+[implementation/large-head.md](implementation/large-head.md).
+
 Non-4-KiB profiles remain wholly ordinary until they receive page-size-specific
 large geometry. Payload commit, large descriptor/head publication, and the
 256-KiB/1-MiB cutover remain incomplete. Requests above 1 GiB remain
@@ -1194,6 +1211,16 @@ and record state, then performs a release `fetch_or` on the authoritative leaf;
 the next successful claimer therefore observes all preceding record writes.
 Advisory summary repair may be relaxed because every candidate is validated by
 the authoritative leaf before use.
+
+A large-head claimant acquire-release transitions `AVAILABLE -> INITIALIZING`
+before reading retained physical fields, then release-publishes complete
+immutable fields as `LIVE`. A freeing thread acquire-release claims
+`LIVE -> RETIRING` before reading those fields, excluding losing frees from a
+later generation's ordinary field writes. Exact rollback/retirement
+release-publishes `AVAILABLE`; uncertain work release-publishes `QUARANTINED`.
+The composed free may release-publish the extent while the head is still
+`RETIRING`; a racing claimant skips that record rather than waiting, and the
+freeing thread then publishes `AVAILABLE`.
 
 Lifecycle transitions that publish an owner, abandonment, or adoption use
 release or acquire-release CAS as appropriate; observers use acquire before

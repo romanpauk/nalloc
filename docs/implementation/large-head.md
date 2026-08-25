@@ -1,0 +1,132 @@
+# External large-allocation head
+
+Date: 2026-08-25
+
+Status: compact lock-free lifetime/retention mechanism implemented; lazy plane,
+cross-chunk descriptors, payload VM transaction, and public routing remain
+
+## Contract and representation
+
+Every large allocation will use one external head addressed by its 32-bit
+anchor page ID. The head is never stored in payload, and normal bookkeeping
+never reads or writes payload bytes. It is a 32-byte pointer-free record:
+
+| Field | Bytes | Purpose |
+|---|---:|---|
+| atomic state/generation word | 8 | exact lifetime ownership and ABA generation |
+| requested size | 4 | exact live request through 1 GiB |
+| committed prefix pages | 4 | retained physical state, possibly larger than the request |
+| NUMA node | 2 | placement fact for later policy |
+| alignment shift, zone, flags | 3 | compact immutable live routing/state |
+| reserved zero | 11 | explicit footprint and corruption check |
+
+The record deliberately matches the existing 32-byte page-indexed run-shadow
+stride. Large anchors occupy the fixed large tail while medium anchors occupy
+the ordinary prefix, so a later large-plane adapter can initialize complete
+metadata pages with the correct record type without adding another virtual
+region. It must not access a page initialized as the other C type. A 4-KiB
+metadata page contains 128 records and corresponds to 128 payload pages; the
+ordinary/large boundary is 512-page chunk aligned, so record types never share
+a metadata page at that boundary. This is 0.78125% dense committed-shadow
+overhead for the governed payload range, with commitment remaining lazy. The
+head itself costs 32 bytes per live extent and adds no virtual reservation to
+the existing allocation-head shadow.
+
+Although records are densely addressable, simultaneously live large heads
+cannot false-share: the smallest generated extent stride is 64 payload pages,
+which separates its 32-byte shadow records by at least 2 KiB. The atomic line is
+explicitly shared by allocation and any freeing thread; it is not owner-local
+small-allocation state.
+
+## Lifecycle
+
+```text
+UNINITIALIZED or AVAILABLE
+  -> INITIALIZING       extent claimant wins acquire-release CAS
+  -> LIVE               release-publish after payload/descriptor success
+  -> RETIRING           exactly one free wins acquire-release CAS
+  -> AVAILABLE          release-publish retained/decommitted physical state
+
+INITIALIZING or RETIRING
+  -> QUARANTINED        uncertain VM or metadata result
+```
+
+`AVAILABLE` stores no live request. It may retain a contiguous committed prefix
+and associated zero/huge-page/NUMA facts. `begin_activate` acquire-claims the
+record and returns that physical state only to the winner. The caller may reuse
+it, grow it with an idempotent commit, or shrink/decommit it according to
+policy. `LIVE.committed_pages` is therefore at least the requested page count,
+not necessarily equal; retaining an older larger prefix avoids a mandatory
+decommit/refault cycle.
+
+Activation performs two atomic transitions: acquire-release claim to
+`INITIALIZING`, then release publication of complete immutable fields as
+`LIVE`. Exact rollback writes the proven physical result and release-publishes
+`AVAILABLE`. Uncertain commit/decommit never guesses; it publishes
+`QUARANTINED`, and the caller must keep the extent bit claimed.
+
+Any thread may free a large allocation. `begin_retire` loads `LIVE` and CASes it
+to `RETIRING` before reading fields. This ordering is essential: losing frees
+never read fields while a later generation may rewrite them. Corrupt live
+fields cause the winning thread to quarantine the exact generation. There is
+no remote queue or owner handoff.
+
+The composed free transaction will retire descriptors and apply retention or
+reclamation while the head remains `RETIRING`, release-publish the extent bit,
+then publish the final physical state as `AVAILABLE`. A claimant racing that
+small final window observes `RETIRING`, returns/skips the extent, and makes
+system progress elsewhere; it never waits for the freeing thread. This avoids
+publishing an available head before the authoritative extent release succeeds.
+
+## Mechanism versus policy
+
+The head validates zone capacity, alignment compatibility, committed-prefix
+bounds, flags, generation, and state. It does not choose:
+
+- size-to-zone or group cursors;
+- how long committed pages are retained;
+- when retained tails are decommitted;
+- huge-page promotion/demotion;
+- NUMA placement or migration;
+- whether a transient `RETIRING` claim is retried immediately.
+
+Those remain runtime/reclamation policy. The mechanism is O(1), allocation
+free, lock-free when the platform's 64-bit atomics are lock-free, and contains
+no OS call, stored pointer, payload access, tree, or hash lookup.
+
+## Verification and measured mechanism cost
+
+Focused GoogleTests freeze every public layout, initialize complete metadata
+pages, preserve retained prefixes across smaller requests, model 20,000
+deterministic fresh/retained lifetimes, prove one of sixteen concurrent frees
+wins, verify release/acquire field visibility, quarantine generation exhaustion
+and uncertain work, and reject corruption without publishing outputs.
+All 361 repository tests pass in Debug, ASan/UBSan, and TSan builds. The
+dependency-free Release build and MinGW Windows x64 cross-build also pass, as
+do dependency-aware clang-tidy and clang-format.
+
+Seven-repetition Release medians on WSL2 AArch64 are:
+
+| Operation | GCC 16.2 | Clang 22.1 |
+|---|---:|---:|
+| fresh full head lifetime | 39.7 ns | 30.2 ns |
+| retained full head lifetime | 38.8 ns | 29.6 ns |
+| acquire live snapshot | 1.56 ns | 0.864 ns |
+
+A full measured lifetime includes begin/publish activation and begin/finish
+retirement: four atomic state transitions plus complete field validation. It
+excludes extent claims, metadata-page preparation, descriptors, VM work,
+payload faults, and public dispatch. The production object contributes
+3,684/3,556 bytes in the GCC/Clang `size` text column; the complete core archive
+is 89,892/101,015 text bytes, exactly that increase over the guarded-pool
+checkpoint. Commands and raw aggregate results are in
+[`benchmark-results/2026-08-25-large-head-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-large-head-wsl2-aarch64.txt).
+
+## Next boundary
+
+The next checkpoint adds the large-plane adapter and cross-chunk descriptor
+mechanism. It must prepare every required metadata page before ordinary writes,
+publish a uniform `LARGE(anchor, flags)` descriptor across the requested page
+range, and retire it without touching payload. Full VM composition follows with
+failure injection at head preparation, every descriptor metadata unit, payload
+commit, optional huge-page advice, publication, rollback, and cleanup.

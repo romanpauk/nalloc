@@ -125,6 +125,7 @@ add_library(
     include/nalloc/internal/hierarchical_bitmap.h
     include/nalloc/internal/id.h
     include/nalloc/internal/large_partition.h
+    include/nalloc/internal/large_head.h
     include/nalloc/internal/large_pool.h
     include/nalloc/internal/large_zone.h
     include/nalloc/internal/manifest_plane.h
@@ -167,6 +168,7 @@ add_library(
     src/geometry_bootstrap.c
     src/hierarchical_bitmap.c
     src/large_partition.c
+    src/large_head.c
     src/large_pool.c
     src/large_zone.c
     src/manifest_plane.c
@@ -280,6 +282,21 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   )
   target_link_libraries(
     nalloc_large_zone_fixture
+    PRIVATE nalloc_project_options_c nalloc_core
+  )
+
+  add_library(
+    nalloc_large_head_fixture
+    STATIC
+      test-support/large_head_records.c
+      test-support/large_head_records.h
+  )
+  target_include_directories(
+    nalloc_large_head_fixture
+    PUBLIC ${PROJECT_SOURCE_DIR}
+  )
+  target_link_libraries(
+    nalloc_large_head_fixture
     PRIVATE nalloc_project_options_c nalloc_core
   )
 

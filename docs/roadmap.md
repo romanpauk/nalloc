@@ -429,7 +429,9 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   implemented. The generated fixed partition, compact route/group config, and
   ordinary-pool boundary are also implemented. A guarded external metadata pool
   now materializes every generated group behind a page-separated immutable
-  directory; large-head/descriptor and payload VM composition remain.
+  directory. A pointer-free 32-byte large head now provides lock-free shared
+  activation/retirement and retained physical-prefix state; its lazy plane,
+  descriptors, and payload VM composition remain.
 - Experimental regime thresholds.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking is implemented for slab/medium page lifetimes;
@@ -476,10 +478,15 @@ now eagerly commits the fixed 12--100-KiB metadata working set and materializes
 all profile groups. Its immutable 25-zone directory occupies its own page;
 every shared atomic group occupies an independent cache line. Circular claim
 selection is lock-free, scans at most 11/41/164 groups for G1/G4/G16, and never
-accesses payload. The next checkpoint adds external large-head/descriptor
-publication, VM commit rollback, and complete-subrange huge-page preference for
-dense large payloads, then compares the two cutovers with complete lifecycle
-and fragmentation data.
+accesses payload. The separately testable large head now distinguishes logical
+lifetime from a retained committed prefix. Any freeing thread may claim
+`LIVE -> RETIRING` without an owner queue; exact rollback republishes
+`AVAILABLE`, while uncertain work quarantines the generation and keeps its
+extent claimed. Its 32-byte stride is compatible with the existing page-indexed
+allocation-head shadow, and large/ordinary metadata pages cannot mix at the
+chunk-aligned boundary. The next checkpoint adds the lazy plane, cross-chunk
+descriptors, VM commit rollback, and complete-subrange huge-page preference,
+then compares the two cutovers with lifecycle and fragmentation data.
 
 ## 9. Phase 6: density and reclamation policy
 

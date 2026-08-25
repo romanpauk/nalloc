@@ -14,6 +14,7 @@ add_executable(
   discard_benchmark.cpp
   geometry_benchmark.cpp
   production_manifest_plane_benchmark.cpp
+  production_large_head_benchmark.cpp
   production_large_partition_benchmark.cpp
   production_large_pool_benchmark.cpp
   production_large_zone_benchmark.cpp
@@ -49,6 +50,7 @@ target_link_libraries(
     nalloc_bitmap_record_fixture
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
+    nalloc_large_head_fixture
     nalloc_large_zone_fixture
     nalloc_metadata_commit_fixture
     nalloc_owner_registry_fixture

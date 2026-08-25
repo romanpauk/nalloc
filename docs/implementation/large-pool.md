@@ -3,7 +3,8 @@
 Date: 2026-08-25
 
 Status: separately mapped immutable directory and all generated atomic extent
-groups implemented; large-head/descriptor and payload VM transaction remain
+groups plus the external large-head lifecycle implemented; lazy head-plane,
+descriptor, and payload VM composition remain
 
 ## Contract
 
@@ -102,8 +103,9 @@ results are in
 
 ## Next transaction
 
-The next checkpoint adds an external large-head plane and cross-chunk
-descriptor publication. Allocation must claim the extent, prepare all external
+The external [large-head mechanism](large-head.md) is now implemented. The next
+checkpoint adds its lazy plane adapter and cross-chunk descriptor publication.
+Allocation must claim the extent, prepare all external
 metadata, commit only requested payload pages, publish descriptors/head last,
 and roll back or quarantine every failed VM step. Free must arithmetically
 validate the exact base, retire descriptors/head, decide retention separately
