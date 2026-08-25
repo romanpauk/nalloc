@@ -1,5 +1,7 @@
 #include "nalloc/internal/geometry_bootstrap.h"
 
+#include "nalloc/internal/large_partition.h"
+
 _Static_assert(NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ==
                    NALLOC_GEOMETRY_REMOTE_RECORD_BYTES,
                "slab control planes share one arithmetic stride");
@@ -733,11 +735,20 @@ nalloc_geometry_layout_try_profile(const nalloc_vm_backend *backend,
                                     &chunk_alignment)) {
     return NALLOC_VM_UNSUPPORTED;
   }
+  const size_t payload_alignment =
+      info.page_size == NALLOC_LARGE_ZONE_PAGE_BYTES
+          ? (size_t)NALLOC_LARGE_ZONE_MAX_BYTES
+          : chunk_alignment;
+  if (!nalloc_size_is_power_of_two(payload_alignment) ||
+      payload_alignment < chunk_alignment ||
+      payload_alignment % chunk_alignment != 0U) {
+    return NALLOC_VM_UNSUPPORTED;
+  }
 
   nalloc_vm_status operation_status = NALLOC_VM_OK;
   for (uint8_t index = 0U; index < NALLOC_GEOMETRY_REGION_COUNT; ++index) {
     const size_t alignment = index == NALLOC_GEOMETRY_REGION_PAYLOAD
-                                 ? chunk_alignment
+                                 ? payload_alignment
                                  : info.page_size;
     operation_status = nalloc_geometry_layout_reserve_region(
         backend, index, info.page_size, alignment, layout);
@@ -758,6 +769,21 @@ nalloc_geometry_layout_try_profile(const nalloc_vm_backend *backend,
     }
   }
   if (operation_status == NALLOC_VM_OK) {
+    layout->ordinary_chunk_count = layout->geometry.chunk_count;
+    if (info.page_size == NALLOC_LARGE_ZONE_PAGE_BYTES) {
+      const nalloc_large_partition_record *const partition =
+          nalloc_large_partition_record_checked(profile);
+      if (partition == NULL ||
+          partition->chunk_count != layout->geometry.chunk_count ||
+          !nalloc_large_partition_is_canonical(
+              profile, partition, nalloc_large_partition_zone_spans[profile])) {
+        operation_status = NALLOC_VM_SYSTEM_ERROR;
+      } else {
+        layout->ordinary_chunk_count = partition->ordinary_chunk_count;
+      }
+    }
+  }
+  if (operation_status == NALLOC_VM_OK) {
     operation_status =
         nalloc_geometry_layout_initialize_commit_root(backend, layout);
   }
@@ -766,6 +792,7 @@ nalloc_geometry_layout_try_profile(const nalloc_vm_backend *backend,
   }
 
   layout->geometry = (nalloc_geometry){0};
+  layout->ordinary_chunk_count = 0U;
   const nalloc_vm_status cleanup_status =
       nalloc_geometry_layout_release_regions(backend, layout);
   if (cleanup_status != NALLOC_VM_OK) {
@@ -819,6 +846,7 @@ nalloc_geometry_layout_release(const nalloc_vm_backend *backend,
     return NALLOC_VM_INVALID_ARGUMENT;
   }
   layout->geometry = (nalloc_geometry){0};
+  layout->ordinary_chunk_count = 0U;
   const nalloc_vm_status status =
       nalloc_geometry_layout_release_regions(backend, layout);
   if (!nalloc_geometry_layout_has_reservations(layout)) {

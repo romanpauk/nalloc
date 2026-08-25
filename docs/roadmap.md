@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
 Status: Phase 4 complete; Phase 5 in progress with explicit-context medium
-allocation/free and generated large-zone geometry/whole-extent claiming,
+allocation/free and fixed-partition large-zone geometry/whole-extent claiming,
 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
@@ -82,8 +82,10 @@ after final return without accessing payload. Generated regime/alignment
 routing now selects the 32-KiB small boundary and carries both large-cutover
 candidates. A generated 25-record large-zone table and reusable lock-free
 whole-slot claim mechanism now map 256-KiB..1-GiB size/alignment classes and
-claim one complete chunk-rounded extent with one bit. Geometry partitioning,
-large external heads/descriptors, VM composition, requests above 1 GiB,
+claim one complete chunk-rounded extent with one bit. The final one-eighth of
+each 4-KiB geometry profile is now immutably divided among those zones and
+excluded from ordinary node-pool claims. Large external heads/descriptors, VM
+composition, requests above 1 GiB,
 in-place resize, realloc/calloc, and public C semantics remain.
 
 This turns [the architecture](architecture.md) into independently testable
@@ -425,7 +427,8 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 - Size-segregated fixed-geometry large-extent zones with one-bit atomic claim
   per complete extent; no piecemeal multiword reservation. The generated table,
   arithmetic anchor mapping, and 256-extent lock-free leaf group are
-  implemented; geometry/VM/runtime composition remains.
+  implemented. The generated fixed partition, compact route/group config, and
+  ordinary-pool boundary are also implemented; VM/runtime composition remains.
 - Experimental regime thresholds.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking is implemented for slab/medium page lifetimes;
@@ -464,10 +467,13 @@ boundary, proves compatible C40 alignment through one 4-KiB page, and retains
 explicit 256-KiB/1-MiB medium candidates. Generated large-zone records now
 cover 25 candidates from 256 KiB through 1 GiB, and one cache-line group
 atomically claims up to 256 complete extents using the same authoritative-leaf/
-advisory-summary mechanism as chunk claiming. The next checkpoint partitions
-the reserved geometry into zone groups, adds external large-head/descriptor
-publication and VM commit rollback, then compares the two cutovers with
-complete lifecycle and fragmentation data.
+advisory-summary mechanism as chunk claiming. The final one-eighth of every
+4-KiB geometry profile is now divided into immutable stride-aligned zone spans;
+compact arithmetic routes reconstruct zone/group/extent IDs, and node-pool
+bootstrap cannot cross the ordinary prefix. The next checkpoint materializes
+the generated zone groups, adds external large-head/descriptor publication and
+VM commit rollback, then compares the two cutovers with complete lifecycle and
+fragmentation data.
 
 ## 9. Phase 6: density and reclamation policy
 

@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include "nalloc/internal/geometry_bootstrap.h"
+#include "nalloc/internal/large_partition.h"
 
 namespace {
 
@@ -168,6 +169,7 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowAndOnlyCommitsRoot) {
       NALLOC_VM_OK);
   EXPECT_EQ(layout.geometry.profile, NALLOC_GEOMETRY_G16);
   EXPECT_EQ(layout.geometry.page_count, UINT32_MAX);
+  EXPECT_EQ(layout.ordinary_chunk_count, 7340032U);
   EXPECT_EQ(layout.page_size, SyntheticVm::default_page_size);
   EXPECT_EQ(layout.huge_page_size, 0U);
   EXPECT_EQ(layout.vm_capabilities, 0U);
@@ -175,11 +177,10 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowAndOnlyCommitsRoot) {
   EXPECT_EQ(fake.commit_calls, 1U);
   EXPECT_EQ(live_region_count(fake), NALLOC_GEOMETRY_REGION_COUNT);
 
-  const std::size_t chunk_alignment =
-      SyntheticVm::default_page_size * NALLOC_CHUNK_PAGES;
+  const std::size_t payload_alignment = NALLOC_LARGE_ZONE_MAX_BYTES;
   for (std::uint8_t index = 0U; index < NALLOC_GEOMETRY_REGION_COUNT; ++index) {
     const std::size_t alignment = index == NALLOC_GEOMETRY_REGION_PAYLOAD
-                                      ? chunk_alignment
+                                      ? payload_alignment
                                       : SyntheticVm::default_page_size;
     EXPECT_EQ(layout.reservations[index].base % alignment, 0U);
     EXPECT_EQ(layout.bases[index], layout.reservations[index].base + alignment);
@@ -236,6 +237,7 @@ TEST(GeometryBootstrap, ScalesShadowsWithNativePageSize) {
   ASSERT_EQ(
       nalloc_geometry_layout_bootstrap(&backend, NALLOC_GEOMETRY_G1, &layout),
       NALLOC_VM_OK);
+  EXPECT_EQ(layout.ordinary_chunk_count, layout.geometry.chunk_count);
   EXPECT_EQ(layout.geometry.page_shift, 16U);
   EXPECT_EQ(layout.geometry.page_count, UINT32_C(1) << 24U);
   EXPECT_EQ(layout.geometry.chunk_count, UINT32_C(1) << 15U);
@@ -729,6 +731,8 @@ TEST(GeometryBootstrap, PlatformBackendCanCreateSmallestProfile) {
     GTEST_SKIP() << "platform address space cannot host G1";
   }
   EXPECT_EQ(layout.geometry.profile, NALLOC_GEOMETRY_G1);
+  EXPECT_EQ(layout.ordinary_chunk_count, 458752U);
+  EXPECT_EQ(layout.geometry.user_base % NALLOC_LARGE_ZONE_MAX_BYTES, 0U);
   EXPECT_EQ(layout.geometry.user_base,
             layout.bases[NALLOC_GEOMETRY_REGION_PAYLOAD]);
   EXPECT_EQ(nalloc_geometry_layout_release(backend, &layout), NALLOC_VM_OK);

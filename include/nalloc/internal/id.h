@@ -36,6 +36,10 @@ typedef struct {
   uint8_t value;
 } nalloc_large_zone_id;
 
+typedef struct {
+  uint16_t value;
+} nalloc_large_group_id;
+
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_page_id) == sizeof(uint32_t));
 static_assert(sizeof(nalloc_chunk_id) == sizeof(uint32_t));
@@ -45,6 +49,7 @@ static_assert(sizeof(nalloc_chunk_page_id) == sizeof(uint16_t));
 static_assert(sizeof(nalloc_class_id) == sizeof(uint8_t));
 static_assert(sizeof(nalloc_extent_id) == sizeof(uint16_t));
 static_assert(sizeof(nalloc_large_zone_id) == sizeof(uint8_t));
+static_assert(sizeof(nalloc_large_group_id) == sizeof(uint16_t));
 #else
 _Static_assert(sizeof(nalloc_page_id) == sizeof(uint32_t),
                "page IDs must remain compact");
@@ -62,6 +67,8 @@ _Static_assert(sizeof(nalloc_extent_id) == sizeof(uint16_t),
                "extent IDs must remain compact");
 _Static_assert(sizeof(nalloc_large_zone_id) == sizeof(uint8_t),
                "large-zone IDs must remain compact");
+_Static_assert(sizeof(nalloc_large_group_id) == sizeof(uint16_t),
+               "large-group IDs must remain compact");
 #endif
 
 #define NALLOC_PAGE_ID_INVALID_VALUE UINT32_MAX
@@ -72,6 +79,7 @@ _Static_assert(sizeof(nalloc_large_zone_id) == sizeof(uint8_t),
 #define NALLOC_CLASS_ID_INVALID_VALUE UINT8_MAX
 #define NALLOC_EXTENT_ID_INVALID_VALUE UINT16_MAX
 #define NALLOC_LARGE_ZONE_ID_INVALID_VALUE UINT8_MAX
+#define NALLOC_LARGE_GROUP_ID_INVALID_VALUE UINT16_MAX
 
 static inline nalloc_page_id nalloc_page_id_make(uint32_t value) {
   const nalloc_page_id result = {value};
@@ -190,6 +198,19 @@ static inline nalloc_large_zone_id nalloc_large_zone_id_invalid(void) {
 
 static inline bool nalloc_large_zone_id_is_valid(nalloc_large_zone_id id) {
   return id.value != NALLOC_LARGE_ZONE_ID_INVALID_VALUE;
+}
+
+static inline nalloc_large_group_id nalloc_large_group_id_make(uint16_t value) {
+  const nalloc_large_group_id result = {value};
+  return result;
+}
+
+static inline nalloc_large_group_id nalloc_large_group_id_invalid(void) {
+  return nalloc_large_group_id_make(NALLOC_LARGE_GROUP_ID_INVALID_VALUE);
+}
+
+static inline bool nalloc_large_group_id_is_valid(nalloc_large_group_id id) {
+  return id.value != NALLOC_LARGE_GROUP_ID_INVALID_VALUE;
 }
 
 #endif

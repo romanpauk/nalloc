@@ -11,8 +11,10 @@ The bootstrap reserves thirteen independent inaccessible virtual-memory regions
 through the injected backend. Every usable address is derived from a
 reservation handle; no absolute address is compiled into the allocator.
 The published 544-byte layout also caches the native page size, queried
-huge-page size, and VM capability bits so cold page policy does not repeat an
-OS query. These fields add 16 bytes including alignment and no new reservation.
+huge-page size, VM capability bits, and ordinary/large chunk boundary so cold
+policy does not repeat an OS query or reinterpret profile policy. The boundary
+uses prior tail padding, so the layout does not grow and needs no new
+reservation.
 
 | Region | Direct indexing unit | Bytes per unit |
 |---|---:|---:|
@@ -69,9 +71,11 @@ slab commit-state reservation.
 ## Guards and publication
 
 Each reservation contains an inaccessible leading and trailing guard. Metadata
-uses one native page as its leading guard. Payload uses one 512-page chunk so
-the usable base stays chunk-aligned. Guards belong to the reservation handle
-but not the usable extent.
+uses one native page as its leading guard. For the 4-KiB large-zone geometry,
+payload uses 1 GiB so the usable base supports every generated stride/alignment;
+other native page sizes use one 512-page chunk. Guards belong to the reservation
+handle but not the usable extent. This is inaccessible virtual slack, not
+committed or resident memory.
 
 Bootstrap commits only the root, initializes each of its eight-byte atomic
 records, and publishes the layout only after all thirteen reservations,

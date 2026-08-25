@@ -13,12 +13,14 @@ static_assert(sizeof(nalloc_chunk_page_id) == sizeof(std::uint16_t));
 static_assert(sizeof(nalloc_class_id) == sizeof(std::uint8_t));
 static_assert(sizeof(nalloc_extent_id) == sizeof(std::uint16_t));
 static_assert(sizeof(nalloc_large_zone_id) == sizeof(std::uint8_t));
+static_assert(sizeof(nalloc_large_group_id) == sizeof(std::uint16_t));
 static_assert(!std::is_same_v<nalloc_page_id, nalloc_chunk_id>);
 static_assert(!std::is_same_v<nalloc_page_id, nalloc_owner_token>);
 static_assert(!std::is_same_v<nalloc_slot_id, nalloc_class_id>);
 static_assert(!std::is_same_v<nalloc_slot_id, nalloc_chunk_page_id>);
 static_assert(!std::is_same_v<nalloc_slot_id, nalloc_extent_id>);
 static_assert(!std::is_same_v<nalloc_class_id, nalloc_large_zone_id>);
+static_assert(!std::is_same_v<nalloc_extent_id, nalloc_large_group_id>);
 
 TEST(CompactId, KeepsSentinelsExplicitAndTypeSpecific) {
   const nalloc_page_id page = nalloc_page_id_make(17U);
@@ -29,6 +31,7 @@ TEST(CompactId, KeepsSentinelsExplicitAndTypeSpecific) {
   const nalloc_class_id size_class = nalloc_class_id_make(17U);
   const nalloc_extent_id extent = nalloc_extent_id_make(17U);
   const nalloc_large_zone_id large_zone = nalloc_large_zone_id_make(17U);
+  const nalloc_large_group_id large_group = nalloc_large_group_id_make(17U);
 
   EXPECT_TRUE(nalloc_page_id_is_valid(page));
   EXPECT_TRUE(nalloc_chunk_id_is_valid(chunk));
@@ -38,6 +41,7 @@ TEST(CompactId, KeepsSentinelsExplicitAndTypeSpecific) {
   EXPECT_TRUE(nalloc_class_id_is_valid(size_class));
   EXPECT_TRUE(nalloc_extent_id_is_valid(extent));
   EXPECT_TRUE(nalloc_large_zone_id_is_valid(large_zone));
+  EXPECT_TRUE(nalloc_large_group_id_is_valid(large_group));
   EXPECT_FALSE(nalloc_page_id_is_valid(nalloc_page_id_invalid()));
   EXPECT_FALSE(nalloc_chunk_id_is_valid(nalloc_chunk_id_invalid()));
   EXPECT_FALSE(nalloc_owner_token_is_valid(nalloc_owner_token_invalid()));
@@ -46,6 +50,7 @@ TEST(CompactId, KeepsSentinelsExplicitAndTypeSpecific) {
   EXPECT_FALSE(nalloc_class_id_is_valid(nalloc_class_id_invalid()));
   EXPECT_FALSE(nalloc_extent_id_is_valid(nalloc_extent_id_invalid()));
   EXPECT_FALSE(nalloc_large_zone_id_is_valid(nalloc_large_zone_id_invalid()));
+  EXPECT_FALSE(nalloc_large_group_id_is_valid(nalloc_large_group_id_invalid()));
 }
 
 TEST(CompactId, ComparesWithoutExposingPointerIdentity) {

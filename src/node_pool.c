@@ -58,6 +58,8 @@ nalloc_node_pool_config_is_valid(const nalloc_geometry_layout *layout,
       layout->page_size < NALLOC_OWNER_REGISTRY_RECORD_BYTES ||
       layout->page_size % NALLOC_OWNER_REGISTRY_RECORD_BYTES != 0U ||
       layout->page_size / NALLOC_OWNER_REGISTRY_RECORD_BYTES > UINT16_MAX ||
+      layout->ordinary_chunk_count == 0U ||
+      layout->ordinary_chunk_count > layout->geometry.chunk_count ||
       config.group_count == 0U ||
       config.group_count > NALLOC_CHUNK_CLAIM_DIRECTORY_CAPACITY ||
       config.slot_count == 0U ||
@@ -70,7 +72,7 @@ nalloc_node_pool_config_is_valid(const nalloc_geometry_layout *layout,
       (uint64_t)config.first_group + (uint64_t)config.group_count;
   const uint64_t end_chunk = end_group * (uint64_t)NALLOC_CHUNK_CLAIM_CAPACITY;
   if (end_group > NALLOC_CHUNK_CLAIM_DIRECTORY_CAPACITY ||
-      end_chunk > layout->geometry.chunk_count) {
+      end_chunk > layout->ordinary_chunk_count) {
     return false;
   }
   uintptr_t first_record = 0U;

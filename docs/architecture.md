@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 medium runtime and generated large-zone claim
-mechanism implemented, 2026-08-25
+Status: Phase 4 complete; Phase 5 medium runtime and fixed-partition large-zone
+claim mechanism implemented, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -1154,15 +1154,18 @@ repairs the summary. The shared line is large-allocation acquisition state, not
 owner-local malloc state; geometry policy must distribute independent groups
 instead of directing threads to one contended line.
 
-This checkpoint deliberately does not yet divide a geometry profile among
-zones, commit payload, publish large descriptors/heads, or select the
-256-KiB/1-MiB cutover. The initial one-group representation caps one materialized
-group at 256 extents; a future immutable zone directory may compose multiple
-groups without changing the leaf protocol. Requests above 1 GiB remain
-unsupported until measured profile division establishes a larger-zone policy.
-The address will identify the zone on free, and external descriptors will keep
-ordinary arithmetic routing. See
-[implementation/large-zone.md](implementation/large-zone.md).
+The final one-eighth of each 4-KiB geometry profile is now an immutable large
+tail. Equal chunk budgets and stride alignment produce 25 ordered zone spans;
+one compact route reconstructs zone, group, group-local extent, and chunk
+offset. Zones compose as many 256-extent groups as needed. The geometry layout
+publishes the ordinary-prefix boundary and node pools cannot claim across it.
+Its 4-KiB payload base is 1-GiB aligned, so a stride-compatible power-of-two
+alignment remains valid after address reconstruction.
+Non-4-KiB profiles remain wholly ordinary until they receive page-size-specific
+large geometry. Payload commit, large descriptor/head publication, and the
+256-KiB/1-MiB cutover remain incomplete. Requests above 1 GiB remain
+unsupported. See [implementation/large-zone.md](implementation/large-zone.md)
+and [implementation/large-partition.md](implementation/large-partition.md).
 
 This deliberately trades some large-allocation internal and virtual-space
 fragmentation for a single-word claim protocol. Lock-free arbitrary best-fit

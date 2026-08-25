@@ -60,4 +60,73 @@ function(nalloc_generate_large_zones output_directory)
     "${output_directory}/nalloc/internal/generated/large_zone_data.inc"
     "${nalloc_records}"
   )
+
+  set(NALLOC_LARGE_PARTITION_PROFILE_COUNT 3)
+  set(NALLOC_LARGE_PARTITION_RESERVE_DIVISOR 8)
+  set(NALLOC_LARGE_PARTITION_RECORD_BYTES 8)
+  set(NALLOC_LARGE_PARTITION_ZONE_SPAN_BYTES 8)
+  set(nalloc_profile_chunk_counts 8388608 2097152 524288)
+  set(nalloc_partition_records "")
+  set(nalloc_partition_zone_records "")
+  foreach(chunk_count IN LISTS nalloc_profile_chunk_counts)
+    math(EXPR large_chunk_budget
+         "${chunk_count} / ${NALLOC_LARGE_PARTITION_RESERVE_DIVISOR}")
+    math(EXPR ordinary_chunk_count "${chunk_count} - ${large_chunk_budget}")
+    math(EXPR zone_chunk_share
+         "${large_chunk_budget} / ${NALLOC_LARGE_ZONE_COUNT}")
+    math(EXPR ordinary_group_remainder
+         "${ordinary_chunk_count} % 256")
+    if(NOT ordinary_group_remainder EQUAL 0)
+      message(FATAL_ERROR "ordinary partition must end on a claim-group boundary")
+    endif()
+    string(APPEND nalloc_partition_records
+           "  {UINT32_C(${chunk_count}), UINT32_C(${ordinary_chunk_count})},\n")
+    string(APPEND nalloc_partition_zone_records "  {\n")
+    set(cursor ${ordinary_chunk_count})
+    set(zone_index 0)
+    foreach(zone_bytes IN LISTS nalloc_large_zone_bytes)
+      math(EXPR usable_pages
+           "${zone_bytes} / ${NALLOC_LARGE_ZONE_PAGE_BYTES}")
+      math(EXPR stride_chunks
+           "(${usable_pages} + ${NALLOC_LARGE_ZONE_CHUNK_PAGES} - 1) / ${NALLOC_LARGE_ZONE_CHUNK_PAGES}")
+      math(EXPR alignment_remainder "${cursor} % ${stride_chunks}")
+      if(alignment_remainder EQUAL 0)
+        set(aligned_cursor ${cursor})
+      else()
+        math(EXPR aligned_cursor
+             "${cursor} + ${stride_chunks} - ${alignment_remainder}")
+      endif()
+      math(EXPR extent_count "${zone_chunk_share} / ${stride_chunks}")
+      math(EXPR span_chunks "${extent_count} * ${stride_chunks}")
+      math(EXPR span_end "${aligned_cursor} + ${span_chunks}")
+      if(extent_count LESS 1 OR extent_count GREATER 4294967294 OR
+         span_end GREATER chunk_count)
+        message(FATAL_ERROR "generated large partition does not fit profile")
+      endif()
+      string(APPEND nalloc_partition_zone_records
+             "    {UINT32_C(${aligned_cursor}), UINT32_C(${extent_count})},\n")
+      set(cursor ${span_end})
+      math(EXPR zone_index "${zone_index} + 1")
+    endforeach()
+    if(NOT zone_index EQUAL NALLOC_LARGE_ZONE_COUNT)
+      message(FATAL_ERROR "large partition must contain every generated zone")
+    endif()
+    string(APPEND nalloc_partition_zone_records "  },\n")
+  endforeach()
+
+  configure_file(
+    "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/large-partitions.h.in"
+    "${output_directory}/nalloc/internal/generated/large_partitions.h"
+    @ONLY
+  )
+  file(
+    WRITE
+    "${output_directory}/nalloc/internal/generated/large_partition_data.inc"
+    "${nalloc_partition_records}"
+  )
+  file(
+    WRITE
+    "${output_directory}/nalloc/internal/generated/large_partition_zone_data.inc"
+    "${nalloc_partition_zone_records}"
+  )
 endfunction()

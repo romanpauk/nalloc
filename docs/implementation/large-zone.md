@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: generated geometry, arithmetic anchor mapping, and whole-extent atomic
-claim implemented; fixed-window partitioning, external large heads/descriptors,
-VM composition, and public dispatch remain
+Status: generated geometry, fixed-window partition/routing, arithmetic anchor
+mapping, and whole-extent atomic claim implemented; external large
+heads/descriptors, VM composition, and public dispatch remain
 
 ## Contract and boundary
 
@@ -45,12 +45,17 @@ owns this complete virtual cell, but the future runtime will commit only the
 native-page-rounded requested range. Unused class capacity and the chunk tail
 remain uncommitted unless a later operation explicitly grows into them.
 First-fit mapping additionally requires stride bytes to be divisible by the
-requested alignment. Geometry bootstrap must align the overall user base and
-each zone base consistently before exposing aligned allocation.
+requested alignment. Geometry bootstrap now aligns the 4-KiB payload window to
+the 1-GiB maximum generated stride, while partition generation aligns every
+zone start to its own stride.
 
-These 25 records are candidates, not a selected distribution of the reserved
-window. The 1-GiB ceiling is explicit. Larger requests and the number of groups
-per class remain policy work rather than an implicit direct-map escape hatch.
+The fixed partition now gives each class an equal chunk budget within the final
+one-eighth of each 4-KiB geometry profile, after stride alignment. A zone may
+compose multiple 256-extent groups; the largest generated span needs 164. See
+[large-partition.md](large-partition.md) for the exact division, compact routing
+record, non-4-KiB boundary, and ordinary-pool exclusion. The 1-GiB ceiling is
+explicit; larger requests remain policy work rather than an implicit direct-map
+escape hatch.
 
 ## Shared atomic-slot mechanism
 
@@ -119,9 +124,8 @@ Raw commands and measurements are in
 
 ## Next boundary
 
-The next checkpoint generates a profile-specific immutable division of the
-reserved user window into non-overlapping ordinary node-pool and large-zone
-group ranges. It then adds a compact external large-head lifecycle, descriptor-
-last publication, payload commit rollback/quarantine, arithmetic free routing,
-and protected-payload tests. Only complete allocation/free lifecycle data and
-internal/virtual/RSS fragmentation can choose the 256-KiB versus 1-MiB cutover.
+The next checkpoint materializes zone groups and adds a compact external
+large-head lifecycle, descriptor-last publication, payload commit
+rollback/quarantine, arithmetic free routing, and protected-payload tests. Only
+complete allocation/free lifecycle data and internal/virtual/RSS fragmentation
+can choose the 256-KiB versus 1-MiB cutover.

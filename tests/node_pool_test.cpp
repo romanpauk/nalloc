@@ -124,6 +124,7 @@ nalloc_geometry_layout node_pool_layout(NodePoolStorage &storage) {
   nalloc_geometry_layout layout{};
   layout.page_size = page_size;
   layout.geometry.chunk_count = 8U * NALLOC_CHUNK_CLAIM_CAPACITY;
+  layout.ordinary_chunk_count = layout.geometry.chunk_count;
   layout.geometry.page_count = layout.geometry.chunk_count * NALLOC_CHUNK_PAGES;
   layout.bases[NALLOC_GEOMETRY_REGION_REGISTRY] =
       reinterpret_cast<std::uintptr_t>(storage.registry.data());
@@ -401,6 +402,11 @@ TEST(NodePool, ChecksCeilingSizesDimensionsCorruptionAndOutputs) {
   NodePoolVm vm{&storage};
   const nalloc_vm_backend backend = node_pool_backend(vm);
   nalloc_node_pool pool{};
+  layout.ordinary_chunk_count = 7U * NALLOC_CHUNK_CLAIM_CAPACITY;
+  EXPECT_EQ(nalloc_node_pool_bootstrap(&backend, &layout,
+                                       config(7U, 1U, 0U, 1U), &pool)
+                .outcome,
+            NALLOC_NODE_POOL_BOOTSTRAP_INVALID);
   EXPECT_EQ(nalloc_node_pool_bootstrap(&backend, &layout,
                                        config(8U, 1U, 0U, 1U), &pool)
                 .outcome,
@@ -410,6 +416,7 @@ TEST(NodePool, ChecksCeilingSizesDimensionsCorruptionAndOutputs) {
                 .outcome,
             NALLOC_NODE_POOL_BOOTSTRAP_INVALID);
   EXPECT_EQ(vm.reserve_calls.load(std::memory_order_relaxed), 0U);
+  layout.ordinary_chunk_count = layout.geometry.chunk_count;
 
   nalloc_node_pool_components unchanged{
       reinterpret_cast<nalloc_chunk_claim_directory *>(1U),

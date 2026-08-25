@@ -50,6 +50,7 @@ typedef struct {
   size_t page_size;
   size_t huge_page_size;
   uint32_t vm_capabilities;
+  uint32_t ordinary_chunk_count;
 } nalloc_geometry_layout;
 
 #if UINTPTR_MAX == UINT64_MAX && SIZE_MAX == UINT64_MAX
