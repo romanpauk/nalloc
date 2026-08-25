@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 explicit-context allocation/free/calloc/realloc
-runtime implemented with a measured 1-MiB cutover, 2026-08-25
+Status: Phase 4 complete; Phase 5 explicit-context C allocation semantics
+implemented with a measured 1-MiB cutover, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -15,8 +15,8 @@ The repository now has the Phase 0 CMake, quality, test, benchmark, and reportin
 foundation, isolated Phase 0A experiments, the complete Phase 1 and Phase 2
 production mechanisms, the Phase 3 explicit-context small-runtime engine, and
 the complete Phase 4 remote-free/thread-lifecycle mechanisms, and the Phase 5
-explicit-context three-regime runtime through checked `calloc`/`realloc`
-semantics.
+explicit-context three-regime runtime through checked allocation, `calloc`,
+`realloc`, `aligned_alloc`, and POSIX-alignment semantics.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1487,6 +1487,10 @@ void  nalloc_deallocate_known_class(void *pointer,
 Lower layers expose class/slab/page operations only to policy and never call
 public allocation. `calloc` checks multiplication; fresh-zero state may avoid
 clearing. `realloc` uses descriptor-derived usable size, never a header.
+`aligned_alloc` requires a power-of-two alignment and exact size multiple;
+`posix_memalign` instead accepts any size and requires a power-of-two multiple
+of pointer size. The latter returns `EINVAL` for a malformed alignment and
+`ENOMEM` for allocation failure without changing its output pointer.
 
 Before those normal-signature symbols and process/TLS bootstrap are introduced,
 the internal engine exposes explicit ownership and lifetime:
@@ -1517,6 +1521,14 @@ nalloc_allocation_reallocate_unchecked(runtime, thread, old_address, size,
                                       &address);
 nalloc_allocation_reallocate_checked(runtime, thread, old_address, size,
                                     &address);
+nalloc_allocation_aligned_alloc_unchecked(runtime, thread, alignment, size,
+                                          &address);
+nalloc_allocation_aligned_alloc_checked(runtime, thread, alignment, size,
+                                        &address);
+nalloc_allocation_posix_memalign_unchecked(runtime, thread, alignment, size,
+                                           &address);
+nalloc_allocation_posix_memalign_checked(runtime, thread, alignment, size,
+                                         &address);
 ```
 
 The 32-byte context contains four immutable pointers and adds no allocator
@@ -1535,12 +1547,21 @@ always clears, and retirement conservatively removes a live span's zero proof.
 Realloc reuses existing class/page capacity without payload access; otherwise
 it allocates, copies metadata-derived capacity, and retires the old object only
 after allocation succeeds. Replacement-allocation failure preserves the old
-object and output address. `aligned_alloc` and `posix_memalign` remain the next
-Phase 5 semantic boundary.
+object and output address.
+
+Aligned allocation reuses that one registered allocation symbol after applying
+the distinct C or POSIX validity rule. C fundamental power-of-two alignments
+below pointer size are accepted because malloc already provides stronger
+alignment. POSIX requires a multiple of `sizeof(void *)`. Syntactically valid
+requests outside the 1-GiB production ceiling are allocation failures rather
+than invalid alignment. Validation failure does not change output. Alignments
+through a page use compatible slab classes/page runs; larger alignments select
+fixed-geometry large zones without an interior-pointer header.
 
 Unchecked operations require a canonical registered owner thread, supported
 size/alignment, and (for free/realloc) a valid live allocation base. Calloc
 still checks multiplication because overflow is part of its semantic contract.
+Aligned operations similarly check their public alignment/size relationships.
 Checked cold boundaries validate context and exact pointer state. The explicit
 API is not a second public allocator API; Phase 7 will own bootstrap, TLS,
 recursion, teardown, and normal C ABI semantics.

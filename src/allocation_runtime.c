@@ -417,6 +417,62 @@ nalloc_allocation_calloc_checked(const nalloc_allocation_runtime *runtime,
                                             address);
 }
 
+/* Alignment and size deliberately retain the standard aligned-allocation
+ * order. */
+// NOLINTBEGIN(bugprone-easily-swappable-parameters)
+nalloc_allocation_result nalloc_allocation_aligned_alloc_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t alignment, size_t size, uintptr_t *address) {
+  if (address == NULL || !nalloc_size_is_power_of_two(alignment) ||
+      (size & (alignment - 1U)) != 0U) {
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
+                                         NALLOC_VM_INVALID_ARGUMENT);
+  }
+  const size_t effective_size = size == 0U ? 1U : size;
+  return nalloc_allocation_allocate_registered(runtime, thread, effective_size,
+                                               alignment, address);
+}
+
+nalloc_allocation_result nalloc_allocation_posix_memalign_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t alignment, size_t size, uintptr_t *address) {
+  if (address == NULL || !nalloc_size_is_power_of_two(alignment) ||
+      alignment % sizeof(void *) != 0U) {
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
+                                         NALLOC_VM_INVALID_ARGUMENT);
+  }
+  const size_t effective_size = size == 0U ? 1U : size;
+  return nalloc_allocation_allocate_registered(runtime, thread, effective_size,
+                                               alignment, address);
+}
+
+nalloc_allocation_result nalloc_allocation_aligned_alloc_checked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t alignment, size_t size, uintptr_t *address) {
+  if (address == NULL || !nalloc_allocation_runtime_is_canonical(runtime) ||
+      !nalloc_small_thread_is_canonical(runtime->small, thread) ||
+      thread->state != NALLOC_SMALL_THREAD_REGISTERED) {
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
+                                         NALLOC_VM_INVALID_ARGUMENT);
+  }
+  return nalloc_allocation_aligned_alloc_unchecked(runtime, thread, alignment,
+                                                   size, address);
+}
+
+nalloc_allocation_result nalloc_allocation_posix_memalign_checked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t alignment, size_t size, uintptr_t *address) {
+  if (address == NULL || !nalloc_allocation_runtime_is_canonical(runtime) ||
+      !nalloc_small_thread_is_canonical(runtime->small, thread) ||
+      thread->state != NALLOC_SMALL_THREAD_REGISTERED) {
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
+                                         NALLOC_VM_INVALID_ARGUMENT);
+  }
+  return nalloc_allocation_posix_memalign_unchecked(runtime, thread, alignment,
+                                                    size, address);
+}
+// NOLINTEND(bugprone-easily-swappable-parameters)
+
 static bool nalloc_allocation_usable_size_unchecked(
     const nalloc_allocation_runtime *runtime, uintptr_t address,
     size_t *usable_size) {

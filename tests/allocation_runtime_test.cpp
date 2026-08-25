@@ -196,6 +196,143 @@ TEST_F(AllocationRuntimePlatform, NormalizesZeroAndHonorsSmallAlignment) {
       NALLOC_DISPATCH_OK);
 }
 
+TEST_F(AllocationRuntimePlatform,
+       AlignedAllocEnforcesSizeMultipleAcrossEveryRegime) {
+  require_runtime();
+  struct AlignedCase {
+    std::size_t alignment;
+    std::size_t size;
+    nalloc_page_kind kind;
+  };
+  const std::array<AlignedCase, 5U> cases{{
+      {1U, 65U, NALLOC_PAGE_KIND_SLAB},
+      {64U, 128U, NALLOC_PAGE_KIND_SLAB},
+      {4096U, 4096U, NALLOC_PAGE_KIND_SLAB},
+      {4096U, 36864U, NALLOC_PAGE_KIND_PAGE_RUN},
+      {8192U, 8192U, NALLOC_PAGE_KIND_LARGE},
+  }};
+  for (const AlignedCase request : cases) {
+    std::uintptr_t address = 0U;
+    ASSERT_EQ(nalloc_allocation_aligned_alloc_checked(&runtime_, &thread_,
+                                                      request.alignment,
+                                                      request.size, &address)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+    EXPECT_EQ(address % request.alignment, 0U);
+    EXPECT_EQ(kind_of(address), request.kind);
+    EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, address)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+  }
+
+  std::uintptr_t zero = 0U;
+  ASSERT_EQ(nalloc_allocation_aligned_alloc_unchecked(&runtime_, &thread_, 64U,
+                                                      0U, &zero)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_EQ(zero % 64U, 0U);
+  EXPECT_EQ(
+      nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, zero).outcome,
+      NALLOC_DISPATCH_OK);
+
+  std::uintptr_t ceiling = 0U;
+  ASSERT_EQ(nalloc_allocation_aligned_alloc_checked(
+                &runtime_, &thread_, NALLOC_LARGE_ZONE_MAX_BYTES, 0U, &ceiling)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_EQ(ceiling % NALLOC_LARGE_ZONE_MAX_BYTES, 0U);
+  EXPECT_EQ(kind_of(ceiling), NALLOC_PAGE_KIND_LARGE);
+  EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, ceiling)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+}
+
+TEST_F(AllocationRuntimePlatform,
+       PosixMemalignAcceptsNonmultipleSizesAcrossEveryRegime) {
+  require_runtime();
+  struct AlignedCase {
+    std::size_t alignment;
+    std::size_t size;
+    nalloc_page_kind kind;
+  };
+  const std::array<AlignedCase, 4U> cases{{
+      {sizeof(void *), 1U, NALLOC_PAGE_KIND_SLAB},
+      {64U, 65U, NALLOC_PAGE_KIND_SLAB},
+      {4096U, 32769U, NALLOC_PAGE_KIND_PAGE_RUN},
+      {8192U, 65U, NALLOC_PAGE_KIND_LARGE},
+  }};
+  for (const AlignedCase request : cases) {
+    std::uintptr_t address = 0U;
+    ASSERT_EQ(nalloc_allocation_posix_memalign_checked(&runtime_, &thread_,
+                                                       request.alignment,
+                                                       request.size, &address)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+    EXPECT_EQ(address % request.alignment, 0U);
+    EXPECT_EQ(kind_of(address), request.kind);
+    EXPECT_EQ(nalloc_allocation_deallocate_checked(&runtime_, &thread_, address)
+                  .outcome,
+              NALLOC_DISPATCH_OK);
+  }
+
+  std::uintptr_t zero = 0U;
+  ASSERT_EQ(nalloc_allocation_posix_memalign_unchecked(
+                &runtime_, &thread_, sizeof(void *), 0U, &zero)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  EXPECT_EQ(zero % sizeof(void *), 0U);
+  EXPECT_EQ(
+      nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, zero).outcome,
+      NALLOC_DISPATCH_OK);
+}
+
+TEST_F(AllocationRuntimePlatform,
+       AlignedApisRejectMalformedAndUnsupportedRequestsWithoutOutput) {
+  require_runtime();
+  std::uintptr_t unchanged = std::uintptr_t{0x1234};
+  EXPECT_EQ(nalloc_allocation_aligned_alloc_checked(&runtime_, &thread_, 0U, 0U,
+                                                    &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(nalloc_allocation_aligned_alloc_checked(&runtime_, &thread_, 3U, 6U,
+                                                    &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(nalloc_allocation_aligned_alloc_checked(&runtime_, &thread_, 64U,
+                                                    65U, &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(nalloc_allocation_aligned_alloc_checked(nullptr, &thread_, 64U, 64U,
+                                                    &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
+
+  const std::size_t insufficient_alignment = sizeof(void *) / 2U;
+  ASSERT_NE(insufficient_alignment, 0U);
+  EXPECT_EQ(nalloc_allocation_posix_memalign_checked(
+                &runtime_, &thread_, insufficient_alignment, 1U, &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(nalloc_allocation_posix_memalign_checked(
+                &runtime_, &thread_, sizeof(void *) * 3U, 1U, &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_INVALID);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
+
+  EXPECT_EQ(nalloc_allocation_aligned_alloc_checked(
+                &runtime_, &thread_, 16U,
+                (std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} + 16U), &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_UNSUPPORTED);
+  EXPECT_EQ(nalloc_allocation_posix_memalign_checked(
+                &runtime_, &thread_, sizeof(void *),
+                std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} + 1U, &unchanged)
+                .outcome,
+            NALLOC_DISPATCH_UNSUPPORTED);
+  EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
+}
+
 TEST_F(AllocationRuntimePlatform, RejectsMalformedAndInteriorPointers) {
   require_runtime();
   std::uintptr_t unchanged = std::uintptr_t{0x1234};

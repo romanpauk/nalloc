@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: three-regime allocation/free/calloc/realloc dispatch and metadata-only
-usable-size lookup implemented; aligned C semantics, normal-signature symbols,
-and implicit TLS remain deferred
+Status: three-regime allocation/free/calloc/realloc/aligned dispatch and
+metadata-only usable-size lookup implemented; normal-signature symbols and
+implicit TLS remain deferred
 
 ## Boundary
 
@@ -59,8 +59,8 @@ contention when multiple threads actually claim the same group line.
 The checked boundary validates complete contexts and normalizes size zero to
 one byte. It rejects zero/non-power-of-two alignment and size or alignment
 above the generated 1-GiB ceiling without changing output. Later
-`aligned_alloc` and `posix_memalign` wrappers will impose their distinct C API
-rules above this generic alignment-aware operation.
+`aligned_alloc` and `posix_memalign` semantics impose their distinct rules above
+this generic alignment-aware operation as described below.
 
 ## Free and usable size
 
@@ -132,6 +132,36 @@ versioned large-head validator because large operations are cold and the head
 contains the requested physical prefix. No allocation header or per-slot
 requested-size metadata is introduced.
 
+## Aligned C semantics
+
+The two explicit-context aligned operations deliberately share allocation
+routing but not semantic validation:
+
+- `aligned_alloc(alignment, size)` accepts a nonzero power-of-two alignment and
+  requires `size` to be an exact multiple. Fundamental alignments below pointer
+  size remain valid because ordinary allocation already provides stronger
+  alignment. The power-of-two multiple check is `size & (alignment - 1)`, not a
+  division.
+- `posix_memalign` accepts any size but requires alignment to be both a
+  power-of-two and a multiple of `sizeof(void *)`. A future normal-signature
+  adapter will place the output argument first and map semantic invalidity to
+  `EINVAL`; this internal compact result remains consistent with other runtime
+  operations.
+
+Both normalize a zero size to one byte only after validating the API rule. A
+syntactically valid request above the generated 1-GiB size/alignment ceiling is
+`UNSUPPORTED`, not malformed, so the future public adapter can map it as an
+allocation failure. Every invalid, unsupported, or failed call leaves output
+unchanged.
+
+Power-of-two alignment through one native page uses the generated compatible
+C40 class or medium page run. Larger alignment routes directly to the existing
+fixed-geometry large zones. In every regime the returned address is aligned by
+geometry; no prefix, suffix, interior offset, or payload metadata is added.
+Trusted wrappers validate the public semantic dimensions and tail-call the one
+shared registered allocator. Checked wrappers first validate complete runtime
+and thread context.
+
 ## Ownership and progress
 
 The dispatcher adds no lock, spin loop, atomic counter, cache line, pointer in
@@ -155,9 +185,11 @@ GoogleTest integration covers all three generated regimes, zero normalization,
 aligned small requests, multiplication overflow, fresh and retained zeroing,
 in-capacity and cross-regime moving resize, content preservation, failed-resize
 old-object preservation, null/zero realloc behavior, malformed contexts and
-interior pointers, page-rounded usable size, and cross-thread small/medium
-free. Existing regime tests retain the protected-payload, transaction-failure,
-contention, abandonment, and randomized model coverage below the dispatcher.
+interior pointers, the distinct C/POSIX alignment rules, exact alignment in all
+three regimes, unsupported ceilings, unchanged outputs, page-rounded usable
+size, and cross-thread small/medium free. Existing regime tests retain the
+protected-payload, transaction-failure, contention, abandonment, and randomized
+model coverage below the dispatcher.
 
 On the WSL2 AArch64 Release host, the composed small allocate/free benchmark
 measured GCC medians of 12.9--14.3 ns across 16 bytes through 32 KiB. The
@@ -187,6 +219,19 @@ bytes measured 883/1,094/1,464 ns. Clang medians were 12.9/581/10,100 ns,
 explicit-context mechanism numbers, not public-ABI or competing-allocator
 results.
 
+The aligned semantic boundary raises the complete runtime object to 3,964 GCC
+and 4,132 Clang executable bytes, deltas of 416 and 396 bytes over the
+`calloc`/`realloc` checkpoint. Trusted `aligned_alloc`/`posix_memalign` wrappers
+are 56/56 bytes with GCC and 56/52 bytes with Clang; no context or metadata
+grows.
+
+GCC lifecycle medians for slab/page-run/over-page-aligned large samples were
+12.8/267/209 ns for `aligned_alloc` and 12.9/279/232 ns for POSIX semantics.
+Clang measured 13.8/301/227 ns and 14.1/317/231 ns. The samples include the
+existing allocation/free mechanisms, not only semantic validation. AArch64
+inspection confirms both compilers use bit tests rather than division for the
+C size-multiple rule and tail-branch into the one registered allocation copy.
+
 AArch64 inspection shows small/medium in-capacity resize doing the arithmetic
 descriptor load, kind classification, class-stride or page-count derivation,
 comparison, and unchanged-address publication without an atomic, lock, OS
@@ -198,11 +243,15 @@ Commands and raw observations are in
 [`benchmark-results/2026-08-25-allocation-runtime-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-allocation-runtime-wsl2-aarch64.txt).
 The semantic-operation results and footprint delta are in
 [`benchmark-results/2026-08-25-calloc-realloc-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-calloc-realloc-wsl2-aarch64.txt).
+Aligned-operation results are in
+[`benchmark-results/2026-08-25-aligned-allocation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-aligned-allocation-wsl2-aarch64.txt).
 
 ## Next boundary
 
-Add distinct `aligned_alloc` and `posix_memalign` validation/output semantics
-above the existing alignment-aware dispatch. Keep normal-signature symbols,
-implicit process bootstrap, and TLS in Phase 7. In-place physical medium/large
-growth remains a separate policy/mechanism boundary; current `realloc` already
-reuses capacity within the published allocation.
+Design and implement the owner-local medium in-place resize transaction: reserve
+or return an adjacent bitmap suffix, version/update external run metadata and
+descriptors without exposing a partial shape, and preserve nonblocking remote
+return semantics. Keep normal-signature symbols, implicit process bootstrap,
+and TLS in Phase 7. Large fixed-zone allocations will continue to reuse only
+their already committed/requested capacity until a separately justified head
+resize protocol exists.

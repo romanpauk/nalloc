@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 4 complete; Phase 5 in progress with explicit-context
-allocation/free/calloc/realloc and a measured 1-MiB cutover, 2026-08-25
+Status: Phase 4 complete; Phase 5 in progress with explicit-context C allocation
+semantics and a measured 1-MiB cutover, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -93,9 +93,9 @@ trusted hot entry maps once and inlines active-slab allocation; arithmetic free
 dispatch and checked usable-size lookup access only external metadata. Checked
 multiplication/zeroing and metadata-derived `realloc` now provide retained-zero,
 in-capacity, moving-content, and failure-preservation semantics without headers.
-Requests above 1 GiB, physical in-place run/extent growth, aligned API rules,
-statistics, normal-signature C symbols, implicit process bootstrap, and TLS
-remain.
+Distinct C/POSIX aligned rules now share that routing without headers. Requests
+above 1 GiB, physical in-place run/extent growth, statistics, normal-signature
+C symbols, implicit process bootstrap, and TLS remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -450,7 +450,8 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   1-MiB medium ceiling while retaining the 256-KiB candidate for comparison.
 - `calloc` and `realloc` are implemented at the explicit-context boundary with
   checked and trusted registered-thread variants; normal signatures remain.
-  `aligned_alloc` and `posix_memalign` remain.
+  `aligned_alloc` and `posix_memalign` now apply their distinct size/alignment
+  validity rules over the same boundary; normal signatures/errno mapping remain.
 - External fresh-zero tracking is implemented for slab, medium, and large
   physical lifetimes; in-place medium resize remains.
 - Prefixed usable-size/statistics test APIs. Metadata-only usable size is
@@ -533,9 +534,13 @@ allocates before copying and preserves the old object/output if replacement
 allocation fails. One noinline registered allocator prevents the semantic
 wrappers from cloning generic dispatch while preserving the header inline for
 later C++ fixed-class paths. Release medians and assembly cover retained
-zeroing, in-capacity lookup, and moving resize. The complete runtime object is
-3,548/3,736 bytes of GCC/Clang executable sections, a 1,368/1,452-byte delta
-for the semantic boundary with no metadata growth. See
+zeroing, in-capacity lookup, and moving resize. C/POSIX aligned wrappers now
+enforce different size/alignment rules, leave output unchanged on failure, and
+route exact alignments through every regime without payload metadata. Their
+trusted AArch64 paths use bit tests and a tail branch into registered allocation.
+The complete runtime object is 3,964/4,132 bytes of GCC/Clang executable
+sections. This aligned slice adds 416/396 bytes; the cumulative semantic delta
+over allocation/free dispatch is 1,784/1,848 bytes with no metadata growth. See
 [implementation/allocation-runtime.md](implementation/allocation-runtime.md).
 
 ## 9. Phase 6: density and reclamation policy

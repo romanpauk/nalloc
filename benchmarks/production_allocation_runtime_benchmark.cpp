@@ -176,6 +176,66 @@ BENCHMARK_REGISTER_F(AllocationRuntimeFixture, calloc_retained_lifecycle)
     ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1)
     ->Arg((1 << 20) + 1);
 
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, aligned_alloc_lifecycle)
+(benchmark::State &state) {
+  const auto alignment = static_cast<std::size_t>(state.range(1));
+  if (!ready_ || alignment == 0U || size_ % alignment != 0U) {
+    state.SkipWithError("allocation-runtime aligned_alloc setup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::uintptr_t address = 0U;
+    const nalloc_allocation_result allocated =
+        nalloc_allocation_aligned_alloc_unchecked(&runtime_, &thread_,
+                                                  alignment, size_, &address);
+    benchmark::DoNotOptimize(address);
+    const nalloc_allocation_result freed =
+        nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, address);
+    if (allocated.outcome != NALLOC_DISPATCH_OK ||
+        freed.outcome != NALLOC_DISPATCH_OK) {
+      state.SkipWithError("allocation-runtime aligned_alloc lifecycle failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, aligned_alloc_lifecycle)
+    ->Args({64, 64})
+    ->Args({36864, 4096})
+    ->Args({8192, 8192});
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, posix_memalign_lifecycle)
+(benchmark::State &state) {
+  const auto alignment = static_cast<std::size_t>(state.range(1));
+  if (!ready_ || alignment == 0U) {
+    state.SkipWithError("allocation-runtime posix_memalign setup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::uintptr_t address = 0U;
+    const nalloc_allocation_result allocated =
+        nalloc_allocation_posix_memalign_unchecked(&runtime_, &thread_,
+                                                   alignment, size_, &address);
+    benchmark::DoNotOptimize(address);
+    const nalloc_allocation_result freed =
+        nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, address);
+    if (allocated.outcome != NALLOC_DISPATCH_OK ||
+        freed.outcome != NALLOC_DISPATCH_OK) {
+      state.SkipWithError("allocation-runtime posix_memalign lifecycle failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, posix_memalign_lifecycle)
+    ->Args({65, 64})
+    ->Args({32769, 4096})
+    ->Args({65, 8192});
+
 BENCHMARK_DEFINE_F(AllocationRuntimeFixture, realloc_within_capacity)
 (benchmark::State &state) {
   if (!ready_) {

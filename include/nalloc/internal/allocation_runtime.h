@@ -113,13 +113,22 @@ nalloc_allocation_usable_size_checked(const nalloc_allocation_runtime *runtime,
  * user-visible bytes unless immediate medium/large publication proves the
  * complete fresh lifetime zero. Reallocate preserves output and the old
  * allocation when replacement allocation fails; capacity-contained changes
- * return the same address without payload access. */
+ * return the same address without payload access. Aligned allocation validates
+ * the C size-multiple rule; POSIX alignment validates its pointer-size rule. */
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_calloc_unchecked(
     const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
     size_t count, size_t size, uintptr_t *address);
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_reallocate_unchecked(
     const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
     uintptr_t old_address, size_t size, uintptr_t *address);
+NALLOC_NOINLINE nalloc_allocation_result
+nalloc_allocation_aligned_alloc_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t alignment, size_t size, uintptr_t *address);
+NALLOC_NOINLINE nalloc_allocation_result
+nalloc_allocation_posix_memalign_unchecked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t alignment, size_t size, uintptr_t *address);
 
 /* Defensive variants additionally validate complete runtime/thread and old
  * pointer state. */
@@ -132,6 +141,14 @@ nalloc_allocation_reallocate_checked(const nalloc_allocation_runtime *runtime,
                                      nalloc_small_thread *thread,
                                      uintptr_t old_address, size_t size,
                                      uintptr_t *address);
+NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
+nalloc_allocation_aligned_alloc_checked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t alignment, size_t size, uintptr_t *address);
+NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
+nalloc_allocation_posix_memalign_checked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    size_t alignment, size_t size, uintptr_t *address);
 
 #ifdef __cplusplus
 } // extern "C"
