@@ -104,6 +104,7 @@ add_library(
   nalloc_core
   STATIC
     include/nalloc/internal/abandoned_set.h
+    include/nalloc/internal/active_slab.h
     include/nalloc/internal/base.h
     include/nalloc/internal/bitmap.h
     include/nalloc/internal/bits.h
@@ -140,6 +141,7 @@ add_library(
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
     src/abandoned_set.c
+    src/active_slab.c
     src/bitmap.c
     src/chunk_claim.c
     src/chunk_claim_directory.c

@@ -3,6 +3,7 @@ include(GoogleTest)
 add_executable(
   nalloc_tests
   abandoned_set_test.cpp
+  active_slab_test.cpp
   base_test.cpp
   bitmap_test.cpp
   chunk_claim_test.cpp

@@ -91,6 +91,9 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_slab_result nalloc_slab_create(
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_allocate_local_checked(
     const nalloc_geometry_layout *layout, nalloc_owner_token owner,
     nalloc_class_id size_class, nalloc_page_id anchor, uintptr_t *address);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_local_available_checked(
+    const nalloc_geometry_layout *layout, nalloc_owner_token owner,
+    nalloc_class_id size_class, nalloc_page_id anchor, uint16_t *available);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_slab_return_local_checked(const nalloc_geometry_layout *layout,
                                  nalloc_owner_token owner, uintptr_t address);

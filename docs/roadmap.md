@@ -40,8 +40,10 @@ ownership and preparation of accessible registry pages are now connected by a
 guarded production node pool with failure cleanup. Production owner-domain
 registration and nonblocking final slot reuse remove the last fixture boundary
 before Phase 3. Phase 3 now has guarded local/remote slab-record mapping and an
-owner-local slab lifecycle for every generated C40 class; active-slab policy,
-density categories, and the prefixed small API remain.
+owner-local slab lifecycle for every generated C40 class. Its exact 160-byte
+C40 active-ID table, selected-slab reuse, transactional refill, and active-empty
+retirement are implemented; partial-slab density categories and the prefixed
+small API remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -290,8 +292,10 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 ### Deliverables
 
 - Generated slab-shape table and direct owner-local shadow.
-- Thread state with owner token and one active page ID/class.
-- Slab create/publish, local allocate/free, empty reuse.
+- Thread state with owner token and one active page ID/class. The page-ID table
+  is implemented; runtime TLS composition with the owner domain remains.
+- Slab create/publish, local allocate/free, selected-slab refill, and active
+  empty reuse are implemented.
 - Owner-local dense/full/sparse/empty mechanism categories.
 - Small-only prefixed `nalloc_malloc/free`; other regimes fail clearly.
 - Cold/noinline slow paths.

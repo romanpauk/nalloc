@@ -2,8 +2,9 @@
 
 Date: 2026-08-25
 
-Status: implemented mechanism for all generated C40 classes; active-slab,
-density, remote-free lifecycle, and public small-allocation policy remain
+Status: implemented mechanism for all generated C40 classes; active-slab lookup
+is integrated separately; density, remote-free lifecycle, and public policy
+remain
 
 ## Boundary and ownership
 
@@ -139,11 +140,11 @@ This package fixes only these mechanisms:
 - owner-local bitmap allocation/return;
 - exact empty retirement.
 
-The next package owns policy: a compact thread state with one active 32-bit
-anchor per class, slow refill/selection, density categories, and reuse. Remote
-drain thresholds and abandonment remain Phase 4. Keeping them out of this
-mechanism allows density and active-slab experiments without changing mapping,
-publication, or bitmap correctness.
+The compact active table and selected-slab refill policy are now implemented in
+[active-slab.md](active-slab.md). Density categories and selection of older
+partial slabs remain above this mechanism. Remote drain thresholds and
+abandonment remain Phase 4. Keeping them out of this mechanism allows density
+experiments without changing mapping, publication, or bitmap correctness.
 
 ## Verification and measured cost
 
@@ -188,8 +189,8 @@ Raw environment, commands, variability, footprint, and assembly notes are in
 
 ## Next boundary
 
-Add the compact active-slab array and a one-class refill/select policy, then
-expand that policy across C40 only after assembly and `.text` comparison. Add
-the randomized single-thread model and density categories before exposing the
-prefixed small-only API. Concurrent remote free remains explicitly deferred to
-Phase 4.
+The active-slab package now supplies the compact C40 array, selected-slab reuse,
+refill, randomized single-thread coverage, assembly inspection, and `.text`
+comparison. Add density categories and bounded selection of older partial slabs
+before exposing the prefixed small-only API. Concurrent remote free remains
+explicitly deferred to Phase 4.

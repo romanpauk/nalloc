@@ -587,12 +587,22 @@ The reusable local/remote bitmap portion is implemented and measured in
 mapping, creation, owner-local allocation/free, and empty retirement are
 implemented in [implementation/slab.md](implementation/slab.md). Lifecycle and
 density fields remain policy work; they are not part of the bitmap mechanism.
+The exact 160-byte selected-slab table and its cold refill transaction are
+implemented in [implementation/active-slab.md](implementation/active-slab.md).
 
 ### 8.2 Local allocation
 
 TLS has one 32-bit active anchor per class (160 bytes for 40 classes), owner
 token, and NUMA pool ID. A second partial-hint array requires benchmark evidence;
 there is no default object-pointer cache.
+
+The implemented table is caller-owned state rather than a process-global TLS
+symbol, allowing the later runtime/interposition layer to choose TLS model and
+lifetime. Its inline attempt adds one indexed ID load before the existing local
+bitmap path. Cold refill validates and reuses the selected slab or publishes a
+new ID only after transactional slab creation and the first allocation succeed.
+Recovery of frees returned to older full slabs remains the density selector's
+responsibility; it is not hidden behind a pointer cache or payload list.
 
 ```c
 word_index = ctz(local->nonempty_word_mask);

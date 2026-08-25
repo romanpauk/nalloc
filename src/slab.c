@@ -196,6 +196,28 @@ bool nalloc_slab_allocate_local_checked(const nalloc_geometry_layout *layout,
   return true;
 }
 
+bool nalloc_slab_local_available_checked(const nalloc_geometry_layout *layout,
+                                         nalloc_owner_token owner,
+                                         nalloc_class_id size_class,
+                                         nalloc_page_id anchor,
+                                         uint16_t *available) {
+  const nalloc_size_class_record *const size_record =
+      nalloc_size_class_record_checked(size_class);
+  nalloc_page_descriptor descriptor;
+  nalloc_slab_plane_records records;
+  if (available == NULL || size_record == NULL ||
+      !nalloc_slab_page_geometry_is_supported(layout) ||
+      !nalloc_slab_descriptor_read(layout, anchor, &descriptor) ||
+      !nalloc_slab_descriptor_matches(descriptor, owner, size_class, anchor) ||
+      !nalloc_slab_plane_resolve(layout, anchor, &records) ||
+      !nalloc_local_bitmap_is_canonical(records.local) ||
+      records.local->slot_count != nalloc_size_class_slot_count(size_record)) {
+    return false;
+  }
+  *available = nalloc_local_bitmap_available(records.local);
+  return true;
+}
+
 bool nalloc_slab_return_local_checked(const nalloc_geometry_layout *layout,
                                       nalloc_owner_token owner,
                                       uintptr_t address) {
