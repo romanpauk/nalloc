@@ -1,7 +1,8 @@
 # nalloc implementation roadmap
 
-Status: Phase 6 explicit owner reclamation hook and initial RSS/refault/THP
-workloads complete; pressure/age policy and process scheduling next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook plus initial immediate, delayed,
+phase-churn, and THP-collapse workloads complete; pressure policy and process
+scheduling next, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -116,6 +117,10 @@ Initial real-runtime workloads now compare immediate retained and reclaimed
 reuse for one whole 2-MiB chunk and for 448 holes around a 256-KiB survivor.
 Whole reclaim refills with one huge-page fault; sparse reclaim saves 1.75 MiB
 but refills with 448 base-page faults and no immediate huge collapse.
+Delay and phase-churn profiles now show unchanged physical state through one
+second without pressure, repeat those refault counts for eight consecutive
+reclamation cycles, and observe eventual sparse-refill THP collapse after 30
+seconds on the measured host.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -627,12 +632,14 @@ layout grows. See
   budget.
 - Avoid pathological discard/refault loops and bound metadata RSS under churn.
 
-The initial immediate-reuse and huge-page-hole workload is complete; see
-[experiments/retention-workloads.md](experiments/retention-workloads.md). It
-validates exact logical/committed/RSS accounting and preserves the existing
-whole-retained-chunk selection priority. Reuse-delay, induced-pressure,
-phase-change, delayed-collapse, and cross-platform runs remain before an
-automatic policy can be selected.
+The initial immediate-reuse, reuse-delay, phase-change, and huge-page-hole
+workloads are complete; see
+[experiments/retention-workloads.md](experiments/retention-workloads.md) and
+[experiments/retention-delay.md](experiments/retention-delay.md). They validate
+exact logical/committed/RSS accounting and preserve the existing
+whole-retained-chunk selection priority. Multi-chunk retained ceilings,
+induced-pressure, broader phase distributions, TLB counters, and cross-platform
+runs remain before an automatic policy can be selected.
 
 The first checkpoint freezes the policy-neutral inverse payload transaction,
 not a discard threshold. On the measured WSL2 AArch64 host, a complete

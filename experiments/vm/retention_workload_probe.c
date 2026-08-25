@@ -19,6 +19,7 @@
 #define NALLOC_PROBE_RUN_COUNT ((size_t)UINT8_C(8))
 #define NALLOC_PROBE_RUN_PAGES ((uint16_t)UINT8_C(64))
 #define NALLOC_PROBE_SURVIVOR_INDEX ((size_t)UINT8_C(4))
+#define NALLOC_PROBE_DELAY_MAX_MS UINT32_C(60000)
 
 typedef struct {
   const nalloc_vm_backend *backend;
@@ -46,6 +47,17 @@ typedef struct {
   size_t run_bytes;
   uint8_t pattern;
 } nalloc_probe_allocation;
+
+typedef struct {
+  uint32_t sample;
+  uint32_t cycle;
+} nalloc_probe_point;
+
+typedef struct {
+  uint32_t cycles;
+  uint32_t reuse_delay_ms;
+  uint32_t collapse_delay_ms;
+} nalloc_probe_profile;
 
 static uint64_t nalloc_probe_monotonic_nanoseconds(void) {
 #if defined(_WIN32)
@@ -77,6 +89,39 @@ static bool nalloc_probe_parse_positive(const char *text, uint32_t *value) {
   }
   *value = (uint32_t)parsed;
   return true;
+}
+
+static bool nalloc_probe_parse_delay(const char *text, uint32_t *value) {
+  errno = 0;
+  char *end = NULL;
+  const uintmax_t parsed = strtoumax(text, &end, 10);
+  if (value == NULL || errno != 0 || end == text || *end != '\0' ||
+      parsed > NALLOC_PROBE_DELAY_MAX_MS) {
+    return false;
+  }
+  *value = (uint32_t)parsed;
+  return true;
+}
+
+static bool nalloc_probe_wait_milliseconds(uint32_t milliseconds) {
+  if (milliseconds == 0U) {
+    return true;
+  }
+#if defined(_WIN32)
+  Sleep((DWORD)milliseconds);
+  return true;
+#else
+  struct timespec request = {(time_t)(milliseconds / UINT32_C(1000)),
+                             (long)(milliseconds % UINT32_C(1000)) * 1000000L};
+  struct timespec remaining = {0};
+  while (nanosleep(&request, &remaining) != 0) {
+    if (errno != EINTR) {
+      return false;
+    }
+    request = remaining;
+  }
+  return true;
+#endif
 }
 
 static bool nalloc_probe_runtime_initialize(nalloc_probe_runtime *runtime) {
@@ -167,7 +212,8 @@ nalloc_probe_payload_view(uintptr_t address, size_t bytes, size_t page_size) {
 }
 
 static bool nalloc_probe_observe_stage(nalloc_probe_runtime *runtime,
-                                       const char *scenario, uint32_t sample,
+                                       const char *scenario,
+                                       nalloc_probe_point point,
                                        const char *stage, uintptr_t address,
                                        size_t bytes) {
   nalloc_allocation_owner_statistics statistics = {0};
@@ -179,12 +225,13 @@ static bool nalloc_probe_observe_stage(nalloc_probe_runtime *runtime,
       !nalloc_discard_region_observe(&view, &mapping)) {
     return false;
   }
-  printf("stage,scenario=%s,sample=%" PRIu32 ",name=%s,chunks=%" PRIu64
-         ",available_pages=%" PRIu64 ",retained_pages=%" PRIu64
-         ",committed_pages=%" PRIu64 ",live_runs=%" PRIu64
-         ",live_usable_bytes=%" PRIu64 ",resident_pages=%zu,rss_bytes=%" PRIu64
+  printf("stage,scenario=%s,sample=%" PRIu32 ",cycle=%" PRIu32
+         ",name=%s,chunks=%" PRIu64 ",available_pages=%" PRIu64
+         ",retained_pages=%" PRIu64 ",committed_pages=%" PRIu64
+         ",live_runs=%" PRIu64 ",live_usable_bytes=%" PRIu64
+         ",resident_pages=%zu,rss_bytes=%" PRIu64
          ",anonymous_huge_bytes=%" PRIu64 ",rss_available=%u\n",
-         scenario, sample, stage, statistics.chunk_count,
+         scenario, point.sample, point.cycle, stage, statistics.chunk_count,
          statistics.ordinary_available_pages,
          statistics.ordinary_retained_pages, statistics.committed_payload_pages,
          statistics.medium_live_runs, statistics.medium_live_usable_bytes,
@@ -193,16 +240,28 @@ static bool nalloc_probe_observe_stage(nalloc_probe_runtime *runtime,
   return true;
 }
 
-static void nalloc_probe_print_operation(const char *scenario, uint32_t sample,
+static bool nalloc_probe_observe_after_delay(nalloc_probe_runtime *runtime,
+                                             uint32_t delay_ms,
+                                             uintptr_t address, size_t bytes,
+                                             const char *scenario,
+                                             nalloc_probe_point point,
+                                             const char *stage) {
+  return delay_ms == 0U || (nalloc_probe_wait_milliseconds(delay_ms) &&
+                            nalloc_probe_observe_stage(runtime, scenario, point,
+                                                       stage, address, bytes));
+}
+
+static void nalloc_probe_print_operation(const char *scenario,
+                                         nalloc_probe_point point,
                                          const char *name,
                                          nalloc_probe_operation operation,
                                          bool same_addresses) {
-  printf("operation,scenario=%s,sample=%" PRIu32
+  printf("operation,scenario=%s,sample=%" PRIu32 ",cycle=%" PRIu32
          ",name=%s,allocation_ns=%" PRIu64 ",allocation_minor=%" PRIu64
          ",allocation_major=%" PRIu64 ",touch_ns=%" PRIu64
          ",touch_minor=%" PRIu64 ",touch_major=%" PRIu64
          ",touched_pages=%zu,same_addresses=%u\n",
-         scenario, sample, name, operation.allocation_ns,
+         scenario, point.sample, point.cycle, name, operation.allocation_ns,
          operation.allocation_faults.minor, operation.allocation_faults.major,
          operation.touch_ns, operation.touch_faults.minor,
          operation.touch_faults.major, operation.touched_pages,
@@ -310,7 +369,7 @@ static bool nalloc_probe_same_address_set(
 }
 
 static bool nalloc_probe_reclaim(nalloc_probe_runtime *runtime,
-                                 const char *scenario, uint32_t sample,
+                                 const char *scenario, nalloc_probe_point point,
                                  nalloc_retention_policy policy) {
   nalloc_fault_count before = {0};
   nalloc_fault_count after = {0};
@@ -327,12 +386,13 @@ static bool nalloc_probe_reclaim(nalloc_probe_runtime *runtime,
       !nalloc_fault_count_delta(after, before, &faults)) {
     return false;
   }
-  printf("reclaim,scenario=%s,sample=%" PRIu32 ",ns=%" PRIu64 ",minor=%" PRIu64
-         ",major=%" PRIu64
+  printf("reclaim,scenario=%s,sample=%" PRIu32 ",cycle=%" PRIu32 ",ns=%" PRIu64
+         ",minor=%" PRIu64 ",major=%" PRIu64
          ",outcome=%u,status=%u,observed_pages=%u,attempted_pages=%u"
          ",reclaimed_pages=%u,attempted_runs=%u,reclaimed_runs=%u\n",
-         scenario, sample, end - begin, faults.minor, faults.major,
-         (unsigned int)result.outcome, (unsigned int)result.operation_status,
+         scenario, point.sample, point.cycle, end - begin, faults.minor,
+         faults.major, (unsigned int)result.outcome,
+         (unsigned int)result.operation_status,
          (unsigned int)result.retained_pages_observed,
          (unsigned int)result.attempted_pages,
          (unsigned int)result.reclaimed_pages,
@@ -342,7 +402,8 @@ static bool nalloc_probe_reclaim(nalloc_probe_runtime *runtime,
          result.reclaimed_pages == policy.maximum_pages_per_pass;
 }
 
-static bool nalloc_probe_whole_chunk(uint32_t sample) {
+static bool nalloc_probe_whole_chunk(uint32_t sample,
+                                     nalloc_probe_profile profile) {
   nalloc_probe_runtime runtime = {0};
   uintptr_t live[NALLOC_PROBE_RUN_COUNT] = {0};
   uintptr_t original = 0U;
@@ -352,57 +413,80 @@ static bool nalloc_probe_whole_chunk(uint32_t sample) {
     goto cleanup;
   }
   const size_t chunk_bytes = runtime.layout.page_size * NALLOC_CHUNK_PAGES;
-  nalloc_probe_operation initial = {0};
-  success = nalloc_probe_allocate_and_touch(
-      &runtime,
-      (nalloc_probe_allocation){1U, chunk_bytes, NALLOC_DISCARD_PATTERN}, live,
-      &initial);
-  original = live[0];
-  if (!success ||
-      !nalloc_probe_observe_stage(&runtime, "whole", sample, "live_filled",
-                                  original, chunk_bytes) ||
-      !nalloc_probe_deallocate_runs(&runtime, live, 1U) ||
-      !nalloc_probe_observe_stage(&runtime, "whole", sample, "retained",
-                                  original, chunk_bytes)) {
-    goto cleanup;
-  }
+  for (uint32_t cycle = 0U; cycle < profile.cycles; ++cycle) {
+    const nalloc_probe_point point = {sample, cycle};
+    nalloc_probe_operation initial = {0};
+    success = nalloc_probe_allocate_and_touch(
+        &runtime,
+        (nalloc_probe_allocation){1U, chunk_bytes, NALLOC_DISCARD_PATTERN},
+        live, &initial);
+    const bool initial_same =
+        success && (original == 0U || live[0] == original);
+    if (success && original == 0U) {
+      original = live[0];
+    }
+    nalloc_probe_print_operation("whole", point, "cycle_fill", initial,
+                                 initial_same);
+    if (!success || !initial_same ||
+        !nalloc_probe_observe_stage(&runtime, "whole", point, "live_filled",
+                                    original, chunk_bytes) ||
+        !nalloc_probe_deallocate_runs(&runtime, live, 1U) ||
+        !nalloc_probe_observe_stage(&runtime, "whole", point, "retained",
+                                    original, chunk_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.reuse_delay_ms,
+                                          original, chunk_bytes, "whole", point,
+                                          "retained_delayed")) {
+      success = false;
+      goto cleanup;
+    }
 
-  nalloc_probe_operation retained = {0};
-  success = nalloc_probe_allocate_and_touch(
-      &runtime,
-      (nalloc_probe_allocation){1U, chunk_bytes,
-                                NALLOC_DISCARD_RETOUCH_PATTERN},
-      live, &retained);
-  const bool retained_same = success && live[0] == original;
-  nalloc_probe_print_operation("whole", sample, "retained_reuse", retained,
-                               retained_same);
-  if (!success || !retained_same ||
-      !nalloc_probe_observe_stage(&runtime, "whole", sample,
-                                  "retained_refilled", original, chunk_bytes) ||
-      !nalloc_probe_deallocate_runs(&runtime, live, 1U) ||
-      !nalloc_probe_reclaim(&runtime, "whole", sample,
-                            (nalloc_retention_policy){0U, NALLOC_CHUNK_PAGES,
-                                                      NALLOC_CHUNK_PAGES, 1U,
-                                                      0U}) ||
-      !nalloc_probe_observe_stage(&runtime, "whole", sample, "reclaimed",
-                                  original, chunk_bytes)) {
-    success = false;
-    goto cleanup;
-  }
+    nalloc_probe_operation retained = {0};
+    success = nalloc_probe_allocate_and_touch(
+        &runtime,
+        (nalloc_probe_allocation){1U, chunk_bytes,
+                                  NALLOC_DISCARD_RETOUCH_PATTERN},
+        live, &retained);
+    const bool retained_same = success && live[0] == original;
+    nalloc_probe_print_operation("whole", point, "retained_reuse", retained,
+                                 retained_same);
+    if (!success || !retained_same ||
+        !nalloc_probe_observe_stage(&runtime, "whole", point,
+                                    "retained_refilled", original,
+                                    chunk_bytes) ||
+        !nalloc_probe_deallocate_runs(&runtime, live, 1U) ||
+        !nalloc_probe_reclaim(&runtime, "whole", point,
+                              (nalloc_retention_policy){0U, NALLOC_CHUNK_PAGES,
+                                                        NALLOC_CHUNK_PAGES, 1U,
+                                                        0U}) ||
+        !nalloc_probe_observe_stage(&runtime, "whole", point, "reclaimed",
+                                    original, chunk_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.reuse_delay_ms,
+                                          original, chunk_bytes, "whole", point,
+                                          "reclaimed_delayed")) {
+      success = false;
+      goto cleanup;
+    }
 
-  nalloc_probe_operation reclaimed = {0};
-  success = nalloc_probe_allocate_and_touch(
-      &runtime,
-      (nalloc_probe_allocation){1U, chunk_bytes, NALLOC_DISCARD_PATTERN}, live,
-      &reclaimed);
-  const bool reclaimed_same = success && live[0] == original;
-  nalloc_probe_print_operation("whole", sample, "reclaimed_reuse", reclaimed,
-                               reclaimed_same);
-  success =
-      success && reclaimed_same &&
-      nalloc_probe_observe_stage(&runtime, "whole", sample,
-                                 "reclaimed_refilled", original, chunk_bytes) &&
-      nalloc_probe_deallocate_runs(&runtime, live, 1U);
+    nalloc_probe_operation reclaimed = {0};
+    success = nalloc_probe_allocate_and_touch(
+        &runtime,
+        (nalloc_probe_allocation){1U, chunk_bytes, NALLOC_DISCARD_PATTERN},
+        live, &reclaimed);
+    const bool reclaimed_same = success && live[0] == original;
+    nalloc_probe_print_operation("whole", point, "reclaimed_reuse", reclaimed,
+                                 reclaimed_same);
+    if (!success || !reclaimed_same ||
+        !nalloc_probe_observe_stage(&runtime, "whole", point,
+                                    "reclaimed_refilled", original,
+                                    chunk_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.collapse_delay_ms,
+                                          original, chunk_bytes, "whole", point,
+                                          "reclaimed_refilled_delayed") ||
+        !nalloc_probe_deallocate_runs(&runtime, live, 1U)) {
+      success = false;
+      goto cleanup;
+    }
+  }
 
 cleanup:
   success = nalloc_probe_deallocate_runs(&runtime, live, 1U) && success;
@@ -438,12 +522,14 @@ static bool nalloc_probe_sparse_runs_are_canonical(
   return true;
 }
 
-static bool nalloc_probe_sparse_chunk(uint32_t sample) {
+static bool nalloc_probe_sparse_chunk(uint32_t sample,
+                                      nalloc_probe_profile profile) {
   nalloc_probe_runtime runtime = {0};
   uintptr_t initial[NALLOC_PROBE_RUN_COUNT] = {0};
   uintptr_t freed[NALLOC_PROBE_RUN_COUNT] = {0};
   uintptr_t refill[NALLOC_PROBE_RUN_COUNT] = {0};
   uintptr_t chunk_base = 0U;
+  uintptr_t stable_chunk_base = 0U;
   bool success = nalloc_probe_runtime_initialize(&runtime);
   if (!success) {
     fprintf(stderr, "sparse runtime bootstrap failed\n");
@@ -452,90 +538,118 @@ static bool nalloc_probe_sparse_chunk(uint32_t sample) {
   const size_t run_bytes =
       runtime.layout.page_size * (size_t)NALLOC_PROBE_RUN_PAGES;
   const size_t chunk_bytes = runtime.layout.page_size * NALLOC_CHUNK_PAGES;
-  nalloc_probe_operation initial_fill = {0};
-  success = nalloc_probe_allocate_and_touch(
-      &runtime,
-      (nalloc_probe_allocation){NALLOC_PROBE_RUN_COUNT, run_bytes,
-                                NALLOC_DISCARD_PATTERN},
-      initial, &initial_fill);
-  if (!success ||
-      !nalloc_probe_sparse_runs_are_canonical(&runtime, initial, &chunk_base) ||
-      !nalloc_probe_observe_stage(&runtime, "sparse", sample, "dense_live",
-                                  chunk_base, chunk_bytes)) {
-    goto cleanup;
-  }
-
-  size_t freed_count = 0U;
-  const uintptr_t survivor = initial[NALLOC_PROBE_SURVIVOR_INDEX];
-  for (size_t index = 0U; index < NALLOC_PROBE_RUN_COUNT; ++index) {
-    if (index == NALLOC_PROBE_SURVIVOR_INDEX) {
-      continue;
+  for (uint32_t cycle = 0U; cycle < profile.cycles; ++cycle) {
+    const nalloc_probe_point point = {sample, cycle};
+    nalloc_probe_operation initial_fill = {0};
+    success = nalloc_probe_allocate_and_touch(
+        &runtime,
+        (nalloc_probe_allocation){NALLOC_PROBE_RUN_COUNT, run_bytes,
+                                  NALLOC_DISCARD_PATTERN},
+        initial, &initial_fill);
+    const bool canonical = success && nalloc_probe_sparse_runs_are_canonical(
+                                          &runtime, initial, &chunk_base);
+    const bool initial_same = canonical && (stable_chunk_base == 0U ||
+                                            chunk_base == stable_chunk_base);
+    if (canonical && stable_chunk_base == 0U) {
+      stable_chunk_base = chunk_base;
     }
-    freed[freed_count] = initial[index];
-    ++freed_count;
-    if (nalloc_medium_deallocate(&runtime.medium, &runtime.thread.domain,
-                                 initial[index])
-            .outcome != NALLOC_MEDIUM_OK) {
+    nalloc_probe_print_operation("sparse", point, "cycle_fill", initial_fill,
+                                 initial_same);
+    if (!success || !initial_same ||
+        !nalloc_probe_observe_stage(&runtime, "sparse", point, "dense_live",
+                                    chunk_base, chunk_bytes)) {
       success = false;
       goto cleanup;
     }
-    initial[index] = 0U;
-  }
-  if (!nalloc_probe_observe_stage(&runtime, "sparse", sample, "sparse_retained",
-                                  chunk_base, chunk_bytes)) {
-    success = false;
-    goto cleanup;
-  }
 
-  nalloc_probe_operation retained = {0};
-  success = nalloc_probe_allocate_and_touch(
-      &runtime,
-      (nalloc_probe_allocation){freed_count, run_bytes,
-                                NALLOC_DISCARD_RETOUCH_PATTERN},
-      refill, &retained);
-  const bool retained_same =
-      success &&
-      nalloc_probe_same_address_set(freed, freed_count, refill, freed_count);
-  nalloc_probe_print_operation("sparse", sample, "retained_hole_reuse",
-                               retained, retained_same);
-  if (!success || !retained_same ||
-      !nalloc_probe_deallocate_runs(&runtime, refill, freed_count) ||
-      !nalloc_probe_reclaim(
-          &runtime, "sparse", sample,
-          (nalloc_retention_policy){
-              0U, (uint16_t)(NALLOC_CHUNK_PAGES - NALLOC_PROBE_RUN_PAGES),
-              NALLOC_PROBE_RUN_PAGES, NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U}) ||
-      !nalloc_probe_observe_stage(&runtime, "sparse", sample,
-                                  "sparse_reclaimed", chunk_base,
-                                  chunk_bytes)) {
-    success = false;
-    goto cleanup;
-  }
+    size_t freed_count = 0U;
+    const uintptr_t survivor = initial[NALLOC_PROBE_SURVIVOR_INDEX];
+    for (size_t index = 0U; index < NALLOC_PROBE_RUN_COUNT; ++index) {
+      if (index == NALLOC_PROBE_SURVIVOR_INDEX) {
+        continue;
+      }
+      freed[freed_count] = initial[index];
+      ++freed_count;
+      if (nalloc_medium_deallocate(&runtime.medium, &runtime.thread.domain,
+                                   initial[index])
+              .outcome != NALLOC_MEDIUM_OK) {
+        success = false;
+        goto cleanup;
+      }
+      initial[index] = 0U;
+    }
+    if (!nalloc_probe_observe_stage(&runtime, "sparse", point,
+                                    "sparse_retained", chunk_base,
+                                    chunk_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.reuse_delay_ms,
+                                          chunk_base, chunk_bytes, "sparse",
+                                          point, "sparse_retained_delayed")) {
+      success = false;
+      goto cleanup;
+    }
 
-  // Experiment payload validation: reclamation holes must preserve the live
-  // survivor's first application byte.
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  if (*(const volatile uint8_t *)survivor != NALLOC_DISCARD_PATTERN) {
-    success = false;
-    goto cleanup;
-  }
-  // NOLINTEND(performance-no-int-to-ptr)
+    nalloc_probe_operation retained = {0};
+    success = nalloc_probe_allocate_and_touch(
+        &runtime,
+        (nalloc_probe_allocation){freed_count, run_bytes,
+                                  NALLOC_DISCARD_RETOUCH_PATTERN},
+        refill, &retained);
+    const bool retained_same =
+        success &&
+        nalloc_probe_same_address_set(freed, freed_count, refill, freed_count);
+    nalloc_probe_print_operation("sparse", point, "retained_hole_reuse",
+                                 retained, retained_same);
+    if (!success || !retained_same ||
+        !nalloc_probe_deallocate_runs(&runtime, refill, freed_count) ||
+        !nalloc_probe_reclaim(
+            &runtime, "sparse", point,
+            (nalloc_retention_policy){
+                0U, (uint16_t)(NALLOC_CHUNK_PAGES - NALLOC_PROBE_RUN_PAGES),
+                NALLOC_PROBE_RUN_PAGES, NALLOC_PAGE_ARENA_CHUNK_CAPACITY,
+                0U}) ||
+        !nalloc_probe_observe_stage(&runtime, "sparse", point,
+                                    "sparse_reclaimed", chunk_base,
+                                    chunk_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.reuse_delay_ms,
+                                          chunk_base, chunk_bytes, "sparse",
+                                          point, "sparse_reclaimed_delayed")) {
+      success = false;
+      goto cleanup;
+    }
 
-  nalloc_probe_operation reclaimed = {0};
-  success = nalloc_probe_allocate_and_touch(
-      &runtime,
-      (nalloc_probe_allocation){freed_count, run_bytes, NALLOC_DISCARD_PATTERN},
-      refill, &reclaimed);
-  const bool reclaimed_same =
-      success &&
-      nalloc_probe_same_address_set(freed, freed_count, refill, freed_count);
-  nalloc_probe_print_operation("sparse", sample, "reclaimed_hole_reuse",
-                               reclaimed, reclaimed_same);
-  success =
-      success && reclaimed_same &&
-      nalloc_probe_observe_stage(&runtime, "sparse", sample, "dense_refilled",
-                                 chunk_base, chunk_bytes) &&
-      nalloc_probe_deallocate_runs(&runtime, refill, freed_count);
+    // Experiment payload validation: reclamation holes must preserve the live
+    // survivor's first application byte.
+    // NOLINTBEGIN(performance-no-int-to-ptr)
+    if (*(const volatile uint8_t *)survivor != NALLOC_DISCARD_PATTERN) {
+      success = false;
+      goto cleanup;
+    }
+    // NOLINTEND(performance-no-int-to-ptr)
+
+    nalloc_probe_operation reclaimed = {0};
+    success = nalloc_probe_allocate_and_touch(
+        &runtime,
+        (nalloc_probe_allocation){freed_count, run_bytes,
+                                  NALLOC_DISCARD_PATTERN},
+        refill, &reclaimed);
+    const bool reclaimed_same =
+        success &&
+        nalloc_probe_same_address_set(freed, freed_count, refill, freed_count);
+    nalloc_probe_print_operation("sparse", point, "reclaimed_hole_reuse",
+                                 reclaimed, reclaimed_same);
+    if (!success || !reclaimed_same ||
+        !nalloc_probe_observe_stage(&runtime, "sparse", point, "dense_refilled",
+                                    chunk_base, chunk_bytes) ||
+        !nalloc_probe_observe_after_delay(&runtime, profile.collapse_delay_ms,
+                                          chunk_base, chunk_bytes, "sparse",
+                                          point, "dense_refilled_delayed") ||
+        !nalloc_probe_deallocate_runs(&runtime, refill, freed_count) ||
+        !nalloc_probe_deallocate_runs(&runtime, initial,
+                                      NALLOC_PROBE_RUN_COUNT)) {
+      success = false;
+      goto cleanup;
+    }
+  }
 
 cleanup:
   success =
@@ -549,11 +663,27 @@ cleanup:
 
 int main(int argument_count, char **arguments) {
   uint32_t iterations = 1U;
+  nalloc_probe_profile profile = {1U, 0U, 0U};
   bool run_whole = true;
   bool run_sparse = true;
   for (int index = 1; index < argument_count; ++index) {
     if (strncmp(arguments[index], "--iterations=", 13U) == 0) {
       if (!nalloc_probe_parse_positive(arguments[index] + 13U, &iterations)) {
+        return 2;
+      }
+    } else if (strncmp(arguments[index], "--cycles=", 9U) == 0) {
+      if (!nalloc_probe_parse_positive(arguments[index] + 9U,
+                                       &profile.cycles)) {
+        return 2;
+      }
+    } else if (strncmp(arguments[index], "--reuse-delay-ms=", 17U) == 0) {
+      if (!nalloc_probe_parse_delay(arguments[index] + 17U,
+                                    &profile.reuse_delay_ms)) {
+        return 2;
+      }
+    } else if (strncmp(arguments[index], "--collapse-delay-ms=", 20U) == 0) {
+      if (!nalloc_probe_parse_delay(arguments[index] + 20U,
+                                    &profile.collapse_delay_ms)) {
         return 2;
       }
     } else if (strncmp(arguments[index], "--scenario=", 11U) == 0) {
@@ -568,10 +698,16 @@ int main(int argument_count, char **arguments) {
     } else {
       fprintf(stderr,
               "usage: %s [--iterations=N] "
+              "[--cycles=N] [--reuse-delay-ms=N] "
+              "[--collapse-delay-ms=N] "
               "[--scenario=whole|sparse|all]\n",
               arguments[0]);
       return 2;
     }
+  }
+  if (iterations > UINT32_C(100) / profile.cycles) {
+    fprintf(stderr, "iterations multiplied by cycles must not exceed 100\n");
+    return 2;
   }
 
   const nalloc_vm_backend *const backend = nalloc_vm_platform_backend();
@@ -581,13 +717,15 @@ int main(int argument_count, char **arguments) {
     return 1;
   }
   printf("configuration,page_size=%zu,huge_page_size=%zu,capabilities=%" PRIu32
-         ",iterations=%" PRIu32 ",whole=%u,sparse=%u\n",
+         ",iterations=%" PRIu32 ",cycles=%" PRIu32 ",reuse_delay_ms=%" PRIu32
+         ",collapse_delay_ms=%" PRIu32 ",whole=%u,sparse=%u\n",
          information.page_size, information.huge_page_size,
-         information.capabilities, iterations, run_whole ? 1U : 0U,
+         information.capabilities, iterations, profile.cycles,
+         profile.reuse_delay_ms, profile.collapse_delay_ms, run_whole ? 1U : 0U,
          run_sparse ? 1U : 0U);
   for (uint32_t sample = 0U; sample < iterations; ++sample) {
-    if ((run_whole && !nalloc_probe_whole_chunk(sample)) ||
-        (run_sparse && !nalloc_probe_sparse_chunk(sample))) {
+    if ((run_whole && !nalloc_probe_whole_chunk(sample, profile)) ||
+        (run_sparse && !nalloc_probe_sparse_chunk(sample, profile))) {
       return 1;
     }
   }

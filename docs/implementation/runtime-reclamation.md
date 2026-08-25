@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: Phase 6 checked quiescent-owner maintenance boundary and initial
-RSS/refault/THP workloads complete; process scheduling and pressure/age policy
-remain open
+Status: Phase 6 checked quiescent-owner maintenance boundary plus immediate,
+delayed, phase-churn, and THP-collapse workloads complete; process scheduling
+and pressure policy remain open
 
 ## Boundary
 
@@ -108,8 +108,14 @@ pages around a 256-KiB survivor removed 1.75 MiB, but split huge backing and
 made immediate refill take 448 native-page faults. This supports the existing
 whole-chunk-first selector while leaving automatic thresholds unset.
 
-Next add reuse-delay, retained-byte ceiling, induced-pressure, and phase-change
-profiles, including observation after delayed THP collapse. Use their refault
-and RSS curves to select pressure/age policies and decide whether a trusted
+The first reuse-delay, eight-cycle phase-change, and delayed-collapse profiles
+are now recorded in
+[retention-delay.md](../experiments/retention-delay.md). Time alone did not
+change retained or reclaimed physical state through one second; each sparse
+reclaim repeated 448 faults, while dense refill regained huge backing only
+asynchronously in the 30-second observation.
+
+Next add multi-chunk retained-byte ceilings and induced pressure. Use their RSS
+and refault curves to select pressure/age policies and decide whether a trusted
 batch form is warranted. Process-wide coordination must skip active owners
 rather than wait for them.

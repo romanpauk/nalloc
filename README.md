@@ -98,7 +98,10 @@ the measured host: whole-chunk reclaim removes 2 MiB and refills with one
 huge-page fault, while reclaiming 448 pages around a 256-KiB survivor removes
 1.75 MiB but splits huge backing and incurs 448 faults on immediate refill.
 This supports whole-chunk-first selection but does not yet choose automatic
-thresholds or scheduling.
+thresholds or scheduling. Bounded delay and eight-cycle phase profiles further
+show that time alone does not release retained RSS, every sparse reclamation
+repeats 448 faults under churn, and a refilled sparse chunk may take tens of
+seconds to regain huge backing asynchronously.
 The public normal-signature allocation API remains later work. No public
 allocation API exists yet.
 
@@ -132,7 +135,11 @@ build/experiment/experiments/nalloc_bitmap_probe
 build/experiment/experiments/nalloc_reciprocal_probe
 build/experiment/experiments/nalloc_discard_probe --bytes-mib=32 --iterations=3
 build/experiment/experiments/nalloc_cold_payload_probe
-build/experiment/experiments/nalloc_retention_workload_probe --iterations=11
+build/experiment/experiments/nalloc_retention_workload_probe --cycles=8
+build/experiment/experiments/nalloc_retention_workload_probe \
+  --reuse-delay-ms=1000 --scenario=all
+build/experiment/experiments/nalloc_retention_workload_probe \
+  --collapse-delay-ms=30000 --scenario=sparse
 ```
 
 Recorded experiment reports live under [docs/experiments](docs/experiments/).

@@ -3,8 +3,8 @@
 Date: 2026-08-25
 
 Status: initial production mechanism and conservative slab, medium, and large
-policies implemented; initial sparse-hole lifecycle measured, adaptive policy
-remains
+policies implemented; immediate and delayed sparse-hole lifecycles measured,
+adaptive policy remains
 
 ## Decision
 
@@ -136,11 +136,18 @@ Retaining either shape caused zero reuse faults. These results favor reclaiming
 complete empty chunks and imposing a stronger pressure/age threshold on holes
 around a survivor. They do not yet select that threshold.
 
+The delayed observation in
+[retention-delay.md](../experiments/retention-delay.md) found that the same
+densely refilled range eventually regained 2 MiB of huge backing after 30
+seconds on this host. That asynchronous recovery occurred after the immediate
+448 faults and is not a portable latency guarantee. Eight churn cycles repeated
+the 448 faults every time sparse holes were reclaimed.
+
 ## Remaining policy work
 
 The success bit records VMA policy, not current physical backing. Phase 6 still
-needs portable telemetry, collapse/split counters where available, delayed
-collapse observation, and end-to-end TLB measurements. Before advising
+needs portable telemetry, collapse/split counters where available, broader
+delayed-collapse profiles, and end-to-end TLB measurements. Before advising
 less-than-full chunks, benchmarks must compare live density, collapse rate,
 page faults, and expected reuse interval.
 

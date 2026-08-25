@@ -129,7 +129,9 @@ The explicit allocation-runtime composition is now documented in
 [runtime-reclamation.md](runtime-reclamation.md), and the initial retained,
 committed, RSS, refault, and huge-page-hole measurements are in
 [retention-workloads.md](../experiments/retention-workloads.md). They support
-the existing whole-chunk priority but do not select a default. Next measure
-reuse delay, induced pressure, phase changes, and delayed huge-page collapse. A
-process-wide trigger must remain nonblocking for allocator threads, and large
-retained-prefix shrink remains a separate shared-head transaction.
+the existing whole-chunk priority but do not select a default. Initial reuse
+delay, eight-cycle churn, and delayed huge-page collapse are now measured in
+[retention-delay.md](../experiments/retention-delay.md). Next measure
+multi-chunk retained ceilings and induced pressure. A process-wide trigger must
+remain nonblocking for allocator threads, and large retained-prefix shrink
+remains a separate shared-head transaction.

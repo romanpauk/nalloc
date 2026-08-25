@@ -1,7 +1,8 @@
 # nalloc architecture
 
-Status: Phase 6 explicit owner reclamation hook and initial RSS/refault/THP
-workloads complete; pressure/age policy and process scheduling next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook plus initial immediate, delayed,
+phase-churn, and THP-collapse workloads complete; pressure policy and process
+scheduling next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -19,7 +20,8 @@ explicit-context three-regime runtime through checked allocation, `calloc`,
 `realloc`, medium in-place resize, `aligned_alloc`, and POSIX-alignment
 semantics, followed by the first Phase 6 owner-exclusive eager payload
 reclamation transaction, bounded retention-selection policy, and initial
-real-runtime RSS/refault/THP workload evidence.
+real-runtime immediate/delayed RSS, refault, phase-churn, and THP-collapse
+evidence.
 The current implementation boundary is tracked in
 [roadmap.md](roadmap.md); experiment code is evidence, not a production
 allocator API.
@@ -1487,8 +1489,14 @@ faults and had not regained huge backing at the immediate observation. A whole
 empty chunk fell from 2 MiB RSS to zero and its immediate dense refill incurred
 one fault and regained huge backing. Whole chunks therefore receive initial
 selection priority; sparse-hole policy still requires pressure, age, refault,
-delayed-collapse, and TLB measurements. See
-[experiments/retention-workloads.md](experiments/retention-workloads.md).
+delayed-collapse, and TLB measurements. Eight consecutive cycles reproduce the
+same one whole-chunk fault or 448 sparse-hole faults after every explicit
+reclaim. Retained/reclaimed states remain physically unchanged through a
+one-second idle delay without pressure. The sparse refill eventually regained
+huge backing after a measured 30-second wait, but only after the application
+had paid the base-page faults. See
+[experiments/retention-workloads.md](experiments/retention-workloads.md) and
+[experiments/retention-delay.md](experiments/retention-delay.md).
 Explicit huge pages remain specialized large-allocation work.
 
 ## 13. Mechanism versus policy
