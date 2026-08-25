@@ -91,7 +91,10 @@ huge backing again. An eight-byte caller-owned retention policy now drives a
 bounded quiescent owner scan over at most eight chunks, prefers complete
 retained chunks, and delegates each selected span to that exact transaction.
 It adds no persistent metadata, hot-path operation, or automatic discard
-threshold; RSS/reuse/refault workloads must choose the eventual defaults.
+threshold. The explicit allocation runtime now exposes this as an opt-in
+checked owner-maintenance call without draining remote returns or touching
+shared large extents; RSS/reuse/refault workloads must choose the eventual
+defaults and scheduling.
 The public normal-signature allocation API remains later work. No public
 allocation API exists yet.
 

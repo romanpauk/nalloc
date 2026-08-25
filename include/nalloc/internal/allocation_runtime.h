@@ -4,6 +4,7 @@
 #include "nalloc/internal/allocation_policy.h"
 #include "nalloc/internal/large_runtime.h"
 #include "nalloc/internal/medium_runtime.h"
+#include "nalloc/internal/retention_policy.h"
 #include "nalloc/internal/small_runtime.h"
 
 #ifdef __cplusplus
@@ -50,6 +51,16 @@ _Static_assert(sizeof(nalloc_allocation_runtime) ==
 
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_allocation_runtime_is_canonical(
     const nalloc_allocation_runtime *runtime);
+
+/* Explicit owner-thread maintenance boundary. The caller has made the
+ * registered thread quiescent and owns policy selection/scheduling. This does
+ * not drain remote returns, retire slabs, or reclaim shared large extents. It
+ * validates the complete runtime/thread before applying the bounded ordinary-
+ * page retention policy to the thread's stable owner arena. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_retention_result
+nalloc_allocation_reclaim_owner_checked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_retention_policy *policy);
 
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_slow(
     const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,

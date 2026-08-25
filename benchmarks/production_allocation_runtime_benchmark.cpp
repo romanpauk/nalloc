@@ -171,6 +171,63 @@ BENCHMARK_REGISTER_F(AllocationRuntimeFixture, owner_statistics_snapshot)
     ->Arg(64)
     ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1);
 
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, owner_retention_direct_no_work)
+(benchmark::State &state) {
+  if (!ready_ || size_ > NALLOC_SIZE_CLASS_SMALL_LIMIT) {
+    state.SkipWithError("direct owner-retention setup failed");
+    return;
+  }
+  const nalloc_retention_policy policy{NALLOC_RETENTION_OWNER_PAGE_CAPACITY,
+                                       NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
+                                       NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U};
+  nalloc_retention_result result{};
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    result = nalloc_retention_reclaim_owner(&policy, &thread_.domain.arena,
+                                            runtime_.small->layout,
+                                            runtime_.small->backend);
+    benchmark::DoNotOptimize(result);
+    if (result.outcome != NALLOC_RETENTION_NO_WORK) {
+      state.SkipWithError("direct owner-retention scan failed");
+      break;
+    }
+  }
+  state.counters["chunks"] =
+      static_cast<double>(thread_.domain.arena.chunk_count);
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, owner_retention_direct_no_work)
+    ->Arg(64);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, owner_reclamation_no_work)
+(benchmark::State &state) {
+  if (!ready_ || size_ > NALLOC_SIZE_CLASS_SMALL_LIMIT) {
+    state.SkipWithError("allocation owner-reclamation setup failed");
+    return;
+  }
+  const nalloc_retention_policy policy{NALLOC_RETENTION_OWNER_PAGE_CAPACITY,
+                                       NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
+                                       NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U};
+  nalloc_retention_result result{};
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    result =
+        nalloc_allocation_reclaim_owner_checked(&runtime_, &thread_, &policy);
+    benchmark::DoNotOptimize(result);
+    if (result.outcome != NALLOC_RETENTION_NO_WORK) {
+      state.SkipWithError("allocation owner-reclamation scan failed");
+      break;
+    }
+  }
+  state.counters["chunks"] =
+      static_cast<double>(thread_.domain.arena.chunk_count);
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, owner_reclamation_no_work)
+    ->Arg(64);
+
 BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_statistics_snapshot)
 (benchmark::State &state) {
   if (!ready_ ||

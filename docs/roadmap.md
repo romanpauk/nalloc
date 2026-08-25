@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 6 bounded owner retention policy implemented; RSS/pressure tuning
-and process hooks next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook implemented; RSS/pressure
+workloads and process scheduling next, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -109,6 +109,9 @@ free, or remote-return path changes. A compact caller-owned policy now performs
 one bounded, quiescent owner scan, prefers whole retained chunks, and invokes at
 most eight exact transactions over at most 4,096 pages. It adds no persistent
 metadata or default automatic reclamation threshold.
+The explicit allocation runtime now provides a checked quiescent-owner hook
+over that policy. It affects only already-retained ordinary pages and does not
+hide remote draining, slab retirement, shared-large reclamation, or scheduling.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -588,7 +591,10 @@ layout grows. See
 - Replaceable dense/sparse hysteresis and bounded densest-partial selection.
 - Node-local retained empty page/chunk cache.
 - Threshold/epoch reclamation with Linux/Windows policy adapters.
-- Manual purge/pressure hooks.
+- Manual purge/pressure hooks. Initial owner-local manual hook complete for a
+  registered quiescent allocation context; process coordination and pressure
+  integration remain. See
+  [implementation/runtime-reclamation.md](implementation/runtime-reclamation.md).
 - Exact owner-exclusive eager retained-run transaction. Initial checkpoint
   complete for ordinary 1--512-page runs, including failure quarantine and
   huge-advice invalidation; see

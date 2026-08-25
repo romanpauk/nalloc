@@ -105,6 +105,23 @@ bool nalloc_allocation_runtime_is_canonical(
          runtime->small->backend == runtime->large->backend;
 }
 
+nalloc_retention_result nalloc_allocation_reclaim_owner_checked(
+    const nalloc_allocation_runtime *runtime, nalloc_small_thread *thread,
+    const nalloc_retention_policy *policy) {
+  if (!nalloc_retention_policy_is_canonical(policy) ||
+      !nalloc_allocation_runtime_is_canonical(runtime) ||
+      !nalloc_small_thread_is_canonical(runtime->small, thread) ||
+      thread->state != NALLOC_SMALL_THREAD_REGISTERED) {
+    nalloc_retention_result invalid = {0};
+    invalid.outcome = NALLOC_RETENTION_INVALID;
+    invalid.operation_status = NALLOC_VM_INVALID_ARGUMENT;
+    return invalid;
+  }
+  return nalloc_retention_reclaim_owner(policy, &thread->domain.arena,
+                                        runtime->small->layout,
+                                        runtime->small->backend);
+}
+
 static nalloc_allocation_result
 nalloc_allocation_allocate_large(const nalloc_allocation_runtime *runtime,
                                  nalloc_small_thread *thread, size_t size,

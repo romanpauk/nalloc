@@ -1,7 +1,7 @@
 # nalloc architecture
 
-Status: Phase 6 bounded owner retention policy implemented; RSS/pressure tuning
-and process hooks next, 2026-08-25
+Status: Phase 6 explicit owner reclamation hook implemented; RSS/pressure
+workloads and process scheduling next, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -1441,6 +1441,17 @@ provisioned capacity remains, under the limited progress contract in Section
 [implementation/retained-reclamation.md](implementation/retained-reclamation.md);
 selection details and measurements are in
 [implementation/retention-policy.md](implementation/retention-policy.md).
+
+The immutable allocation runtime now exposes the policy through one explicit
+checked owner-maintenance boundary. The caller must stop allocation/free use of
+that registered owner for the duration of the call. The boundary validates the
+complete runtime and thread, then applies the policy only to the shared
+small/medium ordinary-page arena. It deliberately does not drain remote medium
+returns, poll remote slab bitmaps, retire empty slabs, or scan/reclaim shared
+large extents. Those are different lifecycle mechanisms and remain visible to
+the maintenance coordinator rather than becoming hidden side effects of a
+physical-page decision. Details and composition cost are in
+[implementation/runtime-reclamation.md](implementation/runtime-reclamation.md).
 
 The initial [discard experiment](experiments/discard.md) requires telemetry to
 distinguish three physical states:

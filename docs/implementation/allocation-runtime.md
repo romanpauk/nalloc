@@ -271,9 +271,11 @@ The separate cold statistics scopes and costs are in
 The first Phase 6 exact owner-retained decommit transaction is in
 [retained-reclamation.md](retained-reclamation.md), and its compact bounded
 owner selection is in [retention-policy.md](retention-policy.md). Continue with
-manual/runtime scheduling and RSS/reuse/refault policy selection, using exact
-snapshots as validation rather than adding mandatory operation counters. Keep
-normal-signature symbols, implicit process bootstrap, and TLS in Phase 7. Large
-fixed-zone allocations continue to reuse only their already
+the checked explicit owner hook in
+[runtime-reclamation.md](runtime-reclamation.md), then process scheduling and
+RSS/reuse/refault policy selection, using exact snapshots as validation rather
+than adding mandatory operation counters. Keep normal-signature symbols,
+implicit process bootstrap, and TLS in Phase 7. Large fixed-zone allocations
+continue to reuse only their already
 committed/requested capacity until a separately justified head resize protocol
 exists.

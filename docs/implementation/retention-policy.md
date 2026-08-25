@@ -2,8 +2,8 @@
 
 Date: 2026-08-25
 
-Status: Phase 6 compact quiescent owner selection implemented; automatic
-scheduling and RSS/pressure tuning remain open
+Status: Phase 6 compact quiescent owner selection and checked runtime hook
+implemented; automatic scheduling and RSS/pressure tuning remain open
 
 ## Boundary
 
@@ -125,9 +125,10 @@ The final repository gates and raw benchmark/footprint evidence are recorded in
 
 ## Next boundary
 
-Compose this owner call behind an explicit manual/runtime maintenance hook and
-measure retained, committed, and resident bytes plus minor faults under sparse
-survivors, rapid reuse, pressure, and huge-page-hole workloads. Use those
-results to select profiles or a default; do not infer one from syscall-only
-latency. A process-wide trigger must remain nonblocking for allocator threads,
-and large retained-prefix shrink remains a separate shared-head transaction.
+The explicit allocation-runtime composition is now documented in
+[runtime-reclamation.md](runtime-reclamation.md). Next measure retained,
+committed, and resident bytes plus minor faults under sparse survivors, rapid
+reuse, pressure, and huge-page-hole workloads. Use those results to select
+profiles or a default; do not infer one from syscall-only latency. A
+process-wide trigger must remain nonblocking for allocator threads, and large
+retained-prefix shrink remains a separate shared-head transaction.
