@@ -2,8 +2,8 @@
 
 Date: 2026-08-25
 
-Status: initial production mechanism and conservative policy implemented;
-sparse-hole reclamation, large extents, and adaptive policy remain
+Status: initial production mechanism and conservative slab, medium, and large
+policies implemented; sparse-hole reclamation and adaptive policy remain
 
 ## Decision
 
@@ -28,8 +28,8 @@ owner publishes the final slab or medium run in a chunk
 This captures the high-confidence case where collapse can reduce TLB pressure
 without promoting holes or inaccessible pages. A partially used chunk, a final
 partial geometry chunk, a retained/free page, or a descriptor in transition is
-not eligible. Large-zone slots are not yet composed with payload VM state and
-therefore do not participate.
+not eligible. Large extents separately advise every complete huge-aligned
+subrange after their requested prefix is committed.
 
 Metadata, guard, control, and shadow regions are never promoted by this hook.
 They are intentionally sparse and independently protected; huge backing there
@@ -131,6 +131,8 @@ Reclamation policy should normally retain the preference for a dense chunk.
 When a chunk becomes persistently sparse and hole reclamation is worthwhile, a
 maintenance path may apply `AVOID` to a huge-aligned range before partial
 discard/decommit. That demotion must remain outside free and must be measured;
-the current allocator does not perform it. Whole-huge-page discard, adaptive
-promotion thresholds, NUMA interaction, and explicit huge pages for suitably
-large extents remain separate roadmap checkpoints.
+the current allocator does not perform it. Large retained prefixes preserve a
+successful advice fact and do not repeat the syscall until they grow;
+uncommitted stride tails are never advised. Whole-huge-page discard, adaptive
+promotion thresholds, NUMA interaction, and explicit huge pages remain separate
+roadmap checkpoints.

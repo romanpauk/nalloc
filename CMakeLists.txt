@@ -129,6 +129,7 @@ add_library(
     include/nalloc/internal/large_descriptor.h
     include/nalloc/internal/large_plane.h
     include/nalloc/internal/large_pool.h
+    include/nalloc/internal/large_runtime.h
     include/nalloc/internal/large_zone.h
     include/nalloc/internal/manifest_plane.h
     include/nalloc/internal/medium_runtime.h
@@ -174,6 +175,7 @@ add_library(
     src/large_head.c
     src/large_plane.c
     src/large_pool.c
+    src/large_runtime.c
     src/large_zone.c
     src/manifest_plane.c
     src/medium_runtime.c

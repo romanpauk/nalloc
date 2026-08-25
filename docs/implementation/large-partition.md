@@ -3,8 +3,8 @@
 Date: 2026-08-25
 
 Status: immutable 4-KiB profile partition, checked chunk routing, ordinary
-node-pool exclusion, and guarded group materialization implemented; large-head
-publication and payload VM lifecycle remain
+node-pool exclusion, guarded group materialization, and large runtime
+composition implemented
 
 ## Contract
 
@@ -99,9 +99,9 @@ The complete development and ASan+UBSan suites, dependency-aware clang-tidy,
 clang-format, dependency-free Release build, and MinGW Windows x64 cross-build
 also pass.
 
-The separately mapped [large pool](large-pool.md) now materializes all generated
-groups behind an immutable page-separated directory. The next checkpoint adds
-an external large head and performs this transaction:
+The separately mapped [large pool](large-pool.md) materializes all generated
+groups behind an immutable page-separated directory. The external head and
+[large runtime](large-runtime.md) now perform this transaction:
 
 1. claim one complete extent;
 2. prepare all external metadata pages;
@@ -110,7 +110,7 @@ an external large head and performs this transaction:
 5. return the pointer;
 6. on free, retire descriptors/head before release-publishing the extent bit.
 
-Every fallible VM step needs fake-backend failure injection and exact rollback
-or quarantine ownership. The partition itself remains mechanism; cutover,
-zone-selection cursor, retention, huge-page advice, and reclamation remain
-policy.
+Fallible metadata/payload VM steps have fake-backend failure injection and
+exact quarantine ownership. The partition itself remains mechanism; cutover,
+zone-selection cursor, physical reclamation, and adaptive huge-page policy
+remain replaceable policy.

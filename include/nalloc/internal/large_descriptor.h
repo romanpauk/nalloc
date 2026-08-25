@@ -58,6 +58,11 @@ nalloc_large_descriptor_resolve_live(const nalloc_geometry_layout *layout,
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_free_state_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, nalloc_descriptor_span_free_state *state);
+/* Validates the physical-prefix invariant used by a large head: pages below
+ * min(retained_pages, page_count) are RETAINED and the remainder is UNUSED. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_free_prefix_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count, uint32_t retained_pages);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_publish_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, nalloc_page_descriptor descriptor);

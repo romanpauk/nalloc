@@ -2,9 +2,8 @@
 
 Date: 2026-08-25
 
-Status: compact lock-free lifetime/retention mechanism implemented; lazy plane
-and cross-chunk descriptors implemented separately; payload VM transaction and
-public routing remain
+Status: compact lock-free lifetime/retention mechanism implemented and composed
+with lazy metadata and payload VM; public routing remains
 
 ## Contract and representation
 
@@ -131,6 +130,6 @@ checkpoint. Commands and raw aggregate results are in
 The [large-plane and cross-chunk descriptor checkpoint](large-metadata.md) now
 prepares every required metadata page before ordinary writes and retires a
 uniform `LARGE(anchor, flags)` range without touching payload. Full VM
-composition follows with failure injection at head preparation, every
-descriptor metadata unit, payload commit, optional huge-page advice,
-publication, rollback, and cleanup.
+composition is recorded in [large-runtime.md](large-runtime.md), with failure
+injection at metadata and payload commit boundaries plus best-effort huge-page
+advice.

@@ -262,6 +262,28 @@ TEST_F(LargeDescriptor, TracksMixedFreeStateAndQuarantinesExactRange) {
       NALLOC_PAGE_KIND_QUARANTINED);
 }
 
+TEST_F(LargeDescriptor, ValidatesAnExactRetainedPhysicalPrefix) {
+  constexpr std::uint32_t requested_pages = NALLOC_CHUNK_PAGES + 7U;
+  constexpr std::uint32_t retained_pages = NALLOC_CHUNK_PAGES - 3U;
+  configure(requested_pages);
+  const nalloc_page_id anchor = nalloc_page_id_make(NALLOC_CHUNK_PAGES);
+  for (std::uint32_t page = 0U; page < retained_pages; ++page) {
+    at(anchor.value + page) = nalloc_page_descriptor_retained();
+  }
+  EXPECT_TRUE(nalloc_large_descriptor_free_prefix_checked(
+      &layout_, anchor, requested_pages, retained_pages));
+  EXPECT_TRUE(nalloc_large_descriptor_free_prefix_checked(
+      &layout_, anchor, retained_pages, requested_pages));
+
+  at(anchor.value + 2U) = nalloc_page_descriptor_unused();
+  at(anchor.value + retained_pages) = nalloc_page_descriptor_retained();
+  EXPECT_FALSE(nalloc_large_descriptor_free_prefix_checked(
+      &layout_, anchor, requested_pages, retained_pages));
+  EXPECT_FALSE(nalloc_large_descriptor_free_prefix_checked(
+      &layout_, anchor, requested_pages,
+      NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX + 1U));
+}
+
 TEST_F(LargeDescriptor, RejectsInvalidRangesDescriptorsAndOutputs) {
   configure(NALLOC_CHUNK_PAGES);
   const nalloc_page_id anchor = nalloc_page_id_make(NALLOC_CHUNK_PAGES);

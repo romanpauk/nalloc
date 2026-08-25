@@ -3,8 +3,7 @@
 Date: 2026-08-25
 
 Status: separately mapped immutable directory and all generated atomic extent
-groups plus the external large-head lifecycle implemented; lazy head-plane,
-descriptor, and payload VM composition remain
+groups composed through the explicit-context large runtime
 
 ## Contract
 
@@ -104,14 +103,8 @@ results are in
 ## Next transaction
 
 The external [large-head mechanism](large-head.md),
-[lazy plane, and cross-chunk descriptors](large-metadata.md) are now
-implemented. The next checkpoint composes them with payload VM work. Allocation
-must claim the extent, prepare all external metadata, commit only requested
-payload pages, publish descriptors/head last, and roll back or quarantine every
-failed VM step. Free must arithmetically
-validate the exact base, retire descriptors/head, decide retention separately
-from logical free, and only then release-publish the extent bit. Protected cold
-payload tests must prove both local and cross-thread free remain metadata-only.
-Once the requested range is completely committed, policy may apply the existing
-complete-subrange huge-page preference helper; advice failure cannot change
-allocation correctness, and sparse tails remain uncommitted/unadvised.
+[lazy plane and cross-chunk descriptors](large-metadata.md), and payload VM work
+are composed in [large-runtime.md](large-runtime.md). Protected-payload tests
+prove both local and cross-thread free remain metadata-only. The next pool-level
+work is contended cursor policy and threshold/fragmentation measurement rather
+than another lifecycle mechanism.

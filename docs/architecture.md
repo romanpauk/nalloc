@@ -1,8 +1,7 @@
 # nalloc architecture
 
-Status: Phase 4 complete; Phase 5 medium runtime, guarded fixed-partition
-large-zone group pool, external large-head lifecycle, lazy plane, and
-cross-chunk descriptors implemented, 2026-08-25
+Status: Phase 4 complete; Phase 5 medium and large explicit-context runtimes
+implemented through retained payload VM composition, 2026-08-25
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -1205,11 +1204,28 @@ acquire-checks descriptor-page readiness before reading the anchor. These are
 bounded large slow paths with no payload access; they add no virtual region or
 per-thread state.
 
+The implemented 24-byte `nalloc_large_runtime` composes one extent claim, lazy
+head/descriptor preparation, exact retained-prefix validation, suffix-only
+payload commit, descriptor-last/head-last publication, metadata-only free, and
+extent release. Retained reuse at or below the physical high-water mark makes
+no VM call. Failed payload commit quarantines the exact head/descriptors and
+keeps the extent claimed because partial success is uncertain. Logical free
+retains committed pages and clears only their whole-allocation zero guarantee;
+physical reclamation remains a separate policy transaction.
+
+After commitment, large allocation advises only complete huge-aligned payload
+subranges. Successful preference is recorded with the retained prefix and is
+not repeated until that prefix grows. Advice is non-authoritative: failure does
+not change allocation success, and no metadata or uncommitted stride tail is
+included. Same-thread and cross-thread free touch only external metadata even
+when the complete payload is inaccessible. See
+[implementation/large-runtime.md](implementation/large-runtime.md).
+
 Non-4-KiB profiles remain wholly ordinary until they receive page-size-specific
-large geometry. Payload commit, complete large-runtime publication, and the
-256-KiB/1-MiB cutover remain incomplete. Requests above 1 GiB remain
-unsupported. See [implementation/large-zone.md](implementation/large-zone.md)
-and [implementation/large-partition.md](implementation/large-partition.md).
+large geometry. The 256-KiB/1-MiB cutover remains open pending mixed-lifetime
+density and contention data. Requests above 1 GiB remain unsupported. See
+[implementation/large-zone.md](implementation/large-zone.md) and
+[implementation/large-partition.md](implementation/large-partition.md).
 
 This deliberately trades some large-allocation internal and virtual-space
 fragmentation for a single-word claim protocol. Lock-free arbitrary best-fit
@@ -1232,7 +1248,7 @@ immutable fields as `LIVE`. A freeing thread acquire-release claims
 `LIVE -> RETIRING` before reading those fields, excluding losing frees from a
 later generation's ordinary field writes. Exact rollback/retirement
 release-publishes `AVAILABLE`; uncertain work release-publishes `QUARANTINED`.
-The composed free may release-publish the extent while the head is still
+The implemented free release-publishes the extent while the head is still
 `RETIRING`; a racing claimant skips that record rather than waiting, and the
 freeing thread then publishes `AVAILABLE`.
 
@@ -1301,12 +1317,12 @@ Large allocations claim one slot from a size-segregated extent zone in a
 dedicated portion of the same geometry and commit through the VM backend. Every
 slot is chunk-aligned and one atomic availability bit represents the complete
 extent; allocation never reserves a multiword run piecemeal. Very large details
-live in the external head record. The implemented 256-KiB..1-GiB table and
-one-cache-line claim group establish the policy/mechanism boundary, but are not
-yet composed with geometry or VM state. The 256-KiB and 1-MiB cutovers stay
-candidates until integrated large allocation provides comparative lifecycle
-latency, contention, and fragmentation data; claim-only scaling cannot select
-the winner. Geometry or zone exhaustion returns `ENOMEM`; an opaque
+live in the external head record. The implemented 256-KiB..1-GiB table,
+one-cache-line claim group, and explicit-context runtime establish the complete
+mechanism boundary. Initial retained lifecycle data modestly favors large zones
+at 256 KiB but is compiler dependent at 1 MiB. Both cutovers stay candidates
+until mixed-lifetime fragmentation and contended allocation data select one.
+Geometry or zone exhaustion returns `ENOMEM`; an opaque
 outside-window map is not baseline.
 
 ## 12. VM lifecycle

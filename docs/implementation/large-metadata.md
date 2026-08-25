@@ -3,7 +3,7 @@
 Date: 2026-08-25
 
 Status: lazy large-head plane and cross-chunk descriptor mechanism implemented;
-payload VM composition and public routing remain
+payload VM composition implemented separately; public routing remains
 
 ## Contract
 
@@ -153,8 +153,8 @@ are in
 
 ## Next boundary
 
-The next checkpoint composes extent claim, metadata preparation, head lifetime,
-payload commit/retention, descriptor publication, and extent release into one
-large runtime transaction. Failure injection must cover every metadata and VM
-publication point, including cleanup failure. Huge-page preference applies
-only to complete committed subranges and remains non-authoritative advice.
+The composed transaction is implemented in
+[large-runtime.md](large-runtime.md). It commits only growth above the exact
+retained prefix, applies non-authoritative huge-page preference to complete
+payload subranges, and keeps uncertain extents quarantined. Public routing and
+the final medium/large cutover remain.

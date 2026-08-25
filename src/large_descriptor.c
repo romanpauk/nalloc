@@ -184,6 +184,27 @@ bool nalloc_large_descriptor_free_state_checked(
   return true;
 }
 
+bool nalloc_large_descriptor_free_prefix_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count, uint32_t retained_pages) {
+  nalloc_large_descriptor_range range;
+  if (!nalloc_large_descriptor_range_checked(layout, anchor, page_count,
+                                             &range) ||
+      retained_pages > NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX) {
+    return false;
+  }
+  const uint32_t retained =
+      retained_pages < page_count ? retained_pages : page_count;
+  for (uint32_t page = 0U; page < range.page_count; ++page) {
+    const uint64_t expected =
+        page < retained ? NALLOC_PAGE_KIND_RETAINED : NALLOC_PAGE_KIND_UNUSED;
+    if (nalloc_page_descriptor_raw(range.first[page]) != expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool nalloc_large_descriptor_publish_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, nalloc_page_descriptor descriptor) {

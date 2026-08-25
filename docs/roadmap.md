@@ -1,7 +1,7 @@
 # nalloc implementation roadmap
 
-Status: Phase 4 complete; Phase 5 in progress with explicit-context medium
-allocation/free and a guarded fixed-partition large-zone group pool, 2026-08-25
+Status: Phase 4 complete; Phase 5 in progress with explicit-context medium and
+large allocation/free through retained payload VM composition, 2026-08-25
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -83,9 +83,12 @@ candidates. A generated 25-record large-zone table and reusable lock-free
 whole-slot claim mechanism now map 256-KiB..1-GiB size/alignment classes and
 claim one complete chunk-rounded extent with one bit. The final one-eighth of
 each 4-KiB geometry profile is now immutably divided among those zones and
-excluded from ordinary node-pool claims. Large external heads/descriptors, VM
-composition, requests above 1 GiB,
-in-place resize, realloc/calloc, and public C semantics remain.
+excluded from ordinary node-pool claims. Large external heads, descriptors, and
+VM composition now join in a 24-byte explicit-context runtime. It commits only
+growth above an exact retained prefix, publishes descriptors/head last, applies
+complete-subrange huge-page preference once per physical-prefix growth, and
+performs metadata-only free from any thread. Requests above 1 GiB, in-place
+resize, realloc/calloc, threshold selection, and public C semantics remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -432,7 +435,9 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   directory. A pointer-free 32-byte large head now provides lock-free shared
   activation/retirement and retained physical-prefix state. Its shared-shadow
   lazy plane and cross-chunk descriptors are implemented through 262,144 pages;
-  payload VM composition remains.
+  a 24-byte explicit-context runtime now composes suffix-only payload commit,
+  descriptor/head publication, retained logical free, huge-page advice, and
+  exact extent release.
 - Experimental regime thresholds.
 - `calloc`, `realloc`, `aligned_alloc`, `posix_memalign`.
 - External fresh-zero tracking is implemented for slab/medium page lifetimes;
@@ -489,10 +494,17 @@ chunk-aligned boundary. The large-only lazy adapter now enforces that type
 boundary and reuses the existing three-level commit hierarchy. Cross-chunk
 descriptor preparation is bounded by 512 metadata pages; complete-range
 validation precedes publication or retirement, including at the 1-GiB ceiling.
-The next checkpoint composes VM commit rollback and complete-subrange huge-page
-preference into the runtime, then compares the two cutovers with lifecycle and
-fragmentation data. See
-[implementation/large-metadata.md](implementation/large-metadata.md).
+The explicit-context runtime now connects those mechanisms. Payload commit
+touches only growth above the head's exact retained high-water mark; uncertain
+commit quarantines the head and descriptor range while retaining the extent.
+Free from any thread rejects interior pointers before `RETIRING`, retires all
+descriptors, release-publishes the extent, and preserves committed/huge-page
+physical facts without a VM call or payload access. Complete huge-aligned
+subranges are advised only after commitment and not again until the prefix
+grows. Initial retained comparisons modestly favor large zones at 256 KiB, but
+1 MiB is compiler dependent; mixed-lifetime density and contention data must
+select the final cutover. See
+[implementation/large-runtime.md](implementation/large-runtime.md).
 
 ## 9. Phase 6: density and reclamation policy
 
@@ -506,8 +518,9 @@ fragmentation data. See
   resident-estimated payload/metadata telemetry.
 - THP/chunk policy hook. Initial checkpoint complete: the VM backend exposes
   optional prefer/avoid advice and slab/medium publication advises a fully
-  committed chunk once per owner lifecycle. Sparse-chunk demotion, adaptive
-  thresholds, telemetry, and large-extents remain; see
+  committed chunk once per owner lifecycle; large extents advise complete
+  committed huge-page subranges once per retained-prefix growth. Sparse-chunk
+  demotion, adaptive thresholds, and telemetry remain; see
   [implementation/huge-page.md](implementation/huge-page.md).
 
 ### Workloads and gates
@@ -692,7 +705,7 @@ GoogleTest/Benchmark and sanitizer processes independent during validation.
 | Slots/slab | at most 256 | Phase 0A |
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
-| Large threshold | generated 256 KiB and 1 MiB candidates | Phase 5 compare after large zones |
+| Large threshold | generated 256 KiB and 1 MiB candidates; retained latency measured | Phase 5 mixed-lifetime density/contention |
 | Extra partial hints | one 32-bit ID/class plus 64-bit repair/cursor word | Phase 4 polling complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |
