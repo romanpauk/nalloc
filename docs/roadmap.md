@@ -40,10 +40,12 @@ ownership and preparation of accessible registry pages are now connected by a
 guarded production node pool with failure cleanup. Production owner-domain
 registration and nonblocking final slot reuse remove the last fixture boundary
 before Phase 3. Phase 3 now has guarded local/remote slab-record mapping and an
-owner-local slab lifecycle for every generated C40 class. Its exact 160-byte
-C40 active-ID table, selected-slab reuse, transactional refill, and active-empty
-retirement are implemented; partial-slab density categories and the prefixed
-small API remain.
+owner-local slab lifecycle for every generated C40 class. Its 328-byte C40
+active/hint table, selected-slab reuse, transactional refill,
+active/known-empty retirement, derived full/dense/sparse/empty categories,
+full-to-partial hints, exact overflow repair, and randomized density model are
+implemented. Runtime thread state composition and the prefixed small-only API
+remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -292,11 +294,13 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 ### Deliverables
 
 - Generated slab-shape table and direct owner-local shadow.
-- Thread state with owner token and one active page ID/class. The page-ID table
-  is implemented; runtime TLS composition with the owner domain remains.
+- Thread state with owner token, one active page ID/class, one partial hint per
+  class, and a repair mask. The 328-byte policy table is implemented; runtime
+  TLS composition with the owner domain remains.
 - Slab create/publish, local allocate/free, selected-slab refill, and active
   empty reuse are implemented.
-- Owner-local dense/full/sparse/empty mechanism categories.
+- Owner-local dense/full/sparse/empty categories, direct hints, and exact
+  overflow repair are implemented without per-slab category fields.
 - Small-only prefixed `nalloc_malloc/free`; other regimes fail clearly.
 - Cold/noinline slow paths.
 
@@ -313,7 +317,8 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 
 - Active allocation/local free contain no atomic, lock, global write, or payload
   bookkeeping access.
-- TLS stays near the documented 160-byte active array plus bounded state.
+- TLS keeps the 160-byte active array first and adds only the measured 160-byte
+  hint array plus eight-byte repair mask before runtime owner/node state.
 - No per-object pointer cache.
 - Fast-path code fits the Phase 0A budget.
 
@@ -533,9 +538,10 @@ flags, allocator revision, affinity, page size, and THP state.
     return, and external next-page ID. Registry enqueue, guarded lazy mapping,
     and production arithmetic resolution are complete.
 12. **Local slab:** guarded C40 slab records, create/publish, owner-local
-    allocation/free, payload commitment, and empty retirement are complete.
-    Active-slab thread state, selection/density policy, randomized model stress,
-    and the prefixed small API remain.
+    allocation/free, payload commitment, empty retirement, compact active/hint
+    policy state, density selection, exact overflow repair, and randomized model
+    stress are complete. Runtime thread-state composition and the prefixed small
+    API remain.
 13. **Abandoned ownership:** registry state, bounded node-local discovery, and
     the compact immutable owned-chunk manifest are complete and connected to
     exact arena validation, rollback signaling, and stable-domain reactivation
@@ -562,7 +568,7 @@ GoogleTest/Benchmark and sanitizer processes independent during validation.
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB candidate | Phase 0A/5 |
 | Large threshold | 256 KiB and 1 MiB candidates | Phase 5 |
-| Extra partial hints | none | Phase 3/6 |
+| Extra partial hints | one 32-bit ID/class plus 64-bit repair mask | Phase 3 complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |
 | Density thresholds | unset per-class policy | Phase 6 |

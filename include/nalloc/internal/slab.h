@@ -27,11 +27,27 @@ typedef struct {
   nalloc_vm_status operation_status;
 } nalloc_slab_result;
 
+typedef struct {
+  nalloc_page_id anchor;
+  nalloc_class_id size_class;
+  bool was_full;
+  uint8_t reserved[2];
+} nalloc_slab_local_return;
+
+typedef uint8_t nalloc_slab_probe_outcome;
+
+#define NALLOC_SLAB_PROBE_NOT_TARGET UINT8_C(0)
+#define NALLOC_SLAB_PROBE_READY UINT8_C(1)
+#define NALLOC_SLAB_PROBE_INVALID UINT8_C(2)
+
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_slab_result) == 2U);
+static_assert(sizeof(nalloc_slab_local_return) == 8U);
 #else
 _Static_assert(sizeof(nalloc_slab_result) == 2U,
                "slab slow-path results remain compact");
+_Static_assert(sizeof(nalloc_slab_local_return) == 8U,
+               "local return routing remains compact");
 #endif
 
 static inline nalloc_local_bitmap *
@@ -94,9 +110,19 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_allocate_local_checked(
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_local_available_checked(
     const nalloc_geometry_layout *layout, nalloc_owner_token owner,
     nalloc_class_id size_class, nalloc_page_id anchor, uint16_t *available);
+/* Distinguishes an unrelated/interior page from corrupt metadata for an exact
+ * owner/class anchor. Output changes only for READY. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_slab_probe_outcome
+nalloc_slab_local_probe_checked(const nalloc_geometry_layout *layout,
+                                nalloc_owner_token owner,
+                                nalloc_class_id size_class, nalloc_page_id page,
+                                uint16_t *available);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_slab_return_local_checked(const nalloc_geometry_layout *layout,
                                  nalloc_owner_token owner, uintptr_t address);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_slab_return_local_routed_checked(
+    const nalloc_geometry_layout *layout, nalloc_owner_token owner,
+    uintptr_t address, nalloc_slab_local_return *returned);
 
 /* Phase 3 exposes no remote-free entry point. Retirement is safe only under
  * owner-local use and still verifies that the prepared remote bitmap is empty.

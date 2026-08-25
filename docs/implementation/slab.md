@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: implemented mechanism for all generated C40 classes; active-slab lookup
-is integrated separately; density, remote-free lifecycle, and public policy
-remain
+Status: implemented mechanism for all generated C40 classes; active-slab and
+density policy are integrated separately; remote-free lifecycle and public API
+remain later work
 
 ## Boundary and ownership
 
@@ -140,11 +140,11 @@ This package fixes only these mechanisms:
 - owner-local bitmap allocation/return;
 - exact empty retirement.
 
-The compact active table and selected-slab refill policy are now implemented in
-[active-slab.md](active-slab.md). Density categories and selection of older
-partial slabs remain above this mechanism. Remote drain thresholds and
-abandonment remain Phase 4. Keeping them out of this mechanism allows density
-experiments without changing mapping, publication, or bitmap correctness.
+The compact active/hint table, derived density categories, older-partial
+selection, and exact repair scan are implemented above this mechanism in
+[active-slab.md](active-slab.md). Remote drain thresholds and abandonment remain
+Phase 4. Keeping policy out of slab mechanics allows density experiments without
+changing mapping, publication, or bitmap correctness.
 
 ## Verification and measured cost
 
@@ -189,8 +189,8 @@ Raw environment, commands, variability, footprint, and assembly notes are in
 
 ## Next boundary
 
-The active-slab package now supplies the compact C40 array, selected-slab reuse,
-refill, randomized single-thread coverage, assembly inspection, and `.text`
-comparison. Add density categories and bounded selection of older partial slabs
-before exposing the prefixed small-only API. Concurrent remote free remains
-explicitly deferred to Phase 4.
+The active-slab package now supplies the compact C40 active/hint arrays,
+selected-slab reuse, density selection, exact repair, randomized single-thread
+coverage, assembly inspection, and `.text` comparison. Compose this state with
+the production owner domain and expose the prefixed small-only API next.
+Concurrent remote free remains explicitly deferred to Phase 4.

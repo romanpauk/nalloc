@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <vector>
 
 #include <benchmark/benchmark.h>
 
@@ -34,6 +35,9 @@ public:
     }
     nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
     std::uintptr_t object = 0U;
+    const std::uint16_t slots =
+        nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class_));
+    policy_ = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U), false, 0U};
     ready_ =
         nalloc_page_arena_acquire_chunk(
             &arena_, nalloc_test_chunk_claim_directory(),
@@ -41,7 +45,7 @@ public:
             backend_, 0U, 0U, benchmark_group_count, &chunk)
                 .outcome == NALLOC_PAGE_ARENA_OK &&
         nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_, backend_,
-                                         size_class_, 0U, &object)
+                                         size_class_, 0U, &policy_, &object)
                 .outcome == NALLOC_SLAB_OK &&
         nalloc_slab_return_local_checked(
             &layout_, nalloc_owner_token_make(benchmark_owner_value), object);
@@ -63,6 +67,7 @@ protected:
   nalloc_geometry_layout layout_{};
   nalloc_page_arena arena_{};
   nalloc_active_slab_table table_{};
+  nalloc_slab_density_policy policy_{};
   nalloc_class_id size_class_{nalloc_class_id_invalid()};
   bool ready_{};
 };
@@ -83,8 +88,9 @@ BENCHMARK_DEFINE_F(ActiveSlabFixture, allocate_return_unchecked)
       state.SkipWithError("active slab allocation failed");
       break;
     }
-    nalloc_slab_return_local_unchecked(
-        &layout_, size_class_, table_.by_class[size_class_.value], address);
+    nalloc_active_slab_return_local_unchecked(
+        &table_, &layout_, size_class_, table_.by_class[size_class_.value],
+        address);
   }
   state.SetItemsProcessed(state.iterations());
 }
@@ -98,8 +104,9 @@ BENCHMARK_DEFINE_F(ActiveSlabFixture, slow_reuse)
   for (auto ignored : state) {
     static_cast<void>(ignored);
     std::uintptr_t address = 0U;
-    const nalloc_slab_result allocated = nalloc_active_slab_allocate_slow(
-        &table_, &arena_, &layout_, backend_, size_class_, 0U, &address);
+    const nalloc_slab_result allocated =
+        nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_, backend_,
+                                         size_class_, 0U, &policy_, &address);
     benchmark::DoNotOptimize(address);
     if (allocated.outcome != NALLOC_SLAB_OK) {
       state.SkipWithError("active slab slow reuse failed");
@@ -117,5 +124,203 @@ BENCHMARK_REGISTER_F(ActiveSlabFixture, allocate_return_unchecked)
     ->Arg(15)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 BENCHMARK_REGISTER_F(ActiveSlabFixture, slow_reuse)->Arg(3);
+
+class DensityScanFixture : public benchmark::Fixture {
+public:
+  void SetUp(const benchmark::State &state) override {
+    backend_ = nalloc_vm_platform_backend();
+    chunk_count_ = static_cast<std::uint8_t>(state.range(0));
+    size_class_ = nalloc_class_id_make(3U);
+    const std::uint16_t slots =
+        nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class_));
+    policy_ = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U), false, 0U};
+    if (backend_ == nullptr || !reset_claim_plane() ||
+        nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
+                                         &layout_) != NALLOC_VM_OK ||
+        !nalloc_page_arena_initialize(
+            &arena_, nalloc_owner_token_make(benchmark_owner_value))) {
+      return;
+    }
+    for (std::uint8_t entry = 0U; entry < chunk_count_; ++entry) {
+      nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+      if (nalloc_page_arena_acquire_chunk(
+              &arena_, nalloc_test_chunk_claim_directory(),
+              nalloc_test_chunk_claim_groups(), benchmark_group_count, &layout_,
+              backend_, 0U, entry, benchmark_group_count, &chunk)
+              .outcome != NALLOC_PAGE_ARENA_OK) {
+        return;
+      }
+    }
+    for (std::uint8_t entry = 0U; entry < chunk_count_; ++entry) {
+      nalloc_page_id anchor = nalloc_page_id_invalid();
+      if (nalloc_slab_create(&arena_, &layout_, backend_, size_class_, entry,
+                             &anchor)
+              .outcome != NALLOC_SLAB_OK) {
+        return;
+      }
+      anchors_[entry] = anchor;
+    }
+    ready_ = true;
+  }
+
+  void TearDown(const benchmark::State &) override {
+    if (ready_) {
+      for (std::uint8_t entry = 0U; entry < chunk_count_; ++entry) {
+        benchmark::DoNotOptimize(nalloc_slab_retire_empty(
+            &arena_, &layout_, size_class_, anchors_[entry]));
+      }
+    }
+    if (nalloc_geometry_layout_has_reservations(&layout_)) {
+      benchmark::DoNotOptimize(
+          nalloc_geometry_layout_release(backend_, &layout_));
+    }
+  }
+
+protected:
+  const nalloc_vm_backend *backend_{};
+  nalloc_geometry_layout layout_{};
+  nalloc_page_arena arena_{};
+  nalloc_slab_density_policy policy_{};
+  nalloc_page_id anchors_[NALLOC_PAGE_ARENA_CHUNK_CAPACITY]{};
+  nalloc_class_id size_class_{nalloc_class_id_invalid()};
+  std::uint8_t chunk_count_{};
+  bool ready_{};
+};
+
+BENCHMARK_DEFINE_F(DensityScanFixture, candidates)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform density scan setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    nalloc_active_slab_candidates candidates{};
+    const bool scanned = nalloc_active_slab_candidates_scan(
+        &arena_, &layout_, size_class_, nalloc_page_id_invalid(), &policy_,
+        &candidates);
+    benchmark::DoNotOptimize(candidates);
+    if (!scanned) {
+      state.SkipWithError("density candidate scan failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() * chunk_count_ *
+                          NALLOC_CHUNK_PAGES);
+}
+
+BENCHMARK_REGISTER_F(DensityScanFixture, candidates)->Arg(1)->Arg(8);
+
+class HintSelectionFixture : public benchmark::Fixture {
+public:
+  void SetUp(const benchmark::State &) override {
+    backend_ = nalloc_vm_platform_backend();
+    size_class_ = nalloc_class_id_make(3U);
+    const std::uint16_t slots =
+        nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class_));
+    policy_ = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U), false, 0U};
+    if (backend_ == nullptr || !reset_claim_plane() ||
+        !nalloc_active_slab_table_initialize(&table_) ||
+        nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
+                                         &layout_) != NALLOC_VM_OK ||
+        !nalloc_page_arena_initialize(
+            &arena_, nalloc_owner_token_make(benchmark_owner_value))) {
+      return;
+    }
+    nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+    if (nalloc_page_arena_acquire_chunk(
+            &arena_, nalloc_test_chunk_claim_directory(),
+            nalloc_test_chunk_claim_groups(), benchmark_group_count, &layout_,
+            backend_, 0U, 0U, benchmark_group_count, &chunk)
+                .outcome != NALLOC_PAGE_ARENA_OK ||
+        !fill_active(old_objects_, &old_) ||
+        !fill_active(current_objects_, &current_)) {
+      return;
+    }
+    ready_ = nalloc_active_slab_return_local_checked(
+        &table_, &layout_, nalloc_owner_token_make(benchmark_owner_value),
+        old_objects_.back());
+  }
+
+  void TearDown(const benchmark::State &) override {
+    if (ready_) {
+      const nalloc_owner_token owner =
+          nalloc_owner_token_make(benchmark_owner_value);
+      for (std::size_t index = 0U; index + 1U < old_objects_.size(); ++index) {
+        benchmark::DoNotOptimize(nalloc_slab_return_local_checked(
+            &layout_, owner, old_objects_[index]));
+      }
+      for (const std::uintptr_t object : current_objects_) {
+        benchmark::DoNotOptimize(
+            nalloc_slab_return_local_checked(&layout_, owner, object));
+      }
+      benchmark::DoNotOptimize(
+          nalloc_slab_retire_empty(&arena_, &layout_, size_class_, current_));
+      benchmark::DoNotOptimize(
+          nalloc_slab_retire_empty(&arena_, &layout_, size_class_, old_));
+    }
+    if (nalloc_geometry_layout_has_reservations(&layout_)) {
+      benchmark::DoNotOptimize(
+          nalloc_geometry_layout_release(backend_, &layout_));
+    }
+  }
+
+  bool fill_active(std::vector<std::uintptr_t> &objects,
+                   nalloc_page_id *anchor) {
+    std::uintptr_t object = 0U;
+    if (nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_, backend_,
+                                         size_class_, 0U, &policy_, &object)
+            .outcome != NALLOC_SLAB_OK) {
+      return false;
+    }
+    objects.push_back(object);
+    *anchor = table_.by_class[size_class_.value];
+    while (nalloc_active_slab_allocate_unchecked(&table_, &layout_, size_class_,
+                                                 &object)) {
+      objects.push_back(object);
+    }
+    return true;
+  }
+
+protected:
+  const nalloc_vm_backend *backend_{};
+  nalloc_geometry_layout layout_{};
+  nalloc_page_arena arena_{};
+  nalloc_active_slab_table table_{};
+  nalloc_slab_density_policy policy_{};
+  std::vector<std::uintptr_t> old_objects_;
+  std::vector<std::uintptr_t> current_objects_;
+  nalloc_page_id old_{nalloc_page_id_invalid()};
+  nalloc_page_id current_{nalloc_page_id_invalid()};
+  nalloc_class_id size_class_{nalloc_class_id_invalid()};
+  bool ready_{};
+};
+
+BENCHMARK_DEFINE_F(HintSelectionFixture, select_and_reset)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform hint selection setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    std::uintptr_t address = 0U;
+    const nalloc_slab_result selected =
+        nalloc_active_slab_allocate_slow(&table_, &arena_, &layout_, nullptr,
+                                         size_class_, 0U, &policy_, &address);
+    benchmark::DoNotOptimize(address);
+    if (selected.outcome != NALLOC_SLAB_OK) {
+      state.SkipWithError("hint selection failed");
+      break;
+    }
+    nalloc_slab_return_local_unchecked(&layout_, size_class_, old_, address);
+    table_.by_class[size_class_.value] = current_;
+    table_.partial_hint[size_class_.value] = old_;
+    table_.rescan_class_mask = UINT64_C(0);
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(HintSelectionFixture, select_and_reset);
 
 } // namespace

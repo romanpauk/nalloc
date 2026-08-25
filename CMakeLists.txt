@@ -137,6 +137,7 @@ add_library(
     include/nalloc/internal/returned_run.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/slab.h
+    include/nalloc/internal/slab_density.h
     include/nalloc/internal/slab_plane.h
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
@@ -170,6 +171,7 @@ add_library(
     src/run_plane.c
     src/returned_run.c
     src/slab.c
+    src/slab_density.c
     src/slab_plane.c
     src/size_class.c
     src/vm.c

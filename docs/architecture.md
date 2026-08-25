@@ -563,11 +563,15 @@ Each anchor has independently addressed records:
 owner-local record (owner-only line)
   local_free[4]          non-atomic availability bits
   nonempty_word_mask     owner summary
-  density/list state     owner-only IDs/flags
 
 remote record (isolated shared line)
   atomic remote_free[4]  returned, not drained
   atomic lifecycle       OWNED/ABANDONED notification
+
+owner policy table (thread-owned, separate from slab records)
+  active[40]             32-bit selected anchor IDs
+  partial_hint[40]       32-bit full-to-partial anchor hints
+  repair mask            classes requiring exact candidate scan
 ```
 
 Unused words disappear from specialized operations, though baseline direct
@@ -585,24 +589,31 @@ occupancy from valid local bits and acquired remote snapshots.
 The reusable local/remote bitmap portion is implemented and measured in
 [implementation/bitmap.md](implementation/bitmap.md). Guarded slab-record
 mapping, creation, owner-local allocation/free, and empty retirement are
-implemented in [implementation/slab.md](implementation/slab.md). Lifecycle and
-density fields remain policy work; they are not part of the bitmap mechanism.
-The exact 160-byte selected-slab table and its cold refill transaction are
-implemented in [implementation/active-slab.md](implementation/active-slab.md).
+implemented in [implementation/slab.md](implementation/slab.md). Lifecycle
+remains later work. Density is deliberately not persisted in each slab record:
+owner policy derives it from exact external bitmap occupancy. The 328-byte
+active/hint table and its cold refill transaction are implemented in
+[implementation/active-slab.md](implementation/active-slab.md).
 
 ### 8.2 Local allocation
 
-TLS has one 32-bit active anchor per class (160 bytes for 40 classes), owner
-token, and NUMA pool ID. A second partial-hint array requires benchmark evidence;
-there is no default object-pointer cache.
+Thread state has one 32-bit active anchor per class (160 bytes for 40 classes),
+one 160-byte partial-hint array, an eight-byte repair mask, owner token, and NUMA
+pool ID. There is no object-pointer cache. Exact descriptor/bitmap scanning was
+rejected as the ordinary refill path after measuring 3.80 us for one described
+chunk and 31.4 us for eight with optimized GCC. The accepted direct hint plus
+owner-only benchmark reset costs 110 ns and does not change active allocation.
 
 The implemented table is caller-owned state rather than a process-global TLS
 symbol, allowing the later runtime/interposition layer to choose TLS model and
 lifetime. Its inline attempt adds one indexed ID load before the existing local
 bitmap path. Cold refill validates and reuses the selected slab or publishes a
 new ID only after transactional slab creation and the first allocation succeed.
-Recovery of frees returned to older full slabs remains the density selector's
-responsibility; it is not hidden behind a pointer cache or payload list.
+When a non-active full slab first becomes partial, same-owner free publishes its
+anchor into the class hint. Overwriting a different unconsumed hint sets the
+class repair bit, so a later cold exact scan cannot permanently lose the older
+candidate. The active-ID array remains first and common active allocation does
+not touch hint state.
 
 ```c
 word_index = ctz(local->nonempty_word_mask);
@@ -622,6 +633,11 @@ Descriptor supplies class, immutable owner, and chunk-local anchor. If owner
 equals TLS, generated bounded reciprocal/constant arithmetic finds the slot and
 sets the local bit. No atomic or payload access occurs. Debug validates the
 slab bound, exact object start, slot count, and that the bit was clear.
+
+The common return to the active slab changes only its owner-local bitmap line.
+A return that changes a non-active slab from full to partial additionally writes
+the owner thread's compact hint table. Competing returned slabs set an ordinary
+owner-only repair bit; they never mutate shared/global policy state.
 
 ### 8.4 Remote free and drain
 
@@ -677,7 +693,8 @@ threads' objects on different cache lines, reducing application false sharing.
 
 ## 9. Density and fragmentation policy
 
-Mechanism exposes occupancy; owner policy classifies:
+Mechanism exposes occupancy; the implemented owner policy classifies exact
+snapshots with a caller-supplied `dense_min_live` threshold:
 
 ```text
 full          no local availability after drain
@@ -686,16 +703,21 @@ sparse        below threshold; allocation disabled
 empty         all valid bits local, remote empty
 ```
 
-Allocation chooses the densest partial with capacity, then opens an empty slab.
-A newly sparse slab is retired from allocation so live objects can die naturally:
+Refill chooses an eligible dense hint; an exact repair scan chooses the fullest
+dense partial. It then reuses an empty slab or creates a slab. Sparse candidates
+receive no new allocations so live objects can die naturally. An explicit
+policy flag may select the fullest known sparse candidate only after creation
+reports logical arena exhaustion:
 
 ```text
 new allocations -> dense active slabs
 sparse old slabs -> no new allocations -> eventually empty -> reclaim/cache
 ```
 
-Hysteresis prevents category thrashing. Thresholds may vary by class/lifetime
-and memory pressure. Nonmoving policy cannot repair one immortal survivor;
+The initial policy has no hysteresis field; categories are derived rather than
+stored, and only full-to-partial transitions publish hints. Per-class thresholds
+and future hysteresis may vary by lifetime and memory pressure without changing
+the bitmap mechanism. Nonmoving policy cannot repair one immortal survivor;
 metrics must expose that honestly.
 
 ```text
