@@ -25,10 +25,6 @@ size_t nalloc_test_owner_registry_record_alignment(void);
 /* Quiescent corruption and exhaustion-boundary hooks. */
 bool nalloc_test_owner_registry_force_control(uint16_t record_index,
                                               uint64_t raw);
-bool nalloc_test_owner_registry_force_queue(uint16_t record_index,
-                                            uint64_t raw);
-bool nalloc_test_owner_registry_load_queue(uint16_t record_index,
-                                           uint64_t *raw);
 
 #ifdef __cplusplus
 } // extern "C"

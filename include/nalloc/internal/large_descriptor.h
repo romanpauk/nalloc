@@ -63,6 +63,9 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_free_state_checked(
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_free_prefix_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, uint32_t retained_pages);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_mark_retained_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_publish_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, nalloc_page_descriptor descriptor);

@@ -28,6 +28,19 @@ void expect_thread_equal(const nalloc_thread &actual,
               expected.active.candidate_head[index].value);
   }
   EXPECT_EQ(actual.active.policy_word, expected.active.policy_word);
+  EXPECT_EQ(actual.medium_active.next_page.value,
+            expected.medium_active.next_page.value);
+  EXPECT_EQ(actual.medium_active.remaining_pages,
+            expected.medium_active.remaining_pages);
+  EXPECT_EQ(actual.large_active.run.next_page.value,
+            expected.large_active.run.next_page.value);
+  EXPECT_EQ(actual.large_active.run.remaining_pages,
+            expected.large_active.run.remaining_pages);
+  EXPECT_EQ(actual.large_active.container.value,
+            expected.large_active.container.value);
+  EXPECT_EQ(actual.large_active.candidate_head.value,
+            expected.large_active.candidate_head.value);
+  EXPECT_EQ(actual.large_active.live_count, expected.large_active.live_count);
 
   const nalloc_page_arena &actual_arena = actual.domain.arena;
   const nalloc_page_arena &expected_arena = expected.domain.arena;
@@ -36,7 +49,8 @@ void expect_thread_equal(const nalloc_thread &actual,
   EXPECT_EQ(actual_arena.cursor, expected_arena.cursor);
   EXPECT_EQ(actual_arena.described_chunk_mask,
             expected_arena.described_chunk_mask);
-  EXPECT_EQ(actual_arena.reserved, expected_arena.reserved);
+  EXPECT_EQ(actual_arena.isolated_chunk_mask,
+            expected_arena.isolated_chunk_mask);
   for (std::size_t index = 0U; index < NALLOC_PAGE_ARENA_CHUNK_CAPACITY;
        ++index) {
     EXPECT_EQ(actual_arena.entries[index].chunk.value,
@@ -75,7 +89,7 @@ protected:
       density_[value] = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U),
                          false, 0U};
     }
-    runtime_ = {&layout_, &pool_, backend_, density_.data(), 2U, 0U};
+    runtime_ = {&layout_, &pool_, backend_, density_.data(), nullptr, 2U, 0U};
     ready_ = nalloc_thread_initialize(&thread_) &&
              nalloc_small_runtime_is_canonical(&runtime_);
   }
@@ -124,11 +138,13 @@ protected:
 
 TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
   EXPECT_EQ(sizeof(nalloc_thread), NALLOC_THREAD_BYTES);
-  EXPECT_EQ(sizeof(nalloc_thread), 424U);
+  EXPECT_EQ(sizeof(nalloc_thread), 456U);
   EXPECT_EQ(sizeof(nalloc_small_reaper), NALLOC_SMALL_REAPER_BYTES);
   EXPECT_EQ(sizeof(nalloc_small_reaper), 88U);
   EXPECT_EQ(offsetof(nalloc_thread, active), 0U);
-  EXPECT_EQ(offsetof(nalloc_thread, domain), 336U);
+  EXPECT_EQ(offsetof(nalloc_thread, medium_active), 336U);
+  EXPECT_EQ(offsetof(nalloc_thread, large_active), 344U);
+  EXPECT_EQ(offsetof(nalloc_thread, domain), 364U);
   EXPECT_EQ(sizeof(nalloc_small_result), 2U);
   EXPECT_FALSE(nalloc_thread_initialize(nullptr));
 
@@ -140,6 +156,11 @@ TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
     EXPECT_TRUE(nalloc_active_ref_is_exhausted(thread.active.by_class[value]));
     EXPECT_FALSE(nalloc_page_id_is_valid(thread.active.candidate_head[value]));
   }
+  EXPECT_TRUE(nalloc_active_ref_is_exhausted(thread.large_active.container));
+  EXPECT_TRUE(
+      nalloc_active_ref_is_exhausted(thread.large_active.candidate_head));
+  EXPECT_EQ(thread.large_active.run.remaining_pages, 0U);
+  EXPECT_EQ(thread.large_active.live_count, 0U);
 }
 
 TEST_F(SmallRuntimePlatform,
@@ -487,22 +508,6 @@ TEST_F(SmallRuntimePlatform, CloseQuarantinesWrongOwnerSlabDescriptor) {
   EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
-TEST_F(SmallRuntimePlatform, CloseNeverWaitsForOutstandingPublisher) {
-  require_runtime();
-  nalloc_owner_registry_record *record = nullptr;
-  const nalloc_owner_token token = thread_.domain.arena.owner;
-  ASSERT_TRUE(nalloc_registry_plane_resolve_token(&layout_, token, &record));
-  ASSERT_EQ(nalloc_owner_registry_publisher_acquire(record, token),
-            NALLOC_OWNER_REGISTRY_OK);
-
-  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_RETRYABLE);
-  EXPECT_EQ(thread_.state, NALLOC_THREAD_REGISTERED);
-  ASSERT_EQ(nalloc_owner_registry_publisher_release(record, token),
-            NALLOC_OWNER_REGISTRY_OK);
-  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
-}
-
 TEST_F(SmallRuntimePlatform, OneSlotClassAutomaticallyGrowsPastOneChunk) {
   require_runtime();
   std::vector<std::uintptr_t> objects;
@@ -670,34 +675,6 @@ TEST_F(SmallRuntimePlatform,
             NALLOC_SMALL_OK);
   EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
   EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
-}
-
-TEST_F(SmallRuntimePlatform,
-       ReaperRetainsClosingDomainUntilPausedPublisherReleases) {
-  require_runtime();
-  const std::uintptr_t address = allocate(64U);
-  nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
-  const nalloc_owner_token owner = thread_.domain.arena.owner;
-  nalloc_owner_registry_record *record = nullptr;
-  ASSERT_TRUE(nalloc_registry_plane_resolve_token(&layout_, owner, &record));
-  ASSERT_EQ(nalloc_owner_registry_publisher_acquire(record, owner),
-            NALLOC_OWNER_REGISTRY_OK);
-
-  nalloc_small_reaper reaper{};
-  ASSERT_TRUE(nalloc_small_reaper_initialize(&reaper));
-  ASSERT_EQ(nalloc_thread_abandon(&runtime_, &thread_).outcome,
-            NALLOC_SMALL_OK);
-  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
-            NALLOC_SMALL_RETRYABLE);
-  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_CLAIMED);
-  EXPECT_EQ(reaper.domain.arena.chunk_count, 0U);
-  EXPECT_TRUE(nalloc_small_reaper_is_canonical(&runtime_, &reaper));
-
-  ASSERT_EQ(nalloc_owner_registry_publisher_release(record, owner),
-            NALLOC_OWNER_REGISTRY_OK);
-  EXPECT_EQ(nalloc_small_reaper_try_reclaim(&runtime_, &reaper, 0U, 1U).outcome,
-            NALLOC_SMALL_OK);
-  EXPECT_EQ(reaper.state, NALLOC_SMALL_REAPER_INACTIVE);
 }
 
 TEST_F(SmallRuntimePlatform,

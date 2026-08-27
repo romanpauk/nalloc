@@ -1,6 +1,6 @@
 # Derived allocation statistics
 
-Date: 2026-08-25
+Date: 2026-08-27
 
 Status: exact quiescent owner and global-large snapshots implemented; Phase 6
 resident/pressure telemetry remains deferred
@@ -21,8 +21,8 @@ nalloc_allocation_large_statistics_snapshot_checked(runtime, &output);
 The scopes are intentionally separate. Ordinary small and medium state is
 owned by a supplied registered domain and has no global pointer registry. The
 first call therefore reports exactly one quiescent owner's at-most-eight chunk
-arena. The fixed large partition is already global and pointer-free, so the
-second call reports the complete large pool under global large-operation
+arena. The fixed large backing partition is already global and pointer-free, so
+the second call reports the complete large pool under global large-operation
 quiescence. A later process API can aggregate owner results while scanning the
 large pool once; this checkpoint does not add a global owner list merely for
 statistics.
@@ -55,60 +55,66 @@ request stream to compute requested/live ratios; adding per-object requested
 size solely for statistics would violate the footprint goal.
 
 The owner scan validates the arena, lifecycle records, page bitmaps, complete
-descriptor spans, slab bitmaps, and medium run heads. It distinguishes fresh
-available, retained, quarantined, and allocated-but-unresolved ordinary pages.
-Remote-pending slab objects and `RETURNED` medium runs are logically free and
-reported separately from live objects/runs. Described and definitely committed
-pages remain visible even while an owner has not yet drained those returns.
+descriptors, slab bitmaps, and prepared unit-slab heads/return maps. It
+distinguishes fresh available, retained, quarantined, and
+allocated-but-unresolved ordinary pages. Remote-pending slab objects and
+returned-start medium runs are logically free and reported separately from live
+objects/runs. Described and definitely committed pages remain visible even
+while an owner has not yet drained those returns.
 
 The large scan first validates the immutable directory and every authoritative
-group bitmap. It then visits the generated extent capacity arithmetically.
-Available extents with no materialized head are skipped without touching an
-uncommitted shadow page. A stable `AVAILABLE` head contributes its retained
-physical prefix; a stable `LIVE` head must agree with its descriptor, zone, and
-page-rounded usable size. A claimed extent whose head cannot be resolved is
-reported as unresolved. Quarantined and unresolved extents are counted, but
-their committed pages are not guessed.
+group bitmap, then visits backing extents arithmetically. Available extents with
+no materialized head are skipped without touching an uncommitted shadow page. A
+stable `AVAILABLE` head contributes its retained physical prefix. A stable
+`PREPARED` container marker validates its first segment and scans the bounded
+dense descriptor range. Every exact `PREPARED_RUN` start supplies requested
+bytes and page-rounded usable bytes; the start segment's local/remote bit says
+whether the run is live or logically returned. Committed container pages minus
+live run pages are retained payload, including returned runs, alignment gaps,
+and unused tails. A claimed extent whose head cannot be resolved is unresolved.
+Quarantined and unresolved extents are counted, but their physical pages are
+not guessed.
 
 ## Cost and ceilings
 
 The owner scan is bounded by 8 chunks, 4,096 descriptors, 40 active size
 classes, and four remote bitmap words per slab. The global scan is bounded by
-the generated maximum of 1,510 groups × 256 extents. The current G1 profile
-contains 112 groups and 24,004 extents.
+the generated maximum of 1,510 groups × 256 extents; each prepared container
+adds a linear scan of at most 262,144 dense descriptors and constant work per
+live/returned run start. The current G1 profile contains 112 groups and 24,004
+backing extents.
 
-On optimized WSL2 AArch64 builds, a one-chunk owner snapshot measures 1.28--1.34
-microseconds across GCC and Clang. The complete current G1 large snapshot
-measures 310 microseconds with GCC and 290 microseconds with Clang. These are
-cold diagnostic costs and include full structural validation; they are not
-allocation latency.
+The previously recorded fixed-cell large snapshot timing and binary delta are
+historical and do not describe this variable-container scanner. New optimized
+GCC/Clang representative and ceiling measurements are required. Statistics are
+cold diagnostic work and never allocation latency.
 
-Against commit `6cf8e77`, the complete production archive grows from 104,416
-to 107,544 text bytes with GCC and from 116,371 to 120,063 with Clang, deltas of
-3,128 and 3,692 bytes including unwind tables. The dedicated statistics object
-accounts for 2,576/3,168 bytes. The remaining reusable bitmap and available-head
-inspection costs are 300/300 and 248/224 bytes; GCC slab composition adds four
-bytes and Clang adds none. The existing allocation-runtime object remains
-5,092/5,740 bytes.
+The earlier fixed-cell scanner grew the archive by 3,128/3,692 GCC/Clang text
+bytes against commit `6cf8e77`. Those object deltas are retained as historical
+evidence only; they do not describe the variable-run descriptor scan and must
+not be reported as its footprint.
 
 ## Verification
 
 Focused GoogleTests freeze output layouts, preserve outputs on invalid calls,
-derive disjoint local/remote bitmap state, inspect retained large-head physical
-state, and cover a mixed small/medium/large lifetime. The mixed test protects
-every payload range while snapshots observe a live small object, remote-pending
-small object, live then returned medium run, live then retained large extent,
-and exact committed/available page totals. A separate protected-payload test
-fills the eight-chunk owner production ceiling with 4,096 described medium
-pages.
+derive disjoint local/remote bitmap state and cover a mixed
+small/medium/variable-large lifetime. The mixed test protects every payload
+range while snapshots observe a live small object, remote-pending small object,
+live then returned medium run, and a live then logically returned exact large
+run inside one retained container. A separate protected-payload test fills the
+eight-chunk owner production ceiling with 4,096 described medium pages.
 
-The complete 407-test repository suite passes in development, ASan/UBSan, and
-TSan builds. Dependency-aware clang-tidy, clang-format, the dependency-free
-Release build, both GCC and Clang Release benchmark builds, and MinGW Windows
-x64 cross-compilation also pass.
+The current 399-test development binary and all 400 CTest entries pass,
+including the actual preload child. The Release benchmark target compiles with
+the new scanner. Focused ASan/UBSan and TSan, dependency-aware clang-tidy,
+Clang Release, dependency-free GCC Release, and Windows x64 cross-compilation
+pass. Complete sanitizer suites remain rerun gates for this replacement.
 
-Commands, compiler versions, variability, and footprint accounting are in
+Historical scanner commands, compiler versions, variability, and footprint are
+in
 [`benchmark-results/2026-08-25-allocation-statistics-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-allocation-statistics-wsl2-aarch64.txt).
+The current variable-large Release build context is in
+[`2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).
 
 ## Next boundary
 

@@ -22,7 +22,7 @@ reservation.
 | descriptor | payload page | 8 |
 | owner-local slab control | payload page | 64 |
 | shared remote-return control | payload page | 64 |
-| page-run head/control | payload page | 32 |
+| unit-slab/large head | payload page | 32 |
 | chunk page/control record | 512-page chunk | 128 |
 | chunk lifecycle | 512-page chunk | 8 |
 | owned-chunk manifest | owner-registry slot | 64 |
@@ -58,7 +58,7 @@ At G16 with 4-KiB native pages, `UINT32_MAX` payload pages produce:
 
 The large values are virtual reservations, not committed or resident memory.
 Only the 140-KiB root is committed and initialized during bootstrap. The
-run plane uses a third lazy level: its 256-MiB state region is governed by 512
+head plane uses a third lazy level: its 256-MiB state region is governed by 512
 KiB of records appended to the ordinary commit-state plane. Local and remote
 slab shadows use a 1-GiB state region whose pages add 2 MiB to the ordinary
 commit-state plane and one 4-KiB page to its root. G4 and G1 scale with page
@@ -144,10 +144,9 @@ The guarded planes and transaction are complete. Top-level claim-group
 selection and the exclusive owner-local page arena are recorded in
 [page-arena.md](page-arena.md). Descriptor publication and retirement are
 recorded in [descriptor-publication.md](descriptor-publication.md). Guarded
-run-head state, commitment, and resolution are recorded in
-[run-head.md](run-head.md) and [run-plane.md](run-plane.md), while owner-
-registry recovery is recorded in [owner-recovery.md](owner-recovery.md) and
-[returned-run.md](returned-run.md). Guarded manifest placement and recovery
+unit-slab head state and commitment are recorded in
+[unit-slab.md](unit-slab.md), while owner-registry recovery is recorded in
+[owner-recovery.md](owner-recovery.md). Guarded manifest placement and recovery
 integration are recorded in [manifest-plane.md](manifest-plane.md).
 Guarded owner-registry placement and token routing are recorded in
 [registry-plane.md](registry-plane.md).

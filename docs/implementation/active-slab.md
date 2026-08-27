@@ -21,8 +21,10 @@ total                               336 bytes
 
 It stores no metadata pointer, payload pointer, object cache, counter, lock, or
 atomic object. The small runtime places this table first in its pointer-free
-424-byte `nalloc_thread` state beside the 80-byte owner domain and eight-byte bounded
-claim/lifecycle tail. Different threads' states must not share a cache line.
+456-byte `nalloc_thread` state beside one eight-byte prepared-medium record,
+one 20-byte variable-large record, the 80-byte owner domain, and an eight-byte
+bounded claim/lifecycle tail.
+Different threads' states must not share a cache line.
 The upper 12 policy bits encode the owner-only remote cursor; the low C40 bits
 request density reorder for one complete class chain.
 
@@ -186,12 +188,15 @@ adapters used only by tests/untrusted internal callers are separate as well.
 Production active policy references neither object, removing 1,024 aligned
 `.text` bytes from `libnalloc.so`; the production checked-free boundary remains.
 
-The later biased-reference/prepared-slot checkpoint has 336 policy bytes, 424
+The biased-reference/prepared-slot checkpoint had 336 policy bytes, 424
 explicit thread bytes, and 448 preload TLS bytes. Its 440 development, 439
 ASan+UBSan, and 439 TSan tests pass, as do formatting, dependency-aware tidy,
 dependency-free Release, and MinGW cross-build gates. Its allocator comparison
 and current footprint are recorded separately because they measure the public
-`malloc`/`free` path rather than candidate-chain policy in isolation.
+`malloc`/`free` path rather than candidate-chain policy in isolation. The
+The later prepared-medium record produced 432/456 bytes. The current
+variable-large record makes the thread/preload values 456/480 bytes without
+changing this table.
 
 Pinned allocator comparisons at the complete-chain checkpoint still showed
 important gaps: nalloc won the narrow 64-byte/batch-1,024 cycle measurement,

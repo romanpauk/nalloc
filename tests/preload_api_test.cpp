@@ -1,6 +1,7 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -49,6 +50,32 @@ TEST(PreloadApi, ConcurrentFirstUsePublishesOneRuntimeWithoutWaiting) {
   }
   EXPECT_EQ(nalloc_pointer_is_owned(pointer), 1);
   nalloc_free(pointer);
+}
+
+TEST(PreloadApi, PreparedVariableLargeBatchBypassesPreparedMediumState) {
+  constexpr std::size_t medium_size = 32769U;
+  constexpr std::size_t large_size = 1048577U;
+  constexpr std::size_t native_page_alignment = 4096U;
+  void *const medium = nalloc_malloc(medium_size);
+  if (medium == nullptr) {
+    GTEST_SKIP() << "platform could not bootstrap preload runtime";
+  }
+  std::array<void *, 16> large{};
+  for (void *&pointer : large) {
+    pointer = nalloc_malloc(large_size);
+    ASSERT_NE(pointer, nullptr);
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(pointer) % native_page_alignment,
+              0U);
+  }
+  for (std::size_t left = 0U; left < large.size(); ++left) {
+    for (std::size_t right = left + 1U; right < large.size(); ++right) {
+      EXPECT_NE(large[left], large[right]);
+    }
+  }
+  for (void *pointer : large) {
+    nalloc_free(pointer);
+  }
+  nalloc_free(medium);
 }
 
 } // namespace

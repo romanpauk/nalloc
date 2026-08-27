@@ -71,7 +71,6 @@ static bool nalloc_retention_page_shape_is_valid(nalloc_page_kind kind,
   case NALLOC_PAGE_KIND_RETAINED:
     return available;
   case NALLOC_PAGE_KIND_SLAB:
-  case NALLOC_PAGE_KIND_PAGE_RUN:
   case NALLOC_PAGE_KIND_QUARANTINED:
     return !available;
   default:

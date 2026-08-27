@@ -22,6 +22,8 @@ function(nalloc_generate_allocation_policy output_directory)
   if(NOT nalloc_default_medium_limit EQUAL 1048576)
     message(FATAL_ERROR "measured allocation-policy default must remain 1 MiB")
   endif()
+  set(NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES
+      ${nalloc_default_medium_limit})
 
   set(nalloc_records "")
   set(nalloc_previous_limit 0)

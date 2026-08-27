@@ -81,8 +81,8 @@ static bool nalloc_descriptor_span_location_checked(
 }
 
 static bool nalloc_descriptor_span_descriptor_matches(
-    const nalloc_descriptor_span_location *location, nalloc_page_id first_page,
-    uint16_t page_count, nalloc_page_descriptor descriptor) {
+    const nalloc_descriptor_span_location *location,
+    nalloc_page_descriptor descriptor) {
   if (location == NULL || !nalloc_page_descriptor_is_canonical(descriptor)) {
     return false;
   }
@@ -90,10 +90,6 @@ static bool nalloc_descriptor_span_descriptor_matches(
   case NALLOC_PAGE_KIND_SLAB:
     return nalloc_page_descriptor_slab_anchor(descriptor).value ==
            location->first_local;
-  case NALLOC_PAGE_KIND_PAGE_RUN:
-    return nalloc_page_descriptor_span_anchor(descriptor).value ==
-               first_page.value &&
-           nalloc_page_descriptor_span_page_count(descriptor) == page_count;
   default:
     return false;
   }
@@ -106,8 +102,7 @@ bool nalloc_descriptor_span_is_valid(const nalloc_geometry_layout *layout,
   nalloc_descriptor_span_location location;
   return nalloc_descriptor_span_location_checked(layout, first_page, page_count,
                                                  &location) &&
-         nalloc_descriptor_span_descriptor_matches(&location, first_page,
-                                                   page_count, descriptor);
+         nalloc_descriptor_span_descriptor_matches(&location, descriptor);
 }
 
 // Callback dimensions are fixed by nalloc_metadata_initializer_fn.
@@ -149,8 +144,7 @@ bool nalloc_descriptor_span_publish_checked(
   nalloc_descriptor_span_location location;
   if (!nalloc_descriptor_span_location_checked(layout, first_page, page_count,
                                                &location) ||
-      !nalloc_descriptor_span_descriptor_matches(&location, first_page,
-                                                 page_count, descriptor)) {
+      !nalloc_descriptor_span_descriptor_matches(&location, descriptor)) {
     return false;
   }
   for (uint16_t page = 0U; page < page_count; ++page) {
@@ -228,13 +222,34 @@ bool nalloc_descriptor_span_free_state_checked(
   return true;
 }
 
+bool nalloc_descriptor_span_mark_retained_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t page_count) {
+  nalloc_descriptor_span_location location;
+  if (!nalloc_descriptor_span_location_checked(layout, first_page, page_count,
+                                               &location)) {
+    return false;
+  }
+  for (uint16_t page = 0U; page < page_count; ++page) {
+    if (!nalloc_page_descriptor_is_free(location.first[page])) {
+      return false;
+    }
+  }
+  const nalloc_page_descriptor retained = nalloc_page_descriptor_retained();
+  for (uint16_t page = 0U; page < page_count; ++page) {
+    location.first[page] = retained;
+  }
+  return true;
+}
+
 static uint8_t nalloc_descriptor_live_flags(nalloc_page_descriptor descriptor) {
   switch (nalloc_page_descriptor_kind(descriptor)) {
   case NALLOC_PAGE_KIND_SLAB:
     return nalloc_page_descriptor_slab_flags(descriptor);
-  case NALLOC_PAGE_KIND_PAGE_RUN:
   case NALLOC_PAGE_KIND_LARGE:
     return nalloc_page_descriptor_span_flags(descriptor);
+  case NALLOC_PAGE_KIND_PREPARED_RUN:
+    return nalloc_page_descriptor_prepared_run_flags(descriptor);
   default:
     return 0U;
   }
@@ -247,8 +262,7 @@ bool nalloc_descriptor_span_retire_checked(const nalloc_geometry_layout *layout,
   nalloc_descriptor_span_location location;
   if (!nalloc_descriptor_span_location_checked(layout, first_page, page_count,
                                                &location) ||
-      !nalloc_descriptor_span_descriptor_matches(&location, first_page,
-                                                 page_count, expected)) {
+      !nalloc_descriptor_span_descriptor_matches(&location, expected)) {
     return false;
   }
   for (uint16_t page = 0U; page < page_count; ++page) {
@@ -312,56 +326,6 @@ bool nalloc_descriptor_span_abort_decommit_checked(
     uint16_t page_count) {
   return nalloc_descriptor_span_replace_retained_checked(
       layout, first_page, page_count, nalloc_page_descriptor_quarantined());
-}
-
-bool nalloc_descriptor_span_resize_checked(
-    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
-    uint16_t old_page_count, nalloc_page_descriptor old_descriptor,
-    uint16_t new_page_count, nalloc_page_descriptor new_descriptor) {
-  nalloc_descriptor_span_location old_location;
-  nalloc_descriptor_span_location new_location;
-  if (nalloc_page_descriptor_kind(old_descriptor) !=
-          NALLOC_PAGE_KIND_PAGE_RUN ||
-      nalloc_page_descriptor_kind(new_descriptor) !=
-          NALLOC_PAGE_KIND_PAGE_RUN ||
-      !nalloc_descriptor_span_location_checked(layout, first_page,
-                                               old_page_count, &old_location) ||
-      !nalloc_descriptor_span_location_checked(layout, first_page,
-                                               new_page_count, &new_location) ||
-      !nalloc_descriptor_span_descriptor_matches(
-          &old_location, first_page, old_page_count, old_descriptor) ||
-      !nalloc_descriptor_span_descriptor_matches(
-          &new_location, first_page, new_page_count, new_descriptor) ||
-      old_location.first != new_location.first) {
-    return false;
-  }
-
-  for (uint16_t page = 0U; page < old_page_count; ++page) {
-    if (nalloc_page_descriptor_raw(old_location.first[page]) !=
-        nalloc_page_descriptor_raw(old_descriptor)) {
-      return false;
-    }
-  }
-  for (uint16_t page = old_page_count; page < new_page_count; ++page) {
-    if (!nalloc_page_descriptor_is_free(old_location.first[page])) {
-      return false;
-    }
-  }
-
-  for (uint16_t page = 0U; page < new_page_count; ++page) {
-    old_location.first[page] = new_descriptor;
-  }
-  if (new_page_count < old_page_count) {
-    const nalloc_page_descriptor replacement =
-        (nalloc_page_descriptor_span_flags(old_descriptor) &
-         NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) != 0U
-            ? nalloc_page_descriptor_retained()
-            : nalloc_page_descriptor_unused();
-    for (uint16_t page = new_page_count; page < old_page_count; ++page) {
-      old_location.first[page] = replacement;
-    }
-  }
-  return true;
 }
 
 bool nalloc_descriptor_span_quarantine_checked(
@@ -435,8 +399,11 @@ bool nalloc_descriptor_chunk_is_fully_committed(
   for (uint16_t page = 0U; page < location.valid_chunk_pages; ++page) {
     const nalloc_page_descriptor descriptor = location.first[page];
     const nalloc_page_kind kind = nalloc_page_descriptor_kind(descriptor);
-    if (!nalloc_page_descriptor_is_canonical(descriptor) ||
-        (kind != NALLOC_PAGE_KIND_SLAB && kind != NALLOC_PAGE_KIND_PAGE_RUN) ||
+    if (!nalloc_page_descriptor_is_canonical(descriptor)) {
+      return false;
+    }
+    if ((kind != NALLOC_PAGE_KIND_SLAB &&
+         kind != NALLOC_PAGE_KIND_PREPARED_RUN) ||
         (nalloc_descriptor_live_flags(descriptor) &
          NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) == 0U) {
       return false;
@@ -451,7 +418,6 @@ bool nalloc_descriptor_chunk_is_canonical(const nalloc_geometry_layout *layout,
   if (!nalloc_descriptor_chunk_location_checked(layout, chunk, &location)) {
     return false;
   }
-  const uint32_t chunk_first = chunk.value << NALLOC_CHUNK_PAGE_SHIFT;
   for (uint16_t page = 0U; page < location.valid_chunk_pages; ++page) {
     const nalloc_page_descriptor descriptor = location.first[page];
     if (!nalloc_page_descriptor_is_canonical(descriptor)) {
@@ -472,24 +438,18 @@ bool nalloc_descriptor_chunk_is_canonical(const nalloc_geometry_layout *layout,
       }
       break;
     }
-    case NALLOC_PAGE_KIND_PAGE_RUN: {
-      const uint32_t anchor =
-          nalloc_page_descriptor_span_anchor(descriptor).value;
-      const uint32_t count = nalloc_page_descriptor_span_page_count(descriptor);
-      if (anchor < chunk_first || anchor >= chunk_first + page + UINT32_C(1) ||
-          count > chunk_first + location.valid_chunk_pages - anchor ||
-          page >= anchor - chunk_first + count ||
-          nalloc_page_descriptor_raw(location.first[anchor - chunk_first]) !=
-              nalloc_page_descriptor_raw(descriptor)) {
+    case NALLOC_PAGE_KIND_PREPARED_RUN: {
+      const uint32_t count =
+          nalloc_page_descriptor_prepared_run_page_count(descriptor);
+      const uint64_t requested =
+          nalloc_page_descriptor_prepared_run_requested_size(descriptor);
+      const uint32_t absolute_page =
+          (chunk.value << NALLOC_CHUNK_PAGE_SHIFT) + page;
+      if (count > layout->geometry.page_count - absolute_page ||
+          requested > (uint64_t)count * layout->page_size ||
+          (nalloc_page_descriptor_prepared_run_flags(descriptor) &
+           NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) == 0U) {
         return false;
-      }
-      if (page == anchor - chunk_first) {
-        for (uint32_t span_page = 0U; span_page < count; ++span_page) {
-          if (nalloc_page_descriptor_raw(location.first[page + span_page]) !=
-              nalloc_page_descriptor_raw(descriptor)) {
-            return false;
-          }
-        }
       }
       break;
     }

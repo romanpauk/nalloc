@@ -158,6 +158,29 @@ bool nalloc_atomic_slot_claim_try_mapped_unchecked(
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
+bool nalloc_atomic_slot_claim_try_exact_unchecked(
+    nalloc_atomic_slot_claim_word
+        available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
+    nalloc_atomic_slot_claim_summary *nonempty_word_mask, uint16_t slot) {
+  const uint8_t word = (uint8_t)(slot / UINT16_C(64));
+  const uint64_t bit = UINT64_C(1) << (slot % UINT16_C(64));
+  uint64_t observed =
+      atomic_load_explicit(&available_words[word], memory_order_relaxed);
+  while ((observed & bit) != 0U) {
+    const uint64_t desired = observed & ~bit;
+    if (atomic_compare_exchange_weak_explicit(&available_words[word], &observed,
+                                              desired, memory_order_acquire,
+                                              memory_order_relaxed)) {
+      if (desired == 0U) {
+        nalloc_atomic_slot_claim_repair_empty_summary(available_words,
+                                                      nonempty_word_mask, word);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 bool nalloc_atomic_slot_claim_release_unchecked(
     nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],

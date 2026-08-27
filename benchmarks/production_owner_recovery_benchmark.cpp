@@ -49,13 +49,15 @@ public:
                  .outcome == NALLOC_PAGE_ARENA_OK;
     if (ready_ && state.range(0) != 0) {
       nalloc_page_id page = nalloc_page_id_invalid();
-      nalloc_page_descriptor descriptor{};
+      nalloc_descriptor_span_free_state free_state =
+          NALLOC_DESCRIPTOR_SPAN_FRESH;
       ready_ =
           nalloc_page_arena_allocate_run(&arena_, &layout_, 0U, 1U, &page) &&
-          nalloc_page_descriptor_make_page_run({page, 1U, 0U}, &descriptor) &&
-          nalloc_page_arena_publish_reserved_run(&arena_, &layout_, backend_,
-                                                 page, 1U, descriptor)
-                  .outcome == NALLOC_PAGE_ARENA_OK;
+          nalloc_page_arena_prepare_reserved_run(&arena_, &layout_, backend_,
+                                                 page, 1U, &free_state)
+                  .outcome == NALLOC_PAGE_ARENA_OK &&
+          free_state == NALLOC_DESCRIPTOR_SPAN_FRESH &&
+          nalloc_page_arena_release_run_checked(&arena_, &layout_, page, 1U);
     }
   }
 

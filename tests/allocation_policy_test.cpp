@@ -18,7 +18,7 @@ constexpr std::size_t medium_1m = std::size_t{1024U} * 1024U;
 TEST(AllocationPolicy, FreezesCompactGeneratedCandidates) {
   EXPECT_EQ(sizeof(nalloc_allocation_policy_record), 2U);
   EXPECT_EQ(sizeof(nalloc_allocation_policy_records), 4U);
-  EXPECT_EQ(sizeof(nalloc_allocation_route), 4U);
+  EXPECT_EQ(sizeof(nalloc_allocation_route), 8U);
 
   const auto *short_medium =
       nalloc_allocation_policy_record_for(NALLOC_ALLOCATION_POLICY_MEDIUM_256K);
@@ -30,6 +30,7 @@ TEST(AllocationPolicy, FreezesCompactGeneratedCandidates) {
   EXPECT_EQ(long_medium->medium_max_pages, 256U);
   EXPECT_EQ(nalloc_allocation_policy_medium_limit(short_medium), medium_256k);
   EXPECT_EQ(nalloc_allocation_policy_medium_limit(long_medium), medium_1m);
+  EXPECT_EQ(NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES, medium_1m);
   EXPECT_EQ(NALLOC_ALLOCATION_POLICY_DEFAULT,
             NALLOC_ALLOCATION_POLICY_MEDIUM_1M);
   EXPECT_EQ(nalloc_allocation_policy_default(), long_medium);
@@ -88,6 +89,8 @@ TEST(AllocationPolicy, RoutesEveryRegimeAndCandidateBoundary) {
   route = nalloc_allocation_policy_route_unchecked(short_medium,
                                                    medium_256k + 1U, 16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_LARGE);
+  EXPECT_EQ(route.page_count, 65U);
+  EXPECT_FALSE(nalloc_class_id_is_valid(route.size_class));
   route = nalloc_allocation_policy_route_unchecked(long_medium,
                                                    medium_256k + 1U, 16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_MEDIUM);
@@ -99,9 +102,12 @@ TEST(AllocationPolicy, RoutesEveryRegimeAndCandidateBoundary) {
   route = nalloc_allocation_policy_route_unchecked(long_medium, medium_1m + 1U,
                                                    16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_LARGE);
+  EXPECT_EQ(route.page_count, 257U);
+  EXPECT_FALSE(nalloc_class_id_is_valid(route.size_class));
 
   route = nalloc_allocation_policy_route_unchecked(long_medium, 16U, 8192U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_LARGE);
+  EXPECT_EQ(route.page_count, 1U);
 }
 
 TEST(AllocationPolicy, CheckedBoundaryRejectsInvalidInputsAndRecords) {
@@ -132,9 +138,23 @@ TEST(AllocationPolicy, CheckedBoundaryRejectsInvalidInputsAndRecords) {
       nalloc_allocation_policy_route_checked(policy, 16384U, 1U, 16U).regime,
       NALLOC_ALLOCATION_INVALID);
   EXPECT_EQ(nalloc_allocation_policy_route_checked(
+                policy, 4096U, NALLOC_LARGE_ZONE_MAX_BYTES, 16U)
+                .page_count,
+            NALLOC_LARGE_ZONE_MAX_BYTES / NALLOC_ALLOCATION_POLICY_PAGE_BYTES);
+  EXPECT_EQ(
+      nalloc_allocation_policy_route_checked(
+          policy, 4096U, std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} + 1U, 16U)
+          .regime,
+      NALLOC_ALLOCATION_INVALID);
+  EXPECT_EQ(
+      nalloc_allocation_policy_route_checked(
+          policy, 4096U, 1U, std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} * 2U)
+          .regime,
+      NALLOC_ALLOCATION_INVALID);
+  EXPECT_EQ(nalloc_allocation_policy_route_checked(
                 policy, 4096U, std::numeric_limits<std::size_t>::max(), 16U)
                 .regime,
-            NALLOC_ALLOCATION_LARGE);
+            NALLOC_ALLOCATION_INVALID);
 }
 
 } // namespace

@@ -2,25 +2,28 @@
 
 Date: 2026-08-25
 
-Status: 32-KiB small and 1-MiB medium ceilings selected for the 4-KiB profile;
-both medium/large candidates remain generated for experiments
+Status: 32-KiB small and provisional 1-MiB medium ceilings selected for the
+4-KiB profile; the large side now uses exact variable runs and requires renewed
+threshold evidence
 
 ## Boundary
 
-This package is a read-only policy layer over the existing C40 slab and
-one-chunk medium mechanisms. It does not allocate, publish metadata, call the
-OS, or introduce a public allocation API. Given a nonzero size and power-of-two
-alignment, it returns one compact four-byte route:
+This package is a read-only policy layer over the existing C40 slab, one-chunk
+medium, and variable-run large mechanisms. It does not allocate, publish
+metadata, call the OS, or introduce a public allocation API. Given a bounded
+nonzero size and power-of-two alignment, it returns one compact eight-byte
+route:
 
 ```text
-uint16_t page_count
+uint32_t page_count
 uint8_t  size_class
 uint8_t  regime
+uint16_t reserved
 ```
 
-Small routes carry a class ID, medium routes carry a page count, and large
-routes deliberately carry neither until the fixed-geometry large zones define
-their own generated zone ID. Invalid checked inputs have a distinct route.
+Small routes carry a class ID. Medium and large routes both carry the exact
+page-rounded run length; backing-zone selection remains a cold large-container
+policy decision. Invalid checked inputs have a distinct route.
 
 The generated immutable policy record contains only a 16-bit medium-page
 ceiling. Two records occupy four bytes:
@@ -37,8 +40,9 @@ compile-time assertions instead of being repeated per record.
 ## Routing
 
 The checked boundary requires the current production 4-KiB page profile,
-nonzero size, a power-of-two alignment, and a canonical policy. Public
-zero-size and `aligned_alloc` conformance remain above this internal mechanism.
+nonzero size and alignment through the one-GiB production ceiling, a
+power-of-two alignment, and a canonical policy. Public zero-size and
+`aligned_alloc` conformance remain above this internal mechanism.
 
 The unchecked mapper, after those preconditions, performs:
 
@@ -46,7 +50,8 @@ The unchecked mapper, after those preconditions, performs:
    `max(alignment, 16)` and map that value through C40.
 2. Otherwise, route requests through the selected 64- or 256-page ceiling with
    alignment at most 4 KiB to medium and return the rounded page count.
-3. Route larger sizes or alignment above 4 KiB to the future large zone.
+3. Route larger sizes or alignment above 4 KiB to variable-run large and
+   return the exact rounded page count.
 
 Every slab starts on a native-page boundary. Exhaustive testing over every
 small size and power-of-two alignment from 1 through 4,096 proves that the
@@ -58,9 +63,10 @@ therefore does not enter small or the current native-page-aligned medium
 mechanism.
 
 The bounded small-size check proves the unchecked alignment addition cannot
-overflow. The generated medium ceilings prove page rounding cannot overflow
-and page count fits 16 bits. The checked path rejects a non-4-KiB profile rather
-than silently applying an incompatible generated policy.
+overflow. The generated medium and one-GiB large ceilings prove page rounding
+cannot overflow and page count fits 32 bits. The checked path rejects a
+non-4-KiB profile or an over-ceiling size/alignment rather than silently
+narrowing or applying an incompatible generated policy.
 
 ## Ownership and cost
 
@@ -119,14 +125,12 @@ Seven-repetition WSL2 AArch64 Release medians are:
 | sparse survivor / 256 KiB | 388 ns | 468 ns | 736 | 5 / 2,560 pages |
 | sparse survivor / 1 MiB | 366 ns | 406 ns | 320 | 1 / 512 pages |
 
-Thus the 1-MiB ceiling is 6--13% faster in these mixed workloads and reduces
-retained resident pages by 56--65%. Medium pages can be reused across request
-sizes inside one owner-local chunk, while the earlier cutover retains one
-physical prefix in each selected size-segregated large cell. This directly
-matches the allocator's physical-density priority and selects candidate 1 as
-the initial generated default. Both records remain so later distribution- and
-platform-specific experiments can challenge the choice without changing the
-mechanism.
+Thus the 1-MiB ceiling was 6--13% faster in those mixed workloads and reduced
+retained resident pages by 56--65%. That experiment compared medium reuse with
+the now-retired size-segregated fixed-cell large path. It still explains the
+current generated default, but no longer validates the cutover against the
+variable-run large container. Both records remain so a renewed identical-input
+experiment can select policy without changing mechanism.
 
 The shared large-group claim line remains a separate scaling constraint.
 Distributed versus identical extent cursors both rise from roughly 12--14 ns
@@ -143,9 +147,10 @@ and the final cutover evidence is in
 
 ## Next boundary
 
-Completed by
-[`allocation-runtime.md`](allocation-runtime.md): the immutable dispatcher
-composes all three explicit runtimes, normalizes zero at its checked boundary,
-and keeps the generated candidate decision out of runtime mechanisms. The next
-boundary is checked `calloc` multiplication/zeroing and metadata-derived
-`realloc` over that dispatcher.
+The immutable dispatcher in
+[`allocation-runtime.md`](allocation-runtime.md) composes all three regimes and
+keeps this generated decision out of runtime mechanisms. The next policy gate
+reruns the threshold workload with exact variable large runs, including mixed
+sizes, survivor density, committed/resident pages, faults, and transition
+counts. Until then the 1-MiB cutover is provisional rather than a current
+performance result.

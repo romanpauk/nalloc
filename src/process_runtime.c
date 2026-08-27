@@ -61,6 +61,7 @@ static void nalloc_process_bind_contexts(nalloc_process_runtime *runtime) {
       &runtime->node_pool,
       runtime->backend,
       runtime->density,
+      &runtime->large,
       NALLOC_PROCESS_CLAIM_ATTEMPT_BUDGET,
       0U,
   };

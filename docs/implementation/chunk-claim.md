@@ -141,5 +141,5 @@ guarded lifecycle/commit-state transaction is recorded in
 transaction are recorded in [page-arena.md](page-arena.md). Claim bits return
 only after lifecycle rollback or retirement is safe. Node placement,
 claim-plane VM commitment remains above these mechanisms. Registry recovery is
-recorded in [owner-recovery.md](owner-recovery.md) and
-[returned-run.md](returned-run.md).
+recorded in [owner-recovery.md](owner-recovery.md); allocation-unit return
+reconciliation is recorded in [unit-slab.md](unit-slab.md).

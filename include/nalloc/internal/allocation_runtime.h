@@ -81,6 +81,20 @@ nalloc_allocation_allocate_route_unchecked(
     const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
     return result;
   }
+  if (route.regime == NALLOC_ALLOCATION_MEDIUM &&
+      nalloc_medium_allocate_prepared_unchecked(
+          runtime->medium, &thread->medium_active, (uint16_t)route.page_count,
+          size, address)) {
+    const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
+    return result;
+  }
+  if (route.regime == NALLOC_ALLOCATION_LARGE &&
+      nalloc_large_run_allocate_prepared_unchecked(
+          runtime->large, &thread->large_active, route.page_count, size,
+          alignment, address)) {
+    const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
+    return result;
+  }
   return nalloc_allocation_allocate_slow(runtime, thread, route, size,
                                          alignment, address);
 }

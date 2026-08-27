@@ -35,10 +35,10 @@ For every described slab anchor, the sole reaper:
 4. retires descriptors and logical pages only for exact all-local-free and
    zero-remote state.
 
-It then drains one current returned-run snapshot and classifies every remaining
-medium descriptor through its external run head. Exact `LIVE`, `RETURNING`, and
-`RETURNED` states remain live for the pass; a later adoption drains completed
-returns. If any live slab or medium run remains, the reaper republishes the
+It then drains every isolated unit-slab remote bitmap and classifies remaining
+prepared-run start descriptors against the isolated page bitmap. Live runs
+remain reserved for the pass; a later adoption drains later completed returns.
+If any live slab or medium run remains, the reaper republishes the
 reduced arena manifest and returns the same domain to `ABANDONED`. No recovered
 allocation enters an active allocation table. A later pass repeats this bounded
 transaction after more remote returns.
@@ -105,8 +105,9 @@ slab creation. They are not malloc/free latency measurements.
 The core archive grows from 68,016/76,245 to 69,708/78,707 text bytes with
 GCC/Clang, a 1,692/2,462-byte increase. `small_runtime.c` grows from
 3,648/4,988 to 5,092/6,970 bytes. The range-aware recovery wrappers account for
-the remainder. At this checkpoint owner allocation state remained 416 bytes; current
-owner state is 424 bytes. Local and remote
+the remainder. At this checkpoint owner allocation state remained 416 bytes;
+prepared-medium state later reached 432 bytes and the current variable-large
+composition is 456 bytes. Local and remote
 slab records remain 64 bytes each, and the 88-byte reaper is caller-owned cold
 state. Allocation, same-owner free, and remote free source paths are unchanged.
 

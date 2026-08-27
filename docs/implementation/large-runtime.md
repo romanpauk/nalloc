@@ -1,166 +1,255 @@
-# Explicit-context large runtime
+# Variable-run large runtime
 
-Date: 2026-08-25
+Date: 2026-08-26
 
-Status: payload VM, retained-prefix, descriptor/head, and extent transactions
-implemented through 1 GiB; 1-MiB cutover selected and public dispatch remains
+Status: production variable-run container path implemented; former fixed-cell
+prepared-large and direct one-allocation extent paths removed
 
-## Boundary
+## Boundary and owner
 
-`nalloc_large_runtime` is a 24-byte read-only composer over the fixed geometry,
-guarded large pool, and injected VM backend. The caller supplies a metadata
-claimant token plus group/extent cursors; those are scheduling policy rather
-than persistent runtime or per-thread state. The mechanism accepts every
-nonzero size and power-of-two alignment representable by the generated zones,
-through 1 GiB. Public regime routing decides whether using a large cell for a
-smaller over-aligned request is worthwhile.
+`nalloc_large_runtime` is a 24-byte read-only composer over fixed geometry, the
+lock-free large backing pool, and the VM backend. It does not own request policy
+or thread state. `nalloc_large_run_active` is the sole hot large-allocation
+state and is exactly 20 bytes:
 
-One generated zone extent remains the authoritative logical reservation. The
-payload range contains only user bytes. One external 32-byte head records its
-generation, exact request, retained committed prefix, alignment, NUMA fact, and
-physical flags. Dense eight-byte descriptors route every requested page to that
-head. The runtime adds no virtual region, payload metadata, or persistent
-per-thread bytes.
+```text
+prepared run cursor       8 bytes  next page ID + remaining pages
+active container ref      4 bytes  biased page ID; zero means exhausted
+candidate head ref        4 bytes  owner-only inactive-container chain
+live-start count          4 bytes  owner estimate until the next drain
+```
 
-## Allocation transaction
+The registered thread exclusively mutates this record. A zeroed record is a
+valid exhausted epoch, so first use and ordinary exhaustion fail the same
+prepared attempt and enter the same out-of-line transition.
 
-Allocation performs these ordered operations:
+Generated large zones are not allocation size classes. They are a cold,
+lock-free source of aligned backing containers. A normal refill asks for
+`max(request, 16 MiB)`; a larger request receives one correspondingly larger
+container through the 1-GiB production ceiling. The request itself consumes
+only its exact page-rounded run.
 
-1. Validate context, claimant, cursors, size, alignment, and generated zone.
-2. Acquire-claim one complete chunk-rounded extent with one authoritative bit.
-3. Lazily prepare the anchor's large-head page and every requested descriptor
-   page; a contender in transition is skipped rather than polled.
-4. Acquire-release claim the head as `INITIALIZING` and read its exact retained
-   physical prefix.
-5. Validate that descriptors below that prefix are `RETAINED` and the remainder
-   of the request is `UNUSED`. This exact ordered check is stronger than an
-   aggregate fresh/mixed classification.
-6. Commit only the uncommitted suffix. A retained request at or below the prior
-   high-water mark makes no VM call.
-7. Apply best-effort huge-page preference to complete huge-aligned subranges.
-   Successful preference is retained as a physical-prefix fact and is not
-   repeated until that prefix grows.
-8. Publish one immutable `LARGE(anchor, COMMITTED[, ZEROED])` value across the
-   requested descriptor range.
-9. Release-publish the complete immutable head as `LIVE`, then return the
-   arithmetic payload base.
+The former fixed-cell per-zone TLS table, kind-2 fixed large descriptor
+route, and direct `LARGE` lifecycle are not production fallbacks. Their
+runtime APIs, dispatch branches, tests, and benchmark were removed together.
+The retained large-head/zone/pool mechanisms now describe and claim backing
+containers only.
 
-`ZEROED` is published only when the whole committed prefix was fresh for this
-lifetime. Growth above a retained prefix produces a zero suffix but not a
-whole-request zero guarantee. Huge preference is a head-only physical fact;
-descriptors carry only the flags needed for logical retirement and future
-`calloc` routing.
+## Payload and shadow layout
 
-Metadata preparation failure before head claim returns the extent only when the
-commit-unit outcome is known retryable/skipped. An inaccessible or corrupt
-metadata unit keeps the extent claimed. Failed payload commit has uncertain
-partial-success semantics, so the exact descriptor range and head generation
-become terminally quarantined and the extent remains unavailable. After a
-successful payload commit, unexpected publication corruption also retains the
-extent instead of guessing rollback state. The retain-first policy needs no
-fallible decommit cleanup on allocation rollback; later physical reclamation is
-a separate Phase 6 transaction.
+Payload containers contain only user bytes. No header, link, bitmap, requested
+size, owner pointer, or free-list node is stored in a payload page.
 
-## Free and retained reuse
+Each live allocation has one eight-byte `PREPARED_RUN` descriptor at its start
+page in the dense descriptor shadow. It stores:
 
-Free maps the pointer to a ready live descriptor, reconstructs the anchor, and
-rejects an interior pointer before changing head state. It then:
+```text
+kind                       4 bits
+page_count - 1            20 bits  1..262144 pages
+requested_size - 1        32 bits  1..2^32 bytes
+committed/zero flags       2 bits
+reserved                   6 bits
+```
 
-1. derives the immutable zone/group/extent route from the anchor chunk;
-2. acquire-release claims `LIVE -> RETIRING`;
-3. validates exact size, page count, alignment, zone, committed prefix, and
-   descriptor flags;
-4. validates and retires every requested descriptor to `RETAINED`;
-5. release-publishes the authoritative extent bit;
-6. release-publishes the head as `AVAILABLE`, clearing the zero guarantee while
-   preserving committed-prefix and huge-preference facts.
+Interior pages remain `RETAINED`; exact-base lookup therefore rejects
+interior pointers without a payload access. Pointer-to-descriptor lookup is
+fixed-geometry arithmetic.
 
-Any thread may execute this transaction. There is no owner queue: the head CAS
-selects exactly one winner, while losing duplicate frees reject without reading
-fields that a later generation may rewrite. The valid free path performs no VM
-call and does not read or write payload. Protected-payload tests cover both
-same-thread and cross-thread free.
+A container is divided into at most 512 geometry segments of at most 512
+native pages each. Every segment uses the reusable unit-slab shadow planes:
 
-The extent release precedes final `AVAILABLE` publication. A racing claimant
-that sees the short `RETIRING` window releases that extent and continues; it
-does not wait. Under a valid lifetime the final transition cannot fail. If
-external corruption makes it fail, the head is quarantined; a later claimant
-can only consume and quarantine/skip the free extent bit, never publish user
-memory from the malformed record.
+```text
+immutable segment head    32 bytes  owner, generation, cell/page count
+owner-local returns       64 bytes  512 returned-start bits
+shared remote returns     64 bytes  512 atomic returned-start bits
+```
 
-## Ownership, ordering, and cost
+Only allocation start pages are returned. A run may cross segment boundaries;
+its start segment owns its return bit and its start descriptor supplies the
+complete length. One owner-only 64-byte container-policy record holds the
+inactive cursor, live estimate, generation, and candidate link. It lives at a
+separate local-shadow record that remote writers cannot select.
 
-The claimant exclusively mutates descriptors and immutable head fields while
-the extent bit is clear. The head's one 64-bit state word and its group's claim
-line are deliberately shared. Descriptor records are ordinary non-atomic data
-but immutable while `LIVE`; legal pointer handoff supplies application-level
-synchronization before cross-thread free.
+At 4-KiB pages, the segment state is 160 bytes per 2 MiB, about 0.0076%, in
+addition to the geometry-wide eight-byte page descriptor cost of about 0.195%.
+At the 1-GiB ceiling there are at most 512 segment records, or 80 KiB, plus one
+64-byte policy record and the existing large head. Payload decommit cannot
+remove any of this metadata.
 
-Extent acquire/release orders one logical lifetime. Head acquire-release claims
-exclude competing activators/retirers; release `LIVE`/`AVAILABLE` publication
-orders complete ordinary fields. Metadata commit readiness uses the existing
-release/acquire hierarchy. No sequentially consistent operation, lock,
-spin/wait loop, tree, hash, allocation, or payload bookkeeping access is added.
-VM commit may block in the OS and remains outside the lock-free progress claim.
+## Prepare, consume, transition
 
-Descriptor validation/publication/retirement is O(requested pages), bounded by
-262,144 records. Metadata preparation is O(chunks), bounded by 512. Claim scans
-at most 11/41/164 zone groups on G1/G4/G16. These are deliberate large slow-path
-bounds and do not alter small or medium paths.
+The mechanism is the same prepared-run consumer used by medium allocation:
+preparation publishes a bounded `(next_page, remaining_pages)` range; the
+owner repeatedly consumes exact page runs; insufficient remaining capacity is
+the only normal transition signal.
 
-The runtime contributes a 24-byte read-only context and zero per-thread state.
-The production runtime object is 2,200/2,384 text bytes with GCC/Clang. Exact
-retained-prefix validation adds 156/188 bytes to the descriptor object. The
-complete archive grows by 2,356/2,572 bytes to 94,744/106,407 text bytes.
+The normal large allocation path is:
 
-## Verification and measurements
+```text
+load biased active-container ref
+derive current page address
+if over-aligned, compute skipped whole pages
+compare skipped + requested pages with remaining
+advance next page and remaining
+increment owner-local live estimate
+store one PREPARED_RUN start descriptor
+reconstruct payload address
+return
+```
 
-Focused GoogleTests cover context/request boundaries, exact retained-prefix
-corruption, fresh allocate/free, suffix-only growth, shrink/reuse with zero
-payload commits, interior and duplicate free, protected same/cross-thread free,
-metadata commit failure, payload commit quarantine, and complete-subrange
-huge-page advice, retry, and suppression of redundant calls. All 383 repository
-tests pass in Debug, ASan/UBSan, and TSan builds. Dependency-aware clang-tidy,
-clang-format, the dependency-free Release build, and MinGW Windows x64
-cross-compilation also pass.
+For ordinary page alignment the adjustment is zero. A hit performs no atomic
+operation, lock, global mutation, search, VM operation, structural validation,
+or payload access. Per-request size classification and the one descriptor store
+remain necessary allocation work; already prepared geometry and ownership are
+not revalidated.
 
-Seven-repetition optimized WSL2 AArch64 median CPU times for a complete retained
-allocate+free lifecycle are:
+Local and remote returns deliberately do not refill holes in the active cursor.
+The owner continues consuming already checked tail space until it no longer
+fits the next request. This preserves the repository-wide rule that prepared
+data is consumed without checking repair state after every operation.
 
-| Requested pages | Bytes | GCC 16.2 | Clang 22.1 |
-|---:|---:|---:|---:|
-| 64 | 256 KiB | 317 ns | 350 ns |
-| 256 | 1 MiB | 747 ns | 872 ns |
-| 512 | 2 MiB | 1.15 us | 1.34 us |
-| 8,192 | 32 MiB | 13.3 us | 17.1 us |
-| 262,144 | 1 GiB | 423 us | 522 us |
+On exhaustion, the noinline transition:
 
-The benchmark warms metadata and the retained payload prefix before timing. It
-includes size-to-zone mapping, extent claim/release, exact prefix validation,
-descriptor publication/retirement, and all four head transitions. It excludes
-payload commit/faults, public dispatch, and application payload access.
+1. deactivates the current container into its owner-only policy record;
+2. inspects at most four inactive candidates;
+3. acquire-drains each candidate's segmented remote-return state;
+4. retires returned start descriptors and updates the cold live estimate;
+5. resets a container to its full range only when its live count reaches zero;
+6. selects a candidate whose remaining tail fits, or prepares another backing
+   container; and
+7. consumes the triggering request before publishing the new active epoch.
 
-At the two generated medium/large cutover candidates, same-build retained local
-lifecycles measured as follows:
+A nonempty sparse container is drain-only. It does not allocate into holes.
+This is deliberate prospective density policy: new allocations go to dense
+prepared tails, while sparse old containers receive no new allocations and can
+naturally become empty. The candidate scan ceiling is four; skipped live
+containers are relinked without a global scan.
 
-| Candidate | GCC medium / large | Clang medium / large |
-|---:|---:|---:|
-| 256 KiB | 328 / 317 ns | 377 / 350 ns |
-| 1 MiB | 741 / 747 ns | 698 / 872 ns |
+## Container preparation transaction
 
-The 256-KiB result modestly favors large zones, while 1 MiB is compiler
-dependent in this single-size comparison. The subsequent mixed-phase benchmark
-captures the missing owner-chunk reuse and retained residency. It selects the
-1-MiB medium ceiling, as recorded in
-[allocation-policy.md](allocation-policy.md).
+One transaction owns claim, metadata preparation, VM commitment, publication,
+and rollback:
 
-Commands, variability, scope, and footprint are in
-[`benchmark-results/2026-08-25-large-runtime-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-large-runtime-wsl2-aarch64.txt).
+1. map the target container size/alignment to a generated zone;
+2. atomically claim one complete zone extent;
+3. prepare the external large head and every descriptor metadata page;
+4. begin the large-head activation generation;
+5. validate retained descriptor state;
+6. commit only a missing inaccessible payload suffix;
+7. optionally advise complete huge-page-aligned interior ranges;
+8. mark the full container descriptor range `RETAINED`;
+9. prepare and publish every segment head/local/remote record;
+10. initialize the owner-only container policy; and
+11. release-publish one `PREPARED(owner, first_segment, zone)` marker before
+    publishing the TLS active range.
 
-## Next boundary
+VM commit changes accessibility but does not touch payload bytes, so application
+first touch continues to determine residency and NUMA placement. Huge-page
+advice is opportunistic: inability to advise does not fail allocation and no
+huge-page assumption enters pointer arithmetic.
 
-The mixed-lifetime threshold checkpoint is recorded in
-[allocation-policy.md](allocation-policy.md) and selects a 1-MiB medium ceiling.
-Next add prefixed C dispatch and usable-size semantics over the three explicit
-runtimes. Physical decommit, pressure response, and retained-prefix shrink
-remain Phase 6 policy.
+Failure before marker publication releases only the claim and state known to
+belong to that transaction. An uncertain commit, partial metadata publication,
+failed terminal head transition, or failed claim release quarantines the exact
+container and keeps it unavailable. The caller's output is unchanged until the
+triggering allocation has been published successfully. Decommit is not used as
+fallible rollback.
+
+## Free and memory ordering
+
+Same-owner free performs deterministic pointer-to-descriptor routing followed
+by one ordinary OR in the owner-local returned-start line. It does not decrement
+the active live estimate and does not inspect the active cursor.
+
+Cross-owner free performs one atomic `fetch_or(release)` in the isolated remote
+line. It modifies neither the owner's TLS state nor the owner-local return line.
+It performs no payload access, lock, OS operation, candidate-list mutation, or
+large-pool mutation.
+
+The owner drains each remote word with `exchange(0, acquire)`. Atomic
+modification order places a racing release OR either in the detached word or in
+the next drain, so a valid return cannot be lost. The acquire observes
+descriptor publication and pointer-handoff effects sequenced before the
+release. No sequentially consistent operation is used.
+
+Checked free additionally proves fixed-geometry bounds, exact page base,
+canonical run-start descriptor, large-partition membership, segment generation,
+start-cell bounds, and that the selected return bit was previously clear.
+Unchecked free relies on the live-pointer C allocation contract and consumes
+the already published route.
+
+## Close, abandonment, and retirement
+
+Before normal close or thread abandonment clears TLS, the owner deactivates its
+active container and reconciles every marker carrying its owner token. This
+publishes the active cursor and live estimate to external policy metadata before
+the thread record can disappear.
+
+An exclusive owner or abandoned-owner reaper scans the bounded large partition,
+acquire-reads matching `PREPARED` markers, drains every segment, and retires
+each returned exact run descriptor. Live containers are rebuilt into an
+owner-only candidate chain and keep the owner domain live/abandoned. An empty
+container is retired in this order:
+
+1. transition the marker from `PREPARED` to `RETIRING`;
+2. prove every local/remote return lane empty and remove every segment head;
+3. preserve committed/huge-page physical facts in the large head;
+4. finish the head as `AVAILABLE`;
+5. atomically release the backing extent claim; and
+6. clear the owner-only policy record.
+
+No allocator transition waits for or polls a paused owner. A racing remote free
+is either observed by the current drain or leaves a bit that prevents a false
+empty proof on the next lifecycle pass.
+
+## Mechanism versus policy
+
+Stable mechanisms:
+
+- generated-zone extent claim/release;
+- retained-prefix VM preparation;
+- prepared-run cursor and exact run-start descriptor;
+- fixed-geometry segment routing;
+- unit-slab local/remote returned-start bitmaps;
+- large-head marker publication;
+- owner reconciliation and empty retirement.
+
+Replaceable policy:
+
+- 16-MiB default container target;
+- candidate scan budget of four;
+- whether nonempty sparse containers remain drain-only;
+- empty-container retention versus immediate claim release;
+- decommit/discard thresholds;
+- huge-page preference threshold;
+- NUMA placement;
+- large request ceiling.
+
+Changing policy must not add validation, shared mutation, or remote-state reads
+to the prepared consume epoch.
+
+## Evidence and remaining gates
+
+Focused GoogleTests cover compact layout, mixed exact run sizes in one
+container, cross-segment runs, over-alignment, exact-base and duplicate-return
+rejection, protected-payload remote return, exhaustion-triggered drain/reuse,
+owner reconciliation, thread abandonment/reaping, and cold statistics.
+
+The production large-runtime source was reduced from 1,800 to 928 lines when
+the fixed-cell/direct implementation was removed. This is structural evidence,
+not a binary-size result. Current GCC Release evidence records 97,084 DSO
+`.text` bytes, 480 TLS bytes, a 660-byte public `malloc` body, and a call-free
+ordinary-alignment large hit. Clang records 106,844 DSO `.text` bytes and a
+476-byte `malloc`. The compile-time native-page specialization
+removed 72 bytes from `malloc` without changing the dynamic aligned path. The
+retired fixed-head/descriptor/router slice had no production caller after this
+consolidation; deleting it removed another 992 DSO `.text` bytes while
+preserving the small allocator's fixed bitmap consume/return adapter. Focused
+ASan/UBSan and TSan, dependency-free GCC, MinGW x64, clang-format, and
+dependency-aware clang-tidy gates pass; complete sanitizer suites remain. The
+Release benchmark target contains a prepared variable-run batch benchmark;
+allocator-wide
+system/jemalloc/mimalloc/TCMalloc comparisons and RSS/fault/TLB measurements
+remain required before making a performance claim. Commands, environment, raw
+footprint, assembly observations, and limitations are in
+[`2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).

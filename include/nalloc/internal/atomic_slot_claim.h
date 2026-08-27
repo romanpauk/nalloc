@@ -38,6 +38,10 @@ bool nalloc_atomic_slot_claim_try_mapped_unchecked(
     nalloc_atomic_slot_claim_summary *nonempty_word_mask, uint16_t slot_count,
     uint8_t word_count, uint16_t start_slot, uint32_t mapped_base,
     uint32_t mapped_stride, uint32_t *mapped_value);
+bool nalloc_atomic_slot_claim_try_exact_unchecked(
+    nalloc_atomic_slot_claim_word
+        available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
+    nalloc_atomic_slot_claim_summary *nonempty_word_mask, uint16_t slot);
 bool nalloc_atomic_slot_claim_release_unchecked(
     nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],

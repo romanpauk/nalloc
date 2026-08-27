@@ -74,6 +74,36 @@ TEST(LargeZone, MapsSizeAndAlignmentAgainstIndependentFirstFitModel) {
   }
 }
 
+TEST(LargeZone, SizeOnlyMapperMatchesEveryPageBoundary) {
+  const auto expected_zone = [](std::size_t size) -> std::uint8_t {
+    for (std::uint8_t index = 0U; index < NALLOC_LARGE_ZONE_COUNT; ++index) {
+      if (nalloc_large_zone_usable_bytes(&nalloc_large_zone_records[index]) >=
+          size) {
+        return index;
+      }
+    }
+    return NALLOC_LARGE_ZONE_ID_INVALID_VALUE;
+  };
+  constexpr std::size_t page_bytes = NALLOC_LARGE_ZONE_PAGE_BYTES;
+  constexpr std::size_t maximum_pages =
+      NALLOC_LARGE_ZONE_MAX_BYTES / page_bytes;
+  for (std::size_t page_count = 1U; page_count <= maximum_pages; ++page_count) {
+    const std::array<std::size_t, 2> sizes{(page_count - 1U) * page_bytes + 1U,
+                                           page_count * page_bytes};
+    for (const std::size_t size : sizes) {
+      const std::uint8_t expected = expected_zone(size);
+      const nalloc_large_zone_id actual =
+          nalloc_large_zone_map_size_unchecked(size);
+      if (actual.value != expected) {
+        ADD_FAILURE() << "size=" << size
+                      << " expected=" << static_cast<unsigned int>(expected)
+                      << " actual=" << static_cast<unsigned int>(actual.value);
+        return;
+      }
+    }
+  }
+}
+
 TEST(LargeZone, BoundsCandidateCapacityAndChunkTailFragmentation) {
   std::size_t previous = NALLOC_LARGE_ZONE_MIN_BYTES;
   for (std::uint8_t index = 0U; index < NALLOC_LARGE_ZONE_COUNT; ++index) {

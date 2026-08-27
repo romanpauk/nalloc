@@ -1,9 +1,10 @@
-# Phase 2 external medium-run head
+# Historical external medium-run head
 
 Date: 2026-08-24
 
-Status: production state, guarded run-plane commitment, registry publication,
-page-arena retirement, and owner-local shape publication implemented
+Status: historical exact-run checkpoint. Its source, tests, benchmarks, and
+production callers were removed after medium converged on `unit_slab`,
+2026-08-26. The text and raw results below are retained only as design evidence.
 
 ## Boundary
 

@@ -9,10 +9,10 @@ range integration
 
 The 64-byte explicitly shared owner-registry records occupy a separate guarded
 virtual region indexed directly by their 12-bit slot. They do not share pages
-with immutable manifests or owner-local state: adopters and medium remote-return
-publishers intentionally modify these cache-line-isolated records, while the
+with immutable manifests or owner-local state. Registration, abandonment, and
+adoption intentionally modify these cache-line-isolated records, while the
 manifest becomes read-only during abandonment and owner-local state has one
-writer.
+writer. Allocation-unit remote frees do not access the registry plane.
 
 ```text
 commit root (eager)

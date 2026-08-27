@@ -7,6 +7,7 @@
 
 #include "nalloc/internal/base.h"
 #include "nalloc/internal/generated/allocation_policy.h"
+#include "nalloc/internal/large_zone.h"
 #include "nalloc/internal/size_class.h"
 
 #ifdef __cplusplus
@@ -31,15 +32,16 @@ typedef struct {
 } nalloc_allocation_policy_record;
 
 typedef struct {
-  uint16_t page_count;
+  uint32_t page_count;
   nalloc_class_id size_class;
   nalloc_allocation_regime regime;
+  uint16_t reserved;
 } nalloc_allocation_route;
 
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_allocation_policy_record) ==
               NALLOC_ALLOCATION_POLICY_RECORD_BYTES);
-static_assert(sizeof(nalloc_allocation_route) == 4U);
+static_assert(sizeof(nalloc_allocation_route) == 8U);
 static_assert(NALLOC_ALLOCATION_POLICY_PAGE_BYTES ==
               NALLOC_SIZE_CLASS_PAGE_BYTES);
 static_assert(NALLOC_ALLOCATION_POLICY_PAGE_SHIFT ==
@@ -52,7 +54,7 @@ static_assert(NALLOC_ALLOCATION_POLICY_MAX_ALIGNMENT ==
 _Static_assert(sizeof(nalloc_allocation_policy_record) ==
                    NALLOC_ALLOCATION_POLICY_RECORD_BYTES,
                "allocation-policy records must remain compact");
-_Static_assert(sizeof(nalloc_allocation_route) == 4U,
+_Static_assert(sizeof(nalloc_allocation_route) == 8U,
                "allocation routes must remain compact values");
 _Static_assert(NALLOC_ALLOCATION_POLICY_PAGE_BYTES ==
                    NALLOC_SIZE_CLASS_PAGE_BYTES,
@@ -96,7 +98,9 @@ static inline size_t nalloc_allocation_policy_medium_limit(
          << NALLOC_ALLOCATION_POLICY_PAGE_SHIFT;
 }
 
-/* Requires a canonical policy, nonzero size, and power-of-two alignment. */
+/* Requires a canonical policy, nonzero size through the generated production
+ * ceiling, and power-of-two alignment through that ceiling. These bounds prove
+ * every rounding addition and the uint32_t page-count narrowing below. */
 static inline nalloc_allocation_route nalloc_allocation_policy_route_unchecked(
     const nalloc_allocation_policy_record *policy, size_t size,
     size_t alignment) {
@@ -111,7 +115,7 @@ static inline nalloc_allocation_route nalloc_allocation_policy_route_unchecked(
     if (aligned_size <= NALLOC_SIZE_CLASS_SMALL_LIMIT) {
       const nalloc_allocation_route route = {
           0U, nalloc_size_class_map_small(aligned_size),
-          NALLOC_ALLOCATION_SMALL};
+          NALLOC_ALLOCATION_SMALL, 0U};
       return route;
     }
   }
@@ -120,13 +124,16 @@ static inline nalloc_allocation_route nalloc_allocation_policy_route_unchecked(
     const size_t page_count =
         (size + NALLOC_ALLOCATION_POLICY_PAGE_BYTES - 1U) >>
         NALLOC_ALLOCATION_POLICY_PAGE_SHIFT;
-    const nalloc_allocation_route route = {(uint16_t)page_count,
+    const nalloc_allocation_route route = {(uint32_t)page_count,
                                            nalloc_class_id_invalid(),
-                                           NALLOC_ALLOCATION_MEDIUM};
+                                           NALLOC_ALLOCATION_MEDIUM, 0U};
     return route;
   }
-  const nalloc_allocation_route route = {0U, nalloc_class_id_invalid(),
-                                         NALLOC_ALLOCATION_LARGE};
+  const size_t page_count =
+      ((size - 1U) >> NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) + 1U;
+  const nalloc_allocation_route route = {(uint32_t)page_count,
+                                         nalloc_class_id_invalid(),
+                                         NALLOC_ALLOCATION_LARGE, 0U};
   return route;
 }
 

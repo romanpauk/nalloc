@@ -1,7 +1,8 @@
-# Returned medium-run reconciliation
+# Historical returned medium-run reconciliation
 
-Status: implemented and integrated with stable-domain recovery and the normal
-explicit-context medium lifecycle, 2026-08-25
+Status: historical exact-run checkpoint. Its source, registry queue, tests, and
+benchmarks were removed on 2026-08-26. Current remote return uses the isolated
+unit-slab bitmap described in [unit-slab.md](unit-slab.md).
 
 This slice turns an acquire-detached owner-registry run chain into exact
 descriptor retirement and owner-local page-bitmap returns. It uses only

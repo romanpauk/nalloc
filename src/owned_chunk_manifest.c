@@ -4,19 +4,25 @@
 #define NALLOC_OWNED_CHUNK_MANIFEST_GENERATION_SHIFT                           \
   NALLOC_OWNED_CHUNK_MANIFEST_CHUNK_BITS
 #define NALLOC_OWNED_CHUNK_MANIFEST_DESCRIBED_SHIFT UINT32_C(52)
+#define NALLOC_OWNED_CHUNK_MANIFEST_ISOLATED_SHIFT UINT32_C(53)
 #define NALLOC_OWNED_CHUNK_MANIFEST_CHUNK_MASK UINT64_C(0x7fffff)
 #define NALLOC_OWNED_CHUNK_MANIFEST_GENERATION_MASK                            \
   (UINT64_C(0x1fffffff) << NALLOC_OWNED_CHUNK_MANIFEST_GENERATION_SHIFT)
 #define NALLOC_OWNED_CHUNK_MANIFEST_DESCRIBED_MASK                             \
   (UINT64_C(1) << NALLOC_OWNED_CHUNK_MANIFEST_DESCRIBED_SHIFT)
-#define NALLOC_OWNED_CHUNK_MANIFEST_RESERVED_MASK UINT64_C(0xffe0000000000000)
+#define NALLOC_OWNED_CHUNK_MANIFEST_ISOLATED_MASK                              \
+  (UINT64_C(1) << NALLOC_OWNED_CHUNK_MANIFEST_ISOLATED_SHIFT)
+#define NALLOC_OWNED_CHUNK_MANIFEST_RESERVED_MASK UINT64_C(0xffc0000000000000)
 
 static uint64_t nalloc_owned_chunk_manifest_pack(nalloc_page_arena_entry entry,
-                                                 bool described) {
+                                                 bool described,
+                                                 bool isolated) {
   return (uint64_t)entry.chunk.value |
          ((uint64_t)entry.generation
           << NALLOC_OWNED_CHUNK_MANIFEST_GENERATION_SHIFT) |
-         (described ? NALLOC_OWNED_CHUNK_MANIFEST_DESCRIBED_MASK : UINT64_C(0));
+         (described ? NALLOC_OWNED_CHUNK_MANIFEST_DESCRIBED_MASK
+                    : UINT64_C(0)) |
+         (isolated ? NALLOC_OWNED_CHUNK_MANIFEST_ISOLATED_MASK : UINT64_C(0));
 }
 
 static nalloc_page_arena_entry
@@ -33,6 +39,10 @@ nalloc_owned_chunk_manifest_unpack(uint64_t raw) {
 
 static bool nalloc_owned_chunk_manifest_entry_is_described(uint64_t raw) {
   return (raw & NALLOC_OWNED_CHUNK_MANIFEST_DESCRIBED_MASK) != 0U;
+}
+
+static bool nalloc_owned_chunk_manifest_entry_is_isolated(uint64_t raw) {
+  return (raw & NALLOC_OWNED_CHUNK_MANIFEST_ISOLATED_MASK) != 0U;
 }
 
 bool nalloc_owned_chunk_manifest_initialize(
@@ -110,7 +120,8 @@ bool nalloc_owned_chunk_manifest_publish(nalloc_owned_chunk_manifest *manifest,
   for (uint8_t index = 0U; index < arena->chunk_count; ++index) {
     next.entries[index] = nalloc_owned_chunk_manifest_pack(
         arena->entries[index],
-        (arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << index)) != 0U);
+        (arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << index)) != 0U,
+        (arena->isolated_chunk_mask & (uint8_t)(UINT8_C(1) << index)) != 0U);
   }
   *manifest = next;
   return true;
@@ -136,6 +147,9 @@ bool nalloc_owned_chunk_manifest_restore(
     restored.entries[index] = nalloc_owned_chunk_manifest_unpack(raw);
     if (nalloc_owned_chunk_manifest_entry_is_described(raw)) {
       restored.described_chunk_mask |= (uint8_t)(UINT8_C(1) << index);
+    }
+    if (nalloc_owned_chunk_manifest_entry_is_isolated(raw)) {
+      restored.isolated_chunk_mask |= (uint8_t)(UINT8_C(1) << index);
     }
     ++restored.chunk_count;
   }

@@ -133,8 +133,8 @@ nalloc_owner_domain_prepare_close(nalloc_owner_registry_record *record,
     return NALLOC_OWNER_DOMAIN_OK;
   }
 
-  /* A publisher can change only the count between our load and CAS. One
-   * acquire recheck classifies the interference; close does not retry here. */
+  /* Another lifecycle transition is system progress. Close does not retry or
+   * wait for it. */
   if (!nalloc_owner_registry_snapshot_read(record, &snapshot) ||
       !nalloc_owner_domain_snapshot_matches(&snapshot, token)) {
     return NALLOC_OWNER_DOMAIN_QUARANTINED;
@@ -142,9 +142,7 @@ nalloc_owner_domain_prepare_close(nalloc_owner_registry_record *record,
   if (snapshot.state == NALLOC_OWNER_REGISTRY_CLOSING) {
     return NALLOC_OWNER_DOMAIN_OK;
   }
-  return snapshot.state == NALLOC_OWNER_REGISTRY_ACTIVE
-             ? NALLOC_OWNER_DOMAIN_RETRYABLE
-             : NALLOC_OWNER_DOMAIN_QUARANTINED;
+  return NALLOC_OWNER_DOMAIN_QUARANTINED;
 }
 
 nalloc_owner_domain_result
@@ -182,13 +180,7 @@ nalloc_owner_domain_close(const nalloc_node_pool *pool,
   const nalloc_owner_registry_result finished =
       nalloc_owner_registry_finish_close(record, domain->arena.owner);
   if (finished != NALLOC_OWNER_REGISTRY_OK) {
-    nalloc_owner_registry_snapshot snapshot;
-    return nalloc_owner_registry_snapshot_read(record, &snapshot) &&
-                   nalloc_owner_domain_snapshot_matches(&snapshot,
-                                                        domain->arena.owner) &&
-                   snapshot.state == NALLOC_OWNER_REGISTRY_CLOSING
-               ? NALLOC_OWNER_DOMAIN_PENDING
-               : NALLOC_OWNER_DOMAIN_QUARANTINED;
+    return NALLOC_OWNER_DOMAIN_QUARANTINED;
   }
 
   const bool released = nalloc_registry_slot_pool_release_checked(

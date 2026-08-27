@@ -80,7 +80,6 @@ Raw environment, commands, observations, and PMU diagnostics are in
 
 ## Next boundary
 
-Phase 4 is complete. The first Phase 5 composition of the external run-head,
-descriptor span, returned-run, and owner-domain mechanisms is now complete in
-[medium-runtime.md](medium-runtime.md) without changing the small paths.
-Retained commitment state is its next VM-lifecycle boundary.
+Phase 4 is complete. The historical first Phase 5 exact-run composition was
+later removed. Current prepared medium uses the same payload-free return
+invariant through isolated unit-slab bitmaps; see [unit-slab.md](unit-slab.md).

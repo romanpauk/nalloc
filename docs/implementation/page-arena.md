@@ -2,9 +2,9 @@
 
 Date: 2026-08-24
 
-Status: implemented through chunk ownership, local page runs, external
-descriptor publication, returned-run retirement, and dense-chunk huge-page
-preference; NUMA placement and reclamation policy remain
+Status: implemented through chunk ownership, local page ranges, slab descriptor
+publication, isolated unit-slab ranges, and dense-chunk huge-page preference;
+NUMA placement and reclamation policy remain
 
 ## Boundary and ownership
 
@@ -196,9 +196,8 @@ assembly notes are in
 
 ## Next boundary
 
-The owner registry, returned-run queue, abandoned-domain set, and compact
+The owner registry, abandoned-domain set, and compact
 [owned-chunk manifest](owned-chunk-manifest.md) are integrated by stable-domain
-recovery. [Returned-run reconciliation](returned-run.md) now uses the arena's
-read-only page-run preflight and descriptor-before-bitmap retirement. Guarded
-run-head commitment is implemented in [run-plane.md](run-plane.md). Guarded
-manifest placement and payload commitment remain separate boundaries.
+recovery. Prepared medium uses the arena's isolated-chunk operations and
+descriptor-before-bitmap retirement through the current unit-slab mechanism.
+Guarded manifest placement and payload commitment remain separate boundaries.

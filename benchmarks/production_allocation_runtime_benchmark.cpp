@@ -33,7 +33,8 @@ public:
               (nalloc_size_class_slot_count(record) * 3U + 3U) / 4U),
           false, 0U};
     }
-    small_ = {&layout_, &node_pool_, backend_, density_.data(), 1U, 0U};
+    small_ = {&layout_, &node_pool_, backend_, density_.data(),
+              &large_,  1U,          0U};
     medium_ = {&layout_, &node_pool_, backend_, 1U, 0U};
     large_ = {&layout_, &large_pool_, backend_};
     runtime_ = {&small_, &medium_, &large_, nalloc_allocation_policy_default()};
@@ -53,8 +54,6 @@ public:
 
   void TearDown(const benchmark::State &) override {
     if (thread_.state == NALLOC_THREAD_REGISTERED) {
-      benchmark::DoNotOptimize(
-          nalloc_medium_drain_returned(&medium_, &thread_.domain));
       benchmark::DoNotOptimize(nalloc_thread_close(&small_, &thread_));
     }
     if (nalloc_large_pool_has_reservation(&large_pool_)) {
@@ -114,6 +113,118 @@ BENCHMARK_REGISTER_F(AllocationRuntimeFixture, small_allocate_free_unchecked)
     ->Arg(64)
     ->Arg(1024)
     ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture,
+                   prepared_medium_allocate_free_unchecked)
+(benchmark::State &state) {
+  if (!ready_ || size_ <= NALLOC_SIZE_CLASS_SMALL_LIMIT ||
+      size_ > nalloc_allocation_policy_medium_limit(runtime_.policy)) {
+    state.SkipWithError("allocation-runtime prepared-medium setup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::uintptr_t address = 0U;
+    const nalloc_allocation_result allocated =
+        nalloc_allocation_allocate_unchecked(&runtime_, &thread_, size_, 16U,
+                                             &address);
+    benchmark::DoNotOptimize(address);
+    const nalloc_allocation_result freed =
+        nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, address);
+    if (allocated.outcome != NALLOC_DISPATCH_OK ||
+        freed.outcome != NALLOC_DISPATCH_OK) {
+      state.SkipWithError("prepared medium lifecycle failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture,
+                     prepared_medium_allocate_free_unchecked)
+    ->Arg(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1)
+    ->Arg((1 << 16) + 1)
+    ->Arg((1 << 17) + 1)
+    ->Arg((1 << 18) + 1)
+    ->Arg((1 << 19) + 1)
+    ->Arg((1 << 20) - 1);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture,
+                   prepared_large_allocate_free_unchecked)
+(benchmark::State &state) {
+  if (!ready_ ||
+      size_ <= nalloc_allocation_policy_medium_limit(runtime_.policy)) {
+    state.SkipWithError("allocation-runtime prepared-large setup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::uintptr_t address = 0U;
+    const nalloc_allocation_result allocated =
+        nalloc_allocation_allocate_unchecked(&runtime_, &thread_, size_, 16U,
+                                             &address);
+    benchmark::DoNotOptimize(address);
+    const nalloc_allocation_result freed =
+        nalloc_allocation_deallocate_unchecked(&runtime_, &thread_, address);
+    if (allocated.outcome != NALLOC_DISPATCH_OK ||
+        freed.outcome != NALLOC_DISPATCH_OK) {
+      state.SkipWithError("prepared large lifecycle failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture,
+                     prepared_large_allocate_free_unchecked)
+    ->Arg((1 << 20) + 1)
+    ->Arg(2 << 20)
+    ->Arg(4 << 20)
+    ->Arg(16 << 20);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture,
+                   prepared_large_batch_allocate_free_unchecked)
+(benchmark::State &state) {
+  constexpr std::size_t batch_size = 16U;
+  if (!ready_ ||
+      size_ <= nalloc_allocation_policy_medium_limit(runtime_.policy)) {
+    state.SkipWithError("allocation-runtime prepared-large batch setup failed");
+    return;
+  }
+  std::array<std::uintptr_t, batch_size> addresses{};
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    std::size_t allocated_count = 0U;
+    for (; allocated_count < addresses.size(); ++allocated_count) {
+      const nalloc_allocation_result allocated =
+          nalloc_allocation_allocate_unchecked(&runtime_, &thread_, size_, 16U,
+                                               &addresses[allocated_count]);
+      benchmark::DoNotOptimize(addresses[allocated_count]);
+      if (allocated.outcome != NALLOC_DISPATCH_OK) {
+        break;
+      }
+    }
+    const bool allocated_all = allocated_count == addresses.size();
+    bool freed_all = true;
+    while (allocated_count != 0U) {
+      --allocated_count;
+      const nalloc_allocation_result freed =
+          nalloc_allocation_deallocate_unchecked(&runtime_, &thread_,
+                                                 addresses[allocated_count]);
+      freed_all = freed_all && freed.outcome == NALLOC_DISPATCH_OK;
+    }
+    if (!allocated_all || !freed_all) {
+      state.SkipWithError("prepared large batch lifecycle failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() *
+                          static_cast<std::int64_t>(batch_size));
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture,
+                     prepared_large_batch_allocate_free_unchecked)
+    ->Arg((1 << 20) + 1);
 
 BENCHMARK_DEFINE_F(AllocationRuntimeFixture, usable_size_metadata_only)
 (benchmark::State &state) {

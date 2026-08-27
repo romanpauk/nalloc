@@ -7,6 +7,7 @@
 #include "nalloc/internal/base.h"
 #include "nalloc/internal/generated/descriptor_layout.h"
 #include "nalloc/internal/id.h"
+#include "nalloc/internal/prepared_run.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -16,11 +17,11 @@ typedef uint8_t nalloc_page_kind;
 
 #define NALLOC_PAGE_KIND_UNUSED UINT8_C(0)
 #define NALLOC_PAGE_KIND_SLAB UINT8_C(1)
-#define NALLOC_PAGE_KIND_PAGE_RUN UINT8_C(2)
 #define NALLOC_PAGE_KIND_LARGE UINT8_C(3)
 #define NALLOC_PAGE_KIND_INTERNAL_GUARD UINT8_C(4)
 #define NALLOC_PAGE_KIND_RETAINED UINT8_C(5)
 #define NALLOC_PAGE_KIND_QUARANTINED UINT8_C(6)
+#define NALLOC_PAGE_KIND_PREPARED_RUN UINT8_C(8)
 
 /* Live descriptors carry the physical state that retirement must preserve.
  * The bit positions are common to slab and span flag fields. */
@@ -47,14 +48,32 @@ typedef struct {
 
 typedef struct {
   nalloc_page_id anchor;
-  uint32_t page_count;
-  uint8_t flags;
-} nalloc_span_descriptor_fields;
-
-typedef struct {
-  nalloc_page_id anchor;
   uint8_t flags;
 } nalloc_large_descriptor_fields;
+
+typedef struct {
+  uint64_t requested_size;
+  uint32_t page_count;
+  uint8_t flags;
+} nalloc_prepared_run_descriptor_fields;
+
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_SHIFT UINT32_C(4)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_BITS UINT32_C(20)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_MASK                         \
+  (UINT64_C(0xfffff) << NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_SHIFT)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_SHIFT UINT32_C(24)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_BITS UINT32_C(32)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_MASK                            \
+  (UINT64_C(0xffffffff) << NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_SHIFT)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_SHIFT UINT32_C(56)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_BITS UINT32_C(2)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_MASK                              \
+  (UINT64_C(0x3) << NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_SHIFT)
+#define NALLOC_DESCRIPTOR_PREPARED_RUN_RESERVED_MASK                           \
+  (~(NALLOC_DESCRIPTOR_KIND_MASK |                                             \
+     NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_MASK |                          \
+     NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_MASK |                             \
+     NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_MASK))
 
 #define NALLOC_DESCRIPTOR_KIND_MASK                                            \
   (NALLOC_DESCRIPTOR_KIND_VALUE_MASK << NALLOC_DESCRIPTOR_KIND_SHIFT)
@@ -94,6 +113,11 @@ static_assert((NALLOC_DESCRIPTOR_KIND_MASK |
                NALLOC_DESCRIPTOR_SPAN_ANCHOR_MASK |
                NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_MASK |
                NALLOC_DESCRIPTOR_SPAN_FLAGS_MASK) == UINT64_MAX);
+static_assert((NALLOC_DESCRIPTOR_KIND_MASK |
+               NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_MASK |
+               NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_MASK |
+               NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_MASK |
+               NALLOC_DESCRIPTOR_PREPARED_RUN_RESERVED_MASK) == UINT64_MAX);
 #else
 _Static_assert(sizeof(nalloc_page_descriptor) == NALLOC_DESCRIPTOR_BYTES,
                "page descriptors must remain eight bytes");
@@ -109,12 +133,19 @@ _Static_assert((NALLOC_DESCRIPTOR_KIND_MASK |
                 NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_MASK |
                 NALLOC_DESCRIPTOR_SPAN_FLAGS_MASK) == UINT64_MAX,
                "span descriptor fields must consume 64 bits");
+_Static_assert((NALLOC_DESCRIPTOR_KIND_MASK |
+                NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_MASK |
+                NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_MASK |
+                NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_MASK |
+                NALLOC_DESCRIPTOR_PREPARED_RUN_RESERVED_MASK) == UINT64_MAX,
+               "prepared-run descriptor fields must cover 64 bits");
 #endif
 
 bool nalloc_page_descriptor_make_slab(nalloc_slab_descriptor_fields fields,
                                       nalloc_page_descriptor *descriptor);
-bool nalloc_page_descriptor_make_page_run(nalloc_span_descriptor_fields fields,
-                                          nalloc_page_descriptor *descriptor);
+bool nalloc_page_descriptor_make_prepared_run(
+    nalloc_prepared_run_descriptor_fields fields,
+    nalloc_page_descriptor *descriptor);
 bool nalloc_page_descriptor_make_large(nalloc_large_descriptor_fields fields,
                                        nalloc_page_descriptor *descriptor);
 bool nalloc_page_descriptor_is_canonical(nalloc_page_descriptor descriptor);
@@ -210,6 +241,43 @@ static inline uint8_t
 nalloc_page_descriptor_span_flags(nalloc_page_descriptor descriptor) {
   return (uint8_t)((descriptor.bits >> NALLOC_DESCRIPTOR_SPAN_FLAGS_SHIFT) &
                    NALLOC_DESCRIPTOR_SPAN_FLAGS_VALUE_MASK);
+}
+
+/* Refill established page-count/request bounds and descriptor accessibility.
+ * The repeated medium path uses this single external publication store. */
+static inline nalloc_page_descriptor
+nalloc_page_descriptor_make_prepared_run_unchecked(uint32_t page_count,
+                                                   size_t requested_size,
+                                                   uint8_t flags) {
+  return nalloc_page_descriptor_from_raw(
+      NALLOC_PAGE_KIND_PREPARED_RUN |
+      ((uint64_t)(page_count - UINT32_C(1))
+       << NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_SHIFT) |
+      ((uint64_t)((uint32_t)(requested_size - (size_t)1U))
+       << NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_SHIFT) |
+      ((uint64_t)flags << NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_SHIFT));
+}
+
+static inline uint32_t nalloc_page_descriptor_prepared_run_page_count(
+    nalloc_page_descriptor descriptor) {
+  return (uint32_t)(((descriptor.bits &
+                      NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_MASK) >>
+                     NALLOC_DESCRIPTOR_PREPARED_RUN_PAGE_COUNT_SHIFT) +
+                    UINT64_C(1));
+}
+
+static inline uint64_t nalloc_page_descriptor_prepared_run_requested_size(
+    nalloc_page_descriptor descriptor) {
+  return ((descriptor.bits & NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_MASK) >>
+          NALLOC_DESCRIPTOR_PREPARED_RUN_REQUEST_SHIFT) +
+         UINT64_C(1);
+}
+
+static inline uint8_t
+nalloc_page_descriptor_prepared_run_flags(nalloc_page_descriptor descriptor) {
+  return (
+      uint8_t)((descriptor.bits & NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_MASK) >>
+               NALLOC_DESCRIPTOR_PREPARED_RUN_FLAGS_SHIFT);
 }
 
 #ifdef __cplusplus

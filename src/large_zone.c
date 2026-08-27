@@ -1,7 +1,5 @@
 #include "nalloc/internal/large_zone.h"
 
-#include "nalloc/internal/atomic_slot_claim.h"
-
 const nalloc_large_zone_record
     nalloc_large_zone_records[NALLOC_LARGE_ZONE_COUNT] = {
 #include "nalloc/internal/generated/large_zone_data.inc"
@@ -54,16 +52,13 @@ bool nalloc_large_zone_map_checked(size_t size, size_t alignment,
       alignment > (size_t)NALLOC_LARGE_ZONE_MAX_BYTES) {
     return false;
   }
-  for (uint8_t index = 0U; index < NALLOC_LARGE_ZONE_COUNT; ++index) {
-    const nalloc_large_zone_record *const record =
-        nalloc_large_zone_record_for(nalloc_large_zone_id_make(index));
-    if (nalloc_large_zone_usable_bytes(record) >= size &&
-        nalloc_large_zone_stride_bytes(record) % alignment == 0U) {
-      *zone = nalloc_large_zone_id_make(index);
-      return true;
-    }
+  const nalloc_large_zone_id mapped =
+      nalloc_large_zone_map_unchecked(size, alignment);
+  if (!nalloc_large_zone_id_is_valid(mapped)) {
+    return false;
   }
-  return false;
+  *zone = mapped;
+  return true;
 }
 
 static bool
@@ -140,7 +135,7 @@ bool nalloc_large_zone_group_try_claim(nalloc_large_zone_group *group,
                              << NALLOC_CHUNK_PAGE_SHIFT;
   const uint32_t stride_pages = (uint32_t)group->stride_chunks
                                 << NALLOC_CHUNK_PAGE_SHIFT;
-  if (!nalloc_atomic_slot_claim_try_mapped_unchecked(
+  if (!nalloc_unit_slab_claim_shared_fixed_unchecked(
           group->available_words, &group->nonempty_word_mask,
           group->extent_count, group->word_count, start_extent.value, base_page,
           stride_pages, &anchor_page->value)) {
@@ -148,6 +143,31 @@ bool nalloc_large_zone_group_try_claim(nalloc_large_zone_group *group,
   }
   claimed_extent->value =
       (uint16_t)((anchor_page->value - base_page) / stride_pages);
+  return true;
+}
+
+bool nalloc_large_zone_group_claim_following(nalloc_large_zone_group *group,
+                                             nalloc_extent_id first_extent,
+                                             uint16_t requested_count,
+                                             uint16_t *claimed_count) {
+  if (!nalloc_large_zone_group_context_is_valid(group) ||
+      !nalloc_extent_id_is_valid(first_extent) || claimed_count == NULL ||
+      requested_count == 0U ||
+      requested_count > NALLOC_LARGE_ZONE_GROUP_CAPACITY ||
+      first_extent.value >= group->extent_count) {
+    return false;
+  }
+  uint16_t count = 1U;
+  while (count < requested_count &&
+         count < (uint16_t)(group->extent_count - first_extent.value)) {
+    const uint16_t extent = (uint16_t)(first_extent.value + count);
+    if (!nalloc_unit_slab_claim_shared_fixed_exact_unchecked(
+            group->available_words, &group->nonempty_word_mask, extent)) {
+      break;
+    }
+    ++count;
+  }
+  *claimed_count = count;
   return true;
 }
 

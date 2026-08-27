@@ -20,8 +20,6 @@ typedef uint8_t nalloc_owner_domain_result;
 #define NALLOC_OWNER_DOMAIN_OK UINT8_C(0)
 #define NALLOC_OWNER_DOMAIN_UNAVAILABLE UINT8_C(1)
 #define NALLOC_OWNER_DOMAIN_NOT_EMPTY UINT8_C(2)
-#define NALLOC_OWNER_DOMAIN_PENDING UINT8_C(3)
-#define NALLOC_OWNER_DOMAIN_RETRYABLE UINT8_C(4)
 #define NALLOC_OWNER_DOMAIN_QUARANTINED UINT8_C(5)
 #define NALLOC_OWNER_DOMAIN_INVALID UINT8_C(6)
 
@@ -56,9 +54,8 @@ nalloc_owner_domain_register(const nalloc_node_pool *pool,
                              const nalloc_geometry_layout *layout,
                              uint16_t start_local, nalloc_owner_domain *domain);
 
-/* The owner must first retire every chunk and reconcile every returned run.
- * Close never waits for a publisher: PENDING/RETRYABLE preserve the exact
- * domain for a later caller-driven attempt. */
+/* The owner must first retire every chunk and reconcile every external return.
+ * Close completes with two exact state transitions and never waits. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_domain_result
 nalloc_owner_domain_close(const nalloc_node_pool *pool,
                           const nalloc_geometry_layout *layout,

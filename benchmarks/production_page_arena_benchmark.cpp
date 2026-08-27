@@ -97,15 +97,14 @@ public:
                  .outcome == NALLOC_PAGE_ARENA_OK;
     if (ready_) {
       nalloc_page_id page = nalloc_page_id_invalid();
-      nalloc_page_descriptor descriptor{};
+      nalloc_descriptor_span_free_state free_state =
+          NALLOC_DESCRIPTOR_SPAN_FRESH;
       ready_ =
           nalloc_page_arena_allocate_run(&arena_, &layout_, 0U, 1U, &page) &&
-          nalloc_page_descriptor_make_page_run({page, 1U, 0U}, &descriptor) &&
-          nalloc_page_arena_publish_reserved_run(&arena_, &layout_, backend_,
-                                                 page, 1U, descriptor)
+          nalloc_page_arena_prepare_reserved_run(&arena_, &layout_, backend_,
+                                                 page, 1U, &free_state)
                   .outcome == NALLOC_PAGE_ARENA_OK &&
-          nalloc_page_arena_release_described_run_checked(&arena_, &layout_,
-                                                          page, 1U);
+          nalloc_page_arena_release_run_checked(&arena_, &layout_, page, 1U);
     }
   }
 
@@ -174,8 +173,10 @@ BENCHMARK_DEFINE_F(PageArenaFixture, descriptor_span_publish_retire)
   const auto page_count = static_cast<std::uint16_t>(state.range(0));
   const nalloc_page_id first = nalloc_page_id_make(0U);
   nalloc_page_descriptor descriptor{};
-  if (!nalloc_page_descriptor_make_page_run({first, page_count, 0U},
-                                            &descriptor)) {
+  if (!nalloc_page_descriptor_make_slab({arena_.owner,
+                                         nalloc_chunk_page_id_make(0U),
+                                         nalloc_class_id_make(0U), 0U, 0U},
+                                        &descriptor)) {
     state.SkipWithError("descriptor construction failed");
     return;
   }
@@ -203,14 +204,8 @@ BENCHMARK_DEFINE_F(PageArenaFixture, retained_span_state_capture)
   }
   const auto page_count = static_cast<std::uint16_t>(state.range(0));
   const nalloc_page_id first = nalloc_page_id_make(0U);
-  nalloc_page_descriptor descriptor{};
-  if (!nalloc_page_descriptor_make_page_run(
-          {first, page_count, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
-          &descriptor) ||
-      !nalloc_descriptor_span_publish_checked(&layout_, first, page_count,
-                                              descriptor) ||
-      !nalloc_descriptor_span_retire_checked(&layout_, first, page_count,
-                                             descriptor)) {
+  if (!nalloc_descriptor_span_mark_retained_checked(&layout_, first,
+                                                    page_count)) {
     state.SkipWithError("retained descriptor setup failed");
     return;
   }
@@ -236,8 +231,9 @@ BENCHMARK_DEFINE_F(PageArenaFixture, fully_committed_chunk_validation)
   }
   const nalloc_page_id first = nalloc_page_id_make(0U);
   nalloc_page_descriptor descriptor{};
-  if (!nalloc_page_descriptor_make_page_run(
-          {first, NALLOC_CHUNK_PAGES, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
+  if (!nalloc_page_descriptor_make_slab(
+          {arena_.owner, nalloc_chunk_page_id_make(0U),
+           nalloc_class_id_make(0U), 0U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
           &descriptor) ||
       !nalloc_descriptor_span_publish_checked(&layout_, first,
                                               NALLOC_CHUNK_PAGES, descriptor)) {
@@ -257,39 +253,6 @@ BENCHMARK_DEFINE_F(PageArenaFixture, fully_committed_chunk_validation)
   state.SetItemsProcessed(state.iterations() * NALLOC_CHUNK_PAGES);
 }
 
-BENCHMARK_DEFINE_F(PageArenaFixture, described_run_allocate_release)
-(benchmark::State &state) {
-  if (!ready_) {
-    state.SkipWithError("platform arena setup failed");
-    return;
-  }
-  const auto page_count = static_cast<std::uint16_t>(state.range(0));
-  for (auto ignored : state) {
-    static_cast<void>(ignored);
-    nalloc_page_id page = nalloc_page_id_invalid();
-    nalloc_page_descriptor descriptor{};
-    const bool allocated = nalloc_page_arena_allocate_run(&arena_, &layout_, 0U,
-                                                          page_count, &page);
-    const bool constructed =
-        allocated && nalloc_page_descriptor_make_page_run(
-                         {page, page_count, 0U}, &descriptor);
-    const bool published =
-        constructed &&
-        nalloc_page_arena_publish_reserved_run(&arena_, &layout_, backend_,
-                                               page, page_count, descriptor)
-                .outcome == NALLOC_PAGE_ARENA_OK;
-    const bool released =
-        published && nalloc_page_arena_release_described_run_checked(
-                         &arena_, &layout_, page, page_count);
-    benchmark::DoNotOptimize(page.value);
-    if (!released) {
-      state.SkipWithError("described arena operation failed");
-      break;
-    }
-  }
-  state.SetItemsProcessed(state.iterations() * page_count);
-}
-
 BENCHMARK_DEFINE_F(PageArenaFixture, retained_run_decommit_recommit)
 (benchmark::State &state) {
   if (!ready_) {
@@ -306,19 +269,18 @@ BENCHMARK_DEFINE_F(PageArenaFixture, retained_run_decommit_recommit)
   const std::uintptr_t payload =
       nalloc_geometry_page_address_unchecked(&layout_.geometry, first);
   const std::size_t bytes = layout_.page_size * page_count;
-  nalloc_page_descriptor descriptor{};
   const auto prepare_retained = [&] {
+    nalloc_descriptor_span_free_state free_state = NALLOC_DESCRIPTOR_SPAN_FRESH;
     return nalloc_page_arena_claim_run_checked(&arena_, &layout_, first,
                                                page_count) &&
-           nalloc_vm_commit(backend_, payload, bytes) == NALLOC_VM_OK &&
-           nalloc_page_descriptor_make_page_run(
-               {first, page_count, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
-               &descriptor) &&
-           nalloc_page_arena_publish_prepared_run(&arena_, &layout_, first,
-                                                  page_count, descriptor)
+           nalloc_page_arena_prepare_reserved_run(
+               &arena_, &layout_, backend_, first, page_count, &free_state)
                    .outcome == NALLOC_PAGE_ARENA_OK &&
-           nalloc_page_arena_release_described_run_checked(&arena_, &layout_,
-                                                           first, page_count);
+           nalloc_vm_commit(backend_, payload, bytes) == NALLOC_VM_OK &&
+           nalloc_descriptor_span_mark_retained_checked(&layout_, first,
+                                                        page_count) &&
+           nalloc_page_arena_release_run_checked(&arena_, &layout_, first,
+                                                 page_count);
   };
   if (!prepare_retained()) {
     state.SkipWithError("retained run setup failed");
@@ -359,16 +321,14 @@ BENCHMARK_DEFINE_F(PageArenaFixture, retention_policy_no_work_scan)
       return;
     }
     nalloc_page_id page = nalloc_page_id_invalid();
-    nalloc_page_descriptor descriptor{};
+    nalloc_descriptor_span_free_state free_state = NALLOC_DESCRIPTOR_SPAN_FRESH;
     if (!nalloc_geometry_chunk_first_page_checked(&layout_.geometry, chunk,
                                                   &page) ||
         !nalloc_page_arena_claim_run_checked(&arena_, &layout_, page, 1U) ||
-        !nalloc_page_descriptor_make_page_run({page, 1U, 0U}, &descriptor) ||
-        nalloc_page_arena_publish_reserved_run(&arena_, &layout_, backend_,
-                                               page, 1U, descriptor)
+        nalloc_page_arena_prepare_reserved_run(&arena_, &layout_, backend_,
+                                               page, 1U, &free_state)
                 .outcome != NALLOC_PAGE_ARENA_OK ||
-        !nalloc_page_arena_release_described_run_checked(&arena_, &layout_,
-                                                         page, 1U)) {
+        !nalloc_page_arena_release_run_checked(&arena_, &layout_, page, 1U)) {
       state.SkipWithError("policy scan descriptor setup failed");
       return;
     }
@@ -406,20 +366,19 @@ BENCHMARK_DEFINE_F(PageArenaFixture, retention_policy_whole_chunk_lifecycle)
   const std::uintptr_t payload =
       nalloc_geometry_page_address_unchecked(&layout_.geometry, first);
   const std::size_t bytes = layout_.page_size * NALLOC_CHUNK_PAGES;
-  nalloc_page_descriptor descriptor{};
   const auto prepare_retained = [&] {
+    nalloc_descriptor_span_free_state free_state = NALLOC_DESCRIPTOR_SPAN_FRESH;
     return nalloc_page_arena_claim_run_checked(&arena_, &layout_, first,
                                                NALLOC_CHUNK_PAGES) &&
-           nalloc_vm_commit(backend_, payload, bytes) == NALLOC_VM_OK &&
-           nalloc_page_descriptor_make_page_run(
-               {first, NALLOC_CHUNK_PAGES,
-                NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
-               &descriptor) &&
-           nalloc_page_arena_publish_prepared_run(
-               &arena_, &layout_, first, NALLOC_CHUNK_PAGES, descriptor)
+           nalloc_page_arena_prepare_reserved_run(&arena_, &layout_, backend_,
+                                                  first, NALLOC_CHUNK_PAGES,
+                                                  &free_state)
                    .outcome == NALLOC_PAGE_ARENA_OK &&
-           nalloc_page_arena_release_described_run_checked(
-               &arena_, &layout_, first, NALLOC_CHUNK_PAGES);
+           nalloc_vm_commit(backend_, payload, bytes) == NALLOC_VM_OK &&
+           nalloc_descriptor_span_mark_retained_checked(&layout_, first,
+                                                        NALLOC_CHUNK_PAGES) &&
+           nalloc_page_arena_release_run_checked(&arena_, &layout_, first,
+                                                 NALLOC_CHUNK_PAGES);
   };
   if (!prepare_retained()) {
     state.SkipWithError("policy lifecycle retained setup failed");
@@ -457,11 +416,6 @@ BENCHMARK_REGISTER_F(PageArenaFixture, retained_span_state_capture)
     ->Arg(32)
     ->Arg(NALLOC_CHUNK_PAGES);
 BENCHMARK_REGISTER_F(PageArenaFixture, fully_committed_chunk_validation);
-BENCHMARK_REGISTER_F(PageArenaFixture, described_run_allocate_release)
-    ->Arg(1)
-    ->Arg(8)
-    ->Arg(32)
-    ->Arg(NALLOC_CHUNK_PAGES);
 BENCHMARK_REGISTER_F(PageArenaFixture, retained_run_decommit_recommit)
     ->Arg(1)
     ->Arg(32)

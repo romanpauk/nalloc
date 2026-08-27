@@ -132,8 +132,9 @@ The core archive grows from 65,580/73,389 to 67,048/75,329 text bytes with
 GCC/Clang, a 1,468/1,940-byte increase. `bitmap.c` remains 1,668/1,572 bytes;
 the incremental code is routing, validation/drain composition, and the refill
 boundary. At this checkpoint persistent metadata remained 64 remote bytes per
-slab and 416 bytes per allocator thread; current owner state is 424 bytes after
-the later biased-reference entry layout.
+slab and 416 bytes per allocator thread; biased-reference/prepared-medium state
+later reached 432 bytes, and the current variable-large composition is 456
+bytes.
 
 GCC and Clang AArch64 assembly for
 `nalloc_small_deallocate_routed_unchecked` performs descriptor arithmetic/load,

@@ -142,22 +142,21 @@ protected:
   bool retain(nalloc_page_id first, std::uint16_t page_count) {
     std::uintptr_t payload = 0U;
     std::size_t bytes = 0U;
-    nalloc_page_descriptor descriptor{};
+    nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_FRESH;
     return nalloc_page_arena_claim_run_checked(&arena_, &layout_, first,
                                                page_count) &&
+           nalloc_page_arena_prepare_reserved_run(&arena_, &layout_, backend_,
+                                                  first, page_count, &state)
+                   .outcome == NALLOC_PAGE_ARENA_OK &&
            nalloc_geometry_page_address_checked(&layout_.geometry, first,
                                                 &payload) &&
            nalloc_size_multiply_checked(layout_.page_size, page_count,
                                         &bytes) &&
            nalloc_vm_commit(backend_, payload, bytes) == NALLOC_VM_OK &&
-           nalloc_page_descriptor_make_page_run(
-               {first, page_count, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED},
-               &descriptor) &&
-           nalloc_page_arena_publish_reserved_run(&arena_, &layout_, backend_,
-                                                  first, page_count, descriptor)
-                   .outcome == NALLOC_PAGE_ARENA_OK &&
-           nalloc_page_arena_release_described_run_checked(&arena_, &layout_,
-                                                           first, page_count);
+           nalloc_descriptor_span_mark_retained_checked(&layout_, first,
+                                                        page_count) &&
+           nalloc_page_arena_release_run_checked(&arena_, &layout_, first,
+                                                 page_count);
   }
 
   nalloc_page_kind kind(nalloc_page_id page) {

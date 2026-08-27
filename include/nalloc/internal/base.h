@@ -7,6 +7,7 @@
 
 #if defined(_MSC_VER)
 #define NALLOC_ALIGNAS(bytes) __declspec(align(bytes))
+#define NALLOC_ALWAYS_INLINE __forceinline
 #define NALLOC_NOINLINE __declspec(noinline)
 #define NALLOC_COLD
 #define NALLOC_LIKELY(condition) (condition)
@@ -16,6 +17,7 @@
 #else
 #define NALLOC_ALIGNAS(bytes) _Alignas(bytes)
 #endif
+#define NALLOC_ALWAYS_INLINE inline __attribute__((always_inline))
 #define NALLOC_NOINLINE __attribute__((noinline))
 #define NALLOC_COLD __attribute__((cold))
 #define NALLOC_LIKELY(condition) __builtin_expect(!!(condition), 1)
@@ -25,6 +27,7 @@
 #else
 #define NALLOC_ALIGNAS(bytes) _Alignas(bytes)
 #endif
+#define NALLOC_ALWAYS_INLINE inline
 #define NALLOC_NOINLINE
 #define NALLOC_COLD
 #define NALLOC_LIKELY(condition) (condition)

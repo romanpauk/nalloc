@@ -1,7 +1,8 @@
 # Phase 7 Linux preload bootstrap
 
-Status: constrained `libnalloc.so` with zero-default prepared allocation and
-return lanes implemented, 2026-08-25
+Status: constrained `libnalloc.so` with zero-default prepared small lanes and
+one prepared-run model for medium and variable-run large allocation,
+2026-08-27
 
 ## Change contract
 
@@ -26,10 +27,10 @@ Mutation and cache-line ownership:
 - The process state and the relaxed thread-slot hint occupy separate cache
   lines. The slot hint pays one RMW per registering thread, never per
   allocation.
-- Each registered thread exclusively mutates 448 bytes of initial-exec TLS:
-  the pointer-free 424-byte `nalloc_thread` state plus one 24-byte prepared return
-  lane. Existing isolated remote-return records remain the only shared slab
-  free target.
+- Each registered thread exclusively mutates 480 bytes of initial-exec TLS:
+  the pointer-free 456-byte `nalloc_thread` state plus one 24-byte prepared
+  return lane. Existing isolated remote-return records remain the only shared
+  free targets.
 - The process composition root lives in the DSO's private data mapping. Node,
   geometry, and allocation metadata remain in their existing separately mapped
   guarded regions. Nothing is added to payload pages.
@@ -38,7 +39,7 @@ Input dimensions and production ceilings:
 
 - The first DSO is Linux-only and startup-preload-only.
 - One process runtime is 1,024 bytes on the supported 64-bit ABI. Each thread
-  adds 448 bytes of TLS state.
+  adds 480 bytes of TLS state.
 - The 4-KiB G1 bootstrap commits exactly 404 KiB of external allocator
   metadata: the 12-KiB geometry root, 120-KiB node pool, 256-KiB registry
   plane, one 4-KiB registry commit-state page, and 12-KiB large pool. It commits
@@ -56,6 +57,21 @@ Common-path atomics, locks, OS calls, and payload accesses:
   and address arithmetic. It has no lifecycle-state branch, singleton atomic,
   lock, or OS call on a prepared hit. Zero-filled unregistered TLS naturally
   fails this attempt and reaches registration out of line.
+- A medium request then compares its page count with one owner-local remaining-
+  range value. On a fit it advances the page-ID cursor, publishes one external
+  run-start descriptor, and constructs the address. Zero-filled medium state
+  is exhausted without a registration branch; insufficient capacity or first
+  preparation transitions out of line. A prepared medium consume has no call,
+  atomic, OS operation, or payload access.
+- A large request consumes an exact page-rounded run from one 20-byte
+  owner-local `(next page, remaining pages, container, candidates, live)`
+  record. Ordinary alignment needs only the capacity comparison; over-alignment
+  adds bounded address rounding. A hit has no zone lookup, atomic, OS call,
+  descriptor validation, or payload access. Exhaustion drains/selects at most
+  four inactive containers before a fallible backing-container/VM transition.
+- Same-owner variable-run free updates only the start segment's owner bitmap;
+  cross-owner free performs one release OR in the separate remote line and
+  does not access payload.
 - Same-owner `free` first consumes a prepared recent-slab lane. A miss consumes
   the slab's published dense page descriptor in an out-of-line route. Neither
   path has an atomic, lock, OS call, or payload access. Cross-owner slab free
@@ -308,7 +324,7 @@ layouts, footprint, and limitations are recorded in
 
 ## Zero-default prepared allocation epoch
 
-The current iteration removes thread-lifecycle checks and bitmap mutation from
+This checkpoint removes thread-lifecycle checks and bitmap mutation from
 the repeated small-allocation dependency chain. The C40 class table is followed
 by one permanent non-small sentinel. Each TLS active entry is a biased reference:
 zero means exhausted and `page_id + 1` means live. Therefore freshly zeroed,
@@ -379,19 +395,65 @@ The final 440-test development, 439-test ASan+UBSan, and 439-test TSan suites
 pass. Dependency-aware clang-tidy, clang-format, dependency-free Release,
 MinGW Windows x64, and GCC/Clang Release assembly gates also pass.
 
+## Prepared medium epoch
+
+The current production checkpoint adds one eight-byte `(next page ID,
+remaining pages)` record after the small active table. The first medium request
+prepares a complete isolated ordinary chunk. Repeated allocations consume any
+classified run length while it fits the contiguous remainder. The hot attempt
+has one capacity branch and no requested-size key, bitmap scan, atomic, OS call,
+or payload access. Same-owner free sets one external returned-start bit; remote
+free performs one isolated release OR. Exhaustion releases an unusable tail,
+drains returned starts, and prepares/selects another range out of line. Zero TLS
+is the naturally exhausted state.
+
+That checkpoint retained the 432-byte `nalloc_thread` and 456-byte preload TLS
+ceilings. The unified variable-large record adds only 20 bytes, making the
+current ceilings 456 and 480 bytes while keeping the small and medium hot
+offsets unchanged.
+The prior fixed-stride numbers remain historical experiment evidence in
+[prepared-span.md](prepared-span.md); they do not measure the variable-run
+production implementation and must not be used as its result. Equivalent
+Release comparison, hot assembly, `.text`, RSS, fault, and mixed-size evidence
+for the variable-run implementation remains required. See
+[prepared-medium-range.md](prepared-medium-range.md) and
+[unit-slab.md](unit-slab.md).
+
+## Variable-run large epoch
+
+The current public `malloc` body page-rounds a large request and attempts the
+same prepared-run pattern as medium against a distinct 20-byte large record.
+Zero TLS naturally has an exhausted container reference; first use and ordinary
+exhaustion share the out-of-line transition without testing registration state.
+The prepared hit consumes exact pages, publishes one external run-start
+descriptor, and reconstructs the address. Returned holes are not checked or
+repaired until the prepared tail cannot satisfy a request.
+
+The former fixed-cell checkpoint measured a noisy WSL2 batch-one median of
+22.6 ns/pair at 1,048,577 bytes and added 304 TLS bytes. Those results describe
+retired code and are retained only as comparison history. The current record
+adds 20 bytes over the post-medium thread state, and the old fixed-cell/direct
+production APIs, dispatch, tests, and benchmark have been removed. New Release
+assembly, `.text`, latency, RSS, fault, and mixed-size measurements are required
+before accepting the replacement. Historical raw output remains in
+[`2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt).
+
 ## Next performance checkpoints
 
-1. Prototype an upper-class prepared-capacity/refill policy against the exact
-   class matrix. Evaluate by slab slot-count bands and reject any design that
-   slows the batch-1 hit or adds a common-path state/regime branch.
+1. Measure the variable-run medium epoch against the historical fixed-stride
+   and baseline paths at exact-size, mixed-size, rollover, and returned-hole
+   workloads. Reject it if the extra descriptor store or full-chunk commitment
+   loses the cycles/RSS/fault objective.
 2. Add multithread local scaling and producer/consumer remote-free child
    workloads, then compare system, jemalloc, mimalloc, and TCMalloc when it is
    locally available.
 3. Test prepared capacity/representation against randomized and realistic size
    and lifetime distributions; retain a class-specific variant only when both
    cycles and metadata working set justify it.
-4. Evaluate larger slab shapes for one-/few-slot upper classes against cycles,
-   retained/committed/RSS bytes, page faults, and DSO `.text`.
+4. Measure variable-run large containers at prepared hit, exhaustion, inactive
+   reuse, cross-thread return, RSS, and fault boundaries. Compare exact-size
+   containers with the current `max(request, 16 MiB)` backing policy and tune
+   only with cycle and physical-working-set evidence.
 5. Continue entry-path specialization only when cycles and DSO `.text` both
    justify it; retired-instruction reduction alone is insufficient.
 

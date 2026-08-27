@@ -45,6 +45,12 @@ nalloc_descriptor_span_prepare(const nalloc_geometry_layout *layout,
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_free_state_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count, nalloc_descriptor_span_free_state *state);
+/* The caller owns a complete reserved span and has successfully committed its
+ * payload. This converts only free UNUSED/RETAINED descriptors to RETAINED;
+ * complete validation precedes mutation. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_mark_retained_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    uint16_t page_count);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_publish_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count, nalloc_page_descriptor descriptor);
@@ -61,13 +67,6 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_finish_decommit_checked(
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_abort_decommit_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count);
-/* Owner-exclusive live page-run shape replacement. The complete old span and,
- * on growth, the complete free suffix are validated before any descriptor is
- * changed. A released committed suffix becomes retained. */
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_resize_checked(
-    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
-    uint16_t old_page_count, nalloc_page_descriptor old_descriptor,
-    uint16_t new_page_count, nalloc_page_descriptor new_descriptor);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_descriptor_span_quarantine_checked(const nalloc_geometry_layout *layout,
                                           nalloc_page_id first_page,

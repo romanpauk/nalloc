@@ -5,10 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "nalloc/internal/atomic_slot_claim.h"
 #include "nalloc/internal/base.h"
+#include "nalloc/internal/bits.h"
 #include "nalloc/internal/generated/large_zones.h"
 #include "nalloc/internal/id.h"
+#include "nalloc/internal/unit_slab.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -81,6 +82,47 @@ nalloc_large_zone_stride_bytes(const nalloc_large_zone_record *record) {
          (size_t)NALLOC_LARGE_ZONE_PAGE_BYTES;
 }
 
+/* Requires 0 < size <= the generated maximum. Generated capacities alternate
+ * 1.5x and 2x within each power-of-two octave, beginning at 64 pages. */
+static NALLOC_ALWAYS_INLINE nalloc_large_zone_id
+nalloc_large_zone_map_size_unchecked(size_t size) {
+  const size_t page_count = ((size - 1U) >> NALLOC_LARGE_ZONE_PAGE_SHIFT) + 1U;
+  const size_t minimum_pages =
+      NALLOC_LARGE_ZONE_MIN_BYTES >> NALLOC_LARGE_ZONE_PAGE_SHIFT;
+  if (page_count <= minimum_pages) {
+    return nalloc_large_zone_id_make(0U);
+  }
+  const unsigned int exponent = nalloc_size_floor_log2(page_count - 1U);
+  const unsigned int minimum_exponent = nalloc_size_floor_log2(minimum_pages);
+  const size_t lower = (size_t)1U << exponent;
+  const uint8_t upper_half = (uint8_t)(page_count > lower + (lower >> 1U));
+  return nalloc_large_zone_id_make(
+      (uint8_t)((exponent - minimum_exponent) * 2U + 1U + upper_half));
+}
+
+/* Requires nonzero size, power-of-two alignment, and both values within the
+ * generated large ceiling. The returned invalid ID is the only no-zone
+ * signal. Classification is deterministic table arithmetic and performs no
+ * structural validation. */
+static inline nalloc_large_zone_id
+nalloc_large_zone_map_unchecked(size_t size, size_t alignment) {
+  const nalloc_large_zone_id first = nalloc_large_zone_map_size_unchecked(size);
+  const size_t chunk_bytes =
+      (size_t)NALLOC_LARGE_ZONE_CHUNK_PAGES * NALLOC_LARGE_ZONE_PAGE_BYTES;
+  if (alignment <= chunk_bytes) {
+    return first;
+  }
+  for (uint8_t index = first.value; index < NALLOC_LARGE_ZONE_COUNT; ++index) {
+    const nalloc_large_zone_record *const record =
+        nalloc_large_zone_record_for(nalloc_large_zone_id_make(index));
+    if (nalloc_large_zone_usable_bytes(record) >= size &&
+        nalloc_large_zone_stride_bytes(record) % alignment == 0U) {
+      return nalloc_large_zone_id_make(index);
+    }
+  }
+  return nalloc_large_zone_id_invalid();
+}
+
 NALLOC_NOINLINE NALLOC_COLD const nalloc_large_zone_record *
 nalloc_large_zone_record_checked(nalloc_large_zone_id zone);
 NALLOC_NOINLINE NALLOC_COLD bool
@@ -98,6 +140,11 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_zone_group_initialize(
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_zone_group_try_claim(
     nalloc_large_zone_group *group, nalloc_extent_id start_extent,
     nalloc_extent_id *claimed_extent, nalloc_page_id *anchor_page);
+/* first_extent is already claimed by this transaction. Claims only its bounded
+ * following prefix and stops at the first unavailable or group-end cell. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_zone_group_claim_following(
+    nalloc_large_zone_group *group, nalloc_extent_id first_extent,
+    uint16_t requested_count, uint16_t *claimed_count);
 /* Publishes prior descriptor/head retirement before the extent becomes
  * claimable again. */
 NALLOC_NOINLINE NALLOC_COLD bool

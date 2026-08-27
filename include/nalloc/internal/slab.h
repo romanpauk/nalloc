@@ -7,6 +7,7 @@
 #include "nalloc/internal/page_arena.h"
 #include "nalloc/internal/size_class.h"
 #include "nalloc/internal/slab_plane.h"
+#include "nalloc/internal/unit_slab.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -187,7 +188,7 @@ static inline bool nalloc_slab_allocate_local_prepared_unchecked(
   nalloc_local_bitmap *const local =
       nalloc_slab_local_record_unchecked(layout, anchor);
   nalloc_slot_id slot;
-  if (!nalloc_local_bitmap_allocate_prepared(local, &slot)) {
+  if (!nalloc_unit_slab_consume_fixed_unchecked(local, &slot)) {
     return false;
   }
   const nalloc_size_class_record *const record =
@@ -236,8 +237,8 @@ nalloc_slab_return_local_unchecked(const nalloc_geometry_layout *layout,
                                    nalloc_page_id anchor, uintptr_t address) {
   const nalloc_slot_id slot =
       nalloc_slab_slot_unchecked(layout, size_class, anchor, address);
-  nalloc_local_bitmap_return(nalloc_slab_local_record_unchecked(layout, anchor),
-                             slot);
+  nalloc_unit_slab_return_fixed_local_unchecked(
+      nalloc_slab_local_record_unchecked(layout, anchor), slot);
 }
 
 #if !defined(__cplusplus)
@@ -247,7 +248,7 @@ static inline void
 nalloc_slab_return_remote_unchecked(const nalloc_geometry_layout *layout,
                                     nalloc_class_id size_class,
                                     nalloc_page_id anchor, uintptr_t address) {
-  nalloc_remote_bitmap_return_unchecked_inline(
+  nalloc_unit_slab_return_fixed_remote_unchecked_inline(
       nalloc_slab_remote_record_unchecked(layout, anchor),
       nalloc_slab_slot_unchecked(layout, size_class, anchor, address));
 }

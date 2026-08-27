@@ -20,6 +20,8 @@ extern "C" {
 #define NALLOC_BITMAP_WORD_BITS UINT16_C(64)
 #define NALLOC_BITMAP_MAX_WORDS UINT8_C(4)
 #define NALLOC_BITMAP_MAX_SLOTS UINT16_C(256)
+#define NALLOC_BITMAP_STORAGE_WORDS UINT8_C(8)
+#define NALLOC_BITMAP_STORAGE_SLOTS UINT16_C(512)
 #define NALLOC_BITMAP_PREPARED_CAPACITY UINT8_C(23)
 #define NALLOC_BITMAP_POLICY_PADDING_BYTES UINT8_C(4)
 
@@ -40,8 +42,7 @@ typedef _Atomic uint64_t nalloc_atomic_bitmap_word;
 
 typedef struct nalloc_remote_bitmap {
   NALLOC_ALIGNAS(64)
-  nalloc_atomic_bitmap_word returned_words[NALLOC_BITMAP_MAX_WORDS];
-  uint8_t padding[32];
+  nalloc_atomic_bitmap_word returned_words[NALLOC_BITMAP_STORAGE_WORDS];
 } nalloc_remote_bitmap;
 #endif
 
@@ -92,6 +93,13 @@ static inline uint64_t nalloc_bitmap_valid_word(uint16_t slot_count,
   }
   const uint16_t remaining = (uint16_t)(slot_count - first_slot);
   return nalloc_u64_low_bits((unsigned int)remaining);
+}
+
+/* Representation-neutral cell bit used by fixed and variable unit slabs. */
+static inline void nalloc_bitmap_return_word_unchecked(uint64_t *words,
+                                                       uint16_t cell) {
+  words[cell / NALLOC_BITMAP_WORD_BITS] |= UINT64_C(1)
+                                           << (cell % NALLOC_BITMAP_WORD_BITS);
 }
 
 bool nalloc_local_bitmap_initialize(nalloc_local_bitmap *bitmap,
@@ -189,6 +197,26 @@ nalloc_remote_bitmap_return_unchecked_inline(nalloc_remote_bitmap *bitmap,
   const uint64_t bit = UINT64_C(1) << (slot.value % NALLOC_BITMAP_WORD_BITS);
   (void)atomic_fetch_or_explicit(&bitmap->returned_words[word_index], bit,
                                  memory_order_release);
+}
+static inline uint64_t
+nalloc_remote_bitmap_return_cell_unchecked_inline(nalloc_remote_bitmap *bitmap,
+                                                  uint16_t cell) {
+  const uint8_t word_index = (uint8_t)(cell / NALLOC_BITMAP_WORD_BITS);
+  const uint64_t bit = UINT64_C(1) << (cell % NALLOC_BITMAP_WORD_BITS);
+  return atomic_fetch_or_explicit(&bitmap->returned_words[word_index], bit,
+                                  memory_order_release);
+}
+static inline uint64_t
+nalloc_remote_bitmap_take_word_unchecked(nalloc_remote_bitmap *bitmap,
+                                         uint8_t word_index) {
+  return atomic_exchange_explicit(&bitmap->returned_words[word_index],
+                                  UINT64_C(0), memory_order_acquire);
+}
+static inline uint64_t
+nalloc_remote_bitmap_load_word_unchecked(const nalloc_remote_bitmap *bitmap,
+                                         uint8_t word_index) {
+  return atomic_load_explicit(&bitmap->returned_words[word_index],
+                              memory_order_relaxed);
 }
 #endif
 void nalloc_remote_bitmap_return(nalloc_remote_bitmap *bitmap,

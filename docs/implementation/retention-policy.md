@@ -51,7 +51,7 @@ page:
 
 ```text
 UNUSED or RETAINED                logically available
-SLAB, PAGE_RUN, or QUARANTINED    logically claimed
+SLAB, PREPARED_RUN, or QUARANTINED logically claimed
 ```
 
 An inaccessible, noncanonical, mismatched, or unsupported descriptor aborts

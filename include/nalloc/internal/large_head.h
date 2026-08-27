@@ -35,6 +35,7 @@ typedef uint8_t nalloc_large_head_state;
 #define NALLOC_LARGE_HEAD_LIVE UINT8_C(3)
 #define NALLOC_LARGE_HEAD_RETIRING UINT8_C(4)
 #define NALLOC_LARGE_HEAD_QUARANTINED UINT8_C(5)
+#define NALLOC_LARGE_HEAD_PREPARED UINT8_C(6)
 
 typedef uint8_t nalloc_large_head_result;
 
@@ -73,6 +74,15 @@ typedef struct {
   uint8_t reserved[3];
 } nalloc_large_head_snapshot;
 
+typedef struct {
+  nalloc_owner_token owner;
+  nalloc_page_id control;
+  uint32_t committed_pages;
+  uint16_t numa_node;
+  nalloc_large_zone_id zone;
+  uint8_t flags;
+} nalloc_large_head_prepared_fields;
+
 #if defined(__cplusplus)
 typedef struct nalloc_large_head_record nalloc_large_head_record;
 #else
@@ -103,6 +113,7 @@ static_assert(sizeof(nalloc_large_head_physical) == 8U);
 static_assert(sizeof(nalloc_large_head_fields) == 16U);
 static_assert(sizeof(nalloc_large_head_stamp) == 8U);
 static_assert(sizeof(nalloc_large_head_snapshot) == 16U);
+static_assert(sizeof(nalloc_large_head_prepared_fields) == 16U);
 #else
 _Static_assert(sizeof(nalloc_large_head_physical) == 8U,
                "large physical state must remain compact");
@@ -112,6 +123,8 @@ _Static_assert(sizeof(nalloc_large_head_stamp) == 8U,
                "large lifetime stamps must remain compact");
 _Static_assert(sizeof(nalloc_large_head_snapshot) == 16U,
                "large snapshots must remain compact");
+_Static_assert(sizeof(nalloc_large_head_prepared_fields) == 16U,
+               "prepared markers reuse existing large-head fields");
 #endif
 
 /* Initialization is exclusive over a newly committed metadata unit. */
@@ -141,6 +154,19 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_large_head_result
 nalloc_large_head_abort_activate(nalloc_large_head_record *record,
                                  nalloc_large_head_stamp stamp,
                                  nalloc_large_head_physical physical);
+
+NALLOC_NOINLINE NALLOC_COLD nalloc_large_head_result
+nalloc_large_head_publish_prepared(nalloc_large_head_record *record,
+                                   nalloc_large_head_stamp stamp,
+                                   nalloc_large_head_prepared_fields fields);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_head_prepared_fields_read(
+    const nalloc_large_head_record *record,
+    nalloc_large_head_snapshot expected_snapshot,
+    nalloc_large_head_prepared_fields *fields);
+NALLOC_NOINLINE NALLOC_COLD nalloc_large_head_result
+nalloc_large_head_begin_retire_prepared(
+    nalloc_large_head_record *record, nalloc_large_head_prepared_fields *fields,
+    nalloc_large_head_stamp *stamp);
 
 /* Exactly one free acquire-claims LIVE. It receives immutable fields only
  * after winning RETIRING, so losing frees never race later field reuse. */

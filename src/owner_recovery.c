@@ -2,8 +2,6 @@
 
 #include "nalloc/internal/manifest_plane.h"
 #include "nalloc/internal/metadata_plane.h"
-#include "nalloc/internal/returned_run.h"
-#include "nalloc/internal/run_plane.h"
 
 static nalloc_owner_recovery_result
 nalloc_owner_recovery_registry_result(nalloc_owner_registry_result result) {
@@ -62,35 +60,6 @@ nalloc_owner_recovery_metadata_is_ready(const nalloc_page_arena *arena,
   return true;
 }
 
-static bool nalloc_owner_recovery_transition_until_stable(
-    nalloc_owner_registry_record *record, nalloc_owner_token token,
-    nalloc_owner_registry_state desired_state) {
-  for (;;) {
-    nalloc_owner_registry_result result = NALLOC_OWNER_REGISTRY_INVALID;
-    if (desired_state == NALLOC_OWNER_REGISTRY_ACTIVE) {
-      result = nalloc_owner_registry_publish_adopted(record, token);
-    } else if (desired_state == NALLOC_OWNER_REGISTRY_ABANDONED) {
-      result = nalloc_owner_registry_restore_abandoned(record, token);
-    } else if (desired_state == NALLOC_OWNER_REGISTRY_QUARANTINED) {
-      result = nalloc_owner_registry_quarantine_adopting(record, token);
-    } else {
-      return false;
-    }
-    if (result == NALLOC_OWNER_REGISTRY_OK) {
-      return true;
-    }
-    nalloc_owner_registry_snapshot snapshot;
-    if (!nalloc_owner_registry_snapshot_read(record, &snapshot) ||
-        snapshot.state != NALLOC_OWNER_REGISTRY_ADOPTING ||
-        !nalloc_owner_token_equal(snapshot.token, token)) {
-      return false;
-    }
-    /* A retry means a remote publication lease changed the shared count.
-     * Continuous interference is system progress; no stopped thread owns the
-     * next CAS. */
-  }
-}
-
 nalloc_owner_recovery_result nalloc_owner_recovery_abandon(
     nalloc_abandoned_set *set, nalloc_owner_registry_record *records,
     uint16_t record_count, const nalloc_page_arena *arena,
@@ -142,8 +111,8 @@ static nalloc_owner_recovery_result nalloc_owner_recovery_reject(
     nalloc_abandoned_set *set, nalloc_owner_registry_record *records,
     uint16_t first_slot, uint16_t record_count,
     nalloc_owner_registry_record *record, nalloc_owner_token token) {
-  if (!nalloc_owner_recovery_transition_until_stable(
-          record, token, NALLOC_OWNER_REGISTRY_ABANDONED)) {
+  if (nalloc_owner_registry_restore_abandoned(record, token) !=
+      NALLOC_OWNER_REGISTRY_OK) {
     return NALLOC_OWNER_RECOVERY_STRANDED;
   }
   return nalloc_abandoned_set_publish_range(set, records, first_slot,
@@ -151,15 +120,6 @@ static nalloc_owner_recovery_result nalloc_owner_recovery_reject(
                                             token) == NALLOC_ABANDONED_SET_OK
              ? NALLOC_OWNER_RECOVERY_REJECTED
              : NALLOC_OWNER_RECOVERY_UNSIGNALED;
-}
-
-static nalloc_owner_recovery_result
-nalloc_owner_recovery_quarantine(nalloc_owner_registry_record *record,
-                                 nalloc_owner_token token) {
-  return nalloc_owner_recovery_transition_until_stable(
-             record, token, NALLOC_OWNER_REGISTRY_QUARANTINED)
-             ? NALLOC_OWNER_RECOVERY_QUARANTINED
-             : NALLOC_OWNER_RECOVERY_STRANDED;
 }
 
 nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt(
@@ -211,23 +171,8 @@ nalloc_owner_recovery_result nalloc_owner_recovery_try_adopt_range(
     return nalloc_owner_recovery_reject(set, records, first_slot, record_count,
                                         &records[local_slot], token);
   }
-  nalloc_page_id first_run = nalloc_page_id_invalid();
-  if (nalloc_owner_registry_take_returned_runs(&records[local_slot], token,
-                                               &first_run) !=
+  if (nalloc_owner_registry_publish_adopted(&records[local_slot], token) !=
       NALLOC_OWNER_REGISTRY_OK) {
-    return nalloc_owner_recovery_quarantine(&records[local_slot], token);
-  }
-  const nalloc_returned_run_result reclaimed =
-      nalloc_returned_run_reclaim_chain(
-          &candidate, layout,
-          (nalloc_returned_run_source){nalloc_run_plane_resolve,
-                                       (void *)layout},
-          first_run);
-  if (reclaimed.outcome != NALLOC_RETURNED_RUN_OK) {
-    return nalloc_owner_recovery_quarantine(&records[local_slot], token);
-  }
-  if (!nalloc_owner_recovery_transition_until_stable(
-          &records[local_slot], token, NALLOC_OWNER_REGISTRY_ACTIVE)) {
     return NALLOC_OWNER_RECOVERY_STRANDED;
   }
   *arena = candidate;

@@ -156,5 +156,5 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 The stable-domain transaction in [owner-recovery.md](owner-recovery.md) now
 combines manifest publication, registry abandonment, set signaling, acquire
 restoration, exact external-state validation, rollback signaling, and registry
-reactivation. [Returned-run reconciliation](returned-run.md) now consumes one
-detached chain before reactivation.
+reactivation. Allocation-unit remote return reconciliation now occurs in the
+exclusive reaper through slab and unit-slab bitmaps after adoption.

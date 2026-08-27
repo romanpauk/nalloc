@@ -1,129 +1,74 @@
-# Phase 1 page descriptor encoding
+# Dense page descriptor encoding
 
-Date: 2026-08-24
+Status: production eight-byte slab, prepared-run-start, and large routing
+encoding; exact `PAGE_RUN` kind retired, 2026-08-26
 
-Status: encoding and bounded external publication/retirement implemented
+## Scope
 
-## Scope and invariants
+Every payload page has one arithmetically mapped eight-byte descriptor in a
+separate metadata region. The record contains immutable routing and
+classification data only. It contains no occupancy count, freelist link,
+remote-return state, payload pointer, or other mutable allocation bookkeeping.
 
-This package implements the dense eight-byte record found arithmetically by the
-shadow mapper. It contains only immutable routing and classification data:
-
-- allocation kind;
-- slab class, chunk-local anchor, owner, shape, and immutable flags;
-- medium-run head page, exact inline page count, and immutable flags;
-- large-extent head page and immutable flags.
-
-It contains no occupancy bitmap, free count, linked-list pointer, remote-return
-state, or payload address. Checked construction happens before publication;
-inline extraction is the intended free-path mechanism after kind dispatch.
-Publication and retirement synchronization are implemented separately in
-[descriptor-publication.md](descriptor-publication.md), keeping this encoding
-allocator-policy neutral.
-
-## Generated layout
-
-CMake derives cumulative shifts and masks from field widths and refuses to
-configure unless both variants consume exactly 64 bits. The generated header is
-included by a plain C17 wrapper containing compile-time size and coverage
-assertions. Numeric encoding tests prevent a layout change from occurring as an
-incidental generator edit. C bitfields are not used because their allocation
-order and ABI are implementation-defined.
+Current live encodings are:
 
 ```text
-SLAB
-  bits  0..3   kind = 1
+SLAB, kind 1
   bits  4..9   class ID
-  bits 10..18  chunk-local anchor page
+  bits 10..18  chunk-local anchor
   bits 19..50  owner token
   bits 51..57  shape ID
-  bits 58..63  immutable flags
+  bits 58..63  flags
 
-PAGE_RUN
-  bits  0..3   kind = 2
-  bits  4..35  head page ID
-  bits 36..55  exact nonzero page count
-  bits 56..63  immutable flags
-
-LARGE
-  bits  0..3   kind = 3
-  bits  4..35  head page ID
+LARGE, kind 3
+  bits  4..35  anchor page ID
   bits 36..55  zero/reserved
-  bits 56..63  immutable flags
+  bits 56..63  flags
+
+PREPARED_RUN, kind 8
+  bits  4..12  page count minus one
+  bits 13..44  requested bytes
+  bits 45..46  flags
+  bits 47..63  zero/reserved
 ```
 
-`UNUSED` is canonical all-zero storage, which makes newly zeroed metadata pages
-useful without an initialization sweep. `INTERNAL_GUARD` is canonical raw value
-four. Kinds 5 through 15 are invalid.
+`UNUSED=0`, `INTERNAL_GUARD=4`, `RETAINED=5`, and `QUARANTINED=6` are canonical
+fieldless values. Kind 2 was the former exact page-run span encoding and is now
+noncanonical. A prepared-run descriptor exists only at the allocated run
+start; continuation pages remain `RETAINED` but reserved in the isolated
+unit-slab page bitmap.
 
-The 20-bit medium count supports up to 1,048,575 pages, well beyond the planned
-medium regime. A large descriptor deliberately requires a zero count: its
-external head record remains the sole size/mapping authority, avoiding two
-values that could disagree.
+## Construction and routing
 
-The slab anchor uses `nalloc_chunk_page_id`, a strong 16-bit type distinct from
-both a global page ID and a slot ID. Its checked encoder accepts only values
-0..511. Reconstructing a global slab anchor clears the reference page's low nine
-bits and inserts this local ID. The checked geometry helper also rejects local
-pages beyond the final partial G16 chunk.
+CMake generates the slab/large shifts and masks and compile-time assertions
+cover all 64 bits without C bitfields. Prepared-run fields use fixed explicit
+masks with the same assertions. Checked constructors reject out-of-range values
+without modifying output. Inline extraction is allowed only after kind routing
+or a checked boundary established canonical state.
 
-## Validation
+The slab anchor is a strong chunk-local page ID. Prepared-run count is 1..512,
+matching one 2-MiB chunk at 4-KiB pages; requested bytes fit 32 bits, which is
+well above the current 1-MiB medium cutover. Large size remains authoritative
+in its external head, so the dense large count field is zero.
 
-GoogleTest verifies:
+## Ownership and lifecycle
 
-- `sizeof(nalloc_page_descriptor) == 8` in C and C++;
-- generated masks cover each 64-bit layout and never overlap;
-- fixed numeric encodings for one slab and one page run;
-- boundary combinations for every field;
-- output remains unchanged after rejected construction;
-- owner/page sentinels, page-run zero/overflow, large reserved bits, and unknown
-  kinds are structurally noncanonical;
-- 100,000 deterministic randomized slab routing round trips;
-- global reconstruction for ordinary and final-partial chunks.
+The owner publishes complete initialized descriptors only after metadata and
+payload prerequisites succeed. Slab publication repeats one immutable value
+over its exact page range. Prepared medium allocation writes one start record.
+Large publication uses its dedicated multi-chunk descriptor mechanism.
+Retirement publishes `RETAINED` before logical bitmap availability. Uncertain
+payload state publishes `QUARANTINED` and remains unselectable.
 
-All 55 project tests pass in release, debug, ASan+UBSan, TSan, and the experiment
-sanitizer configuration. clang-format, dependency-aware clang-tidy, the
-dependency-free minimal build, and MinGW Windows x64 cross-compilation pass.
-The release archive has no undefined symbols.
+Normal free loads descriptors but never touches payload bytes. Owner-local
+descriptor writes are ordinary single-writer stores; remote frees write only
+the separate atomic return bitmap. Descriptor pages remain committed when
+payload pages are discarded or decommitted.
 
-## Assembly, benchmark, and footprint
+## Evidence
 
-Seven-repetition WSL2 AArch64 release medians are:
-
-| Primitive | GCC 16.2 | Clang 22.1 | Included work |
-|---|---:|---:|---|
-| slab route | 2.01 ns | 2.00 ns | kind, class, local anchor, full anchor reconstruction, owner |
-| page-run route | 1.99 ns | 2.00 ns | kind, full anchor, page count |
-| structural slab validation | 1.00 ns | 1.15 ns | out-of-line canonicality call |
-
-These are regression baselines, not allocator throughput. The slab loop includes
-four benchmark output barriers. GCC emits `and`, two `ubfx` operations, `orr`
-for full anchor reconstruction, and `lsr` for owner extraction. Clang uses
-equivalent `and`/`ubfx`/`bfxil`/`lsr` operations. Neither route performs a
-data-dependent metadata lookup or payload access after the descriptor value is
-loaded.
-
-The incremental descriptor object contributes 528 bytes of `.text` with GCC
-and 504 bytes with Clang. The whole current production archive is 1,423 bytes
-with GCC and 1,378 bytes with Clang. Constructors and structural validation are
-out of line; extraction helpers contribute code only where used.
-
-Raw results are in
-[`benchmark-results/2026-08-24-descriptor-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-descriptor-wsl2-aarch64.txt).
-
-## Next boundary
-
-The allocation-free local and C11 atomic bitmap package is now complete and
-recorded in [bitmap.md](bitmap.md). It keeps owner-local and remote state in
-separately placeable records without changing this dense descriptor. The
-generated size-class and slab-shape mechanism is also complete and recorded in
-[size-class.md](size-class.md). The Phase 2 lock-free chunk-ownership and
-owner-local page-arena boundary now has its first production claim leaf in
-[chunk-claim.md](chunk-claim.md) and its lifecycle/owner word in
-[chunk-lifecycle.md](chunk-lifecycle.md), with commit-unit mapping in
-[metadata-plane.md](metadata-plane.md). Exclusive page-arena access is
-recorded in [page-arena.md](page-arena.md), and bounded slab/run publication is
-recorded in [descriptor-publication.md](descriptor-publication.md). Standalone
-run-head state is recorded in [run-head.md](run-head.md); guarded mapping,
-registry publication, and the local slab mechanism remain. See
-[the roadmap](../roadmap.md#5-phase-2-vm-and-page-run-mechanisms).
+Tests freeze all numeric encodings, size, masks, bounds, sentinels, retired kind
+2 rejection, randomized slab routing, final-chunk reconstruction, prepared-run
+limits, and unchanged outputs. `descriptor_benchmark.cpp` measures current slab
+routing and structural validation only. Historical page-run route numbers in
+the 2026-08-24 raw artifact are retained as history, not a current benchmark.

@@ -19,7 +19,6 @@ typedef uint8_t nalloc_owner_recovery_result;
 #define NALLOC_OWNER_RECOVERY_UNSIGNALED UINT8_C(4)
 #define NALLOC_OWNER_RECOVERY_REJECTED UINT8_C(5)
 #define NALLOC_OWNER_RECOVERY_STRANDED UINT8_C(6)
-#define NALLOC_OWNER_RECOVERY_QUARANTINED UINT8_C(7)
 #define NALLOC_OWNER_RECOVERY_METADATA_UNAVAILABLE UINT8_C(8)
 
 /* The owner is already quiescent. This transaction validates its external
@@ -48,10 +47,10 @@ nalloc_owner_recovery_abandon_range(nalloc_abandoned_set *set,
 
 /* Selects one abandoned domain, restores its private arena under the same
  * stable token, proves every referenced metadata page committed, validates the
- * exact external arena state, acquire-detaches and reconciles one returned-run
- * chain, then release-publishes ACTIVE. Detached-chain corruption terminally
- * quarantines the exact domain. Outputs remain unchanged unless recovery
- * completes. */
+ * exact external arena state, then release-publishes ACTIVE. Prepared
+ * unit-span remote returns remain in their external remote plane and are
+ * reconciled by the reaper after adoption. Outputs remain unchanged unless
+ * recovery completes. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_recovery_result
 nalloc_owner_recovery_try_adopt(nalloc_abandoned_set *set,
                                 nalloc_owner_registry_record *records,

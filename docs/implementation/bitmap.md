@@ -24,17 +24,18 @@ owner-local record, 64 bytes/aligned 64
   uint8_t  policy_padding[4]
 
 remote-return record, 64 bytes/aligned 64
-  _Atomic uint64_t returned_words[4]
-  reserved shared bytes
+  _Atomic uint64_t returned_words[8]
 ```
 
 The records are intentionally separate types. Packing two slab records into one
 line is impossible because each type occupies and requires one full line. The
 prepared byte-sized IDs and backing bitmap represent one disjoint local free
 set. Later slab policy uses the final four local bytes for one biased candidate-
-chain page ID. The unused remote bytes may hold shared lifecycle notification.
-The prepared representation adds no mapped metadata because it reuses the
-existing owner-only cache line.
+chain page ID. Small slabs use only remote words zero through three; cold
+validation requires words four through seven to remain zero. The complete
+eight-word line is reused as the variable-run unit-slab returned-start map, so
+no separate medium remote record is required. The prepared representation adds
+no mapped metadata because it reuses the existing owner-only cache line.
 
 The remote type is opaque in C++. Its concrete C11 `_Atomic` representation is
 defined only for C, so the project does not assume ABI or type equivalence with

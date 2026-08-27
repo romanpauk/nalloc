@@ -92,13 +92,9 @@ TEST(PageDescriptor, FreezesTheGeneratedNumericEncoding) {
   ASSERT_TRUE(nalloc_page_descriptor_make_slab(slab_fields, &descriptor));
   EXPECT_EQ(descriptor.bits, UINT64_C(0xb6d891a2b3c55671));
 
-  const nalloc_span_descriptor_fields span_fields{
-      nalloc_page_id_make(UINT32_C(0x12345678)),
-      UINT32_C(524287),
-      UINT8_C(0xa5),
-  };
-  ASSERT_TRUE(nalloc_page_descriptor_make_page_run(span_fields, &descriptor));
-  EXPECT_EQ(descriptor.bits, UINT64_C(0xa57ffff123456782));
+  ASSERT_TRUE(nalloc_page_descriptor_make_large(
+      {nalloc_page_id_make(UINT32_C(0x12345678)), UINT8_C(0xa5)}, &descriptor));
+  EXPECT_EQ(descriptor.bits, UINT64_C(0xa500000123456783));
 }
 
 TEST(PageDescriptor, RejectsOutOfRangeSlabFieldsWithoutChangingOutput) {
@@ -128,30 +124,10 @@ TEST(PageDescriptor, RejectsOutOfRangeSlabFieldsWithoutChangingOutput) {
   EXPECT_EQ(descriptor.bits, unchanged.bits);
 }
 
-TEST(PageDescriptor, EncodesPageRunsAndExternalLargeRouting) {
+TEST(PageDescriptor, EncodesExternalLargeRouting) {
   constexpr std::array<std::uint32_t, 3> anchors{0U, UINT32_C(0x89abcdef),
                                                  UINT32_MAX - 1U};
-  constexpr std::array<std::uint32_t, 3> counts{
-      1U, UINT32_C(524288),
-      static_cast<std::uint32_t>(NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_VALUE_MASK)};
   constexpr std::array<std::uint8_t, 3> flags{0U, 127U, 255U};
-
-  for (const std::uint32_t anchor : anchors) {
-    for (const std::uint32_t count : counts) {
-      for (const std::uint8_t value_flags : flags) {
-        const nalloc_span_descriptor_fields fields{nalloc_page_id_make(anchor),
-                                                   count, value_flags};
-        nalloc_page_descriptor descriptor{};
-        ASSERT_TRUE(nalloc_page_descriptor_make_page_run(fields, &descriptor));
-        EXPECT_EQ(nalloc_page_descriptor_kind(descriptor),
-                  NALLOC_PAGE_KIND_PAGE_RUN);
-        EXPECT_EQ(nalloc_page_descriptor_span_anchor(descriptor).value, anchor);
-        EXPECT_EQ(nalloc_page_descriptor_span_page_count(descriptor), count);
-        EXPECT_EQ(nalloc_page_descriptor_span_flags(descriptor), value_flags);
-        EXPECT_TRUE(nalloc_page_descriptor_is_canonical(descriptor));
-      }
-    }
-  }
 
   for (const std::uint32_t anchor : anchors) {
     for (const std::uint8_t value_flags : flags) {
@@ -169,17 +145,64 @@ TEST(PageDescriptor, EncodesPageRunsAndExternalLargeRouting) {
   }
 }
 
-TEST(PageDescriptor, RejectsInvalidOrOversizedSpansWithoutChangingOutput) {
+TEST(PageDescriptor, EncodesPreparedVariableRunBoundaries) {
+  constexpr std::array<std::uint32_t, 4U> page_counts{
+      1U, 9U, 512U, NALLOC_PREPARED_RUN_PAGE_COUNT_MAX};
+  constexpr std::array<std::uint64_t, 3U> requested_sizes{
+      1U, UINT32_MAX, UINT64_C(0x100000000)};
+  constexpr std::array<std::uint8_t, 2U> flags{
+      NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED,
+      NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED |
+          NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED};
+  for (const std::uint32_t page_count : page_counts) {
+    for (const std::uint64_t requested_size : requested_sizes) {
+      for (const std::uint8_t value_flags : flags) {
+        nalloc_page_descriptor descriptor{};
+        ASSERT_TRUE(nalloc_page_descriptor_make_prepared_run(
+            {requested_size, page_count, value_flags}, &descriptor));
+        EXPECT_EQ(nalloc_page_descriptor_kind(descriptor),
+                  NALLOC_PAGE_KIND_PREPARED_RUN);
+        EXPECT_EQ(nalloc_page_descriptor_prepared_run_page_count(descriptor),
+                  page_count);
+        EXPECT_EQ(
+            nalloc_page_descriptor_prepared_run_requested_size(descriptor),
+            requested_size);
+        EXPECT_EQ(nalloc_page_descriptor_prepared_run_flags(descriptor),
+                  value_flags);
+        EXPECT_TRUE(nalloc_page_descriptor_is_canonical(descriptor));
+      }
+    }
+  }
+}
+
+TEST(PageDescriptor, RejectsInvalidPreparedVariableRunsWithoutChangingOutput) {
   const nalloc_page_descriptor unchanged =
       nalloc_page_descriptor_from_raw(UINT64_C(0x123456789abcdef0));
   nalloc_page_descriptor descriptor = unchanged;
-  nalloc_span_descriptor_fields fields{nalloc_page_id_invalid(), 1U, 0U};
-  EXPECT_FALSE(nalloc_page_descriptor_make_page_run(fields, &descriptor));
-  fields.anchor = nalloc_page_id_make(1U);
-  fields.page_count =
-      static_cast<std::uint32_t>(NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_VALUE_MASK) +
-      1U;
-  EXPECT_FALSE(nalloc_page_descriptor_make_page_run(fields, &descriptor));
+  nalloc_prepared_run_descriptor_fields fields{
+      1U, 0U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED};
+  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  fields.page_count = NALLOC_PREPARED_RUN_PAGE_COUNT_MAX + 1U;
+  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  fields.page_count = 1U;
+  fields.requested_size = 0U;
+  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  fields.requested_size = UINT64_C(0x100000001);
+  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  fields.requested_size = 1U;
+  fields.flags = 0U;
+  ASSERT_TRUE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  EXPECT_FALSE(nalloc_page_descriptor_is_canonical(descriptor));
+  fields.flags = UINT8_C(4);
+  descriptor = unchanged;
+  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  EXPECT_EQ(descriptor.bits, unchanged.bits);
+}
+
+TEST(PageDescriptor, RejectsInvalidLargeDescriptorsWithoutChangingOutput) {
+  const nalloc_page_descriptor unchanged =
+      nalloc_page_descriptor_from_raw(UINT64_C(0x123456789abcdef0));
+  nalloc_page_descriptor descriptor = unchanged;
   const nalloc_large_descriptor_fields invalid_large{nalloc_page_id_invalid(),
                                                      0U};
   EXPECT_FALSE(nalloc_page_descriptor_make_large(invalid_large, &descriptor));
@@ -219,19 +242,10 @@ TEST(PageDescriptor, AcceptsOnlyCanonicalKindRepresentations) {
   EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
       nalloc_page_descriptor_from_raw(invalid_slab_owner)));
 
-  const std::uint64_t zero_length_run =
-      NALLOC_PAGE_KIND_PAGE_RUN |
-      (UINT64_C(7) << NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT);
+  const std::uint64_t retired_run_encoding =
+      UINT64_C(2) | (UINT64_C(7) << NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT);
   EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
-      nalloc_page_descriptor_from_raw(zero_length_run)));
-
-  const std::uint64_t invalid_run_anchor =
-      NALLOC_PAGE_KIND_PAGE_RUN |
-      (static_cast<std::uint64_t>(UINT32_MAX)
-       << NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT) |
-      (UINT64_C(1) << NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_SHIFT);
-  EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
-      nalloc_page_descriptor_from_raw(invalid_run_anchor)));
+      nalloc_page_descriptor_from_raw(retired_run_encoding)));
 
   const std::uint64_t invalid_large_anchor =
       NALLOC_PAGE_KIND_LARGE | (static_cast<std::uint64_t>(UINT32_MAX)

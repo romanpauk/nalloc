@@ -2,7 +2,8 @@
 
 Date: 2026-08-25
 
-Status: Phase 5 slab/medium mechanism implemented
+Status: slab, prepared-medium, and retained-page mechanism implemented;
+exact-page-run wording retired, 2026-08-26
 
 ## Boundary and representation
 
@@ -19,9 +20,10 @@ QUARANTINED  not selectable; accessibility is uncertain
 `UNUSED` remains canonical zero, so a newly committed descriptor page describes
 fresh payload without initialization beyond zero-fill. `RETAINED` and
 `QUARANTINED` use two of the spare four-bit kind values and require no fields.
-A live `SLAB` or `PAGE_RUN` descriptor carries `COMMITTED`; an all-fresh medium
-run also carries `ZEROED`. The run head duplicates those two immutable bits so
-exact free validation and later `calloc` policy can reject disagreement.
+A live `SLAB` descriptor carries `COMMITTED`. A prepared medium run has one
+`PREPARED_RUN` start descriptor carrying its page count, request size, and
+commit flags; the immutable unit-slab head independently records that the whole
+isolated chunk was committed before publication.
 
 This costs zero new metadata bytes. The dense baseline remains eight bytes per
 payload page (4 KiB per 512-page chunk), and guarded geometry remains thirteen
@@ -57,10 +59,10 @@ return unexpectedly fails, live descriptor publication over the retained span
 restores the prior state. This order never exposes selectable pages without a
 matching free descriptor state.
 
-Slab creation and medium-run allocation both use this transaction. Sharing is
-required because either regime can later reuse the same pages. Small object
-allocation, local free, remote free, and remote drain are unchanged; only cold
-slab creation/retirement scans the dense descriptors.
+Slab creation uses the full-span transaction. Prepared medium first commits and
+marks an entire isolated unit slab retained; individual allocations then write
+only their start descriptor and reserve page bits. Small object allocation,
+local free, remote free, and remote drain remain payload-free.
 
 ## Failure and future reclamation
 
@@ -90,7 +92,7 @@ owner could skip commit after observing the stale descriptor.
 
 The mechanism adds no locks or atomics. Descriptor state and owner-local page
 bits are modified only by the current arena owner; remote threads continue to
-touch only isolated remote bitmap or returned-run metadata. No state transition
+touch only isolated remote bitmap metadata. No state transition
 waits for another thread. Metadata commitment and payload VM calls may block in
 the OS and remain outside the allocator's lock-free progress guarantee.
 

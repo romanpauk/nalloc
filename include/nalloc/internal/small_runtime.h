@@ -2,16 +2,18 @@
 #define NALLOC_INTERNAL_SMALL_RUNTIME_H
 
 #include "nalloc/internal/active_slab.h"
+#include "nalloc/internal/large_runtime.h"
 #include "nalloc/internal/owner_domain.h"
+#include "nalloc/internal/unit_slab.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define NALLOC_THREAD_BYTES ((size_t)UINT16_C(424))
+#define NALLOC_THREAD_BYTES ((size_t)UINT16_C(456))
 #define NALLOC_SMALL_REAPER_BYTES ((size_t)UINT8_C(88))
 #define NALLOC_SMALL_RUNTIME_BYTES                                             \
-  (sizeof(void *) * (size_t)UINT8_C(4) + (size_t)UINT8_C(8))
+  (sizeof(void *) * (size_t)UINT8_C(5) + (size_t)UINT8_C(8))
 
 typedef uint8_t nalloc_thread_state;
 
@@ -48,6 +50,7 @@ typedef struct {
   const nalloc_node_pool *pool;
   const nalloc_vm_backend *backend;
   const nalloc_slab_density_policy *density;
+  const nalloc_large_runtime *large;
   uint32_t claim_attempt_budget;
   uint32_t reserved;
 } nalloc_small_runtime;
@@ -56,6 +59,8 @@ typedef struct {
  * offset zero for the eventual TLS wrapper. */
 typedef struct {
   nalloc_active_slab_table active;
+  nalloc_unit_slab_active medium_active;
+  nalloc_large_run_active large_active;
   nalloc_owner_domain domain;
   uint32_t next_group;
   uint16_t next_local;
@@ -82,7 +87,7 @@ static_assert(offsetof(nalloc_thread, active) == 0U);
 _Static_assert(sizeof(nalloc_small_result) == 2U,
                "small-runtime outcomes remain compact");
 _Static_assert(sizeof(nalloc_small_runtime) == NALLOC_SMALL_RUNTIME_BYTES,
-               "runtime context contains four pointers and two words");
+               "runtime context contains five pointers and two words");
 _Static_assert(sizeof(nalloc_thread) == NALLOC_THREAD_BYTES,
                "small thread state has a fixed compact footprint");
 _Static_assert(sizeof(nalloc_small_reaper) == NALLOC_SMALL_REAPER_BYTES,
@@ -210,7 +215,7 @@ nalloc_thread_close(const nalloc_small_runtime *runtime, nalloc_thread *thread);
 
 /* The caller has made this registered thread quiescent. Slabs and chunks stay
  * under the immutable stable token; successful abandonment discards only the
- * private 424-byte thread view and remains discoverable even if hint signaling
+ * private compact thread view and remains discoverable even if hint signaling
  * was interrupted. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_thread_abandon(
     const nalloc_small_runtime *runtime, nalloc_thread *thread);

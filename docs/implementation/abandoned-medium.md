@@ -2,7 +2,9 @@
 
 Date: 2026-08-25
 
-Status: Phase 5 ownership-lifecycle checkpoint implemented
+Status: archived exact-page-run Phase 5 checkpoint. Prepared-span abandonment
+is now handled by unit-slab reconciliation as described in
+[prepared-medium-range.md](prepared-medium-range.md), 2026-08-26.
 
 ## Boundary
 
@@ -20,7 +22,8 @@ shadow, guarded run-head plane, owner-local arena bitmap, and isolated registry
 queue already owned by the medium lifecycle. It adds no persistent metadata,
 runtime pointer, cache-line padding, or geometry region. At this checkpoint the
 416-byte owner thread state and 88-byte caller-owned reaper remained unchanged;
-the later biased-reference entry layout makes current owner state 424 bytes.
+biased-reference/prepared-medium state later reached 432 bytes, and the current
+variable-large composition is 456 bytes.
 
 ## Transaction and races
 

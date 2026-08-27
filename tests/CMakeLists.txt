@@ -42,12 +42,11 @@ add_executable(
   registry_plane_test.cpp
   registry_slot_pool_test.cpp
   retention_policy_test.cpp
-  run_head_test.cpp
-  run_plane_test.cpp
   slab_test.cpp
   slab_density_test.cpp
+  unit_slab_test.cpp
+  unit_slab_plane_test.cpp
   small_runtime_test.cpp
-  returned_run_test.cpp
   bitmap_model_test.cpp
   discard_model_test.cpp
   reciprocal_model_test.cpp
@@ -67,7 +66,6 @@ target_link_libraries(
     nalloc_large_zone_fixture
     nalloc_metadata_commit_fixture
     nalloc_owner_registry_fixture
-    nalloc_run_head_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
     nalloc_discard_experiment_model

@@ -2,8 +2,14 @@
 
 Date: 2026-08-25
 
-Status: retained-payload, abandoned-owner, and owner-local in-place-resize
-Phase 5 checkpoints implemented; not a public allocator API
+Status: archived exact-page-run Phase 5 checkpoint. Its allocator policy and
+runtime entry points were removed after production medium converged on prepared
+variable spans, 2026-08-26.
+
+The mechanisms below remain historical evidence for the generic page arena,
+run head, descriptor span, and returned-run components. They are not a second
+production medium allocator. Current medium behavior is specified in
+[prepared-medium-range.md](prepared-medium-range.md).
 
 ## Boundary
 

@@ -1,0 +1,176 @@
+# Unit-slab mechanism
+
+Status: production small plus variable-run medium and large adapters
+implemented; fixed/direct large allocation paths removed, 2026-08-27
+
+## Decision
+
+A slab is a bounded collection of independently allocatable payload units. The
+unit can be an object slot or a native page. The
+shared contract is:
+
+```text
+prepare backing, geometry, metadata, and routing
+publish a compact consumer state last
+consume units with one representation-specific entry point
+on exact exhaustion, transition out of line and prepare again
+```
+
+This is one mechanism contract and one source-level entry surface, not one
+universal structure. A universal eight-word bitmap and range cursor in every
+small slab would grow hot metadata. `unit_slab.h` therefore provides
+specialized entry points over the smallest representation that preserves the
+same prepare/consume/transition lifecycle:
+
+| Adapter | Unit and shape | Prepared consume | Return protocol |
+|---|---|---|---|
+| Small | fixed-size object slots, at most 256 | pop one byte-sized prepared slot ID | owner prepared/backing bitmap; remote release OR |
+| Medium | native pages, variable run of 1--512 units | compare requested pages with remaining range, advance page-ID cursor | owner LIFO rewind or returned-start OR; remote release OR; descriptor supplies run length |
+| Large | native pages, variable run of 1--262144 units | align, compare requested pages with remaining range, and advance a 32-bit page cursor | segmented owner returned-start OR; remote release OR; descriptor supplies run length |
+
+The large transition atomically claims one zone extent as a backing container,
+prepares its physical prefix and one returned-start segment per geometry chunk,
+and publishes the container last. VM commitment reserves accessibility but
+does not touch payload pages; application first touch still controls residency.
+The owner then consumes exact variable page runs without another atomic,
+descriptor transaction, VM call, or payload access beyond one run-start store.
+The former direct and fixed-cell allocation lifecycles are removed together.
+
+## Change contract
+
+Mechanism and policy owner:
+
+- `unit_slab` owns bounded fixed-owner consume/return and variable-owner
+  consume/returned-start drain entry points.
+- The existing bitmap and atomic-slot-claim modules own their representations
+  and memory ordering.
+- Small, medium, and large adapters own object/page/extent geometry, backing
+  acquisition, density, VM commitment, and retirement policy.
+
+Mutation and cache-line ownership:
+
+- A small, medium, or large owner exclusively writes its local record and
+  compact TLS active state.
+- Remote writers modify only the separately mapped 64-byte target remote
+  record. Medium and each large 512-page segment may use all eight words; small
+  admits at most four.
+- Large backing-extent claims remain explicitly shared, but only the
+  out-of-line preparation/retirement transaction touches their authoritative
+  atomic words. They are not mixed with an owner-local allocation line.
+- Immutable heads and dense descriptors are published only by lifecycle
+  transitions and never live in payload pages.
+
+Input dimensions and production ceilings:
+
+- Small: 1--256 fixed cells, four local words, one 23-slot prepared batch.
+- Medium: 1--512 page units, eight local and eight remote return words, and one
+  isolated ordinary chunk. Production allocation policy currently routes
+  9--256-page requests here, while the mechanism admits 1--512.
+- Large: 1--262,144 page units in one generated-zone backing container. The
+  default target is 16 MiB; a request may select a larger container through the
+  1-GiB public ceiling. One 20-byte owner state holds the prepared cursor,
+  active container, candidate head, and live estimate. A transition inspects at
+  most four inactive containers before preparing another.
+- One owner arena contains at most eight ordinary chunks. A medium transition
+  scans at most eight groups, eight return words per group, and 512 dense
+  descriptors per group. These are bounded phases, not nested independently
+  growing collections.
+
+Common-path atomics, locks, OS calls, and payload accesses:
+
+- Small local allocate/free: no atomic, lock, OS call, or payload access.
+- Medium local allocation: one capacity branch, TLS cursor mutation, one
+  external descriptor store, and address arithmetic. Same-owner LIFO free
+  rewinds the cursor; a non-LIFO return performs one ordinary metadata OR.
+- Small/medium remote free: exactly one release atomic OR and no payload
+  access.
+- Large local allocation advances the prepared page cursor and publishes one
+  external run-start descriptor; local free sets one external returned-start
+  bit. Neither uses an atomic, lock, OS call, or payload access. Remote large
+  free is one release atomic OR into the start segment's isolated remote line.
+- Shared extent claims, payload VM work, descriptor publication, inactive-list
+  search, and retirement stay in out-of-line large transitions.
+
+Worst-case time and metadata/code-size budget:
+
+- Every consume/return entry point is constant time. Medium drain is eight
+  exchanges plus work proportional to the bounded returned starts. Prepared
+  large allocation performs bounded cursor arithmetic and one descriptor
+  store. A large transition drains at most 512 segment records per ceiling-size
+  container and inspects at most four inactive containers before preparation.
+- A medium group adds one 32-byte immutable head, one 64-byte owner line, and
+  one 64-byte remote line per governed chunk: 160 bytes per 2 MiB at 4 KiB
+  pages, or about 0.0076%. It reuses the existing 128-byte page bitmap and
+  dense eight-byte page descriptors.
+- TLS contains one eight-byte medium cursor and one 20-byte prepared-large
+  record. Each 512-page large segment adds one 32-byte immutable unit head, one
+  64-byte owner line, and one 64-byte remote line; each container adds one
+  isolated 64-byte owner-policy record. Large physical heads and dense
+  descriptors reuse the existing shadow formats. No payload decommit removes
+  this metadata.
+- The shared facade is inline and must not clone slow policy. Optimized GCC and
+  Clang `.text` and assembly reports gate acceptance.
+
+Publication, failure atomicity, and rollback owner:
+
+- Small retains its existing descriptor-last slab creation transaction.
+- Medium isolates an empty owned chunk, claims it, prepares all descriptor and
+  head/local/remote metadata, commits the payload, marks every page retained,
+  publishes the immutable unit-slab head, optionally advises the fully
+  committed isolated chunk for huge pages, and only then returns page ranges to
+  the isolated bitmap. Its TLS cursor is published after selecting a range.
+- Known-safe medium preparation failure releases only that transaction's claim
+  and isolation. Uncertain metadata or payload mutation quarantines the whole
+  chunk. The isolated bit is included in the immutable owner manifest so
+  abandonment/adoption cannot route the group through ordinary allocation.
+- Medium retirement removes the active tail, acquire-drains returned starts,
+  restores run-start descriptors and bitmap ranges, proves the full group
+  empty, removes the head, then clears isolation.
+- Large claims one generated-zone extent as a container. One transaction
+  prepares its retained physical prefix, commits only a missing suffix,
+  publishes every segment head/local/remote record, initializes the isolated
+  container policy, then release-publishes a `PREPARED` marker before exposing
+  the active range. Failure releases only state whose metadata/VM outcome is
+  known safe; uncertain containers are quarantined. Owner close or an exclusive
+  reaper drains exact returned starts, proves the container empty, removes the
+  segment heads, returns the extent claim, and preserves physical-prefix facts.
+
+Focused correctness, scaling, assembly, and footprint evidence:
+
+- `unit_slab_test.cpp` covers zero-state exhaustion, fixed and variable
+  consume, all eight return words, duplicate/overlap/out-of-shape reporting,
+  and concurrent remote-return/drain races.
+- `unit_slab_plane_test.cpp` covers external mapping, head-last publication,
+  resolution, busy restore, and invalid inputs.
+- Page-arena tests prove isolated chunks are invisible to ordinary selection,
+  require empty restore, and receive huge-page advice only after full commit.
+- Integrated medium tests cover mixed run sizes in one group, local/remote
+  return, protected payload, close, abandonment/adoption, statistics, VM
+  failure, and fallback. Integrated large tests cover mixed exact run sizes,
+  protected-payload remote return/drain, prepared-tail consumption until
+  exhaustion, bounded inactive-container reuse, close, abandonment/reaping,
+  statistics, alignment, exact-base rejection, and duplicate return.
+- Optimized GCC microbenchmarks, hot assembly, and current DSO `.text` are
+  recorded in
+  [`benchmark-results/2026-08-26-unit-slab-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-26-unit-slab-consolidation-wsl2-aarch64.txt).
+  The former fixed-cell prepared-large GCC/Clang assembly, footprint, and narrow
+  public comparison are historical and recorded in
+  [`benchmark-results/2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt).
+  Current variable-large GCC Release footprint and assembly observations are
+  in
+  [`benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).
+  Allocator-wide comparison, faults, RSS, remote contention, and metadata
+  working-set evidence remain acceptance work. Until those are recorded,
+  allocator-wide performance remains a hypothesis.
+
+## Memory-order argument
+
+A remote small, medium, or large return performs `fetch_or(release)` on one
+isolated word. The owner drains with `exchange(0, acquire)`. Atomic modification order
+places a racing OR either before the exchange, in the detached result, or after
+it, in the next drain. The acquire observes descriptor publication and user
+handoff ordered before the release. Relaxed diagnostic loads do not govern
+reuse. Large backing-extent claim uses acquire on successful compare-exchange
+so prior release of an extent is visible before preparation; removal of all
+run descriptors and segment heads precedes the extent release OR. Summary bits are
+advisory and relaxed, while authoritative words prevent duplicate claims.

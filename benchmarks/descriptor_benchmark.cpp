@@ -36,28 +36,6 @@ void descriptor_slab_route(benchmark::State &state) {
   }
 }
 
-void descriptor_span_route(benchmark::State &state) {
-  const nalloc_span_descriptor_fields fields{
-      nalloc_page_id_make(UINT32_C(0x12345678)),
-      UINT32_C(524287),
-      UINT8_C(0xa5),
-  };
-  nalloc_page_descriptor descriptor{};
-  benchmark::DoNotOptimize(
-      nalloc_page_descriptor_make_page_run(fields, &descriptor));
-  for (auto iteration : state) {
-    static_cast<void>(iteration);
-    nalloc_page_kind kind = nalloc_page_descriptor_kind(descriptor);
-    nalloc_page_id anchor = nalloc_page_descriptor_span_anchor(descriptor);
-    std::uint32_t page_count =
-        nalloc_page_descriptor_span_page_count(descriptor);
-    benchmark::DoNotOptimize(kind);
-    benchmark::DoNotOptimize(anchor.value);
-    benchmark::DoNotOptimize(page_count);
-    descriptor.bits += UINT64_C(1) << NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT;
-  }
-}
-
 void descriptor_validate_slab(benchmark::State &state) {
   const nalloc_slab_descriptor_fields fields{
       nalloc_owner_token_make(UINT32_C(0x12345678)),
@@ -77,7 +55,6 @@ void descriptor_validate_slab(benchmark::State &state) {
 }
 
 BENCHMARK(descriptor_slab_route);
-BENCHMARK(descriptor_span_route);
 BENCHMARK(descriptor_validate_slab);
 
 } // namespace

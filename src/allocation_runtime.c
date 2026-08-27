@@ -100,6 +100,7 @@ bool nalloc_allocation_runtime_is_canonical(
          nalloc_allocation_policy_record_is_canonical(runtime->policy) &&
          runtime->small->layout == runtime->medium->layout &&
          runtime->small->layout == runtime->large->layout &&
+         runtime->small->large == runtime->large &&
          runtime->small->pool == runtime->medium->pool &&
          runtime->small->backend == runtime->medium->backend &&
          runtime->small->backend == runtime->large->backend;
@@ -122,31 +123,12 @@ nalloc_retention_result nalloc_allocation_reclaim_owner_checked(
                                         runtime->small->backend);
 }
 
-static nalloc_allocation_result
-nalloc_allocation_allocate_large(const nalloc_allocation_runtime *runtime,
-                                 nalloc_thread *thread, size_t size,
-                                 size_t alignment, uintptr_t *address) {
-  nalloc_large_zone_id zone = nalloc_large_zone_id_invalid();
-  uint16_t group_count = 0U;
-  if (!nalloc_large_zone_map_checked(size, alignment, &zone)) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         NALLOC_VM_OK);
-  }
-  if (!nalloc_large_partition_group_count_checked(
-          runtime->large->layout->geometry.profile, zone, &group_count) ||
-      group_count == 0U) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_QUARANTINED,
-                                         NALLOC_VM_OK);
-  }
-  const uint32_t owner = thread->domain.arena.owner.value;
-  const nalloc_large_group_id group =
-      nalloc_large_group_id_make((uint16_t)(owner % group_count));
-  const uint32_t mixed = owner ^ (owner >> UINT32_C(16));
-  const nalloc_extent_id extent = nalloc_extent_id_make(
-      (uint16_t)(mixed % NALLOC_LARGE_ZONE_GROUP_CAPACITY));
-  return nalloc_allocation_large_result(
-      nalloc_large_allocate(runtime->large, thread->domain.arena.owner, group,
-                            extent, size, alignment, address));
+static nalloc_allocation_result nalloc_allocation_allocate_large(
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
+    uint32_t page_count, size_t size, size_t alignment, uintptr_t *address) {
+  return nalloc_allocation_large_result(nalloc_large_run_allocate_transition(
+      runtime->large, thread->domain.arena.owner, &thread->large_active,
+      page_count, size, alignment, address));
 }
 
 nalloc_allocation_result
@@ -160,12 +142,14 @@ nalloc_allocation_allocate_slow(const nalloc_allocation_runtime *runtime,
         nalloc_small_allocate_refill_class_unchecked(
             runtime->small, thread, route.size_class, address));
   case NALLOC_ALLOCATION_MEDIUM:
-    return nalloc_allocation_medium_result(nalloc_medium_allocate(
-        runtime->medium, &thread->domain, thread->next_group,
-        thread->next_local, size, address));
+    return nalloc_allocation_medium_result(
+        nalloc_medium_allocate_prepared_transition(
+            runtime->medium, &thread->domain, &thread->medium_active,
+            thread->next_group, thread->next_local, (uint16_t)route.page_count,
+            size, address));
   case NALLOC_ALLOCATION_LARGE:
-    return nalloc_allocation_allocate_large(runtime, thread, size, alignment,
-                                            address);
+    return nalloc_allocation_allocate_large(runtime, thread, route.page_count,
+                                            size, alignment, address);
   default:
     return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
                                          NALLOC_VM_INVALID_ARGUMENT);
@@ -241,12 +225,21 @@ nalloc_allocation_deallocate_kind(const nalloc_allocation_runtime *runtime,
                                                address);
     }
     return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
-  case NALLOC_PAGE_KIND_PAGE_RUN:
-    return nalloc_allocation_medium_result(
-        nalloc_medium_deallocate(runtime->medium, &thread->domain, address));
-  case NALLOC_PAGE_KIND_LARGE:
-    return nalloc_allocation_large_result(
-        nalloc_large_deallocate(runtime->large, address));
+  case NALLOC_PAGE_KIND_PREPARED_RUN:
+    if (checked) {
+      const nalloc_page_id page = nalloc_geometry_page_id_unchecked(
+          &runtime->small->layout->geometry, address);
+      if (nalloc_geometry_chunk_id_unchecked(page).value <
+          runtime->small->layout->ordinary_chunk_count) {
+        return nalloc_allocation_medium_result(
+            nalloc_medium_prepared_deallocate_checked(
+                runtime->medium, &thread->domain, address));
+      }
+      return nalloc_allocation_large_result(nalloc_large_run_deallocate_checked(
+          runtime->large, thread->domain.arena.owner, address));
+    }
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
+                                         NALLOC_VM_INVALID_ARGUMENT);
   default:
     return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
                                          NALLOC_VM_INVALID_ARGUMENT);
@@ -267,6 +260,19 @@ nalloc_allocation_result nalloc_allocation_deallocate_page_unchecked(
   if (nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_SLAB) {
     nalloc_small_deallocate_described_unchecked(thread, runtime->small->layout,
                                                 address, page, descriptor);
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+  }
+  if (nalloc_page_descriptor_kind(descriptor) ==
+      NALLOC_PAGE_KIND_PREPARED_RUN) {
+    if (nalloc_geometry_chunk_id_unchecked(page).value <
+        runtime->small->layout->ordinary_chunk_count) {
+      nalloc_medium_prepared_deallocate_described_unchecked(
+          runtime->medium->layout, thread->domain.arena.owner,
+          &thread->medium_active, page, descriptor);
+    } else {
+      nalloc_large_run_deallocate_described_unchecked(
+          runtime->large->layout, thread->domain.arena.owner, page);
+    }
     return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   }
   return nalloc_allocation_deallocate_kind(
@@ -328,19 +334,22 @@ nalloc_allocation_inspect_checked(const nalloc_allocation_runtime *runtime,
       return false;
     }
     break;
-  case NALLOC_PAGE_KIND_PAGE_RUN:
-    if (!nalloc_medium_usable_size(runtime->medium, address, &candidate_size)) {
+  case NALLOC_PAGE_KIND_PREPARED_RUN:
+    if (nalloc_geometry_chunk_id_unchecked(
+            nalloc_geometry_page_id_unchecked(&runtime->small->layout->geometry,
+                                              address))
+            .value < runtime->small->layout->ordinary_chunk_count) {
+      if (!nalloc_medium_prepared_usable_size(runtime->medium, address,
+                                              &candidate_size)) {
+        return false;
+      }
+    } else if (!nalloc_large_run_usable_size(runtime->large, address,
+                                             &candidate_size)) {
       return false;
     }
-    candidate_zero = (nalloc_page_descriptor_span_flags(descriptor) &
-                      NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED) != 0U;
-    break;
-  case NALLOC_PAGE_KIND_LARGE:
-    if (!nalloc_large_usable_size(runtime->large, address, &candidate_size)) {
-      return false;
-    }
-    candidate_zero = (nalloc_page_descriptor_span_flags(descriptor) &
-                      NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED) != 0U;
+    /* Container publication can prove the initial physical lifetime zero, but
+     * not that an individually reused cell remains zero. */
+    candidate_zero = false;
     break;
   default:
     return false;
@@ -385,12 +394,11 @@ nalloc_allocation_fresh_zero_unchecked(const nalloc_allocation_runtime *runtime,
     *fresh_zero_at_publication = false;
     return true;
   }
-  if (kind != NALLOC_PAGE_KIND_PAGE_RUN && kind != NALLOC_PAGE_KIND_LARGE) {
-    return false;
+  if (kind == NALLOC_PAGE_KIND_PREPARED_RUN) {
+    *fresh_zero_at_publication = false;
+    return true;
   }
-  *fresh_zero_at_publication = (nalloc_page_descriptor_span_flags(descriptor) &
-                                NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED) != 0U;
-  return true;
+  return false;
 }
 
 nalloc_allocation_result
@@ -407,6 +415,10 @@ nalloc_allocation_calloc_unchecked(const nalloc_allocation_runtime *runtime,
                                          NALLOC_VM_OUT_OF_MEMORY);
   }
   const size_t effective_size = bytes == 0U ? 1U : bytes;
+  if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES) {
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
+                                         NALLOC_VM_OK);
+  }
   uintptr_t allocated = 0U;
   const nalloc_allocation_result result = nalloc_allocation_allocate_registered(
       runtime, thread, effective_size, NALLOC_SIZE_CLASS_MIN_ALIGNMENT,
@@ -459,6 +471,11 @@ nalloc_allocation_result nalloc_allocation_aligned_alloc_unchecked(
                                          NALLOC_VM_INVALID_ARGUMENT);
   }
   const size_t effective_size = size == 0U ? 1U : size;
+  if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES ||
+      alignment > NALLOC_LARGE_ZONE_MAX_BYTES) {
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
+                                         NALLOC_VM_OK);
+  }
   return nalloc_allocation_allocate_registered(runtime, thread, effective_size,
                                                alignment, address);
 }
@@ -472,6 +489,11 @@ nalloc_allocation_result nalloc_allocation_posix_memalign_unchecked(
                                          NALLOC_VM_INVALID_ARGUMENT);
   }
   const size_t effective_size = size == 0U ? 1U : size;
+  if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES ||
+      alignment > NALLOC_LARGE_ZONE_MAX_BYTES) {
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
+                                         NALLOC_VM_OK);
+  }
   return nalloc_allocation_allocate_registered(runtime, thread, effective_size,
                                                alignment, address);
 }
@@ -520,30 +542,14 @@ static bool nalloc_allocation_usable_size_unchecked(
     *usable_size = nalloc_size_class_size(nalloc_size_class_record_for(
         nalloc_page_descriptor_slab_class(descriptor)));
     return true;
-  case NALLOC_PAGE_KIND_PAGE_RUN:
-    *usable_size = (size_t)nalloc_page_descriptor_span_page_count(descriptor) *
-                   runtime->small->layout->page_size;
+  case NALLOC_PAGE_KIND_PREPARED_RUN:
+    *usable_size =
+        (size_t)nalloc_page_descriptor_prepared_run_page_count(descriptor) *
+        runtime->small->layout->page_size;
     return true;
-  case NALLOC_PAGE_KIND_LARGE:
-    return nalloc_large_usable_size(runtime->large, address, usable_size);
   default:
     return false;
   }
-}
-
-static nalloc_page_kind
-nalloc_allocation_kind_unchecked(const nalloc_allocation_runtime *runtime,
-                                 uintptr_t address) {
-  const nalloc_page_id page = nalloc_geometry_page_id_unchecked(
-      &runtime->small->layout->geometry, address);
-  const uintptr_t descriptor_address = nalloc_geometry_descriptor_unchecked(
-      &runtime->small->layout->geometry, page);
-  // Valid live-pointer publication proves this external page accessible.
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  const nalloc_page_descriptor descriptor =
-      *(const nalloc_page_descriptor *)descriptor_address;
-  // NOLINTEND(performance-no-int-to-ptr)
-  return nalloc_page_descriptor_kind(descriptor);
 }
 
 /* Realloc deliberately retains the standard pointer/size/output shape. */
@@ -569,41 +575,16 @@ nalloc_allocation_result nalloc_allocation_reallocate_unchecked(
     }
     return freed;
   }
+  if (size > NALLOC_LARGE_ZONE_MAX_BYTES) {
+    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
+                                         NALLOC_VM_OK);
+  }
 
   size_t old_usable_size = 0U;
   if (!nalloc_allocation_usable_size_unchecked(runtime, old_address,
                                                &old_usable_size)) {
     return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
                                          NALLOC_VM_INVALID_ARGUMENT);
-  }
-  if (size <= old_usable_size &&
-      (old_usable_size < runtime->small->layout->page_size ||
-       size > old_usable_size - runtime->small->layout->page_size)) {
-    *address = old_address;
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
-  }
-  const nalloc_page_kind old_kind =
-      nalloc_allocation_kind_unchecked(runtime, old_address);
-  if (size <= old_usable_size && old_kind != NALLOC_PAGE_KIND_PAGE_RUN) {
-    *address = old_address;
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
-  }
-  const nalloc_allocation_route target_route =
-      nalloc_allocation_policy_route_unchecked(runtime->policy, size,
-                                               NALLOC_SIZE_CLASS_MIN_ALIGNMENT);
-  if (old_kind == NALLOC_PAGE_KIND_PAGE_RUN &&
-      target_route.regime == NALLOC_ALLOCATION_MEDIUM &&
-      (size > old_usable_size ||
-       size <= old_usable_size - runtime->small->layout->page_size)) {
-    const nalloc_medium_result resized = nalloc_medium_resize_in_place(
-        runtime->medium, &thread->domain, old_address, size);
-    if (resized.outcome == NALLOC_MEDIUM_OK) {
-      *address = old_address;
-      return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
-    }
-    if (resized.outcome != NALLOC_MEDIUM_UNAVAILABLE) {
-      return nalloc_allocation_medium_result(resized);
-    }
   }
   if (size <= old_usable_size) {
     *address = old_address;

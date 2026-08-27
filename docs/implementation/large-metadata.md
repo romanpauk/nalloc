@@ -23,7 +23,7 @@ The supported production dimensions are fixed for the current large profile:
   payload page;
 - no stored pointer or metadata in payload.
 
-The medium run-plane adapter now rejects pages at or beyond the ordinary-prefix
+The unit-slab head-plane adapter rejects pages at or beyond the ordinary-prefix
 boundary. The large-plane adapter rejects ordinary pages, non-anchor pages, and
 non-4-KiB layouts. This makes it impossible for the two public adapters to
 initialize the same native allocation-head page as different C record types.
@@ -146,7 +146,7 @@ dispatch.
 
 The large-plane and large-descriptor objects contribute 604+1,792 bytes with
 GCC and 708+1,932 bytes with Clang. Explicit medium/large type-boundary checking
-adds 100/180 bytes to the existing run-plane object. The complete core archive
+added 100/180 bytes to the then-existing head-plane object. The complete core archive
 grows by 2,496/2,820 bytes to 92,388/103,835 text bytes. Commands and raw output
 are in
 [`benchmark-results/2026-08-25-large-metadata-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-large-metadata-wsl2-aarch64.txt).

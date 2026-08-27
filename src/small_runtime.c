@@ -64,9 +64,6 @@ nalloc_small_domain_result(nalloc_owner_domain_result result) {
     return nalloc_small_result_make(NALLOC_SMALL_UNAVAILABLE, NALLOC_VM_OK);
   case NALLOC_OWNER_DOMAIN_NOT_EMPTY:
     return nalloc_small_result_make(NALLOC_SMALL_NOT_EMPTY, NALLOC_VM_OK);
-  case NALLOC_OWNER_DOMAIN_PENDING:
-  case NALLOC_OWNER_DOMAIN_RETRYABLE:
-    return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE, NALLOC_VM_OK);
   case NALLOC_OWNER_DOMAIN_QUARANTINED:
     return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
   default:
@@ -88,6 +85,12 @@ bool nalloc_small_runtime_is_canonical(const nalloc_small_runtime *runtime) {
       !nalloc_node_pool_resolve(runtime->pool, runtime->layout, &components)) {
     return false;
   }
+  if (runtime->large != NULL &&
+      (!nalloc_large_runtime_is_canonical(runtime->large) ||
+       runtime->large->layout != runtime->layout ||
+       runtime->large->backend != runtime->backend)) {
+    return false;
+  }
   for (uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
     const nalloc_class_id size_class = nalloc_class_id_make(value);
     if (!nalloc_slab_density_policy_is_canonical(
@@ -102,9 +105,11 @@ bool nalloc_small_runtime_is_canonical(const nalloc_small_runtime *runtime) {
 
 bool nalloc_thread_initialize(nalloc_thread *thread) {
   if (thread == NULL || !nalloc_active_slab_table_initialize(&thread->active) ||
+      !nalloc_large_run_active_initialize(&thread->large_active) ||
       !nalloc_owner_domain_initialize(&thread->domain)) {
     return false;
   }
+  thread->medium_active = (nalloc_unit_slab_active){0};
   thread->next_group = 0U;
   thread->next_local = 0U;
   thread->state = NALLOC_THREAD_INACTIVE;
@@ -127,6 +132,70 @@ nalloc_small_active_is_empty(const nalloc_active_slab_table *active) {
       active->by_class[NALLOC_ACTIVE_SLAB_SENTINEL_CLASS]);
 }
 
+static bool
+nalloc_medium_active_is_empty(const nalloc_unit_slab_active *active) {
+  return active != NULL && active->remaining_pages == 0U;
+}
+
+static bool
+nalloc_large_active_is_empty(const nalloc_large_run_active *active) {
+  return active != NULL && nalloc_active_ref_is_exhausted(active->container) &&
+         nalloc_active_ref_is_exhausted(active->candidate_head) &&
+         active->run.remaining_pages == 0U && active->live_count == 0U;
+}
+
+static bool
+nalloc_large_active_is_canonical(const nalloc_small_runtime *runtime,
+                                 const nalloc_thread *thread) {
+  if (nalloc_large_active_is_empty(&thread->large_active)) {
+    return true;
+  }
+  return runtime->large != NULL && thread->state == NALLOC_THREAD_REGISTERED &&
+         nalloc_large_run_active_is_canonical(
+             runtime->large, thread->domain.arena.owner, &thread->large_active);
+}
+
+static bool
+nalloc_medium_active_is_canonical(const nalloc_small_runtime *runtime,
+                                  const nalloc_thread *thread) {
+  if (nalloc_medium_active_is_empty(&thread->medium_active)) {
+    return true;
+  }
+  if (!nalloc_page_id_is_valid(thread->medium_active.next_page) ||
+      thread->state != NALLOC_THREAD_REGISTERED) {
+    return false;
+  }
+  const nalloc_chunk_id chunk =
+      nalloc_geometry_chunk_id_unchecked(thread->medium_active.next_page);
+  const nalloc_page_id anchor =
+      nalloc_page_id_make(chunk.value << NALLOC_CHUNK_PAGE_SHIFT);
+  uint8_t entry = 0U;
+  nalloc_unit_slab_plane_records records;
+  return nalloc_page_arena_isolated_entry_checked(&thread->domain.arena, chunk,
+                                                  &entry) &&
+         nalloc_unit_slab_plane_resolve(runtime->layout, anchor, &records) &&
+         nalloc_owner_token_equal(records.head->owner,
+                                  thread->domain.arena.owner) &&
+         records.head->generation ==
+             thread->domain.arena.entries[entry].generation &&
+         records.head->cell_count <= NALLOC_CHUNK_PAGES &&
+         thread->medium_active.next_page.value >= anchor.value &&
+         thread->medium_active.next_page.value - anchor.value <=
+             records.head->cell_count &&
+         thread->medium_active.remaining_pages <=
+             records.head->cell_count -
+                 (thread->medium_active.next_page.value - anchor.value) &&
+         nalloc_prepared_run_range_is_retained(
+             runtime->layout, thread->medium_active.next_page,
+             thread->medium_active.remaining_pages) &&
+         nalloc_page_arena_reserved_run_is_canonical(
+             &thread->domain.arena, runtime->layout,
+             thread->medium_active.next_page,
+             (uint16_t)thread->medium_active.remaining_pages) &&
+         nalloc_geometry_chunk_id_unchecked(anchor).value <
+             runtime->layout->ordinary_chunk_count;
+}
+
 bool nalloc_thread_is_canonical(const nalloc_small_runtime *runtime,
                                 const nalloc_thread *thread) {
   nalloc_node_pool_components components;
@@ -137,13 +206,17 @@ bool nalloc_thread_is_canonical(const nalloc_small_runtime *runtime,
       thread->next_local >= NALLOC_CHUNK_CLAIM_CAPACITY ||
       !nalloc_active_slab_table_is_canonical(&thread->active,
                                              runtime->layout) ||
+      !nalloc_medium_active_is_canonical(runtime, thread) ||
+      !nalloc_large_active_is_canonical(runtime, thread) ||
       !nalloc_owner_domain_is_canonical(&thread->domain, runtime->pool,
                                         runtime->layout)) {
     return false;
   }
   if (thread->state == NALLOC_THREAD_INACTIVE) {
     return !nalloc_owner_domain_is_registered(&thread->domain) &&
-           nalloc_small_active_is_empty(&thread->active);
+           nalloc_small_active_is_empty(&thread->active) &&
+           nalloc_medium_active_is_empty(&thread->medium_active) &&
+           nalloc_large_active_is_empty(&thread->large_active);
   }
   return thread->state == NALLOC_THREAD_REGISTERED &&
          nalloc_owner_domain_is_registered(&thread->domain);
@@ -361,6 +434,62 @@ nalloc_small_preflight_close(const nalloc_small_runtime *runtime,
 }
 
 static nalloc_small_result
+nalloc_small_reconcile_medium_owner(const nalloc_small_runtime *runtime,
+                                    nalloc_thread *thread) {
+  const nalloc_medium_runtime medium = {
+      runtime->layout, runtime->pool, runtime->backend,
+      runtime->claim_attempt_budget, runtime->reserved};
+  bool has_live = false;
+  const nalloc_medium_result reconciled = nalloc_medium_reconcile_owner(
+      &medium, &thread->domain, &thread->medium_active, &has_live);
+  switch (reconciled.outcome) {
+  case NALLOC_MEDIUM_OK:
+    return nalloc_small_result_make(has_live ? NALLOC_SMALL_NOT_EMPTY
+                                             : NALLOC_SMALL_OK,
+                                    reconciled.operation_status);
+  case NALLOC_MEDIUM_RETRYABLE:
+    return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE,
+                                    reconciled.operation_status);
+  case NALLOC_MEDIUM_QUARANTINED:
+    return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
+                                    reconciled.operation_status);
+  default:
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    reconciled.operation_status);
+  }
+}
+
+static nalloc_small_result
+nalloc_small_reconcile_large_owner(const nalloc_small_runtime *runtime,
+                                   nalloc_thread *thread) {
+  if (runtime->large == NULL) {
+    return nalloc_large_active_is_empty(&thread->large_active)
+               ? nalloc_small_result_make(NALLOC_SMALL_OK, NALLOC_VM_OK)
+               : nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
+                                          NALLOC_VM_OK);
+  }
+  bool has_live = false;
+  const nalloc_large_result reconciled = nalloc_large_run_reconcile_owner(
+      runtime->large, thread->domain.arena.owner, &thread->large_active,
+      &has_live);
+  switch (reconciled.outcome) {
+  case NALLOC_LARGE_OK:
+    return nalloc_small_result_make(has_live ? NALLOC_SMALL_NOT_EMPTY
+                                             : NALLOC_SMALL_OK,
+                                    reconciled.operation_status);
+  case NALLOC_LARGE_RETRYABLE:
+    return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE,
+                                    reconciled.operation_status);
+  case NALLOC_LARGE_QUARANTINED:
+    return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
+                                    reconciled.operation_status);
+  default:
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    reconciled.operation_status);
+  }
+}
+
+static nalloc_small_result
 nalloc_small_retire_slabs(const nalloc_small_runtime *runtime,
                           nalloc_thread *thread) {
   nalloc_page_arena *const arena = &thread->domain.arena;
@@ -406,7 +535,16 @@ nalloc_small_result nalloc_thread_close(const nalloc_small_runtime *runtime,
     return nalloc_small_result_make(NALLOC_SMALL_INVALID,
                                     NALLOC_VM_INVALID_ARGUMENT);
   }
-  nalloc_small_result result = nalloc_small_preflight_close(runtime, thread);
+  nalloc_small_result result =
+      nalloc_small_reconcile_large_owner(runtime, thread);
+  if (result.outcome != NALLOC_SMALL_OK) {
+    return result;
+  }
+  result = nalloc_small_reconcile_medium_owner(runtime, thread);
+  if (result.outcome != NALLOC_SMALL_OK) {
+    return result;
+  }
+  result = nalloc_small_preflight_close(runtime, thread);
   if (result.outcome != NALLOC_SMALL_OK) {
     return result;
   }
@@ -453,7 +591,6 @@ nalloc_small_recovery_result(nalloc_owner_recovery_result result) {
   case NALLOC_OWNER_RECOVERY_STATE_MISMATCH:
   case NALLOC_OWNER_RECOVERY_METADATA_UNAVAILABLE:
     return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE, NALLOC_VM_OK);
-  case NALLOC_OWNER_RECOVERY_QUARANTINED:
   case NALLOC_OWNER_RECOVERY_STRANDED:
     return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
   default:
@@ -470,6 +607,20 @@ nalloc_small_result nalloc_thread_abandon(const nalloc_small_runtime *runtime,
       !nalloc_node_pool_resolve(runtime->pool, runtime->layout, &components)) {
     return nalloc_small_result_make(NALLOC_SMALL_INVALID,
                                     NALLOC_VM_INVALID_ARGUMENT);
+  }
+  if (runtime->large != NULL) {
+    bool has_live_large = false;
+    const nalloc_large_result reconciled = nalloc_large_run_reconcile_owner(
+        runtime->large, thread->domain.arena.owner, &thread->large_active,
+        &has_live_large);
+    if (reconciled.outcome != NALLOC_LARGE_OK) {
+      return nalloc_small_result_make(reconciled.outcome ==
+                                              NALLOC_LARGE_RETRYABLE
+                                          ? NALLOC_SMALL_RETRYABLE
+                                          : NALLOC_SMALL_QUARANTINED,
+                                      reconciled.operation_status);
+    }
+    (void)has_live_large;
   }
   const nalloc_owner_recovery_result abandoned =
       nalloc_owner_recovery_abandon_range(
@@ -622,6 +773,37 @@ nalloc_small_reaper_reconcile_medium(const nalloc_small_runtime *runtime,
   }
 }
 
+static nalloc_small_result
+nalloc_small_reaper_reconcile_large(const nalloc_small_runtime *runtime,
+                                    nalloc_small_reaper *reaper,
+                                    bool *has_live) {
+  if (runtime->large == NULL) {
+    *has_live = false;
+    return nalloc_small_result_make(NALLOC_SMALL_OK, NALLOC_VM_OK);
+  }
+  nalloc_large_run_active active;
+  if (!nalloc_large_run_active_initialize(&active)) {
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    NALLOC_VM_INVALID_ARGUMENT);
+  }
+  const nalloc_large_result reconciled = nalloc_large_run_reconcile_owner(
+      runtime->large, reaper->domain.arena.owner, &active, has_live);
+  switch (reconciled.outcome) {
+  case NALLOC_LARGE_OK:
+    return nalloc_small_result_make(NALLOC_SMALL_OK,
+                                    reconciled.operation_status);
+  case NALLOC_LARGE_RETRYABLE:
+    return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE,
+                                    reconciled.operation_status);
+  case NALLOC_LARGE_QUARANTINED:
+    return nalloc_small_reaper_quarantine(runtime->layout,
+                                          reaper->domain.arena.owner);
+  default:
+    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
+                                    reconciled.operation_status);
+  }
+}
+
 static nalloc_small_result nalloc_small_reaper_release_chunks(
     const nalloc_small_runtime *runtime, nalloc_small_reaper *reaper,
     const nalloc_node_pool_components *components) {
@@ -693,6 +875,13 @@ nalloc_small_reaper_try_reclaim(const nalloc_small_runtime *runtime,
     return result;
   }
   has_live = has_live || has_live_medium;
+  bool has_live_large = false;
+  result =
+      nalloc_small_reaper_reconcile_large(runtime, reaper, &has_live_large);
+  if (result.outcome != NALLOC_SMALL_OK) {
+    return result;
+  }
+  has_live = has_live || has_live_large;
   if (has_live) {
     const nalloc_owner_recovery_result abandoned =
         nalloc_owner_recovery_abandon_range(

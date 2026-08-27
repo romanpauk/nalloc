@@ -2,6 +2,8 @@
 #define NALLOC_INTERNAL_MEDIUM_RUNTIME_H
 
 #include "nalloc/internal/owner_domain.h"
+#include "nalloc/internal/prepared_run_descriptor.h"
+#include "nalloc/internal/unit_slab_plane.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -50,50 +52,85 @@ _Static_assert(sizeof(nalloc_medium_runtime) == NALLOC_MEDIUM_RUNTIME_BYTES,
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_medium_runtime_is_canonical(const nalloc_medium_runtime *runtime);
 
-/* Native-page-aligned mechanism boundary. Supported requests occupy 2..512
- * pages in one chunk. Public regime thresholds and larger alignment are policy
- * layered above this function. Output remains unchanged on failure. */
-NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result
-nalloc_medium_allocate(const nalloc_medium_runtime *runtime,
-                       nalloc_owner_domain *owner, uint32_t start_group,
-                       uint16_t start_local, size_t size, uintptr_t *address);
+/* Prepared medium consumer. Policy classified the request to a page count
+ * once. A zero-filled active record is naturally exhausted; otherwise one
+ * capacity branch consumes owner-local range state of any medium shape. */
+static NALLOC_ALWAYS_INLINE bool nalloc_medium_allocate_prepared_unchecked(
+    const nalloc_medium_runtime *runtime, nalloc_unit_slab_active *active,
+    uint16_t page_count, size_t size, uintptr_t *address) {
+  nalloc_page_id first = nalloc_page_id_invalid();
+  if (!nalloc_unit_slab_consume_unchecked(active, page_count, &first)) {
+    return false;
+  }
+  nalloc_prepared_run_descriptor_publish_unchecked(runtime->layout, first,
+                                                   page_count, size);
+  *address =
+      nalloc_geometry_page_address_unchecked(&runtime->layout->geometry, first);
+  return true;
+}
 
-/* Validates an exact live medium user pointer entirely through external
- * metadata. Same-owner return retires directly; a different registered owner
- * publishes through the target registry's returned-run stack. */
-NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result
-nalloc_medium_deallocate(const nalloc_medium_runtime *runtime,
-                         nalloc_owner_domain *current_owner, uintptr_t address);
-
-/* Exact live allocation-base lookup through descriptor/run-head metadata.
- * Requires lifecycle synchronization with deallocation. */
-NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_medium_usable_size(const nalloc_medium_runtime *runtime,
-                          uintptr_t address, size_t *usable_size);
-
-/* Same-owner medium-to-medium shape transaction. Equal page capacity is an OK
- * no-op. Growth claims only the adjacent suffix; lack of adjacency is
- * UNAVAILABLE with the old allocation unchanged. Shrink returns its suffix
- * after external descriptor replacement. */
-NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result nalloc_medium_resize_in_place(
+/* Out-of-line transition after the prepared attempt failed. It releases an
+ * unusable tail, drains isolated unit slabs, selects another sufficiently long
+ * range, or prepares a new unit slab. There is no per-allocation page-run
+ * fallback. */
+NALLOC_NOINLINE nalloc_medium_result nalloc_medium_allocate_prepared_transition(
     const nalloc_medium_runtime *runtime, nalloc_owner_domain *owner,
-    uintptr_t address, size_t size);
+    nalloc_unit_slab_active *active, uint32_t start_group, uint16_t start_local,
+    uint16_t page_count, size_t size, uintptr_t *address);
 
-/* The stable owner acquire-detaches and reconciles its complete current stack.
- * Empty is OK with reclaimed_count zero. */
-NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result nalloc_medium_drain_returned(
-    const nalloc_medium_runtime *runtime, nalloc_owner_domain *owner);
+#if !defined(__cplusplus)
+/* Valid live prepared-cell contract after dense descriptor routing. The head
+ * is immutable while published. A local return touches only the owner line;
+ * a remote return performs one release OR on the isolated remote line. */
+static inline void nalloc_medium_prepared_deallocate_described_unchecked(
+    const nalloc_geometry_layout *layout, nalloc_owner_token current_owner,
+    nalloc_unit_slab_active *active, nalloc_page_id page,
+    nalloc_page_descriptor descriptor) {
+  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(page);
+  const nalloc_page_id anchor =
+      nalloc_page_id_make(chunk.value << NALLOC_CHUNK_PAGE_SHIFT);
+  const nalloc_unit_slab_head *const head =
+      nalloc_unit_slab_head_record_unchecked(layout, anchor);
+  const uint16_t start_cell =
+      nalloc_geometry_page_in_chunk_unchecked(page).value;
+  if (nalloc_owner_token_equal(head->owner, current_owner)) {
+    const uint32_t count =
+        nalloc_page_descriptor_prepared_run_page_count(descriptor);
+    if (nalloc_unit_slab_try_rewind_unchecked(active, anchor, head->cell_count,
+                                              page, count)) {
+      nalloc_prepared_run_descriptor_retire_unchecked(layout, page);
+      return;
+    }
+    nalloc_unit_slab_return_local_unchecked(
+        nalloc_unit_slab_local_record_unchecked(layout, anchor), start_cell);
+    return;
+  }
+  nalloc_unit_slab_return_remote_unchecked_inline(
+      nalloc_unit_slab_remote_record_unchecked(layout, anchor), start_cell);
+}
+#endif
 
-/* Cold abandoned-owner composition. It first drains one current returned-run
- * snapshot, then classifies every remaining page-run descriptor in the
- * bounded owner arena. A live or in-flight remote return sets has_live; an
- * all-empty domain leaves it false. QUARANTINED requires the exact registry
- * domain to remain terminal; returned-chain failure may have already published
- * that state, otherwise the composing caller owns it. Output remains unchanged
- * on failure. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result
+nalloc_medium_prepared_deallocate_checked(const nalloc_medium_runtime *runtime,
+                                          nalloc_owner_domain *current_owner,
+                                          uintptr_t address);
+
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_medium_prepared_usable_size(const nalloc_medium_runtime *runtime,
+                                   uintptr_t address, size_t *usable_size);
+
+/* Cold abandoned-owner composition drains and classifies every prepared span
+ * in the bounded owner arena. A live or in-flight remote return sets has_live;
+ * an all-empty domain leaves it false. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result
 nalloc_medium_reconcile_abandoned(const nalloc_medium_runtime *runtime,
                                   nalloc_owner_domain *owner, bool *has_live);
+
+/* Quiescent stable-owner variant used by explicit thread close. It may clear
+ * the exact active ticket immediately before retiring an empty group. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_medium_result nalloc_medium_reconcile_owner(
+    const nalloc_medium_runtime *runtime, nalloc_owner_domain *owner,
+    nalloc_unit_slab_active *active, bool *has_live);
 
 #ifdef __cplusplus
 } // extern "C"

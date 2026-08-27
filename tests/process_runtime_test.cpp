@@ -95,8 +95,6 @@ protected:
 
   void TearDown() override {
     if (thread_.state == NALLOC_THREAD_REGISTERED) {
-      static_cast<void>(
-          nalloc_medium_drain_returned(&runtime_.medium, &thread_.domain));
       EXPECT_EQ(nalloc_thread_close(&runtime_.small, &thread_).outcome,
                 NALLOC_SMALL_OK);
     }

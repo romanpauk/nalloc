@@ -162,9 +162,9 @@ remain independently guarded from payload.
 The run hierarchy applies the same publication argument one level deeper. An
 eager top record publishes a page of run-root records; the exact root record
 publishes a run-state page; the exact state record publishes a run-record page.
-The production resolver acquire-observes those three records in order and
-short-circuits before every inaccessible child. See
-[run-plane.md](run-plane.md).
+The production deep resolver acquire-observes those three records in order and
+short-circuits before every inaccessible child. Current unit-slab mapping uses
+that primitive; see [unit-slab.md](unit-slab.md).
 
 ## Verification
 
@@ -237,11 +237,9 @@ The top-level claim-group selector and exclusive owner-local page arena are
 implemented in [page-arena.md](page-arena.md). Bounded descriptor publication
 is implemented in [descriptor-publication.md](descriptor-publication.md).
 Stable-domain registry recovery now uses the read-only commitment preflight and
-is recorded in [owner-recovery.md](owner-recovery.md). Standalone run-head state
-is implemented in [run-head.md](run-head.md); guarded run-shadow commitment and
-its arithmetic resolver are implemented in [run-plane.md](run-plane.md).
-Returned-run drain integration is implemented in
-[returned-run.md](returned-run.md). Guarded manifest placement and production
+is recorded in [owner-recovery.md](owner-recovery.md). Unit-slab head and
+remote-return mapping use the guarded deep commitment mechanism described in
+[unit-slab.md](unit-slab.md). Guarded manifest placement and production
 recovery resolution are implemented in [manifest-plane.md](manifest-plane.md).
 Guarded owner-registry placement and arithmetic token routing are implemented
 in [registry-plane.md](registry-plane.md).

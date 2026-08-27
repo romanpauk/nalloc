@@ -205,6 +205,26 @@ bool nalloc_large_descriptor_free_prefix_checked(
   return true;
 }
 
+bool nalloc_large_descriptor_mark_retained_checked(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count) {
+  nalloc_large_descriptor_range range;
+  if (!nalloc_large_descriptor_range_checked(layout, anchor, page_count,
+                                             &range)) {
+    return false;
+  }
+  for (uint32_t page = 0U; page < range.page_count; ++page) {
+    if (!nalloc_page_descriptor_is_free(range.first[page])) {
+      return false;
+    }
+  }
+  const nalloc_page_descriptor retained = nalloc_page_descriptor_retained();
+  for (uint32_t page = 0U; page < range.page_count; ++page) {
+    range.first[page] = retained;
+  }
+  return true;
+}
+
 bool nalloc_large_descriptor_publish_checked(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, nalloc_page_descriptor descriptor) {

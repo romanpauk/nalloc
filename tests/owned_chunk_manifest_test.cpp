@@ -38,6 +38,8 @@ nalloc_page_arena populated_arena(nalloc_owner_token owner,
       chunk_count == 0U ? 0U : static_cast<std::uint8_t>(chunk_count - 1U);
   arena.described_chunk_mask = static_cast<std::uint8_t>(
       UINT8_C(0xaa) & ((UINT16_C(1) << chunk_count) - UINT16_C(1)));
+  arena.isolated_chunk_mask = static_cast<std::uint8_t>(
+      UINT8_C(0x44) & ((UINT16_C(1) << chunk_count) - UINT16_C(1)));
   return arena;
 }
 
@@ -64,7 +66,7 @@ TEST(OwnedChunkManifest, UsesOnePointerFreeCacheLinePerDomain) {
   EXPECT_EQ(count, 0U);
 }
 
-TEST(OwnedChunkManifest, RoundTripsAllEntriesAndDescriptorBits) {
+TEST(OwnedChunkManifest, RoundTripsAllEntriesAndLifecycleBits) {
   const nalloc_geometry_layout layout = manifest_layout();
   nalloc_owned_chunk_manifest *const manifest = reset_manifest(0U);
   const nalloc_owner_token owner = nalloc_owner_token_make(UINT32_C(123));
@@ -82,6 +84,7 @@ TEST(OwnedChunkManifest, RoundTripsAllEntriesAndDescriptorBits) {
   EXPECT_EQ(restored.chunk_count, original.chunk_count);
   EXPECT_EQ(restored.cursor, 0U);
   EXPECT_EQ(restored.described_chunk_mask, original.described_chunk_mask);
+  EXPECT_EQ(restored.isolated_chunk_mask, original.isolated_chunk_mask);
   for (std::uint8_t index = 0U; index < original.chunk_count; ++index) {
     EXPECT_EQ(restored.entries[index].chunk.value,
               original.entries[index].chunk.value);
@@ -98,10 +101,12 @@ TEST(OwnedChunkManifest, PreservesMaximumChunkAndGenerationEncoding) {
   arena.entries[0] = {nalloc_chunk_id_make(chunk_limit - 1U),
                       NALLOC_CHUNK_LIFECYCLE_GENERATION_MAX};
   arena.described_chunk_mask = UINT8_C(1);
+  arena.isolated_chunk_mask = UINT8_C(1);
   ASSERT_TRUE(nalloc_owned_chunk_manifest_publish(manifest, &arena, &layout));
   std::uint64_t raw = 0U;
   ASSERT_TRUE(nalloc_test_owned_chunk_manifest_load_entry(0U, 0U, &raw));
   EXPECT_EQ(raw & (UINT64_C(1) << 52U), UINT64_C(1) << 52U);
+  EXPECT_EQ(raw & (UINT64_C(1) << 53U), UINT64_C(1) << 53U);
 
   nalloc_page_arena restored{};
   ASSERT_TRUE(
@@ -109,6 +114,8 @@ TEST(OwnedChunkManifest, PreservesMaximumChunkAndGenerationEncoding) {
   EXPECT_EQ(restored.entries[0].chunk.value, chunk_limit - 1U);
   EXPECT_EQ(restored.entries[0].generation,
             NALLOC_CHUNK_LIFECYCLE_GENERATION_MAX);
+  EXPECT_EQ(restored.described_chunk_mask, UINT8_C(1));
+  EXPECT_EQ(restored.isolated_chunk_mask, UINT8_C(1));
 }
 
 TEST(OwnedChunkManifest, RepublishingShorterLifetimeClearsTrailingEntries) {
@@ -177,6 +184,7 @@ TEST(OwnedChunkManifest, RegistryReleasePublishesToAcquireAdopter) {
   EXPECT_EQ(restored.owner.value, owner.value);
   EXPECT_EQ(restored.chunk_count, 8U);
   EXPECT_EQ(restored.described_chunk_mask, original.described_chunk_mask);
+  EXPECT_EQ(restored.isolated_chunk_mask, original.isolated_chunk_mask);
 }
 
 TEST(OwnedChunkManifest, RejectsReservedBitsHolesDuplicatesAndBounds) {

@@ -6,10 +6,7 @@
 #include <benchmark/benchmark.h>
 
 #include "experiments/vm/discard_model.h"
-#include "nalloc/internal/allocation_policy.h"
-#include "nalloc/internal/large_runtime.h"
-#include "nalloc/internal/medium_runtime.h"
-#include "nalloc/internal/small_runtime.h"
+#include "nalloc/internal/allocation_runtime.h"
 
 namespace {
 
@@ -64,20 +61,20 @@ public:
       density_[value] = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U),
                          false, 0U};
     }
-    small_runtime_ = {&layout_, &node_pool_, backend_, density_.data(), 1U, 0U};
+    small_runtime_ = {&layout_,        &node_pool_, backend_, density_.data(),
+                      &large_runtime_, 1U,          0U};
     medium_runtime_ = {&layout_, &node_pool_, backend_, 1U, 0U};
     large_runtime_ = {&layout_, &large_pool_, backend_};
+    allocation_runtime_ = {&small_runtime_, &medium_runtime_, &large_runtime_,
+                           policy_};
     ready_ = nalloc_thread_initialize(&owner_) &&
              nalloc_thread_register(&small_runtime_, 0U, &owner_).outcome ==
                  NALLOC_SMALL_OK &&
-             nalloc_medium_runtime_is_canonical(&medium_runtime_) &&
-             nalloc_large_runtime_is_canonical(&large_runtime_);
+             nalloc_allocation_runtime_is_canonical(&allocation_runtime_);
   }
 
   void TearDown(const benchmark::State &) override {
     if (owner_.state == NALLOC_THREAD_REGISTERED) {
-      benchmark::DoNotOptimize(
-          nalloc_medium_drain_returned(&medium_runtime_, &owner_.domain));
       benchmark::DoNotOptimize(nalloc_thread_close(&small_runtime_, &owner_));
     }
     if (nalloc_large_pool_has_reservation(&large_pool_)) {
@@ -104,19 +101,11 @@ protected:
         nalloc_allocation_policy_route_unchecked(policy_, bytes,
                                                  layout_.page_size);
     std::uintptr_t address = 0U;
-    bool allocated = false;
-    if (route.regime == NALLOC_ALLOCATION_MEDIUM) {
-      allocated = nalloc_medium_allocate(&medium_runtime_, &owner_.domain, 0U,
-                                         0U, bytes, &address)
-                      .outcome == NALLOC_MEDIUM_OK;
-    } else if (route.regime == NALLOC_ALLOCATION_LARGE) {
-      allocated = nalloc_large_allocate(
-                      &large_runtime_, owner_.domain.arena.owner,
-                      nalloc_large_group_id_make(0U), nalloc_extent_id_make(0U),
-                      bytes, layout_.page_size, &address)
-                      .outcome == NALLOC_LARGE_OK;
-    }
-    if (!allocated) {
+    const nalloc_allocation_result allocated =
+        nalloc_allocation_allocate_route_unchecked(&allocation_runtime_,
+                                                   &owner_, route, bytes,
+                                                   layout_.page_size, &address);
+    if (allocated.outcome != NALLOC_DISPATCH_OK) {
       return false;
     }
     *allocation = {address, bytes, route.regime};
@@ -124,14 +113,9 @@ protected:
   }
 
   bool deallocate(const Allocation &allocation) {
-    if (allocation.regime == NALLOC_ALLOCATION_MEDIUM) {
-      return nalloc_medium_deallocate(&medium_runtime_, &owner_.domain,
-                                      allocation.address)
-                 .outcome == NALLOC_MEDIUM_OK;
-    }
-    return allocation.regime == NALLOC_ALLOCATION_LARGE &&
-           nalloc_large_deallocate(&large_runtime_, allocation.address)
-                   .outcome == NALLOC_LARGE_OK;
+    return nalloc_allocation_deallocate_unchecked(&allocation_runtime_, &owner_,
+                                                  allocation.address)
+               .outcome == NALLOC_DISPATCH_OK;
   }
 
   void touch_and_record(const Allocation &allocation) {
@@ -181,6 +165,7 @@ protected:
   nalloc_small_runtime small_runtime_{};
   nalloc_medium_runtime medium_runtime_{};
   nalloc_large_runtime large_runtime_{};
+  nalloc_allocation_runtime allocation_runtime_{};
   nalloc_thread owner_{};
   std::array<AddressRange, maximum_observations> ranges_{};
   std::array<SelectedCell, maximum_observations> cells_{};

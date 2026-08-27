@@ -64,8 +64,8 @@ transaction return the claim bit. Successful retirement similarly publishes
 `AVAILABLE` only after descriptors, queues, and owner-local state are safe, and
 then returns the claim bit with the claim group's release operation.
 
-Abandonment is legal only after the caller has published the stable registry
-entry and return queues. Adoption uses one acquire-release CAS from the exact
+Abandonment is legal only after the caller is quiescent and has published the
+stable registry entry and owned-chunk manifest. Adoption uses one acquire-release CAS from the exact
 abandoned owner-generation stamp. Exactly one adopter wins; other callers
 return immediately. Adoption rollback restores the old registry owner under
 the new generation, so it cannot recreate the previous ABA identity. The

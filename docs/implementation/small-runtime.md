@@ -13,10 +13,11 @@ and density packages. It remains an explicit-context internal engine. It does
 not introduce a process singleton, a TLS model, or symbols that can interpose
 GoogleTest, Google Benchmark, or sanitizer allocation.
 
-The read-only `nalloc_small_runtime` contains four pointers and two 32-bit
+The read-only `nalloc_small_runtime` contains five pointers and two 32-bit
 words: geometry layout, node pool, VM backend, 40 canonical density policies,
-bounded chunk-claim attempt budget, and reserved zero. It is immutable after
-publication and must outlive every registered thread using it.
+the composed large runtime used by thread lifecycle reconciliation, bounded
+chunk-claim attempt budget, and reserved zero. It is immutable after publication
+and must outlive every registered thread using it.
 
 Each allocator thread exclusively owns this exact pointer-free state:
 
@@ -25,14 +26,17 @@ biased active references         164 bytes  offset   0
 candidate-chain heads            160 bytes  offset 164
 reserved alignment word           4 bytes  offset 324
 density reorder + remote cursor    8 bytes  offset 328
-owner domain                      80 bytes  offset 336
-claim group/local cursor           6 bytes  offset 416
-lifecycle + reserved               2 bytes  offset 422
-total                            424 bytes
+active medium group                8 bytes  offset 336
+active large variable range       20 bytes  offset 344
+owner domain                      80 bytes  offset 364
+claim group/local cursor           6 bytes  offset 444
+lifecycle + reserved               2 bytes  offset 450
+tail alignment                     4 bytes  offset 452
+total                            456 bytes
 ```
 
 The active array remains at offset zero for a later TLS wrapper. A runtime must
-place different threads' 424-byte states so they do not share writable cache
+place different threads' 456-byte states so they do not share writable cache
 lines; the type itself does not impose universal padding. The state contains
 compact IDs and bitmap/owner state only. No payload or metadata pointer, object
 cache, lock, or atomic object is added to it.
@@ -127,7 +131,7 @@ otherwise
 ```
 
 The first tier is an optional caller-owned slab mechanism used by the preload
-adapter; the explicit 424-byte `nalloc_thread` engine remains pointer-free. The
+adapter; the explicit 456-byte `nalloc_thread` engine remains pointer-free. The
 second tier is the complete regime-independent route and is not a repair or
 revalidation pass: slab creation prepared the immutable descriptor before
 publishing the payload allocation. Both tiers leave payload bytes untouched.
@@ -221,7 +225,9 @@ helper changes its object by -16/0 bytes relative to the density checkpoint.
 The complete core archive grows from 62,188/69,105 to 65,580/73,389 text bytes,
 a 3,392/4,284-byte increase. At that checkpoint the persistent per-thread
 footprint was 416 bytes and remained independent of live object count; the
-current biased-reference layout is 424 bytes.
+later biased-reference plus prepared-medium checkpoint was 432 bytes. The
+current composed thread is 456 bytes after adding the 20-byte variable-run
+large state; the small table and its hot offsets are unchanged.
 
 GCC and Clang AArch64 assembly inline the complete measured allocator portion:
 generated size mapping, indexed active-ID load, ordinary bitmap loads/stores,

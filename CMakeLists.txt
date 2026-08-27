@@ -150,9 +150,6 @@ add_library(
     include/nalloc/internal/registry_plane.h
     include/nalloc/internal/registry_slot_pool.h
     include/nalloc/internal/retention_policy.h
-    include/nalloc/internal/run_head.h
-    include/nalloc/internal/run_plane.h
-    include/nalloc/internal/returned_run.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/slab.h
     include/nalloc/internal/slab_density.h
@@ -199,12 +196,12 @@ add_library(
     src/page_arena.c
     src/page_pool.c
     src/process_runtime.c
+    src/prepared_run_descriptor.c
     src/registry_plane.c
     src/registry_slot_pool.c
     src/retention_policy.c
-    src/run_head.c
-    src/run_plane.c
-    src/returned_run.c
+    src/unit_slab.c
+    src/unit_slab_plane.c
     src/slab.c
     src/slab_density.c
     src/slab_plane.c
@@ -385,20 +382,6 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
     PRIVATE nalloc_project_options_c nalloc_core
   )
 
-  add_library(
-    nalloc_run_head_fixture
-    STATIC
-      test-support/run_head_records.c
-      test-support/run_head_records.h
-  )
-  target_include_directories(
-    nalloc_run_head_fixture
-    PUBLIC ${PROJECT_SOURCE_DIR}
-  )
-  target_link_libraries(
-    nalloc_run_head_fixture
-    PRIVATE nalloc_project_options_c nalloc_core
-  )
 endif()
 
 add_executable(nalloc_environment_report tools/environment_report.c)
@@ -451,9 +434,6 @@ endif()
 if(TARGET nalloc_metadata_commit_fixture)
   list(APPEND nalloc_quality_targets nalloc_metadata_commit_fixture)
 endif()
-if(TARGET nalloc_run_head_fixture)
-  list(APPEND nalloc_quality_targets nalloc_run_head_fixture)
-endif()
 if(TARGET nalloc_owner_registry_fixture)
   list(APPEND nalloc_quality_targets nalloc_owner_registry_fixture)
 endif()
@@ -474,14 +454,12 @@ if(NALLOC_BUILD_EXPERIMENTS)
     nalloc_quality_targets
     nalloc_geometry_probe
     nalloc_bitmap_probe
-    nalloc_retention_workload_probe
     nalloc_discard_probe
     nalloc_reciprocal_probe
     nalloc_size_class_probe
   )
   nalloc_binary_analysis_enable(TARGET nalloc_geometry_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_bitmap_probe)
-  nalloc_binary_analysis_enable(TARGET nalloc_retention_workload_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_discard_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_reciprocal_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_size_class_probe)

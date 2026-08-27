@@ -44,19 +44,12 @@ protected:
   }
   // NOLINTEND(bugprone-easily-swappable-parameters)
 
-  nalloc_page_descriptor page_run(std::uint32_t first, std::uint32_t count,
-                                  std::uint8_t flags = 0U) {
-    nalloc_page_descriptor descriptor{};
-    EXPECT_TRUE(nalloc_page_descriptor_make_page_run(
-        {nalloc_page_id_make(first), count, flags}, &descriptor));
-    return descriptor;
-  }
-
-  nalloc_page_descriptor slab(std::uint16_t anchor, std::uint32_t owner = 17U) {
+  nalloc_page_descriptor slab(std::uint16_t anchor, std::uint32_t owner = 17U,
+                              std::uint8_t flags = 0U) {
     nalloc_page_descriptor descriptor{};
     EXPECT_TRUE(nalloc_page_descriptor_make_slab(
         {nalloc_owner_token_make(owner), nalloc_chunk_page_id_make(anchor),
-         nalloc_class_id_make(3U), 3U, 0U},
+         nalloc_class_id_make(3U), 3U, flags},
         &descriptor));
     return descriptor;
   }
@@ -103,7 +96,7 @@ TEST_F(DescriptorSpan, CoversWordAndWholeChunkBoundaries) {
   configure(4096U, NALLOC_CHUNK_PAGES);
   const nalloc_page_id first = nalloc_page_id_make(0U);
   const nalloc_page_descriptor descriptor =
-      page_run(0U, NALLOC_CHUNK_PAGES, 9U);
+      slab(0U, 17U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
   ASSERT_TRUE(nalloc_descriptor_span_publish_checked(
       &layout_, first, NALLOC_CHUNK_PAGES, descriptor));
   EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(0U)),
@@ -130,7 +123,8 @@ TEST_F(DescriptorSpan, TracksFreshRetainedMixedAndQuarantinedPagesExternally) {
   EXPECT_EQ(state, NALLOC_DESCRIPTOR_SPAN_FRESH);
 
   const nalloc_page_descriptor committed =
-      page_run(first.value, count, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
+      slab(static_cast<std::uint16_t>(first.value), 17U,
+           NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
   ASSERT_TRUE(nalloc_descriptor_span_publish_checked(&layout_, first, count,
                                                      committed));
   ASSERT_TRUE(
@@ -166,7 +160,8 @@ TEST_F(DescriptorSpan, PublishesExactDecommitCompletionOrAbortState) {
   const nalloc_page_id first = nalloc_page_id_make(64U);
   constexpr std::uint16_t count = 16U;
   const nalloc_page_descriptor committed =
-      page_run(first.value, count, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
+      slab(static_cast<std::uint16_t>(first.value), 17U,
+           NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
   ASSERT_TRUE(nalloc_descriptor_span_publish_checked(&layout_, first, count,
                                                      committed));
   ASSERT_TRUE(
@@ -194,75 +189,28 @@ TEST_F(DescriptorSpan, PublishesExactDecommitCompletionOrAbortState) {
       nalloc_descriptor_span_abort_decommit_checked(&layout_, first, count));
 }
 
-TEST_F(DescriptorSpan, ResizesLiveRunAfterCompletePreflight) {
-  configure(4096U, NALLOC_CHUNK_PAGES);
-  const nalloc_page_id first = nalloc_page_id_make(64U);
-  const nalloc_page_descriptor initial =
-      page_run(first.value, 16U,
-               NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED |
-                   NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED);
-  ASSERT_TRUE(
-      nalloc_descriptor_span_publish_checked(&layout_, first, 16U, initial));
-
-  const nalloc_page_descriptor grown =
-      page_run(first.value, 24U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
-  ASSERT_TRUE(nalloc_descriptor_span_resize_checked(&layout_, first, 16U,
-                                                    initial, 24U, grown));
-  for (std::uint32_t page = first.value; page < first.value + 24U; ++page) {
-    EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(page)),
-              nalloc_page_descriptor_raw(grown));
-  }
-
-  const nalloc_page_descriptor shrunk =
-      page_run(first.value, 8U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
-  ASSERT_TRUE(nalloc_descriptor_span_resize_checked(&layout_, first, 24U, grown,
-                                                    8U, shrunk));
-  for (std::uint32_t page = first.value; page < first.value + 8U; ++page) {
-    EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(page)),
-              nalloc_page_descriptor_raw(shrunk));
-  }
-  for (std::uint32_t page = first.value + 8U; page < first.value + 24U;
-       ++page) {
-    EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(page)),
-              NALLOC_PAGE_KIND_RETAINED);
-  }
-
-  const nalloc_page_descriptor regrown =
-      page_run(first.value, 12U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
-  const std::uintptr_t corrupt = nalloc_geometry_descriptor_unchecked(
-      &layout_.geometry, nalloc_page_id_make(first.value + 10U));
-  // NOLINTNEXTLINE(performance-no-int-to-ptr)
-  *reinterpret_cast<nalloc_page_descriptor *>(corrupt) = slab(10U);
-  EXPECT_FALSE(nalloc_descriptor_span_resize_checked(&layout_, first, 8U,
-                                                     shrunk, 12U, regrown));
-  EXPECT_EQ(nalloc_page_descriptor_raw(descriptor_at(first.value)),
-            nalloc_page_descriptor_raw(shrunk));
-}
-
 TEST_F(DescriptorSpan, SupportsLargeNativeMetadataPagesAndFinalChunks) {
   configure(std::size_t{64U} * 1024U, 700U);
   const nalloc_page_id first = nalloc_page_id_make(512U);
-  const nalloc_page_descriptor descriptor = page_run(512U, 188U);
+  const nalloc_page_descriptor descriptor = slab(0U);
   ASSERT_TRUE(nalloc_descriptor_span_publish_checked(&layout_, first, 188U,
                                                      descriptor));
   EXPECT_TRUE(
       nalloc_descriptor_chunk_is_canonical(&layout_, nalloc_chunk_id_make(1U)));
   EXPECT_FALSE(nalloc_descriptor_span_publish_checked(
-      &layout_, nalloc_page_id_make(511U), 2U, page_run(511U, 2U)));
-  EXPECT_FALSE(nalloc_descriptor_span_is_valid(&layout_, first, 189U,
-                                               page_run(512U, 189U)));
+      &layout_, nalloc_page_id_make(511U), 2U, slab(511U)));
+  EXPECT_FALSE(
+      nalloc_descriptor_span_is_valid(&layout_, first, 189U, descriptor));
 }
 
-TEST_F(DescriptorSpan, RejectsMismatchAndDetectsIncompleteRunWithoutMutation) {
+TEST_F(DescriptorSpan, RejectsMismatchAndPartialRetireWithoutMutation) {
   configure();
   EXPECT_FALSE(nalloc_descriptor_span_is_valid(
-      &layout_, nalloc_page_id_make(70U), 7U, page_run(71U, 7U)));
-  EXPECT_FALSE(nalloc_descriptor_span_is_valid(
-      &layout_, nalloc_page_id_make(70U), 7U, page_run(70U, 8U)));
+      &layout_, nalloc_page_id_make(70U), 7U, slab(71U)));
   EXPECT_FALSE(nalloc_descriptor_span_is_valid(
       &layout_, nalloc_page_id_make(70U), 7U, slab(69U)));
 
-  const nalloc_page_descriptor descriptor = page_run(64U, 16U);
+  const nalloc_page_descriptor descriptor = slab(64U);
   ASSERT_TRUE(nalloc_descriptor_span_publish_checked(
       &layout_, nalloc_page_id_make(64U), 16U, descriptor));
   const std::uintptr_t corrupt = nalloc_geometry_descriptor_unchecked(
@@ -270,12 +218,16 @@ TEST_F(DescriptorSpan, RejectsMismatchAndDetectsIncompleteRunWithoutMutation) {
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
   *reinterpret_cast<nalloc_page_descriptor *>(corrupt) =
       nalloc_page_descriptor_unused();
-  EXPECT_FALSE(
+  // The descriptor mechanism deliberately does not infer a policy-owned slab
+  // length. Both the free page and the remaining slab descriptors are
+  // individually canonical, while the exact retirement still rejects the
+  // mismatched range without mutation.
+  EXPECT_TRUE(
       nalloc_descriptor_chunk_is_canonical(&layout_, nalloc_chunk_id_make(0U)));
   EXPECT_FALSE(nalloc_descriptor_span_retire_checked(
       &layout_, nalloc_page_id_make(64U), 16U, descriptor));
   EXPECT_EQ(nalloc_page_descriptor_kind(descriptor_at(64U)),
-            NALLOC_PAGE_KIND_PAGE_RUN);
+            NALLOC_PAGE_KIND_SLAB);
 }
 
 } // namespace

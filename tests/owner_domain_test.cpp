@@ -111,35 +111,6 @@ TEST_F(OwnerDomainPlatform, PreservesOutputsWhenTheOnlySlotIsUnavailable) {
             NALLOC_OWNER_DOMAIN_OK);
 }
 
-TEST_F(OwnerDomainPlatform, CloseNeverWaitsForAPausedPublisher) {
-  bootstrap(1U);
-  nalloc_owner_domain domain{};
-  ASSERT_EQ(nalloc_owner_domain_register(&pool_, &layout_, 0U, &domain),
-            NALLOC_OWNER_DOMAIN_OK);
-  const nalloc_owner_token token = domain.arena.owner;
-  nalloc_owner_registry_record *const record = record_for(token);
-  ASSERT_NE(record, nullptr);
-  ASSERT_EQ(nalloc_owner_registry_publisher_acquire(record, token),
-            NALLOC_OWNER_REGISTRY_OK);
-
-  EXPECT_EQ(nalloc_owner_domain_close(&pool_, &layout_, &domain),
-            NALLOC_OWNER_DOMAIN_PENDING);
-  EXPECT_TRUE(nalloc_owner_domain_is_registered(&domain));
-  EXPECT_TRUE(nalloc_owner_domain_is_canonical(&domain, &pool_, &layout_));
-  nalloc_owner_domain blocked{};
-  EXPECT_EQ(nalloc_owner_domain_register(&pool_, &layout_, 0U, &blocked),
-            NALLOC_OWNER_DOMAIN_UNAVAILABLE);
-
-  ASSERT_EQ(nalloc_owner_registry_publisher_release(record, token),
-            NALLOC_OWNER_REGISTRY_OK);
-  EXPECT_EQ(nalloc_owner_domain_close(&pool_, &layout_, &domain),
-            NALLOC_OWNER_DOMAIN_OK);
-  EXPECT_EQ(nalloc_owner_domain_register(&pool_, &layout_, 0U, &blocked),
-            NALLOC_OWNER_DOMAIN_OK);
-  EXPECT_EQ(nalloc_owner_domain_close(&pool_, &layout_, &blocked),
-            NALLOC_OWNER_DOMAIN_OK);
-}
-
 TEST_F(OwnerDomainPlatform, RejectsCloseUntilEveryOwnedChunkIsRetired) {
   bootstrap(1U);
   nalloc_node_pool_components components{};

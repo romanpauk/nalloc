@@ -32,10 +32,13 @@ typedef struct {
   uint64_t reserved;
 } nalloc_allocation_owner_statistics;
 
-/* Derived from the complete fixed large partition under global large-operation
- * quiescence. Retained extents are a subset of available extents. Unresolved
- * extents have an authoritative allocated claim but inaccessible/unpublished
- * head metadata, so their physical page state is intentionally not guessed. */
+/* Derived from the complete fixed large backing partition under global
+ * large-operation quiescence. live_extents counts exact live variable runs;
+ * available/retained/quarantined/unresolved extents describe backing-container
+ * lifecycle. Retained payload pages include unused container tails and returned
+ * runs. Exact requested/usable bytes come from external run-start descriptors.
+ * Unresolved claims have inaccessible/unpublished head metadata, so physical
+ * state is not guessed. */
 typedef struct {
   uint64_t group_count;
   uint64_t extent_capacity;

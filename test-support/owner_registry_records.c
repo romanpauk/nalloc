@@ -53,27 +53,3 @@ bool nalloc_test_owner_registry_force_control(uint16_t record_index,
   atomic_store_explicit(&record->control, raw, memory_order_relaxed);
   return true;
 }
-
-// Fixture index and raw state deliberately retain their domain types.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-bool nalloc_test_owner_registry_force_queue(uint16_t record_index,
-                                            uint64_t raw) {
-  nalloc_owner_registry_record *const record =
-      nalloc_test_owner_registry_record(record_index);
-  if (record == NULL) {
-    return false;
-  }
-  atomic_store_explicit(&record->returned_runs, raw, memory_order_relaxed);
-  return true;
-}
-
-bool nalloc_test_owner_registry_load_queue(uint16_t record_index,
-                                           uint64_t *raw) {
-  nalloc_owner_registry_record *const record =
-      nalloc_test_owner_registry_record(record_index);
-  if (record == NULL || raw == NULL) {
-    return false;
-  }
-  *raw = atomic_load_explicit(&record->returned_runs, memory_order_relaxed);
-  return true;
-}

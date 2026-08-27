@@ -1,11 +1,11 @@
 # Explicit-context allocation runtime
 
-Date: 2026-08-25
+Date: 2026-08-26
 
-Status: three-regime allocation/free/calloc/realloc/aligned dispatch,
-owner-local medium in-place resize, metadata-only usable-size lookup, and
-counter-free statistics implemented; normal-signature symbols and implicit TLS
-remain deferred
+Status: three-regime allocation/free/calloc/realloc/aligned dispatch with
+prepared small and variable-run medium and large unit slabs;
+metadata-only usable-size lookup, counter-free statistics, and Linux
+normal-signature symbols are integrated
 
 ## Boundary
 
@@ -16,10 +16,11 @@ three regimes use the same geometry and VM backend and that small and medium
 share the same ordinary-chunk pool. It adds no global, per-thread, per-page, or
 per-allocation state.
 
-The explicit caller still supplies a registered 424-byte `nalloc_thread`.
-Its stable owner domain is also the medium owner and the large metadata
-claimant. This preserves one ownership identity across all regimes without a
-second TLS record.
+The explicit caller supplies a registered 456-byte `nalloc_thread`: 336 bytes
+of small active/candidate state, an eight-byte medium cursor, a 20-byte large
+variable-run active/candidate record, the 80-byte stable owner domain, eight
+bytes of bounded claim/lifecycle state, and four bytes of tail alignment. The
+same owner token governs all three prepared regimes.
 
 This is an internal integration boundary, not a normal-signature allocator
 API. It deliberately does not bootstrap process state, select TLS, interpose
@@ -41,8 +42,10 @@ page/class address arithmetic
 
 The class-routed slab helper avoids repeating size-to-class mapping after the
 policy has already selected the aligned class. It is also the mechanism needed
-by a later fixed-class C++ path. Failed active allocation, medium allocation,
-and large allocation call shared out-of-line code.
+by a later fixed-class C++ path. Medium and large consume the classified page
+count from active contiguous ranges, regardless of exact request size.
+Insufficient remaining pages, container preparation, and failed small
+allocation use shared out-of-line transitions.
 
 The header retains that inline trusted helper for future fixed-class C++ use.
 Generic C-semantic wrappers instead call one noinline registered-thread symbol,
@@ -52,10 +55,9 @@ then calls the same symbol. This is an explicit code-size choice, not an added
 policy layer.
 
 Medium requests reuse the thread's existing ordinary-chunk claim cursor. Large
-requests map to a generated zone, distribute stable owner tokens across that
-zone's independent groups, and derive a bounded starting extent from the same
-token. This is policy-level dispersion; it does not remove deliberate
-contention when multiple threads actually claim the same group line.
+requests use generated zones only when a transition needs an aligned backing
+container. Only exhaustion derives and claims a bounded starting extent.
+Shared claim contention is therefore outside the repeated prepared path.
 
 The checked boundary validates complete contexts and normalizes size zero to
 one byte. It rejects zero/non-power-of-two alignment and size or alignment
@@ -67,8 +69,10 @@ this generic alignment-aware operation as described below.
 
 Valid-pointer free derives the dense page descriptor arithmetically and
 dispatches on its low-bit kind tag. Slab free uses the existing same-owner
-local return or isolated remote release RMW. Medium free uses its stable-owner
-return protocol, and large free claims the shared extent lifetime directly.
+local return or isolated remote release RMW. Medium free rewinds the owner
+cursor on a LIFO return, otherwise publishing an external owner or remote
+returned-start bit. Large same-owner free sets one owner-local returned-start
+bit in the start segment; remote free publishes one isolated release OR.
 Null is an OK no-op. No route reads or writes payload bytes; logical free does
 not perform a VM operation.
 
@@ -82,10 +86,9 @@ return.
 Usable-size lookup is a checked, metadata-only operation:
 
 - slabs return the generated class stride after exact slot-start validation;
-- medium runs return their committed page-rounded span after descriptor and
-  versioned run-head validation;
-- large extents return their committed page-rounded prefix after descriptor,
-  partition, and versioned large-head validation.
+- prepared medium and large runs return their exact page-rounded span after
+  exact-base and run-start descriptor validation; the large check additionally
+  proves large-partition membership.
 
 The caller must synchronize allocation lifetime with usable-size inspection,
 as required for any valid live-pointer query. Output remains unchanged on
@@ -101,15 +104,18 @@ for a nonnull `realloc` input, the exact live allocation base before entering
 trusted arithmetic. Failure never changes the caller's output address.
 
 `calloc` checks `count * size` even on the trusted path because multiplication
-overflow is a C API property, not merely input hardening. A zero product is
+overflow is a C API property, not merely input hardening. It also rejects a
+nonoverflowing product beyond the generated large ceiling before route
+consumption. `realloc` and the aligned semantic adapters enforce the same
+ceiling while preserving the old allocation/output. A zero product is
 normalized to one byte. After complete allocation publication, one arithmetic
 descriptor load determines physical zero state:
 
 - a slab allocation always clears the requested user-visible bytes because a
   page-level zero fact cannot describe reuse of an individual slot;
-- a newly published medium or large allocation may skip clearing only while
-  its external live descriptor proves the complete allocation lifetime fresh
-  and zeroed;
+- a newly published medium or large prepared run may skip
+  clearing only while its external live descriptor proves the complete
+  allocation lifetime fresh and zeroed;
 - retained medium/large storage has the zero bit cleared during retirement, so
   later `calloc` clears it even if the previous caller happened not to write.
 
@@ -132,11 +138,9 @@ If retiring the old allocation fails, the new unpublished allocation is rolled
 back; an uncertain rollback reports its stronger cleanup outcome instead of
 publishing either address.
 
-Small/medium trusted capacity lookup is one dense descriptor load plus class
-stride or page-count arithmetic. The large path deliberately reuses the
-versioned large-head validator because large operations are cold and the head
-contains the requested physical prefix. No allocation header or per-slot
-requested-size metadata is introduced.
+Small/medium/large trusted capacity lookup is one dense descriptor load plus
+class or page-count arithmetic. No allocation header or payload metadata is
+introduced.
 
 ## Aligned C semantics
 
@@ -161,9 +165,9 @@ allocation failure. Every invalid, unsupported, or failed call leaves output
 unchanged.
 
 Power-of-two alignment through one native page uses the generated compatible
-C40 class or medium page run. Larger alignment routes directly to the existing
-fixed-geometry large zones. In every regime the returned address is aligned by
-geometry; no prefix, suffix, interior offset, or payload metadata is added.
+C40 class or medium page run. Larger alignment uses a large prepared container
+whose cold zone selection and hot cursor adjustment preserve the requested
+alignment. No prefix header or payload metadata is added.
 Trusted wrappers validate the public semantic dimensions and tail-call the one
 shared registered allocator. Checked wrappers first validate complete runtime
 and thread context.
@@ -177,9 +181,11 @@ payload, or metadata field. It delegates mutation to existing mechanisms:
 |---|---|---|
 | Small allocation/local free | caller-owned active/local bitmap lines | bounded, no atomic |
 | Small remote free | isolated remote bitmap word | one release RMW |
-| Medium allocation/local free | stable owner arena and run head | bounded owner-local work |
-| Medium remote free | target registry/run head | bounded lock-free publication |
-| Large allocate/free | selected independent group and extent head | bounded lock-free claim/retire |
+| Medium allocation/local free | prepared unit-slab cursor and owner line | one capacity branch, bounded owner-local work |
+| Medium remote free | isolated target unit-slab remote line | one release RMW |
+| Large allocation/local free | prepared cursor/start descriptor and owner return line | bounded owner-local work |
+| Large remote free | isolated start-segment remote line | one release RMW |
+| Large transition | independent claim group and external container heads | bounded lock-free claim/retire |
 
 All VM calls remain on refill/allocation slow paths. A failed transaction
 preserves its regime's exact rollback or quarantine ownership and changes the
@@ -193,9 +199,19 @@ in-capacity and cross-regime moving resize, content preservation, failed-resize
 old-object preservation, null/zero realloc behavior, malformed contexts and
 interior pointers, the distinct C/POSIX alignment rules, exact alignment in all
 three regimes, unsupported ceilings, unchanged outputs, page-rounded usable
-size, and cross-thread small/medium free. Existing regime tests retain the
+size, and cross-thread small/medium/large free. Existing regime tests retain the
 protected-payload, transaction-failure, contention, abandonment, and randomized
 model coverage below the dispatcher.
+
+The measurement paragraphs below record the earlier explicit-context
+integration checkpoints. Exact-run medium resize and its mechanism-size delta
+are historical because that production path was removed. Current prepared
+medium and large measurements and code-size evidence are owned by
+[unit-slab.md](unit-slab.md) and [large-runtime.md](large-runtime.md), with raw
+historical fixed-cell prepared-large evidence in
+[`2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt).
+Current variable-large Release footprint and assembly evidence are in
+[`2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).
 
 On the WSL2 AArch64 Release host, the composed small allocate/free benchmark
 measured GCC medians of 12.9--14.3 ns across 16 bytes through 32 KiB. The
@@ -245,11 +261,12 @@ call, payload access, tree, or hash lookup. The shared registered allocation
 symbol contains the only generic C copy of policy mapping and active-bitmap
 allocation before its out-of-line refill edge.
 
-Medium-resize dispatch raises the complete runtime object to 4,212/4,468 bytes
+The retired exact-run medium-resize dispatch raised the then-current runtime
+object to 4,212/4,468 bytes
 of GCC/Clang executable sections, a 248/336-byte delta over the aligned
 checkpoint. The complete mechanism delta, including reusable exact bitmap
 claim, descriptor replacement, page-arena composition, and run-head shape
-publication, is 3,316/3,232 archive text bytes with unwind tables. No context or
+publication, was 3,316/3,232 archive text bytes with unwind tables. No context or
 metadata structure grows. Same-page-count medium realloc remains on the
 capacity branch and measures 1.83/2.17 ns in the recorded GCC/Clang rerun;
 retained physical grow+shrink pairs are recorded in

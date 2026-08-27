@@ -1,9 +1,10 @@
-# Guarded sparse run-record plane
+# Historical guarded sparse run-record plane
 
 Date: 2026-08-25
 
-Status: implemented three-level lazy commitment and production arithmetic
-resolver; ordinary/large record-type boundary enforced
+Status: historical exact-run checkpoint. The generic geometry region remains
+reserved under its original `RUN` name for current unit-slab heads, but the
+run-plane source, tests, and benchmarks were removed on 2026-08-26.
 
 ## Decision
 

@@ -2,8 +2,9 @@
 
 Date: 2026-08-24
 
-Status: implemented production mechanism; guarded run-head state exists, while
-payload commitment remains separate
+Status: production slab-span mechanism. Exact page-run publication described in
+historical passages below was removed; prepared medium publishes only a
+run-start descriptor, 2026-08-26
 
 ## Boundary
 
@@ -116,9 +117,8 @@ object sizes, and assembly notes are in
 
 ## Next boundary
 
-The standalone external run-head record, owner registry, stable-domain
-recovery, and guarded run plane are implemented in
-[run-head.md](run-head.md), [owner-registry.md](owner-registry.md),
-[owner-recovery.md](owner-recovery.md), and [run-plane.md](run-plane.md).
-Guarded manifest placement and recovery resolution are implemented in
+The current owner registry and stable-domain recovery are implemented in
+[owner-registry.md](owner-registry.md) and
+[owner-recovery.md](owner-recovery.md). Prepared medium descriptor publication
+and return are implemented in [unit-slab.md](unit-slab.md). Guarded manifest placement and recovery resolution are implemented in
 [manifest-plane.md](manifest-plane.md).

@@ -7,9 +7,9 @@ This slice serializes one quiesced owner-local page arena into immutable,
 out-of-band state that a sole registry adopter can restore. Manifest
 publication, abandoned-set discovery, root-first metadata readiness checks,
 full external-state validation, rollback signaling, and registry reactivation
-are now integrated by [owner-recovery.md](owner-recovery.md). Returned-run
-draining and guarded placement are integrated by
-[returned-run.md](returned-run.md) and [manifest-plane.md](manifest-plane.md).
+are now integrated by [owner-recovery.md](owner-recovery.md). Allocation-unit
+remote draining remains a later exclusive-reaper step; guarded manifest
+placement is integrated by [manifest-plane.md](manifest-plane.md).
 
 ## Stable-domain recovery
 
@@ -118,7 +118,6 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 
 ## Next boundary
 
-Detached returned-run validation and bitmap return are integrated in
-[returned-run.md](returned-run.md), guarded run-head mapping is implemented in
-[run-plane.md](run-plane.md), and guarded allocation/mapping of this manifest
-is complete in [manifest-plane.md](manifest-plane.md).
+Prepared medium isolation and remote-bitmap reconciliation are integrated in
+[unit-slab.md](unit-slab.md), and guarded allocation/mapping of this manifest is
+complete in [manifest-plane.md](manifest-plane.md).

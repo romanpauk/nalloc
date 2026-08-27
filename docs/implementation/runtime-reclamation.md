@@ -49,7 +49,7 @@ the owner hook. A future pressure coordinator can choose a policy per pass.
 Neither needs a hidden counter or conditional in malloc/free.
 
 The hook adds no persistent state and does not change the 32-byte immutable
-allocation runtime or 424-byte registered-thread record. Its mutation and
+allocation runtime or current 456-byte registered-thread record. Its mutation and
 failure behavior are exactly those of the retention policy: at most eight
 chunks, 4,096 pages, eight exact VM calls, and failure quarantine owned by the
 exact page-arena transaction. Payload is never accessed.

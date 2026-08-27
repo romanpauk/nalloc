@@ -51,7 +51,7 @@ never accesses an uncommitted record under the `READY` invariant.
 ## Final close
 
 Final close is permitted only after the owner has retired all eight possible
-chunks and reconciled its returned-run queue. The implementation validates the
+chunks and reconciled every slab/unit-slab remote bitmap. The implementation validates the
 compact token, node range, arena structure, and zero chunk count before shared
 mutation. It then advances the exact record:
 
@@ -59,13 +59,9 @@ mutation. It then advances the exact record:
 ACTIVE -> CLOSING -> AVAILABLE -> slot bit available
 ```
 
-`ACTIVE -> CLOSING` rejects new publisher leases. Existing leases may still
-release in `CLOSING`. `finish_close` succeeds only when its acquire observations
-prove both the publisher count and returned-run head empty. Until then close
-returns `PENDING`, preserving the exact domain for a later caller-driven
-attempt. A publisher-count race before the close CAS returns `RETRYABLE` after
-one recheck. There is no loop, wait, helping obligation, or slot reuse while a
-paused publisher retains a lease.
+The caller's empty arena is the complete quiescence proof. `ACTIVE -> CLOSING`
+and `CLOSING -> AVAILABLE` are exact bounded CAS operations; there is no
+registry queue, publisher count, loop, wait, or helping obligation.
 
 Only successful `CLOSING -> AVAILABLE` is followed by the slot-pool release
 `fetch_or`. The registry release publication happens first; a later slot
@@ -89,9 +85,9 @@ state transitions. Final bit return is one release `fetch_or`. No sequentially
 consistent operation is used.
 
 The acquire slot CAS observes the prior slot release and complete registry
-close. Registry activation release-publishes initialized queue and control
-state before the token becomes usable. Close uses acquire observations for
-publisher/queue quiescence, release-publishes `AVAILABLE`, and only then
+close. Registry activation release-publishes initialized control state before
+the token becomes usable. Close validates owner-local quiescence,
+release-publishes `AVAILABLE`, and only then
 release-publishes slot availability. The owner-local arena uses ordinary
 loads/stores under single-writer ownership.
 
@@ -102,9 +98,9 @@ bytes were already charged to the node pool, registry plane, and slot pool.
 
 ## Verification and measured cost
 
-Six focused platform GoogleTests cover nonzero one-slot registration, close and
-generation reuse; exhausted-output stability; a close with a paused publisher;
-nonempty-chunk rejection and retirement; 64 concurrent exact-once slot claims;
+Focused platform GoogleTests cover nonzero one-slot registration, close and
+generation reuse; exhausted-output stability; nonempty-chunk rejection and
+retirement; 64 concurrent exact-once slot claims;
 and invalid/corrupt owner-local state. The concurrent test is part of the TSan
 gate. No test or benchmark uses fixture registry records for this mechanism.
 
