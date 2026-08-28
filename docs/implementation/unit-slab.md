@@ -1,7 +1,7 @@
 # Unit-slab mechanism
 
 Status: production small plus variable-run medium and large adapters
-implemented; fixed/direct large allocation paths removed, 2026-08-27
+implemented; variable large includes owner LIFO rewind, 2026-08-28
 
 ## Decision
 
@@ -26,7 +26,7 @@ same prepare/consume/transition lifecycle:
 |---|---|---|---|
 | Small | fixed-size object slots, at most 256 | pop one byte-sized prepared slot ID | owner prepared/backing bitmap; remote release OR |
 | Medium | native pages, variable run of 1--512 units | compare requested pages with remaining range, advance page-ID cursor | owner LIFO rewind or returned-start OR; remote release OR; descriptor supplies run length |
-| Large | native pages, variable run of 1--262144 units | align, compare requested pages with remaining range, and advance a 32-bit page cursor | segmented owner returned-start OR; remote release OR; descriptor supplies run length |
+| Large | native pages, variable run of 1--262144 units | align, compare requested pages with remaining range, and advance a 32-bit page cursor | owner LIFO rewind or segmented returned-start OR; remote release OR; descriptor supplies run length |
 
 The large transition atomically claims one zone extent as a backing container,
 prepares its physical prefix and one returned-start segment per geometry chunk,
@@ -85,9 +85,10 @@ Common-path atomics, locks, OS calls, and payload accesses:
 - Small/medium remote free: exactly one release atomic OR and no payload
   access.
 - Large local allocation advances the prepared page cursor and publishes one
-  external run-start descriptor; local free sets one external returned-start
-  bit. Neither uses an atomic, lock, OS call, or payload access. Remote large
-  free is one release atomic OR into the start segment's isolated remote line.
+  external run-start descriptor. Same-owner LIFO free rewinds the cursor and
+  retires that descriptor; non-LIFO free sets one external returned-start bit.
+  Neither uses an atomic, lock, OS call, or payload access. Remote large free is
+  one release atomic OR into the start segment's isolated remote line.
 - Shared extent claims, payload VM work, descriptor publication, inactive-list
   search, and retirement stay in out-of-line large transitions.
 
@@ -149,7 +150,8 @@ Focused correctness, scaling, assembly, and footprint evidence:
   failure, and fallback. Integrated large tests cover mixed exact run sizes,
   protected-payload remote return/drain, prepared-tail consumption until
   exhaustion, bounded inactive-container reuse, close, abandonment/reaping,
-  statistics, alignment, exact-base rejection, and duplicate return.
+  statistics, alignment, exact-base rejection, duplicate return, owner LIFO
+  reuse, and non-LIFO fallback without an incorrect rewind.
 - Optimized GCC microbenchmarks, hot assembly, and current DSO `.text` are
   recorded in
   [`benchmark-results/2026-08-26-unit-slab-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-26-unit-slab-consolidation-wsl2-aarch64.txt).
@@ -159,6 +161,8 @@ Focused correctness, scaling, assembly, and footprint evidence:
   Current variable-large GCC Release footprint and assembly observations are
   in
   [`benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).
+  The owner-LIFO free comparison and footprint delta are in
+  [`benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt).
   Allocator-wide comparison, faults, RSS, remote contention, and metadata
   working-set evidence remain acceptance work. Until those are recorded,
   allocator-wide performance remains a hypothesis.

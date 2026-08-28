@@ -271,7 +271,8 @@ nalloc_allocation_result nalloc_allocation_deallocate_page_unchecked(
           &thread->medium_active, page, descriptor);
     } else {
       nalloc_large_run_deallocate_described_unchecked(
-          runtime->large->layout, thread->domain.arena.owner, page);
+          runtime->large->layout, thread->domain.arena.owner,
+          &thread->large_active, page, descriptor);
     }
     return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   }

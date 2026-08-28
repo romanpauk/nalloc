@@ -132,7 +132,8 @@ NALLOC_NOINLINE nalloc_large_result nalloc_large_run_allocate_transition(
 #if !defined(__cplusplus)
 static inline void nalloc_large_run_deallocate_described_unchecked(
     const nalloc_geometry_layout *layout, nalloc_owner_token current_owner,
-    nalloc_page_id page) {
+    nalloc_large_run_active *active, nalloc_page_id page,
+    nalloc_page_descriptor descriptor) {
   const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(page);
   const nalloc_page_id control = nalloc_page_id_make(
       (chunk.value << NALLOC_CHUNK_PAGE_SHIFT) + UINT32_C(1));
@@ -141,6 +142,22 @@ static inline void nalloc_large_run_deallocate_described_unchecked(
   const uint16_t start_cell =
       nalloc_geometry_page_in_chunk_unchecked(page).value;
   if (nalloc_owner_token_equal(head->owner, current_owner)) {
+    if (!nalloc_active_ref_is_exhausted(active->container)) {
+      const nalloc_page_id container =
+          nalloc_active_ref_page_unchecked(active->container);
+      const uint32_t consumed_pages =
+          active->run.next_page.value - container.value;
+      const uint32_t container_pages =
+          consumed_pages + active->run.remaining_pages;
+      const uint32_t page_count =
+          nalloc_page_descriptor_prepared_run_page_count(descriptor);
+      if (nalloc_prepared_run_try_rewind_unchecked(
+              &active->run, container, container_pages, page, page_count)) {
+        --active->live_count;
+        nalloc_prepared_run_descriptor_retire_unchecked(layout, page);
+        return;
+      }
+    }
     nalloc_unit_slab_return_local_unchecked(
         nalloc_unit_slab_local_record_unchecked(layout, control), start_cell);
     return;

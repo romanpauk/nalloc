@@ -429,6 +429,13 @@ The prepared hit consumes exact pages, publishes one external run-start
 descriptor, and reconstructs the address. Returned holes are not checked or
 repaired until the prepared tail cannot satisfy a request.
 
+The same-owner public free path mirrors medium's exact LIFO case: if the
+described run ends at the active large cursor, it rewinds the cursor and retires
+the external start descriptor immediately. The next identical allocation then
+uses the same prepared address. Older local returns still publish one ordinary
+returned-start bit, and remote frees still publish one release OR; neither is
+read on an allocation hit.
+
 The former fixed-cell checkpoint measured a noisy WSL2 batch-one median of
 22.6 ns/pair at 1,048,577 bytes and added 304 TLS bytes. Those results describe
 retired code and are retained only as comparison history. The current record
@@ -453,7 +460,9 @@ before accepting the replacement. Historical raw output remains in
 4. Measure variable-run large containers at prepared hit, exhaustion, inactive
    reuse, cross-thread return, RSS, and fault boundaries. Compare exact-size
    containers with the current `max(request, 16 MiB)` backing policy and tune
-   only with cycle and physical-working-set evidence.
+   only with cycle and physical-working-set evidence. The batch-one owner-LIFO
+   subcase is complete; rollover, non-LIFO batches, inactive reuse, RSS, and
+   fault evidence remain.
 5. Continue entry-path specialization only when cycles and DSO `.text` both
    justify it; retired-instruction reduction alone is insufficient.
 

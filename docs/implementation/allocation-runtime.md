@@ -71,8 +71,10 @@ Valid-pointer free derives the dense page descriptor arithmetically and
 dispatches on its low-bit kind tag. Slab free uses the existing same-owner
 local return or isolated remote release RMW. Medium free rewinds the owner
 cursor on a LIFO return, otherwise publishing an external owner or remote
-returned-start bit. Large same-owner free sets one owner-local returned-start
-bit in the start segment; remote free publishes one isolated release OR.
+returned-start bit. Large free uses the same pattern: an exact same-owner LIFO
+return rewinds the active cursor, while an older local run sets one owner-local
+returned-start bit in the start segment and remote free publishes one isolated
+release OR.
 Null is an OK no-op. No route reads or writes payload bytes; logical free does
 not perform a VM operation.
 
@@ -291,8 +293,8 @@ owner selection is in [retention-policy.md](retention-policy.md). Continue with
 the checked explicit owner hook in
 [runtime-reclamation.md](runtime-reclamation.md), then process scheduling and
 RSS/reuse/refault policy selection, using exact snapshots as validation rather
-than adding mandatory operation counters. Keep normal-signature symbols,
-implicit process bootstrap, and TLS in Phase 7. Large fixed-zone allocations
-continue to reuse only their already
-committed/requested capacity until a separately justified head resize protocol
-exists.
+than adding mandatory operation counters. Normal-signature symbols, implicit
+process bootstrap, and TLS now remain scoped to the constrained Phase 7 target.
+Variable large runs reuse prepared tails and exact LIFO returns; non-LIFO
+rollover and container-retention policy remain the next measured boundary
+rather than a head-resize protocol.

@@ -1,9 +1,10 @@
 # Variable-run large runtime
 
-Date: 2026-08-26
+Date: 2026-08-28
 
 Status: production variable-run container path implemented; former fixed-cell
-prepared-large and direct one-allocation extent paths removed
+prepared-large and direct one-allocation extent paths removed; same-owner LIFO
+return rewinds the active cursor
 
 ## Boundary and owner
 
@@ -103,10 +104,19 @@ or payload access. Per-request size classification and the one descriptor store
 remain necessary allocation work; already prepared geometry and ownership are
 not revalidated.
 
-Local and remote returns deliberately do not refill holes in the active cursor.
-The owner continues consuming already checked tail space until it no longer
-fits the next request. This preserves the repository-wide rule that prepared
-data is consumed without checking repair state after every operation.
+A same-owner free compares the exact described run end with the already
+prepared cursor. If it is the most recent allocation, the owner rewinds the
+cursor, restores its exact page count, decrements the owner-local live estimate,
+and retires the external start descriptor. This is constant-time stack reuse;
+the next allocation consumes already prepared data without a refill or bitmap
+repair. It adds no shared access to allocation and no atomic, lock, OS call, or
+payload access to free.
+
+Older local and all remote returns deliberately do not refill holes in the
+active cursor. The owner continues consuming already checked tail space until
+it no longer fits the next request. This preserves the repository-wide rule
+that prepared data is consumed without checking repair state after every
+operation.
 
 On exhaustion, the noinline transition:
 
@@ -157,9 +167,11 @@ fallible rollback.
 
 ## Free and memory ordering
 
-Same-owner free performs deterministic pointer-to-descriptor routing followed
-by one ordinary OR in the owner-local returned-start line. It does not decrement
-the active live estimate and does not inspect the active cursor.
+Same-owner free performs deterministic pointer-to-descriptor routing. An exact
+most-recent match rewinds only the owner's active cursor/live count and stores
+`RETAINED` to the external start descriptor. Otherwise it performs one ordinary
+OR in the owner-local returned-start line; that fallback does not decrement the
+live estimate because the later drain owns reconciliation.
 
 Cross-owner free performs one atomic `fetch_or(release)` in the isolated remote
 line. It modifies neither the owner's TLS state nor the owner-local return line.
@@ -253,3 +265,11 @@ system/jemalloc/mimalloc/TCMalloc comparisons and RSS/fault/TLB measurements
 remain required before making a performance claim. Commands, environment, raw
 footprint, assembly observations, and limitations are in
 [`2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).
+The subsequent owner-LIFO checkpoint adds no metadata, leaves the 660-byte GCC
+and 476-byte Clang `malloc` bodies unchanged, and grows DSO `.text` by 64/96
+bytes to 97,148/106,940 bytes. In short pinned batch-one runs, its 1-MiB+1
+median is 10.58 ns/pair and its 2-MiB median is 10.50 ns/pair, versus
+216.08/160.00 ns before rewind in the initial single diagnostic. These narrow
+results establish the mechanism cost, not allocator-wide performance. Raw
+commands, repetitions, and limitations are in
+[`2026-08-28-large-lifo-rewind-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt).

@@ -3,7 +3,7 @@
 Status: constrained Phase 7 Linux `libnalloc.so` preload checkpoint with
 prepared small and the variable-page-run medium/large consolidation implemented;
 allocator-wide comparison, loader/TLS compatibility, and Phase 6 scheduling
-remain, 2026-08-27
+remain, 2026-08-28
 
 Current boundary: production medium and large consume exact variable page runs
 from the shared prepared-run mechanism. Generated zones remain only a cold
@@ -17,6 +17,12 @@ have been removed from source, tests, and benchmark targets. Generic page-range
 bitmaps remain because the current unit-slab transition uses them. Historical
 phase descriptions and raw results below remain chronological evidence, not an
 inventory of compiled mechanisms.
+
+Same-owner LIFO free now rewinds both medium and large active cursors. The large
+case removes the batch-one transition cliff without changing allocation: older
+local runs remain queued in owner-only returned-start bits and remote writers
+still perform one release OR. Non-LIFO rollover, remote/scaling, RSS, and fault
+workloads remain the next performance gate.
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -636,11 +642,15 @@ small does not pay for a 512-bit page-return map, and medium does not pay for a
 large-container policy record. Large uses one 20-byte active/candidate state,
 one returned-start segment per 2-MiB chunk, and exact run-start descriptors. A
 transition drains or inspects at most four inactive containers before another
-fallible preparation. Same-owner free is local and remote free is one release
-OR without payload access. The direct exact-extent and fixed-cell lifecycles are
-removed. The next gate is optimized large-hit and batch-transition assembly,
-complete `libnalloc.so` comparison, and RSS/fault/contention evidence for the
-16-MiB default container policy.
+fallible preparation. The most-recent same-owner free rewinds the active cursor;
+older local runs remain owner-only returned starts, and remote free is one
+release OR without payload access. The direct exact-extent and fixed-cell
+lifecycles are removed. Batch-one 1-MiB+1 and 2-MiB results now beat the
+same-session system, jemalloc, and mimalloc medians; this is a focused mechanism
+result, not an allocator-wide claim. The next gate is non-LIFO rollover and
+batch-transition assembly, complete `libnalloc.so` comparison, and
+RSS/fault/contention evidence for the 16-MiB default container policy. See
+[`benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt`](../benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt).
 
 Production medium no longer retains the exact-page-run allocator as a hidden
 availability fallback. Its allocation, returned-run handoff, in-place resize,

@@ -1216,6 +1216,13 @@ one exact `PREPARED_RUN` start descriptor, and reconstructs the payload address.
 The request consumes only its page-rounded length; a generated zone determines
 the cold backing-container capacity, not the allocation's usable size.
 
+A same-owner free of the most recently consumed run rewinds the active cursor,
+decrements its owner-local live estimate, and retires only the external start
+descriptor. It therefore prepares that exact address for the next allocation
+without a return-bitmap repair or transition. An older same-owner run sets one
+ordinary returned-start bit, and a remote free performs one release OR. Neither
+fallback is inspected while checked tail capacity can still satisfy requests.
+
 Exhaustion transfers out of line. The transition drains the current remote
 segments, inspects at most four owner-only inactive containers, or claims and
 prepares another backing extent. Every governed 2-MiB segment has a 32-byte
