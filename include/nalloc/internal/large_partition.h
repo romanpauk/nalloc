@@ -77,32 +77,32 @@ nalloc_large_partition_record_for(nalloc_geometry_profile profile) {
   return &nalloc_large_partition_records[profile];
 }
 
-static inline bool nalloc_large_partition_chunk_is_ordinary_unchecked(
+static inline bool nalloc_large_partition_chunk_is_ordinary(
     const nalloc_large_partition_record *partition, nalloc_chunk_id chunk) {
   return chunk.value < partition->ordinary_chunk_count;
 }
 
 NALLOC_NOINLINE NALLOC_COLD const nalloc_large_partition_record *
-nalloc_large_partition_record_checked(nalloc_geometry_profile profile);
+nalloc_large_partition_try_record(nalloc_geometry_profile profile);
 NALLOC_NOINLINE NALLOC_COLD const nalloc_large_partition_zone_span *
-nalloc_large_partition_zone_span_checked(nalloc_geometry_profile profile,
-                                         nalloc_large_zone_id zone);
+nalloc_large_partition_try_zone_span(nalloc_geometry_profile profile,
+                                     nalloc_large_zone_id zone);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_partition_is_canonical(
     nalloc_geometry_profile profile,
     const nalloc_large_partition_record *partition,
     const nalloc_large_partition_zone_span *spans);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_large_partition_chunk_is_ordinary_checked(
-    nalloc_geometry_profile profile, nalloc_chunk_id chunk);
+nalloc_large_partition_try_chunk_is_ordinary(nalloc_geometry_profile profile,
+                                             nalloc_chunk_id chunk);
 NALLOC_NOINLINE NALLOC_COLD nalloc_large_partition_chunk_kind
-nalloc_large_partition_classify_checked(nalloc_geometry_profile profile,
-                                        nalloc_chunk_id chunk,
-                                        nalloc_large_partition_route *route);
+nalloc_large_partition_try_classify(nalloc_geometry_profile profile,
+                                    nalloc_chunk_id chunk,
+                                    nalloc_large_partition_route *route);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_large_partition_group_count_checked(nalloc_geometry_profile profile,
-                                           nalloc_large_zone_id zone,
-                                           uint16_t *group_count);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_partition_group_config_checked(
+nalloc_large_partition_try_group_count(nalloc_geometry_profile profile,
+                                       nalloc_large_zone_id zone,
+                                       uint16_t *group_count);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_partition_try_group_config(
     nalloc_geometry_profile profile, nalloc_large_zone_id zone,
     nalloc_large_group_id group, nalloc_large_partition_group_config *config);
 

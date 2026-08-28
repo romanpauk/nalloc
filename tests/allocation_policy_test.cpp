@@ -42,7 +42,7 @@ TEST(AllocationPolicy, SelectsAlignedSmallClassesExhaustively) {
   for (const std::size_t alignment : alignments) {
     for (std::size_t size = 1U; size <= NALLOC_SIZE_CLASS_SMALL_LIMIT; ++size) {
       const nalloc_allocation_route route =
-          nalloc_allocation_policy_route_unchecked(policy, size, alignment);
+          nalloc_allocation_policy_route(policy, size, alignment);
       const std::size_t effective_alignment =
           alignment < NALLOC_ALLOCATION_POLICY_SMALL_ALIGNMENT
               ? NALLOC_ALLOCATION_POLICY_SMALL_ALIGNMENT
@@ -70,54 +70,49 @@ TEST(AllocationPolicy, RoutesEveryRegimeAndCandidateBoundary) {
   const auto *long_medium =
       nalloc_allocation_policy_record_for(NALLOC_ALLOCATION_POLICY_MEDIUM_1M);
 
-  auto route = nalloc_allocation_policy_route_unchecked(
+  auto route = nalloc_allocation_policy_route(
       short_medium, NALLOC_SIZE_CLASS_SMALL_LIMIT, 16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_SMALL);
   EXPECT_EQ(route.size_class.value, NALLOC_SIZE_CLASS_COUNT - 1U);
 
-  route = nalloc_allocation_policy_route_unchecked(
+  route = nalloc_allocation_policy_route(
       short_medium, NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U, 16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_MEDIUM);
   EXPECT_EQ(route.page_count, 9U);
   EXPECT_FALSE(nalloc_class_id_is_valid(route.size_class));
 
-  route = nalloc_allocation_policy_route_unchecked(short_medium, medium_256k,
-                                                   4096U);
+  route = nalloc_allocation_policy_route(short_medium, medium_256k, 4096U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_MEDIUM);
   EXPECT_EQ(route.page_count, 64U);
 
-  route = nalloc_allocation_policy_route_unchecked(short_medium,
-                                                   medium_256k + 1U, 16U);
+  route = nalloc_allocation_policy_route(short_medium, medium_256k + 1U, 16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_LARGE);
   EXPECT_EQ(route.page_count, 65U);
   EXPECT_FALSE(nalloc_class_id_is_valid(route.size_class));
-  route = nalloc_allocation_policy_route_unchecked(long_medium,
-                                                   medium_256k + 1U, 16U);
+  route = nalloc_allocation_policy_route(long_medium, medium_256k + 1U, 16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_MEDIUM);
   EXPECT_EQ(route.page_count, 65U);
 
-  route = nalloc_allocation_policy_route_unchecked(long_medium, medium_1m, 16U);
+  route = nalloc_allocation_policy_route(long_medium, medium_1m, 16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_MEDIUM);
   EXPECT_EQ(route.page_count, 256U);
-  route = nalloc_allocation_policy_route_unchecked(long_medium, medium_1m + 1U,
-                                                   16U);
+  route = nalloc_allocation_policy_route(long_medium, medium_1m + 1U, 16U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_LARGE);
   EXPECT_EQ(route.page_count, 257U);
   EXPECT_FALSE(nalloc_class_id_is_valid(route.size_class));
 
-  route = nalloc_allocation_policy_route_unchecked(long_medium, 16U, 8192U);
+  route = nalloc_allocation_policy_route(long_medium, 16U, 8192U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_LARGE);
   EXPECT_EQ(route.page_count, 1U);
 }
 
-TEST(AllocationPolicy, CheckedBoundaryRejectsInvalidInputsAndRecords) {
+TEST(AllocationPolicy, TryBoundaryRejectsInvalidInputsAndRecords) {
   const auto *policy =
       nalloc_allocation_policy_record_for(NALLOC_ALLOCATION_POLICY_MEDIUM_1M);
-  EXPECT_EQ(nalloc_allocation_policy_record_checked(0U),
+  EXPECT_EQ(nalloc_allocation_policy_try_record(0U),
             &nalloc_allocation_policy_records[0]);
-  EXPECT_EQ(
-      nalloc_allocation_policy_record_checked(NALLOC_ALLOCATION_POLICY_COUNT),
-      nullptr);
+  EXPECT_EQ(nalloc_allocation_policy_try_record(NALLOC_ALLOCATION_POLICY_COUNT),
+            nullptr);
   EXPECT_FALSE(nalloc_allocation_policy_record_is_canonical(nullptr));
 
   nalloc_allocation_policy_record corrupt{0U};
@@ -125,33 +120,29 @@ TEST(AllocationPolicy, CheckedBoundaryRejectsInvalidInputsAndRecords) {
   corrupt.medium_max_pages = NALLOC_CHUNK_PAGES + 1U;
   EXPECT_FALSE(nalloc_allocation_policy_record_is_canonical(&corrupt));
 
-  EXPECT_EQ(
-      nalloc_allocation_policy_route_checked(policy, 4096U, 0U, 16U).regime,
-      NALLOC_ALLOCATION_INVALID);
-  EXPECT_EQ(
-      nalloc_allocation_policy_route_checked(policy, 4096U, 1U, 0U).regime,
-      NALLOC_ALLOCATION_INVALID);
-  EXPECT_EQ(
-      nalloc_allocation_policy_route_checked(policy, 4096U, 1U, 24U).regime,
-      NALLOC_ALLOCATION_INVALID);
-  EXPECT_EQ(
-      nalloc_allocation_policy_route_checked(policy, 16384U, 1U, 16U).regime,
-      NALLOC_ALLOCATION_INVALID);
-  EXPECT_EQ(nalloc_allocation_policy_route_checked(
-                policy, 4096U, NALLOC_LARGE_ZONE_MAX_BYTES, 16U)
+  EXPECT_EQ(nalloc_allocation_policy_try_route(policy, 4096U, 0U, 16U).regime,
+            NALLOC_ALLOCATION_INVALID);
+  EXPECT_EQ(nalloc_allocation_policy_try_route(policy, 4096U, 1U, 0U).regime,
+            NALLOC_ALLOCATION_INVALID);
+  EXPECT_EQ(nalloc_allocation_policy_try_route(policy, 4096U, 1U, 24U).regime,
+            NALLOC_ALLOCATION_INVALID);
+  EXPECT_EQ(nalloc_allocation_policy_try_route(policy, 16384U, 1U, 16U).regime,
+            NALLOC_ALLOCATION_INVALID);
+  EXPECT_EQ(nalloc_allocation_policy_try_route(policy, 4096U,
+                                               NALLOC_LARGE_ZONE_MAX_BYTES, 16U)
                 .page_count,
             NALLOC_LARGE_ZONE_MAX_BYTES / NALLOC_ALLOCATION_POLICY_PAGE_BYTES);
   EXPECT_EQ(
-      nalloc_allocation_policy_route_checked(
+      nalloc_allocation_policy_try_route(
           policy, 4096U, std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} + 1U, 16U)
           .regime,
       NALLOC_ALLOCATION_INVALID);
   EXPECT_EQ(
-      nalloc_allocation_policy_route_checked(
+      nalloc_allocation_policy_try_route(
           policy, 4096U, 1U, std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} * 2U)
           .regime,
       NALLOC_ALLOCATION_INVALID);
-  EXPECT_EQ(nalloc_allocation_policy_route_checked(
+  EXPECT_EQ(nalloc_allocation_policy_try_route(
                 policy, 4096U, std::numeric_limits<std::size_t>::max(), 16U)
                 .regime,
             NALLOC_ALLOCATION_INVALID);

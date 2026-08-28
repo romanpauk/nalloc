@@ -77,11 +77,11 @@ nalloc_page_pool_shard_context_is_valid(const nalloc_page_pool_shard *shard,
   const nalloc_chunk_id last_chunk = nalloc_chunk_id_make(
       shard->directory.first_chunk.value + shard->directory.chunk_count - 1U);
   uintptr_t last_record = 0U;
-  return nalloc_geometry_layout_chunk_record_checked(
+  return nalloc_geometry_layout_try_chunk_record(
              layout, shard->directory.first_chunk, &first_record) &&
          first_record % layout->page_size == 0U &&
-         nalloc_geometry_layout_chunk_record_checked(layout, last_chunk,
-                                                     &last_record);
+         nalloc_geometry_layout_try_chunk_record(layout, last_chunk,
+                                                 &last_record);
 }
 
 bool nalloc_page_pool_shard_atomics_are_lock_free(
@@ -143,7 +143,7 @@ static nalloc_chunk_page_bitmap *
 nalloc_page_pool_records(const nalloc_page_pool_shard *shard,
                          const nalloc_geometry_layout *layout) {
   uintptr_t address = 0U;
-  if (!nalloc_geometry_layout_chunk_record_checked(
+  if (!nalloc_geometry_layout_try_chunk_record(
           layout, shard->directory.first_chunk, &address)) {
     return NULL;
   }
@@ -166,12 +166,12 @@ static bool nalloc_page_pool_chunk_location_calculate(
   uintptr_t records = 0U;
   nalloc_page_id first_page = nalloc_page_id_invalid();
   uintptr_t first_descriptor = 0U;
-  if (!nalloc_geometry_layout_chunk_record_checked(
+  if (!nalloc_geometry_layout_try_chunk_record(
           layout, shard->directory.first_chunk, &records) ||
-      !nalloc_geometry_chunk_first_page_checked(
+      !nalloc_geometry_try_chunk_first_page(
           &layout->geometry, shard->directory.first_chunk, &first_page) ||
-      !nalloc_geometry_descriptor_checked(&layout->geometry, first_page,
-                                          &first_descriptor) ||
+      !nalloc_geometry_try_descriptor(&layout->geometry, first_page,
+                                      &first_descriptor) ||
       records % layout->page_size != 0U ||
       first_descriptor % layout->page_size != 0U) {
     return false;
@@ -185,12 +185,12 @@ static bool nalloc_page_pool_chunk_location_calculate(
   uintptr_t chunk_record_page = 0U;
   uintptr_t descriptor_page = 0U;
   if (chunk_record_unit >= UINT8_C(8) || descriptor_unit >= UINT16_MAX ||
-      !nalloc_uintptr_add_checked(
+      !nalloc_uintptr_try_add(
           records, (uintptr_t)(chunk_record_unit * layout->page_size),
           &chunk_record_page) ||
-      !nalloc_uintptr_add_checked(
-          first_descriptor, (uintptr_t)(descriptor_unit * layout->page_size),
-          &descriptor_page)) {
+      !nalloc_uintptr_try_add(first_descriptor,
+                              (uintptr_t)(descriptor_unit * layout->page_size),
+                              &descriptor_page)) {
     return false;
   }
   *location = (nalloc_page_pool_chunk_location){
@@ -318,18 +318,18 @@ static bool nalloc_page_pool_allocate_from_chunk_locked(
       (uint16_t)(chunk.value - shard->directory.first_chunk.value);
   nalloc_chunk_page_bitmap previous = records[local];
   nalloc_chunk_page_id local_page = nalloc_chunk_page_id_invalid();
-  if (!nalloc_chunk_page_bitmap_allocate_run(&records[local], page_count,
-                                             &local_page) ||
+  if (!nalloc_chunk_page_bitmap_allocate_range(&records[local], page_count,
+                                               &local_page) ||
       !nalloc_chunk_directory_update(&shard->directory, records, chunk)) {
     records[local] = previous;
     (void)nalloc_chunk_directory_update(&shard->directory, records, chunk);
     return false;
   }
   nalloc_page_id chunk_first = nalloc_page_id_invalid();
-  if (!nalloc_geometry_chunk_first_page_checked(&layout->geometry, chunk,
-                                                &chunk_first) ||
-      !nalloc_geometry_page_id_in_same_chunk_checked(
-          &layout->geometry, chunk_first, local_page, first_page)) {
+  if (!nalloc_geometry_try_chunk_first_page(&layout->geometry, chunk,
+                                            &chunk_first) ||
+      !nalloc_geometry_try_page_id_in_same_chunk(&layout->geometry, chunk_first,
+                                                 local_page, first_page)) {
     records[local] = previous;
     (void)nalloc_chunk_directory_update(&shard->directory, records, chunk);
     return false;
@@ -337,7 +337,7 @@ static bool nalloc_page_pool_allocate_from_chunk_locked(
   return true;
 }
 
-nalloc_vm_status nalloc_page_pool_shard_allocate_run(
+nalloc_vm_status nalloc_page_pool_shard_allocate_range(
     nalloc_page_pool_shard *shard, const nalloc_vm_backend *backend,
     const nalloc_geometry_layout *layout, uint16_t page_count,
     nalloc_page_id *first_page) {
@@ -387,7 +387,7 @@ nalloc_vm_status nalloc_page_pool_shard_allocate_run(
   return NALLOC_VM_OK;
 }
 
-bool nalloc_page_pool_shard_release_run_checked(
+bool nalloc_page_pool_shard_try_release_range(
     nalloc_page_pool_shard *shard, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count) {
   if (shard == NULL || layout == NULL || !nalloc_page_id_is_valid(first_page) ||
@@ -400,7 +400,7 @@ bool nalloc_page_pool_shard_release_run_checked(
     nalloc_page_pool_shard_unlock(shard);
     return false;
   }
-  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(first_page);
+  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id(first_page);
   if (chunk.value < shard->directory.first_chunk.value ||
       chunk.value >=
           shard->directory.first_chunk.value + shard->directory.chunk_count ||
@@ -410,15 +410,15 @@ bool nalloc_page_pool_shard_release_run_checked(
     return false;
   }
   const nalloc_chunk_page_id local_page =
-      nalloc_geometry_page_in_chunk_unchecked(first_page);
+      nalloc_geometry_page_in_chunk(first_page);
   const uint16_t local =
       (uint16_t)(chunk.value - shard->directory.first_chunk.value);
   nalloc_chunk_page_bitmap *const records =
       nalloc_page_pool_records(shard, layout);
   nalloc_chunk_page_bitmap previous = records[local];
   const bool released =
-      nalloc_chunk_page_bitmap_release_run_checked(&records[local], local_page,
-                                                   page_count) &&
+      nalloc_chunk_page_bitmap_try_release_range(&records[local], local_page,
+                                                 page_count) &&
       nalloc_chunk_directory_update(&shard->directory, records, chunk);
   if (!released) {
     records[local] = previous;
@@ -488,8 +488,8 @@ static bool nalloc_page_pool_shard_state_locked(
   }
   const size_t committed_units = (size_t)result.committed_descriptor_pages +
                                  (size_t)result.committed_chunk_record_pages;
-  if (!nalloc_size_multiply_checked(committed_units, layout->page_size,
-                                    &result.committed_metadata_bytes)) {
+  if (!nalloc_size_try_multiply(committed_units, layout->page_size,
+                                &result.committed_metadata_bytes)) {
     return false;
   }
   if (snapshot != NULL) {

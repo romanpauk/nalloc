@@ -127,9 +127,9 @@ nalloc_vm_advise_huge(const nalloc_vm_backend *backend, uintptr_t address,
 
 /* Selects complete huge pages contained in [address, address + bytes). */
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_vm_huge_page_range_checked(uintptr_t address, size_t bytes,
-                                  size_t huge_page_size,
-                                  nalloc_vm_region *interior);
+nalloc_vm_try_huge_page_range(uintptr_t address, size_t bytes,
+                              size_t huge_page_size,
+                              nalloc_vm_region *interior);
 
 /* Process-wide stateless platform backend; operations are slow paths. */
 const nalloc_vm_backend *nalloc_vm_platform_backend(void);

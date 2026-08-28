@@ -3,7 +3,7 @@
 Date: 2026-08-24
 
 Status: historical exact-run checkpoint. Its source, tests, benchmarks, and
-production callers were removed after medium converged on `unit_slab`,
+production callers were removed after medium converged on `slab`,
 2026-08-26. The text and raw results below are retained only as design evidence.
 
 ## Boundary

@@ -12,7 +12,7 @@ The first physical-reclamation checkpoint is deliberately an exact mechanism,
 not an automatic policy:
 
 ```c
-nalloc_page_arena_reclaim_retained_run(arena, layout, backend,
+nalloc_page_arena_reclaim_retained_range(arena, layout, backend,
                                        first_page, page_count);
 ```
 

@@ -74,12 +74,11 @@ static bool nalloc_medium_request_shape(const nalloc_medium_runtime *runtime,
                                         size_t *span_bytes) {
   size_t aligned = 0U;
   if (page_count == NULL || span_bytes == NULL || size > UINT32_MAX ||
-      !nalloc_size_align_up_checked(size, runtime->layout->page_size,
-                                    &aligned) ||
+      !nalloc_size_try_align_up(size, runtime->layout->page_size, &aligned) ||
       aligned / runtime->layout->page_size == 0U ||
       aligned / runtime->layout->page_size > NALLOC_CHUNK_PAGES ||
-      !nalloc_size_multiply_checked(aligned / runtime->layout->page_size,
-                                    runtime->layout->page_size, span_bytes)) {
+      !nalloc_size_try_multiply(aligned / runtime->layout->page_size,
+                                runtime->layout->page_size, span_bytes)) {
     return false;
   }
   *page_count = (uint16_t)(aligned / runtime->layout->page_size);
@@ -93,17 +92,17 @@ static bool nalloc_medium_descriptor_read(const nalloc_geometry_layout *layout,
 static nalloc_medium_result
 nalloc_medium_release_active_tail(const nalloc_medium_runtime *runtime,
                                   nalloc_owner_domain *owner,
-                                  nalloc_unit_slab_active *active);
+                                  nalloc_slab_cursor *active);
 
 static nalloc_medium_result
-nalloc_medium_reconcile_unit_slab_entry(const nalloc_medium_runtime *runtime,
-                                        nalloc_owner_domain *owner,
-                                        uint8_t entry, bool *has_live);
+nalloc_medium_reconcile_slab_entry(const nalloc_medium_runtime *runtime,
+                                   nalloc_owner_domain *owner, uint8_t entry,
+                                   bool *has_live);
 
 nalloc_medium_result
 nalloc_medium_reconcile_owner(const nalloc_medium_runtime *runtime,
                               nalloc_owner_domain *owner,
-                              nalloc_unit_slab_active *active, bool *has_live) {
+                              nalloc_slab_cursor *active, bool *has_live) {
   if (!nalloc_medium_runtime_is_canonical(runtime) || owner == NULL ||
       has_live == NULL || !nalloc_owner_domain_is_registered(owner) ||
       !nalloc_page_arena_is_canonical(&owner->arena, runtime->layout)) {
@@ -127,8 +126,8 @@ nalloc_medium_reconcile_owner(const nalloc_medium_runtime *runtime,
       continue;
     }
     bool group_live = false;
-    progress = nalloc_medium_reconcile_unit_slab_entry(runtime, owner, entry,
-                                                       &group_live);
+    progress =
+        nalloc_medium_reconcile_slab_entry(runtime, owner, entry, &group_live);
     if (progress.outcome != NALLOC_MEDIUM_OK ||
         progress.reclaimed_count > UINT16_MAX - reclaimed) {
       return progress.outcome != NALLOC_MEDIUM_OK
@@ -149,12 +148,14 @@ nalloc_medium_reconcile_abandoned(const nalloc_medium_runtime *runtime,
   return nalloc_medium_reconcile_owner(runtime, owner, NULL, has_live);
 }
 
-static bool nalloc_medium_unit_slab_entry_shape(
-    const nalloc_medium_runtime *runtime, const nalloc_owner_domain *owner,
-    uint8_t entry, nalloc_page_id *anchor, uint16_t *cell_count,
-    size_t *payload_bytes) {
+static bool nalloc_medium_slab_entry_shape(const nalloc_medium_runtime *runtime,
+                                           const nalloc_owner_domain *owner,
+                                           uint8_t entry,
+                                           nalloc_page_id *anchor,
+                                           uint16_t *slot_count,
+                                           size_t *payload_bytes) {
   if (entry >= owner->arena.chunk_count || anchor == NULL ||
-      cell_count == NULL || payload_bytes == NULL) {
+      slot_count == NULL || payload_bytes == NULL) {
     return false;
   }
   const uint32_t first = owner->arena.entries[entry].chunk.value
@@ -167,22 +168,22 @@ static bool nalloc_medium_unit_slab_entry_shape(
                              ? (uint16_t)remaining
                              : (uint16_t)NALLOC_CHUNK_PAGES;
   if (count == 0U ||
-      !nalloc_size_multiply_checked((size_t)count, runtime->layout->page_size,
-                                    payload_bytes)) {
+      !nalloc_size_try_multiply((size_t)count, runtime->layout->page_size,
+                                payload_bytes)) {
     return false;
   }
   *anchor = nalloc_page_id_make(first);
-  *cell_count = count;
+  *slot_count = count;
   return true;
 }
 
 static nalloc_medium_result
-nalloc_medium_quarantine_unit_slab(const nalloc_medium_runtime *runtime,
-                                   nalloc_owner_domain *owner, uint8_t entry,
-                                   nalloc_page_id anchor, uint16_t cell_count,
-                                   nalloc_medium_result intended) {
-  const bool quarantined = nalloc_page_arena_quarantine_reserved_run(
-      &owner->arena, runtime->layout, anchor, cell_count);
+nalloc_medium_quarantine_slab(const nalloc_medium_runtime *runtime,
+                              nalloc_owner_domain *owner, uint8_t entry,
+                              nalloc_page_id anchor, uint16_t slot_count,
+                              nalloc_medium_result intended) {
+  const bool quarantined = nalloc_page_arena_quarantine_reserved_range(
+      &owner->arena, runtime->layout, anchor, slot_count);
   const bool released = nalloc_page_arena_release_terminal_isolation(
       &owner->arena, runtime->layout, entry);
   return quarantined && released
@@ -191,12 +192,13 @@ nalloc_medium_quarantine_unit_slab(const nalloc_medium_runtime *runtime,
                                          intended.operation_status, 0U);
 }
 
-static nalloc_medium_result nalloc_medium_abort_unit_slab_prepare(
-    const nalloc_medium_runtime *runtime, nalloc_owner_domain *owner,
-    uint8_t entry, nalloc_page_id anchor, uint16_t cell_count,
-    nalloc_medium_result intended) {
-  return nalloc_page_arena_release_run_checked(&owner->arena, runtime->layout,
-                                               anchor, cell_count) &&
+static nalloc_medium_result
+nalloc_medium_abort_slab_prepare(const nalloc_medium_runtime *runtime,
+                                 nalloc_owner_domain *owner, uint8_t entry,
+                                 nalloc_page_id anchor, uint16_t slot_count,
+                                 nalloc_medium_result intended) {
+  return nalloc_page_arena_try_release_range(&owner->arena, runtime->layout,
+                                             anchor, slot_count) &&
                  nalloc_page_arena_restore_isolated_chunk(
                      &owner->arena, runtime->layout, entry)
              ? intended
@@ -205,93 +207,91 @@ static nalloc_medium_result nalloc_medium_abort_unit_slab_prepare(
 }
 
 static nalloc_medium_result
-nalloc_medium_prepare_unit_slab_entry(const nalloc_medium_runtime *runtime,
-                                      nalloc_owner_domain *owner,
-                                      uint8_t entry) {
+nalloc_medium_prepare_slab_entry(const nalloc_medium_runtime *runtime,
+                                 nalloc_owner_domain *owner, uint8_t entry) {
   nalloc_page_id anchor = nalloc_page_id_invalid();
-  uint16_t cell_count = 0U;
+  uint16_t slot_count = 0U;
   size_t payload_bytes = 0U;
-  if (!nalloc_medium_unit_slab_entry_shape(runtime, owner, entry, &anchor,
-                                           &cell_count, &payload_bytes) ||
-      !nalloc_page_arena_claim_run_checked(&owner->arena, runtime->layout,
-                                           anchor, cell_count)) {
+  if (!nalloc_medium_slab_entry_shape(runtime, owner, entry, &anchor,
+                                      &slot_count, &payload_bytes) ||
+      !nalloc_page_arena_try_claim_range(&owner->arena, runtime->layout, anchor,
+                                         slot_count)) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_INVALID,
                                      NALLOC_VM_INVALID_ARGUMENT, 0U);
   }
 
   nalloc_descriptor_span_free_state payload_state =
       NALLOC_DESCRIPTOR_SPAN_FRESH;
-  const nalloc_page_arena_result descriptor_prepared =
-      nalloc_page_arena_prepare_reserved_run(&owner->arena, runtime->layout,
-                                             runtime->backend, anchor,
-                                             cell_count, &payload_state);
-  if (descriptor_prepared.outcome != NALLOC_PAGE_ARENA_OK) {
+  const nalloc_page_arena_result descriptor_state =
+      nalloc_page_arena_prepare_reserved_range(&owner->arena, runtime->layout,
+                                               runtime->backend, anchor,
+                                               slot_count, &payload_state);
+  if (descriptor_state.outcome != NALLOC_PAGE_ARENA_OK) {
     const nalloc_medium_result failure =
-        nalloc_medium_arena_result(descriptor_prepared);
-    return descriptor_prepared.outcome == NALLOC_PAGE_ARENA_SKIPPED ||
-                   descriptor_prepared.outcome == NALLOC_PAGE_ARENA_RETRYABLE
-               ? nalloc_medium_abort_unit_slab_prepare(
-                     runtime, owner, entry, anchor, cell_count, failure)
-               : nalloc_medium_quarantine_unit_slab(
-                     runtime, owner, entry, anchor, cell_count, failure);
+        nalloc_medium_arena_result(descriptor_state);
+    return descriptor_state.outcome == NALLOC_PAGE_ARENA_SKIPPED ||
+                   descriptor_state.outcome == NALLOC_PAGE_ARENA_RETRYABLE
+               ? nalloc_medium_abort_slab_prepare(runtime, owner, entry, anchor,
+                                                  slot_count, failure)
+               : nalloc_medium_quarantine_slab(runtime, owner, entry, anchor,
+                                               slot_count, failure);
   }
 
-  nalloc_unit_slab_plane_records records;
-  const nalloc_metadata_transaction_result metadata =
-      nalloc_unit_slab_plane_prepare(runtime->layout, runtime->backend, anchor,
-                                     owner->arena.owner, &records);
+  nalloc_slab_plane_records records;
+  const nalloc_metadata_transaction_result metadata = nalloc_slab_plane_prepare(
+      runtime->layout, runtime->backend, anchor, owner->arena.owner, &records);
   if (metadata.outcome != NALLOC_METADATA_TRANSACTION_READY) {
     const nalloc_medium_result failure =
         nalloc_medium_metadata_result(metadata);
     return metadata.outcome == NALLOC_METADATA_TRANSACTION_SKIPPED ||
                    metadata.outcome == NALLOC_METADATA_TRANSACTION_RETRYABLE
-               ? nalloc_medium_abort_unit_slab_prepare(
-                     runtime, owner, entry, anchor, cell_count, failure)
-               : nalloc_medium_quarantine_unit_slab(
-                     runtime, owner, entry, anchor, cell_count, failure);
+               ? nalloc_medium_abort_slab_prepare(runtime, owner, entry, anchor,
+                                                  slot_count, failure)
+               : nalloc_medium_quarantine_slab(runtime, owner, entry, anchor,
+                                               slot_count, failure);
   }
 
-  const uintptr_t payload = nalloc_geometry_page_address_unchecked(
-      &runtime->layout->geometry, anchor);
+  const uintptr_t payload =
+      nalloc_geometry_page_address(&runtime->layout->geometry, anchor);
   if (payload_state != NALLOC_DESCRIPTOR_SPAN_RETAINED) {
     const nalloc_vm_status committed =
         nalloc_vm_commit(runtime->backend, payload, payload_bytes);
     if (committed != NALLOC_VM_OK) {
-      return nalloc_medium_quarantine_unit_slab(
-          runtime, owner, entry, anchor, cell_count,
+      return nalloc_medium_quarantine_slab(
+          runtime, owner, entry, anchor, slot_count,
           nalloc_medium_result_make(NALLOC_MEDIUM_FAILED, committed, 0U));
     }
   }
-  if (!nalloc_descriptor_span_mark_retained_checked(runtime->layout, anchor,
-                                                    cell_count) ||
-      !nalloc_unit_slab_plane_publish(
+  if (!nalloc_descriptor_span_try_mark_retained(runtime->layout, anchor,
+                                                slot_count) ||
+      !nalloc_slab_plane_publish(
           &runtime->layout->geometry, anchor, owner->arena.owner,
-          owner->arena.entries[entry].generation, cell_count,
+          owner->arena.entries[entry].generation, slot_count,
           NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED, records)) {
-    return nalloc_medium_quarantine_unit_slab(
-        runtime, owner, entry, anchor, cell_count,
+    return nalloc_medium_quarantine_slab(
+        runtime, owner, entry, anchor, slot_count,
         nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK, 0U));
   }
   (void)nalloc_page_arena_advise_huge_isolated_committed(
       &owner->arena, runtime->layout, runtime->backend, entry);
-  if (!nalloc_page_arena_release_run_checked(&owner->arena, runtime->layout,
-                                             anchor, cell_count)) {
-    return nalloc_medium_quarantine_unit_slab(
-        runtime, owner, entry, anchor, cell_count,
+  if (!nalloc_page_arena_try_release_range(&owner->arena, runtime->layout,
+                                           anchor, slot_count)) {
+    return nalloc_medium_quarantine_slab(
+        runtime, owner, entry, anchor, slot_count,
         nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK, 0U));
   }
   return nalloc_medium_result_make(NALLOC_MEDIUM_OK, NALLOC_VM_OK, 0U);
 }
 
 static nalloc_medium_result
-nalloc_medium_prepare_unit_slab(const nalloc_medium_runtime *runtime,
-                                nalloc_owner_domain *owner,
-                                nalloc_node_pool_components components,
-                                uint32_t start_group, uint16_t start_local) {
+nalloc_medium_prepare_slab(const nalloc_medium_runtime *runtime,
+                           nalloc_owner_domain *owner,
+                           nalloc_node_pool_components components,
+                           uint32_t start_group, uint16_t start_local) {
   for (uint8_t entry = 0U; entry < owner->arena.chunk_count; ++entry) {
     if (nalloc_page_arena_isolate_empty_chunk(&owner->arena, runtime->layout,
                                               entry)) {
-      return nalloc_medium_prepare_unit_slab_entry(runtime, owner, entry);
+      return nalloc_medium_prepare_slab_entry(runtime, owner, entry);
     }
   }
 
@@ -310,7 +310,7 @@ nalloc_medium_prepare_unit_slab(const nalloc_medium_runtime *runtime,
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      0U);
   }
-  return nalloc_medium_prepare_unit_slab_entry(runtime, owner, entry);
+  return nalloc_medium_prepare_slab_entry(runtime, owner, entry);
 }
 
 static bool nalloc_medium_mark_returned_coverage(uint64_t coverage[8],
@@ -332,54 +332,54 @@ static bool nalloc_medium_mark_returned_coverage(uint64_t coverage[8],
 }
 
 static nalloc_medium_result
-nalloc_medium_drain_unit_slab_entry(const nalloc_medium_runtime *runtime,
-                                    nalloc_owner_domain *owner, uint8_t entry) {
+nalloc_medium_drain_slab_entry(const nalloc_medium_runtime *runtime,
+                               nalloc_owner_domain *owner, uint8_t entry) {
   nalloc_page_id anchor = nalloc_page_id_invalid();
-  uint16_t cell_count = 0U;
+  uint16_t slot_count = 0U;
   size_t payload_bytes = 0U;
-  nalloc_unit_slab_plane_records records;
+  nalloc_slab_plane_records records;
   if (entry >= owner->arena.chunk_count ||
       (owner->arena.isolated_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) ==
           0U ||
-      !nalloc_medium_unit_slab_entry_shape(runtime, owner, entry, &anchor,
-                                           &cell_count, &payload_bytes) ||
-      !nalloc_unit_slab_plane_resolve(runtime->layout, anchor, &records) ||
+      !nalloc_medium_slab_entry_shape(runtime, owner, entry, &anchor,
+                                      &slot_count, &payload_bytes) ||
+      !nalloc_slab_plane_resolve(runtime->layout, anchor, &records) ||
       !nalloc_owner_token_equal(records.head->owner, owner->arena.owner) ||
       records.head->generation != owner->arena.entries[entry].generation ||
-      records.head->cell_count != cell_count ||
+      records.head->slot_count != slot_count ||
       records.head->flags != NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      0U);
   }
   (void)payload_bytes;
 
-  uint64_t returned_words[NALLOC_UNIT_SLAB_WORDS];
-  nalloc_unit_slab_drain_summary summary;
-  if (!nalloc_unit_slab_drain_checked(records.local, records.remote, cell_count,
-                                      returned_words, &summary) ||
+  uint64_t returned_words[NALLOC_SLAB_WORDS];
+  nalloc_slab_drain_summary summary;
+  if (!nalloc_slab_try_drain(records.local, records.remote, slot_count,
+                             returned_words, &summary) ||
       summary.overlap || summary.out_of_shape) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      0U);
   }
-  uint64_t coverage[NALLOC_UNIT_SLAB_WORDS] = {0};
+  uint64_t coverage[NALLOC_SLAB_WORDS] = {0};
   uint16_t returned_count = 0U;
-  for (uint8_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
+  for (uint8_t word = 0U; word < NALLOC_SLAB_WORDS; ++word) {
     uint64_t starts = returned_words[word];
     while (starts != 0U) {
-      const uint16_t cell =
+      const uint16_t slot =
           (uint16_t)((uint16_t)word * UINT16_C(64) +
                      (uint16_t)nalloc_u64_trailing_zeroes(starts));
-      const nalloc_page_id page = nalloc_page_id_make(anchor.value + cell);
+      const nalloc_page_id page = nalloc_page_id_make(anchor.value + slot);
       nalloc_page_descriptor descriptor;
-      if (!nalloc_prepared_run_descriptor_resolve(runtime->layout, page,
-                                                  &descriptor)) {
+      if (!nalloc_slot_range_descriptor_resolve(runtime->layout, page,
+                                                &descriptor)) {
         return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
                                          NALLOC_VM_OK, 0U);
       }
       const uint16_t count =
-          (uint16_t)nalloc_page_descriptor_prepared_run_page_count(descriptor);
-      if (!nalloc_medium_mark_returned_coverage(coverage, cell, count) ||
-          !nalloc_page_arena_reserved_run_is_canonical(
+          (uint16_t)nalloc_page_descriptor_slot_range_slot_count(descriptor);
+      if (!nalloc_medium_mark_returned_coverage(coverage, slot, count) ||
+          !nalloc_page_arena_reserved_range_is_canonical(
               &owner->arena, runtime->layout, page, count)) {
         return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
                                          NALLOC_VM_OK, 0U);
@@ -389,25 +389,25 @@ nalloc_medium_drain_unit_slab_entry(const nalloc_medium_runtime *runtime,
     }
   }
 
-  for (uint8_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
+  for (uint8_t word = 0U; word < NALLOC_SLAB_WORDS; ++word) {
     uint64_t starts = returned_words[word];
     while (starts != 0U) {
-      const uint16_t cell =
+      const uint16_t slot =
           (uint16_t)((uint16_t)word * UINT16_C(64) +
                      (uint16_t)nalloc_u64_trailing_zeroes(starts));
-      const nalloc_page_id page = nalloc_page_id_make(anchor.value + cell);
+      const nalloc_page_id page = nalloc_page_id_make(anchor.value + slot);
       nalloc_page_descriptor descriptor;
-      if (!nalloc_prepared_run_descriptor_resolve(runtime->layout, page,
-                                                  &descriptor)) {
+      if (!nalloc_slot_range_descriptor_resolve(runtime->layout, page,
+                                                &descriptor)) {
         return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
                                          NALLOC_VM_OK, 0U);
       }
       const uint16_t count =
-          (uint16_t)nalloc_page_descriptor_prepared_run_page_count(descriptor);
-      if (!nalloc_prepared_run_descriptor_retire_checked(runtime->layout, page,
-                                                         descriptor) ||
-          !nalloc_page_arena_release_run_checked(&owner->arena, runtime->layout,
-                                                 page, count)) {
+          (uint16_t)nalloc_page_descriptor_slot_range_slot_count(descriptor);
+      if (!nalloc_slot_range_descriptor_try_retire(runtime->layout, page,
+                                                   descriptor) ||
+          !nalloc_page_arena_try_release_range(&owner->arena, runtime->layout,
+                                               page, count)) {
         return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
                                          NALLOC_VM_OK, 0U);
       }
@@ -419,38 +419,38 @@ nalloc_medium_drain_unit_slab_entry(const nalloc_medium_runtime *runtime,
 }
 
 static nalloc_medium_result
-nalloc_medium_reconcile_unit_slab_entry(const nalloc_medium_runtime *runtime,
-                                        nalloc_owner_domain *owner,
-                                        uint8_t entry, bool *has_live) {
+nalloc_medium_reconcile_slab_entry(const nalloc_medium_runtime *runtime,
+                                   nalloc_owner_domain *owner, uint8_t entry,
+                                   bool *has_live) {
   if (has_live == NULL) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_INVALID,
                                      NALLOC_VM_INVALID_ARGUMENT, 0U);
   }
   const nalloc_medium_result drained =
-      nalloc_medium_drain_unit_slab_entry(runtime, owner, entry);
+      nalloc_medium_drain_slab_entry(runtime, owner, entry);
   if (drained.outcome != NALLOC_MEDIUM_OK) {
     return drained;
   }
 
   nalloc_page_id anchor = nalloc_page_id_invalid();
-  uint16_t cell_count = 0U;
+  uint16_t slot_count = 0U;
   size_t payload_bytes = 0U;
-  nalloc_unit_slab_plane_records records;
+  nalloc_slab_plane_records records;
   nalloc_chunk_page_bitmap *bitmap = NULL;
-  if (!nalloc_medium_unit_slab_entry_shape(runtime, owner, entry, &anchor,
-                                           &cell_count, &payload_bytes) ||
-      !nalloc_unit_slab_plane_resolve(runtime->layout, anchor, &records) ||
-      !nalloc_page_arena_isolated_bitmap_checked(&owner->arena, runtime->layout,
-                                                 entry, &bitmap)) {
+  if (!nalloc_medium_slab_entry_shape(runtime, owner, entry, &anchor,
+                                      &slot_count, &payload_bytes) ||
+      !nalloc_slab_plane_resolve(runtime->layout, anchor, &records) ||
+      !nalloc_page_arena_try_isolated_bitmap(&owner->arena, runtime->layout,
+                                             entry, &bitmap)) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      drained.reclaimed_count);
   }
   (void)payload_bytes;
 
-  uint64_t coverage[NALLOC_UNIT_SLAB_WORDS] = {0};
+  uint64_t coverage[NALLOC_SLAB_WORDS] = {0};
   bool live = false;
-  for (uint16_t cell = 0U; cell < cell_count; ++cell) {
-    const nalloc_page_id page = nalloc_page_id_make(anchor.value + cell);
+  for (uint16_t slot = 0U; slot < slot_count; ++slot) {
+    const nalloc_page_id page = nalloc_page_id_make(anchor.value + slot);
     nalloc_page_descriptor descriptor;
     if (!nalloc_medium_descriptor_read(runtime->layout, page, &descriptor)) {
       return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
@@ -460,55 +460,55 @@ nalloc_medium_reconcile_unit_slab_entry(const nalloc_medium_runtime *runtime,
       continue;
     }
     if (nalloc_page_descriptor_kind(descriptor) !=
-            NALLOC_PAGE_KIND_PREPARED_RUN ||
-        !nalloc_prepared_run_descriptor_resolve(runtime->layout, page,
-                                                &descriptor)) {
+            NALLOC_PAGE_KIND_SLOT_RANGE ||
+        !nalloc_slot_range_descriptor_resolve(runtime->layout, page,
+                                              &descriptor)) {
       return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                        drained.reclaimed_count);
     }
     const uint16_t page_count =
-        (uint16_t)nalloc_page_descriptor_prepared_run_page_count(descriptor);
-    if (!nalloc_medium_mark_returned_coverage(coverage, cell, page_count) ||
-        !nalloc_chunk_page_bitmap_run_is_allocated(
-            bitmap, nalloc_chunk_page_id_make(cell), page_count)) {
+        (uint16_t)nalloc_page_descriptor_slot_range_slot_count(descriptor);
+    if (!nalloc_medium_mark_returned_coverage(coverage, slot, page_count) ||
+        !nalloc_chunk_page_bitmap_range_is_allocated(
+            bitmap, nalloc_chunk_page_id_make(slot), page_count)) {
       return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                        drained.reclaimed_count);
     }
     live = true;
   }
 
-  uint16_t cell = 0U;
-  while (cell < cell_count) {
-    const bool covered = (coverage[cell / UINT16_C(64)] &
-                          (UINT64_C(1) << (cell % UINT16_C(64)))) != 0U;
+  uint16_t slot = 0U;
+  while (slot < slot_count) {
+    const bool covered = (coverage[slot / UINT16_C(64)] &
+                          (UINT64_C(1) << (slot % UINT16_C(64)))) != 0U;
     const bool available =
-        nalloc_chunk_page_bitmap_page_is_available_unchecked(bitmap, cell);
+        nalloc_chunk_page_bitmap_page_is_available(bitmap, slot);
     if (covered && available) {
       return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                        drained.reclaimed_count);
     }
     if (covered || available) {
-      ++cell;
+      ++slot;
       continue;
     }
-    const uint16_t first = cell;
+    const uint16_t first = slot;
     do {
-      ++cell;
-      if (cell == cell_count) {
+      ++slot;
+      if (slot == slot_count) {
         break;
       }
-      const bool next_covered = (coverage[cell / UINT16_C(64)] &
-                                 (UINT64_C(1) << (cell % UINT16_C(64)))) != 0U;
+      const bool next_covered = (coverage[slot / UINT16_C(64)] &
+                                 (UINT64_C(1) << (slot % UINT16_C(64)))) != 0U;
       const bool next_available =
-          nalloc_chunk_page_bitmap_page_is_available_unchecked(bitmap, cell);
+          nalloc_chunk_page_bitmap_page_is_available(bitmap, slot);
       if (next_covered || next_available) {
         break;
       }
     } while (true);
-    if (!nalloc_page_arena_release_run_checked(
+    if (!nalloc_page_arena_try_release_range(
             &owner->arena, runtime->layout,
             nalloc_page_id_make(anchor.value + first),
-            (uint16_t)(cell - first))) {
+            (uint16_t)(slot - first))) {
       return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                        drained.reclaimed_count);
     }
@@ -518,14 +518,14 @@ nalloc_medium_reconcile_unit_slab_entry(const nalloc_medium_runtime *runtime,
     *has_live = true;
     return drained;
   }
-  uint64_t pending_words[NALLOC_UNIT_SLAB_WORDS];
-  nalloc_unit_slab_drain_summary pending;
-  if (!nalloc_unit_slab_returns_snapshot_checked(
-          records.local, records.remote, cell_count, pending_words, &pending) ||
+  uint64_t pending_words[NALLOC_SLAB_WORDS];
+  nalloc_slab_drain_summary pending;
+  if (!nalloc_slab_try_returns_snapshot(records.local, records.remote,
+                                        slot_count, pending_words, &pending) ||
       pending.overlap || pending.out_of_shape ||
-      !nalloc_unit_slab_returned_words_are_empty(pending_words) ||
-      nalloc_chunk_page_bitmap_available(bitmap) != cell_count ||
-      !nalloc_unit_slab_plane_restore(records) ||
+      !nalloc_slab_returned_words_are_empty(pending_words) ||
+      nalloc_chunk_page_bitmap_available(bitmap) != slot_count ||
+      !nalloc_slab_plane_restore(records) ||
       !nalloc_page_arena_restore_isolated_chunk(&owner->arena, runtime->layout,
                                                 entry)) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
@@ -538,24 +538,23 @@ nalloc_medium_reconcile_unit_slab_entry(const nalloc_medium_runtime *runtime,
 static nalloc_medium_result
 nalloc_medium_release_active_tail(const nalloc_medium_runtime *runtime,
                                   nalloc_owner_domain *owner,
-                                  nalloc_unit_slab_active *active) {
-  const nalloc_unit_slab_active old = *active;
-  *active = (nalloc_unit_slab_active){0};
-  if (old.remaining_pages == 0U) {
+                                  nalloc_slab_cursor *active) {
+  const nalloc_slab_cursor old = *active;
+  *active = (nalloc_slab_cursor){0};
+  if (old.available_slots == 0U) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_OK, NALLOC_VM_OK, 0U);
   }
-  const nalloc_chunk_id chunk =
-      nalloc_geometry_chunk_id_unchecked(old.next_page);
+  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id(old.next_slot);
   uint8_t entry = 0U;
-  if (!nalloc_page_arena_isolated_entry_checked(&owner->arena, chunk, &entry) ||
-      !nalloc_prepared_run_range_is_retained(runtime->layout, old.next_page,
-                                             old.remaining_pages) ||
-      !nalloc_page_arena_reserved_run_is_canonical(
-          &owner->arena, runtime->layout, old.next_page,
-          (uint16_t)old.remaining_pages) ||
-      !nalloc_page_arena_release_run_checked(&owner->arena, runtime->layout,
-                                             old.next_page,
-                                             (uint16_t)old.remaining_pages)) {
+  if (!nalloc_page_arena_try_isolated_entry(&owner->arena, chunk, &entry) ||
+      !nalloc_slot_range_is_retained(runtime->layout, old.next_slot,
+                                     old.available_slots) ||
+      !nalloc_page_arena_reserved_range_is_canonical(
+          &owner->arena, runtime->layout, old.next_slot,
+          (uint16_t)old.available_slots) ||
+      !nalloc_page_arena_try_release_range(&owner->arena, runtime->layout,
+                                           old.next_slot,
+                                           (uint16_t)old.available_slots)) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      0U);
   }
@@ -565,7 +564,7 @@ nalloc_medium_release_active_tail(const nalloc_medium_runtime *runtime,
 
 static nalloc_medium_result nalloc_medium_consume_isolated_range(
     const nalloc_medium_runtime *runtime, nalloc_owner_domain *owner,
-    nalloc_unit_slab_active *active, uint16_t page_count, size_t size,
+    nalloc_slab_cursor *active, uint16_t page_count, size_t size,
     uintptr_t *address, uint16_t reclaimed_count) {
   nalloc_page_id first = nalloc_page_id_invalid();
   uint16_t count = 0U;
@@ -577,30 +576,30 @@ static nalloc_medium_result nalloc_medium_consume_isolated_range(
                                      reclaimed_count);
   }
   nalloc_page_id anchor = nalloc_page_id_invalid();
-  uint16_t cells = 0U;
+  uint16_t slots = 0U;
   size_t bytes = 0U;
-  nalloc_unit_slab_plane_records records;
-  if (!nalloc_medium_unit_slab_entry_shape(runtime, owner, entry, &anchor,
-                                           &cells, &bytes) ||
-      !nalloc_unit_slab_plane_resolve(runtime->layout, anchor, &records) ||
+  nalloc_slab_plane_records records;
+  if (!nalloc_medium_slab_entry_shape(runtime, owner, entry, &anchor, &slots,
+                                      &bytes) ||
+      !nalloc_slab_plane_resolve(runtime->layout, anchor, &records) ||
       !nalloc_owner_token_equal(records.head->owner, owner->arena.owner) ||
       records.head->generation != owner->arena.entries[entry].generation ||
-      records.head->cell_count != cells ||
-      !nalloc_prepared_run_range_is_retained(runtime->layout, first, count)) {
-    (void)nalloc_page_arena_release_run_checked(&owner->arena, runtime->layout,
-                                                first, count);
+      records.head->slot_count != slots ||
+      !nalloc_slot_range_is_retained(runtime->layout, first, count)) {
+    (void)nalloc_page_arena_try_release_range(&owner->arena, runtime->layout,
+                                              first, count);
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      reclaimed_count);
   }
   (void)bytes;
-  nalloc_unit_slab_active candidate = {
-      .next_page = first,
-      .remaining_pages = count,
+  nalloc_slab_cursor candidate = {
+      .next_slot = first,
+      .available_slots = count,
   };
-  if (!nalloc_medium_allocate_prepared_unchecked(runtime, &candidate,
-                                                 page_count, size, address)) {
-    (void)nalloc_page_arena_release_run_checked(&owner->arena, runtime->layout,
-                                                first, count);
+  if (!nalloc_medium_allocate_active(runtime, &candidate, page_count, size,
+                                     address)) {
+    (void)nalloc_page_arena_try_release_range(&owner->arena, runtime->layout,
+                                              first, count);
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      reclaimed_count);
   }
@@ -609,11 +608,11 @@ static nalloc_medium_result nalloc_medium_consume_isolated_range(
                                    reclaimed_count);
 }
 
-nalloc_medium_result nalloc_medium_allocate_prepared_transition(
+nalloc_medium_result nalloc_medium_allocate_transition(
     const nalloc_medium_runtime *runtime, nalloc_owner_domain *owner,
-    nalloc_unit_slab_active *active, uint32_t start_group, uint16_t start_local,
+    nalloc_slab_cursor *active, uint32_t start_group, uint16_t start_local,
     uint16_t page_count, size_t size, uintptr_t *address) {
-  uint16_t checked_pages = 0U;
+  uint16_t request_pages = 0U;
   size_t span_bytes = 0U;
   nalloc_node_pool_components components;
   if (!nalloc_medium_runtime_is_canonical(runtime) || owner == NULL ||
@@ -622,9 +621,9 @@ nalloc_medium_result nalloc_medium_allocate_prepared_transition(
       !nalloc_node_pool_resolve(runtime->pool, runtime->layout, &components) ||
       start_group >= components.group_count ||
       start_local >= NALLOC_CHUNK_CLAIM_CAPACITY ||
-      !nalloc_medium_request_shape(runtime, size, &checked_pages,
+      !nalloc_medium_request_shape(runtime, size, &request_pages,
                                    &span_bytes) ||
-      checked_pages != page_count) {
+      request_pages != page_count) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_INVALID,
                                      NALLOC_VM_INVALID_ARGUMENT, 0U);
   }
@@ -641,7 +640,7 @@ nalloc_medium_result nalloc_medium_allocate_prepared_transition(
         0U) {
       continue;
     }
-    progress = nalloc_medium_drain_unit_slab_entry(runtime, owner, entry);
+    progress = nalloc_medium_drain_slab_entry(runtime, owner, entry);
     if (progress.outcome != NALLOC_MEDIUM_OK ||
         progress.reclaimed_count > UINT16_MAX - reclaimed) {
       return progress.outcome != NALLOC_MEDIUM_OK
@@ -657,8 +656,8 @@ nalloc_medium_result nalloc_medium_allocate_prepared_transition(
   if (progress.outcome != NALLOC_MEDIUM_UNAVAILABLE) {
     return progress;
   }
-  progress = nalloc_medium_prepare_unit_slab(runtime, owner, components,
-                                             start_group, start_local);
+  progress = nalloc_medium_prepare_slab(runtime, owner, components, start_group,
+                                        start_local);
   if (progress.outcome != NALLOC_MEDIUM_OK) {
     return progress;
   }
@@ -671,7 +670,7 @@ static bool nalloc_medium_descriptor_read(const nalloc_geometry_layout *layout,
                                           nalloc_page_descriptor *descriptor) {
   uintptr_t address = 0U;
   if (descriptor == NULL ||
-      !nalloc_geometry_descriptor_checked(&layout->geometry, page, &address) ||
+      !nalloc_geometry_try_descriptor(&layout->geometry, page, &address) ||
       !nalloc_metadata_page_is_ready(layout, NALLOC_GEOMETRY_REGION_DESCRIPTOR,
                                      address)) {
     return false;
@@ -682,46 +681,44 @@ static bool nalloc_medium_descriptor_read(const nalloc_geometry_layout *layout,
   return true;
 }
 
-static bool
-nalloc_medium_prepared_run_read(const nalloc_medium_runtime *runtime,
-                                uintptr_t address, nalloc_page_id *page,
-                                nalloc_page_descriptor *descriptor,
-                                nalloc_unit_slab_plane_records *records) {
+static bool nalloc_medium_slab_cursor_read(const nalloc_medium_runtime *runtime,
+                                           uintptr_t address,
+                                           nalloc_page_id *page,
+                                           nalloc_page_descriptor *descriptor,
+                                           nalloc_slab_plane_records *records) {
   uintptr_t expected = 0U;
   if (page == NULL || descriptor == NULL || records == NULL ||
-      !nalloc_geometry_page_id_checked(&runtime->layout->geometry, address,
-                                       page) ||
-      !nalloc_geometry_page_address_checked(&runtime->layout->geometry, *page,
-                                            &expected) ||
+      !nalloc_geometry_try_page_id(&runtime->layout->geometry, address, page) ||
+      !nalloc_geometry_try_page_address(&runtime->layout->geometry, *page,
+                                        &expected) ||
       expected != address ||
-      !nalloc_prepared_run_descriptor_resolve(runtime->layout, *page,
-                                              descriptor)) {
+      !nalloc_slot_range_descriptor_resolve(runtime->layout, *page,
+                                            descriptor)) {
     return false;
   }
-  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(*page);
+  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id(*page);
   const nalloc_page_id anchor =
       nalloc_page_id_make(chunk.value << NALLOC_CHUNK_PAGE_SHIFT);
-  const uint16_t local = nalloc_geometry_page_in_chunk_unchecked(*page).value;
+  const uint16_t local = nalloc_geometry_page_in_chunk(*page).value;
   const uint32_t count =
-      nalloc_page_descriptor_prepared_run_page_count(*descriptor);
-  return nalloc_unit_slab_plane_resolve(runtime->layout, anchor, records) &&
+      nalloc_page_descriptor_slot_range_slot_count(*descriptor);
+  return nalloc_slab_plane_resolve(runtime->layout, anchor, records) &&
          records->head->flags == NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED &&
-         local < records->head->cell_count &&
-         count <= (uint32_t)(records->head->cell_count - local);
+         local < records->head->slot_count &&
+         count <= (uint32_t)(records->head->slot_count - local);
 }
 
-bool nalloc_medium_prepared_usable_size(const nalloc_medium_runtime *runtime,
-                                        uintptr_t address,
-                                        size_t *usable_size) {
+bool nalloc_medium_usable_size(const nalloc_medium_runtime *runtime,
+                               uintptr_t address, size_t *usable_size) {
   nalloc_page_id page = nalloc_page_id_invalid();
   nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
-  nalloc_unit_slab_plane_records records;
+  nalloc_slab_plane_records records;
   size_t candidate = 0U;
   if (usable_size == NULL || !nalloc_medium_runtime_is_canonical(runtime) ||
-      !nalloc_medium_prepared_run_read(runtime, address, &page, &descriptor,
-                                       &records) ||
-      !nalloc_size_multiply_checked(
-          (size_t)nalloc_page_descriptor_prepared_run_page_count(descriptor),
+      !nalloc_medium_slab_cursor_read(runtime, address, &page, &descriptor,
+                                      &records) ||
+      !nalloc_size_try_multiply(
+          (size_t)nalloc_page_descriptor_slot_range_slot_count(descriptor),
           runtime->layout->page_size, &candidate)) {
     return false;
   }
@@ -732,27 +729,26 @@ bool nalloc_medium_prepared_usable_size(const nalloc_medium_runtime *runtime,
 }
 
 nalloc_medium_result
-nalloc_medium_prepared_deallocate_checked(const nalloc_medium_runtime *runtime,
-                                          nalloc_owner_domain *current_owner,
-                                          uintptr_t address) {
+nalloc_medium_try_deallocate(const nalloc_medium_runtime *runtime,
+                             nalloc_owner_domain *current_owner,
+                             uintptr_t address) {
   nalloc_page_id page = nalloc_page_id_invalid();
   nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
-  nalloc_unit_slab_plane_records records;
+  nalloc_slab_plane_records records;
   if (!nalloc_medium_runtime_is_canonical(runtime) || current_owner == NULL ||
       !nalloc_owner_domain_is_registered(current_owner) ||
-      !nalloc_medium_prepared_run_read(runtime, address, &page, &descriptor,
-                                       &records)) {
+      !nalloc_medium_slab_cursor_read(runtime, address, &page, &descriptor,
+                                      &records)) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_INVALID,
                                      NALLOC_VM_INVALID_ARGUMENT, 0U);
   }
-  const uint16_t start_cell =
-      nalloc_geometry_page_in_chunk_unchecked(page).value;
+  const uint16_t start_slot = nalloc_geometry_page_in_chunk(page).value;
   const bool returned =
       nalloc_owner_token_equal(records.head->owner, current_owner->arena.owner)
-          ? nalloc_unit_slab_return_local_checked(
-                records.local, records.head->cell_count, start_cell)
-          : nalloc_unit_slab_return_remote_checked(
-                records.remote, records.head->cell_count, start_cell);
+          ? nalloc_slab_try_return_local(records.local,
+                                         records.head->slot_count, start_slot)
+          : nalloc_slab_try_return_remote(records.remote,
+                                          records.head->slot_count, start_slot);
   return returned
              ? nalloc_medium_result_make(NALLOC_MEDIUM_OK, NALLOC_VM_OK, 0U)
              : nalloc_medium_result_make(NALLOC_MEDIUM_INVALID, NALLOC_VM_OK,

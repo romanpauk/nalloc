@@ -10,21 +10,22 @@ nalloc_small_result_make(nalloc_small_outcome outcome,
   return (nalloc_small_result){outcome, operation_status};
 }
 
-static nalloc_small_result nalloc_small_slab_result(nalloc_slab_result result) {
+static nalloc_small_result
+nalloc_small_from_slab_result(nalloc_small_slab_result result) {
   switch (result.outcome) {
-  case NALLOC_SLAB_OK:
+  case NALLOC_SMALL_SLAB_OK:
     return nalloc_small_result_make(NALLOC_SMALL_OK, result.operation_status);
-  case NALLOC_SLAB_NO_CAPACITY:
-  case NALLOC_SLAB_SKIPPED:
+  case NALLOC_SMALL_SLAB_NO_CAPACITY:
+  case NALLOC_SMALL_SLAB_SKIPPED:
     return nalloc_small_result_make(NALLOC_SMALL_UNAVAILABLE,
                                     result.operation_status);
-  case NALLOC_SLAB_RETRYABLE:
+  case NALLOC_SMALL_SLAB_RETRYABLE:
     return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE,
                                     result.operation_status);
-  case NALLOC_SLAB_QUARANTINED:
+  case NALLOC_SMALL_SLAB_QUARANTINED:
     return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
                                     result.operation_status);
-  case NALLOC_SLAB_FAILED:
+  case NALLOC_SMALL_SLAB_FAILED:
     return nalloc_small_result_make(NALLOC_SMALL_FAILED,
                                     result.operation_status);
   default:
@@ -93,7 +94,7 @@ bool nalloc_small_runtime_is_canonical(const nalloc_small_runtime *runtime) {
   }
   for (uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
     const nalloc_class_id size_class = nalloc_class_id_make(value);
-    if (!nalloc_slab_density_policy_is_canonical(
+    if (!nalloc_small_slab_density_policy_is_canonical(
             &runtime->density[value],
             nalloc_size_class_slot_count(
                 nalloc_size_class_record_for(size_class)))) {
@@ -104,12 +105,13 @@ bool nalloc_small_runtime_is_canonical(const nalloc_small_runtime *runtime) {
 }
 
 bool nalloc_thread_initialize(nalloc_thread *thread) {
-  if (thread == NULL || !nalloc_active_slab_table_initialize(&thread->active) ||
-      !nalloc_large_run_active_initialize(&thread->large_active) ||
+  if (thread == NULL ||
+      !nalloc_small_slab_active_table_initialize(&thread->active) ||
+      !nalloc_large_active_initialize(&thread->large_active) ||
       !nalloc_owner_domain_initialize(&thread->domain)) {
     return false;
   }
-  thread->medium_active = (nalloc_unit_slab_active){0};
+  thread->medium_active = (nalloc_slab_cursor){0};
   thread->next_group = 0U;
   thread->next_local = 0U;
   thread->state = NALLOC_THREAD_INACTIVE;
@@ -118,7 +120,7 @@ bool nalloc_thread_initialize(nalloc_thread *thread) {
 }
 
 static bool
-nalloc_small_active_is_empty(const nalloc_active_slab_table *active) {
+nalloc_small_active_is_empty(const nalloc_small_slab_active_table *active) {
   if (active == NULL || active->policy_word != 0U) {
     return false;
   }
@@ -129,29 +131,27 @@ nalloc_small_active_is_empty(const nalloc_active_slab_table *active) {
     }
   }
   return nalloc_active_ref_is_exhausted(
-      active->by_class[NALLOC_ACTIVE_SLAB_SENTINEL_CLASS]);
+      active->by_class[NALLOC_SMALL_SLAB_ACTIVE_SENTINEL_CLASS]);
 }
 
-static bool
-nalloc_medium_active_is_empty(const nalloc_unit_slab_active *active) {
-  return active != NULL && active->remaining_pages == 0U;
+static bool nalloc_medium_active_is_empty(const nalloc_slab_cursor *active) {
+  return active != NULL && active->available_slots == 0U;
 }
 
-static bool
-nalloc_large_active_is_empty(const nalloc_large_run_active *active) {
+static bool nalloc_large_active_is_empty(const nalloc_large_active *active) {
   return active != NULL && nalloc_active_ref_is_exhausted(active->container) &&
          nalloc_active_ref_is_exhausted(active->candidate_head) &&
-         active->run.remaining_pages == 0U && active->live_count == 0U;
+         active->cursor.available_slots == 0U && active->live_count == 0U;
 }
 
 static bool
-nalloc_large_active_is_canonical(const nalloc_small_runtime *runtime,
-                                 const nalloc_thread *thread) {
+nalloc_thread_large_active_is_canonical(const nalloc_small_runtime *runtime,
+                                        const nalloc_thread *thread) {
   if (nalloc_large_active_is_empty(&thread->large_active)) {
     return true;
   }
   return runtime->large != NULL && thread->state == NALLOC_THREAD_REGISTERED &&
-         nalloc_large_run_active_is_canonical(
+         nalloc_large_active_is_canonical(
              runtime->large, thread->domain.arena.owner, &thread->large_active);
 }
 
@@ -161,38 +161,38 @@ nalloc_medium_active_is_canonical(const nalloc_small_runtime *runtime,
   if (nalloc_medium_active_is_empty(&thread->medium_active)) {
     return true;
   }
-  if (!nalloc_page_id_is_valid(thread->medium_active.next_page) ||
+  if (!nalloc_page_id_is_valid(thread->medium_active.next_slot) ||
       thread->state != NALLOC_THREAD_REGISTERED) {
     return false;
   }
   const nalloc_chunk_id chunk =
-      nalloc_geometry_chunk_id_unchecked(thread->medium_active.next_page);
+      nalloc_geometry_chunk_id(thread->medium_active.next_slot);
   const nalloc_page_id anchor =
       nalloc_page_id_make(chunk.value << NALLOC_CHUNK_PAGE_SHIFT);
   uint8_t entry = 0U;
-  nalloc_unit_slab_plane_records records;
-  return nalloc_page_arena_isolated_entry_checked(&thread->domain.arena, chunk,
-                                                  &entry) &&
-         nalloc_unit_slab_plane_resolve(runtime->layout, anchor, &records) &&
+  nalloc_slab_plane_records records;
+  return nalloc_page_arena_try_isolated_entry(&thread->domain.arena, chunk,
+                                              &entry) &&
+         nalloc_slab_plane_resolve(runtime->layout, anchor, &records) &&
          nalloc_owner_token_equal(records.head->owner,
                                   thread->domain.arena.owner) &&
          records.head->generation ==
              thread->domain.arena.entries[entry].generation &&
-         records.head->cell_count <= NALLOC_CHUNK_PAGES &&
-         thread->medium_active.next_page.value >= anchor.value &&
-         thread->medium_active.next_page.value - anchor.value <=
-             records.head->cell_count &&
-         thread->medium_active.remaining_pages <=
-             records.head->cell_count -
-                 (thread->medium_active.next_page.value - anchor.value) &&
-         nalloc_prepared_run_range_is_retained(
-             runtime->layout, thread->medium_active.next_page,
-             thread->medium_active.remaining_pages) &&
-         nalloc_page_arena_reserved_run_is_canonical(
+         records.head->slot_count <= NALLOC_CHUNK_PAGES &&
+         thread->medium_active.next_slot.value >= anchor.value &&
+         thread->medium_active.next_slot.value - anchor.value <=
+             records.head->slot_count &&
+         thread->medium_active.available_slots <=
+             records.head->slot_count -
+                 (thread->medium_active.next_slot.value - anchor.value) &&
+         nalloc_slot_range_is_retained(runtime->layout,
+                                       thread->medium_active.next_slot,
+                                       thread->medium_active.available_slots) &&
+         nalloc_page_arena_reserved_range_is_canonical(
              &thread->domain.arena, runtime->layout,
-             thread->medium_active.next_page,
-             (uint16_t)thread->medium_active.remaining_pages) &&
-         nalloc_geometry_chunk_id_unchecked(anchor).value <
+             thread->medium_active.next_slot,
+             (uint16_t)thread->medium_active.available_slots) &&
+         nalloc_geometry_chunk_id(anchor).value <
              runtime->layout->ordinary_chunk_count;
 }
 
@@ -204,10 +204,10 @@ bool nalloc_thread_is_canonical(const nalloc_small_runtime *runtime,
       !nalloc_node_pool_resolve(runtime->pool, runtime->layout, &components) ||
       thread->next_group >= components.group_count ||
       thread->next_local >= NALLOC_CHUNK_CLAIM_CAPACITY ||
-      !nalloc_active_slab_table_is_canonical(&thread->active,
-                                             runtime->layout) ||
+      !nalloc_small_slab_active_table_is_canonical(&thread->active,
+                                                   runtime->layout) ||
       !nalloc_medium_active_is_canonical(runtime, thread) ||
-      !nalloc_large_active_is_canonical(runtime, thread) ||
+      !nalloc_thread_large_active_is_canonical(runtime, thread) ||
       !nalloc_owner_domain_is_canonical(&thread->domain, runtime->pool,
                                         runtime->layout)) {
     return false;
@@ -253,11 +253,11 @@ static void nalloc_small_advance_claim_cursor(
   }
 }
 
-static nalloc_slab_result nalloc_small_allocate_from_policy(
+static nalloc_small_slab_result nalloc_small_allocate_from_policy(
     const nalloc_small_runtime *runtime, nalloc_thread *thread,
-    nalloc_class_id size_class, const nalloc_slab_density_policy *policy,
+    nalloc_class_id size_class, const nalloc_small_slab_density_policy *policy,
     uint8_t start_entry, uintptr_t *address) {
-  return nalloc_active_slab_allocate_refill_unchecked(
+  return nalloc_small_slab_active_allocate_transition(
       &thread->active, &thread->domain.arena, runtime->layout, runtime->backend,
       size_class, start_entry, policy, address);
 }
@@ -265,15 +265,16 @@ static nalloc_slab_result nalloc_small_allocate_from_policy(
 static nalloc_small_result nalloc_small_allocate_refill_class(
     const nalloc_small_runtime *runtime, nalloc_thread *thread,
     nalloc_class_id size_class, uintptr_t *address) {
-  const nalloc_slab_density_policy policy = runtime->density[size_class.value];
-  nalloc_slab_density_policy growth_policy = policy;
+  const nalloc_small_slab_density_policy policy =
+      runtime->density[size_class.value];
+  nalloc_small_slab_density_policy growth_policy = policy;
   growth_policy.allow_sparse_fallback = false;
   const uint8_t start_entry =
       thread->domain.arena.chunk_count == 0U ? 0U : thread->domain.arena.cursor;
-  nalloc_slab_result allocated = nalloc_small_allocate_from_policy(
+  nalloc_small_slab_result allocated = nalloc_small_allocate_from_policy(
       runtime, thread, size_class, &growth_policy, start_entry, address);
-  if (allocated.outcome != NALLOC_SLAB_NO_CAPACITY) {
-    return nalloc_small_slab_result(allocated);
+  if (allocated.outcome != NALLOC_SMALL_SLAB_NO_CAPACITY) {
+    return nalloc_small_from_slab_result(allocated);
   }
 
   nalloc_node_pool_components components;
@@ -293,7 +294,7 @@ static nalloc_small_result nalloc_small_allocate_refill_class(
           (uint8_t)(thread->domain.arena.chunk_count - UINT8_C(1));
       allocated = nalloc_small_allocate_from_policy(
           runtime, thread, size_class, &growth_policy, acquired_entry, address);
-      return nalloc_small_slab_result(allocated);
+      return nalloc_small_from_slab_result(allocated);
     }
     if (refill.outcome == NALLOC_PAGE_ARENA_QUARANTINED ||
         refill.outcome == NALLOC_PAGE_ARENA_INVALID) {
@@ -304,24 +305,24 @@ static nalloc_small_result nalloc_small_allocate_refill_class(
     }
     allocated = nalloc_small_allocate_from_policy(
         runtime, thread, size_class, &policy, start_entry, address);
-    return allocated.outcome == NALLOC_SLAB_NO_CAPACITY
+    return allocated.outcome == NALLOC_SMALL_SLAB_NO_CAPACITY
                ? nalloc_small_arena_result(refill)
-               : nalloc_small_slab_result(allocated);
+               : nalloc_small_from_slab_result(allocated);
   }
 
   allocated = nalloc_small_allocate_from_policy(runtime, thread, size_class,
                                                 &policy, start_entry, address);
-  if (allocated.outcome == NALLOC_SLAB_NO_CAPACITY &&
-      !nalloc_active_slab_poll_remote(
+  if (allocated.outcome == NALLOC_SMALL_SLAB_NO_CAPACITY &&
+      !nalloc_small_slab_active_poll_remote(
           &thread->active, &thread->domain.arena, runtime->layout,
-          NALLOC_ACTIVE_SLAB_REMOTE_CURSOR_CAPACITY)) {
+          NALLOC_SMALL_SLAB_ACTIVE_REMOTE_CURSOR_CAPACITY)) {
     return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
   }
-  if (allocated.outcome == NALLOC_SLAB_NO_CAPACITY) {
+  if (allocated.outcome == NALLOC_SMALL_SLAB_NO_CAPACITY) {
     allocated = nalloc_small_allocate_from_policy(
         runtime, thread, size_class, &policy, start_entry, address);
   }
-  return nalloc_small_slab_result(allocated);
+  return nalloc_small_from_slab_result(allocated);
 }
 
 nalloc_small_result
@@ -343,44 +344,43 @@ nalloc_small_allocate_slow(const nalloc_small_runtime *runtime,
 }
 
 nalloc_small_result
-nalloc_small_allocate_refill_unchecked(const nalloc_small_runtime *runtime,
-                                       nalloc_thread *thread, size_t size,
-                                       uintptr_t *address) {
+nalloc_small_allocate_transition(const nalloc_small_runtime *runtime,
+                                 nalloc_thread *thread, size_t size,
+                                 uintptr_t *address) {
   return nalloc_small_allocate_refill_class(
       runtime, thread, nalloc_size_class_map_small(size), address);
 }
 
-nalloc_small_result nalloc_small_allocate_refill_class_unchecked(
+nalloc_small_result nalloc_small_allocate_class_transition(
     const nalloc_small_runtime *runtime, nalloc_thread *thread,
     nalloc_class_id size_class, uintptr_t *address) {
   return nalloc_small_allocate_refill_class(runtime, thread, size_class,
                                             address);
 }
 
-void nalloc_small_deallocate_routed_unchecked(
-    nalloc_thread *thread, const nalloc_geometry_layout *layout,
-    uintptr_t address) {
+void nalloc_small_deallocate_routed(nalloc_thread *thread,
+                                    const nalloc_geometry_layout *layout,
+                                    uintptr_t address) {
   const nalloc_page_id page =
-      nalloc_geometry_page_id_unchecked(&layout->geometry, address);
+      nalloc_geometry_page_id(&layout->geometry, address);
   const uintptr_t descriptor_address =
-      nalloc_geometry_descriptor_unchecked(&layout->geometry, page);
+      nalloc_geometry_descriptor(&layout->geometry, page);
   // Descriptor publication proves this external page accessible.
   // NOLINTBEGIN(performance-no-int-to-ptr)
   const nalloc_page_descriptor descriptor =
       *(const nalloc_page_descriptor *)descriptor_address;
   // NOLINTEND(performance-no-int-to-ptr)
-  nalloc_small_deallocate_described_unchecked(thread, layout, address, page,
-                                              descriptor);
+  nalloc_small_deallocate_described(thread, layout, address, page, descriptor);
 }
 
-bool nalloc_small_deallocate_checked(const nalloc_small_runtime *runtime,
-                                     nalloc_thread *thread, uintptr_t address) {
+bool nalloc_small_try_deallocate(const nalloc_small_runtime *runtime,
+                                 nalloc_thread *thread, uintptr_t address) {
   return nalloc_thread_is_canonical(runtime, thread) &&
          thread->state == NALLOC_THREAD_REGISTERED &&
-         (nalloc_active_slab_return_local_checked(
+         (nalloc_small_slab_active_try_return_local(
               &thread->active, runtime->layout, thread->domain.arena.owner,
               address) ||
-          nalloc_slab_return_remote_checked(
+          nalloc_small_slab_try_return_remote(
               runtime->layout, thread->domain.arena.owner, address));
 }
 
@@ -399,25 +399,26 @@ nalloc_small_preflight_close(const nalloc_small_runtime *runtime,
                                     ? (uint16_t)remaining
                                     : (uint16_t)NALLOC_CHUNK_PAGES;
     for (uint16_t local = 0U; local < page_count; ++local) {
-      nalloc_slab_snapshot snapshot;
-      const nalloc_slab_probe_outcome outcome = nalloc_slab_snapshot_checked(
-          runtime->layout, arena->owner, nalloc_page_id_make(first + local),
-          &snapshot);
-      if (outcome == NALLOC_SLAB_PROBE_OTHER_ALLOCATION) {
+      nalloc_small_slab_snapshot snapshot;
+      const nalloc_small_slab_probe_outcome outcome =
+          nalloc_small_slab_try_snapshot(runtime->layout, arena->owner,
+                                         nalloc_page_id_make(first + local),
+                                         &snapshot);
+      if (outcome == NALLOC_SMALL_SLAB_PROBE_OTHER_ALLOCATION) {
         return nalloc_small_result_make(NALLOC_SMALL_NOT_EMPTY, NALLOC_VM_OK);
       }
-      if (outcome == NALLOC_SLAB_PROBE_INVALID) {
+      if (outcome == NALLOC_SMALL_SLAB_PROBE_INVALID) {
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
-      if (outcome == NALLOC_SLAB_PROBE_READY) {
+      if (outcome == NALLOC_SMALL_SLAB_PROBE_READY) {
         nalloc_bitmap_drain_result drained;
-        if (!nalloc_slab_drain_remote_checked(runtime->layout, arena->owner,
-                                              snapshot.size_class,
-                                              snapshot.anchor, &drained) ||
+        if (!nalloc_small_slab_try_drain_remote(runtime->layout, arena->owner,
+                                                snapshot.size_class,
+                                                snapshot.anchor, &drained) ||
             drained.overlap_with_local ||
-            nalloc_slab_snapshot_checked(runtime->layout, arena->owner,
-                                         snapshot.anchor, &snapshot) !=
-                NALLOC_SLAB_PROBE_READY) {
+            nalloc_small_slab_try_snapshot(runtime->layout, arena->owner,
+                                           snapshot.anchor, &snapshot) !=
+                NALLOC_SMALL_SLAB_PROBE_READY) {
           return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
                                           NALLOC_VM_OK);
         }
@@ -469,9 +470,9 @@ nalloc_small_reconcile_large_owner(const nalloc_small_runtime *runtime,
                                           NALLOC_VM_OK);
   }
   bool has_live = false;
-  const nalloc_large_result reconciled = nalloc_large_run_reconcile_owner(
-      runtime->large, thread->domain.arena.owner, &thread->large_active,
-      &has_live);
+  const nalloc_large_result reconciled =
+      nalloc_large_reconcile_owner(runtime->large, thread->domain.arena.owner,
+                                   &thread->large_active, &has_live);
   switch (reconciled.outcome) {
   case NALLOC_LARGE_OK:
     return nalloc_small_result_make(has_live ? NALLOC_SMALL_NOT_EMPTY
@@ -504,16 +505,17 @@ nalloc_small_retire_slabs(const nalloc_small_runtime *runtime,
                                     ? (uint16_t)remaining
                                     : (uint16_t)NALLOC_CHUNK_PAGES;
     for (uint16_t local = 0U; local < page_count; ++local) {
-      nalloc_slab_snapshot snapshot;
-      const nalloc_slab_probe_outcome outcome = nalloc_slab_snapshot_checked(
-          runtime->layout, arena->owner, nalloc_page_id_make(first + local),
-          &snapshot);
-      if (outcome == NALLOC_SLAB_PROBE_INVALID ||
-          outcome == NALLOC_SLAB_PROBE_OTHER_ALLOCATION) {
+      nalloc_small_slab_snapshot snapshot;
+      const nalloc_small_slab_probe_outcome outcome =
+          nalloc_small_slab_try_snapshot(runtime->layout, arena->owner,
+                                         nalloc_page_id_make(first + local),
+                                         &snapshot);
+      if (outcome == NALLOC_SMALL_SLAB_PROBE_INVALID ||
+          outcome == NALLOC_SMALL_SLAB_PROBE_OTHER_ALLOCATION) {
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
-      if (outcome == NALLOC_SLAB_PROBE_READY) {
-        if (!nalloc_active_slab_retire_known_empty(
+      if (outcome == NALLOC_SMALL_SLAB_PROBE_READY) {
+        if (!nalloc_small_slab_active_retire_known_empty(
                 &thread->active, arena, runtime->layout, snapshot.size_class,
                 snapshot.anchor)) {
           return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
@@ -522,7 +524,7 @@ nalloc_small_retire_slabs(const nalloc_small_runtime *runtime,
       }
     }
   }
-  if (!nalloc_active_slab_table_initialize(&thread->active)) {
+  if (!nalloc_small_slab_active_table_initialize(&thread->active)) {
     return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
   }
   return nalloc_small_result_make(NALLOC_SMALL_OK, NALLOC_VM_OK);
@@ -610,9 +612,9 @@ nalloc_small_result nalloc_thread_abandon(const nalloc_small_runtime *runtime,
   }
   if (runtime->large != NULL) {
     bool has_live_large = false;
-    const nalloc_large_result reconciled = nalloc_large_run_reconcile_owner(
-        runtime->large, thread->domain.arena.owner, &thread->large_active,
-        &has_live_large);
+    const nalloc_large_result reconciled =
+        nalloc_large_reconcile_owner(runtime->large, thread->domain.arena.owner,
+                                     &thread->large_active, &has_live_large);
     if (reconciled.outcome != NALLOC_LARGE_OK) {
       return nalloc_small_result_make(reconciled.outcome ==
                                               NALLOC_LARGE_RETRYABLE
@@ -686,29 +688,29 @@ nalloc_small_reaper_scan_slabs(const nalloc_small_runtime *runtime,
                                     ? (uint16_t)remaining
                                     : (uint16_t)NALLOC_CHUNK_PAGES;
     for (uint16_t local = 0U; local < page_count; ++local) {
-      nalloc_slab_snapshot snapshot;
-      nalloc_slab_probe_outcome outcome = nalloc_slab_snapshot_checked(
+      nalloc_small_slab_snapshot snapshot;
+      nalloc_small_slab_probe_outcome outcome = nalloc_small_slab_try_snapshot(
           runtime->layout, arena->owner, nalloc_page_id_make(first + local),
           &snapshot);
-      if (outcome == NALLOC_SLAB_PROBE_NOT_TARGET) {
+      if (outcome == NALLOC_SMALL_SLAB_PROBE_NOT_TARGET) {
         continue;
       }
-      if (outcome == NALLOC_SLAB_PROBE_OTHER_ALLOCATION) {
+      if (outcome == NALLOC_SMALL_SLAB_PROBE_OTHER_ALLOCATION) {
         continue;
       }
-      if (outcome != NALLOC_SLAB_PROBE_READY) {
+      if (outcome != NALLOC_SMALL_SLAB_PROBE_READY) {
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
       nalloc_bitmap_drain_result drained;
-      if (!nalloc_slab_drain_remote_checked(runtime->layout, arena->owner,
-                                            snapshot.size_class,
-                                            snapshot.anchor, &drained) ||
+      if (!nalloc_small_slab_try_drain_remote(runtime->layout, arena->owner,
+                                              snapshot.size_class,
+                                              snapshot.anchor, &drained) ||
           drained.overlap_with_local) {
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
-      outcome = nalloc_slab_snapshot_checked(runtime->layout, arena->owner,
-                                             snapshot.anchor, &snapshot);
-      if (outcome != NALLOC_SLAB_PROBE_READY) {
+      outcome = nalloc_small_slab_try_snapshot(runtime->layout, arena->owner,
+                                               snapshot.anchor, &snapshot);
+      if (outcome != NALLOC_SMALL_SLAB_PROBE_READY) {
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
       const nalloc_size_class_record *const record =
@@ -718,8 +720,8 @@ nalloc_small_reaper_scan_slabs(const nalloc_small_runtime *runtime,
         live = true;
         continue;
       }
-      if (!nalloc_slab_retire_empty(arena, runtime->layout, snapshot.size_class,
-                                    snapshot.anchor)) {
+      if (!nalloc_small_slab_retire_empty(
+              arena, runtime->layout, snapshot.size_class, snapshot.anchor)) {
         return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
       }
     }
@@ -781,12 +783,12 @@ nalloc_small_reaper_reconcile_large(const nalloc_small_runtime *runtime,
     *has_live = false;
     return nalloc_small_result_make(NALLOC_SMALL_OK, NALLOC_VM_OK);
   }
-  nalloc_large_run_active active;
-  if (!nalloc_large_run_active_initialize(&active)) {
+  nalloc_large_active active;
+  if (!nalloc_large_active_initialize(&active)) {
     return nalloc_small_result_make(NALLOC_SMALL_INVALID,
                                     NALLOC_VM_INVALID_ARGUMENT);
   }
-  const nalloc_large_result reconciled = nalloc_large_run_reconcile_owner(
+  const nalloc_large_result reconciled = nalloc_large_reconcile_owner(
       runtime->large, reaper->domain.arena.owner, &active, has_live);
   switch (reconciled.outcome) {
   case NALLOC_LARGE_OK:

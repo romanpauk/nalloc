@@ -58,20 +58,20 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_chunk_page_bitmap_allocate(nalloc_chunk_page_bitmap *bitmap,
                                   nalloc_chunk_page_id *page);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_chunk_page_bitmap_allocate_run(nalloc_chunk_page_bitmap *bitmap,
-                                      uint16_t page_count,
-                                      nalloc_chunk_page_id *first_page);
+nalloc_chunk_page_bitmap_allocate_range(nalloc_chunk_page_bitmap *bitmap,
+                                        uint16_t page_count,
+                                        nalloc_chunk_page_id *first_page);
 /* Owner-only exact-range claim. Unlike first-fit allocation this never searches
  * and leaves the bitmap unchanged unless every requested bit is available. */
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_chunk_page_bitmap_claim_run_checked(nalloc_chunk_page_bitmap *bitmap,
+nalloc_chunk_page_bitmap_try_claim_range(nalloc_chunk_page_bitmap *bitmap,
+                                         nalloc_chunk_page_id first_page,
+                                         uint16_t page_count);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_chunk_page_bitmap_try_release_range(nalloc_chunk_page_bitmap *bitmap,
                                            nalloc_chunk_page_id first_page,
                                            uint16_t page_count);
-NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_chunk_page_bitmap_release_run_checked(nalloc_chunk_page_bitmap *bitmap,
-                                             nalloc_chunk_page_id first_page,
-                                             uint16_t page_count);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_chunk_page_bitmap_run_is_allocated(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_chunk_page_bitmap_range_is_allocated(
     const nalloc_chunk_page_bitmap *bitmap, nalloc_chunk_page_id first_page,
     uint16_t page_count);
 
@@ -83,7 +83,7 @@ nalloc_chunk_page_bitmap_can_allocate(const nalloc_chunk_page_bitmap *bitmap,
 }
 
 /* Requires a canonical bitmap and page < valid_page_count. */
-static inline bool nalloc_chunk_page_bitmap_page_is_available_unchecked(
+static inline bool nalloc_chunk_page_bitmap_page_is_available(
     const nalloc_chunk_page_bitmap *bitmap, uint16_t page) {
   return (bitmap->free_words[page / UINT16_C(64)] &
           (UINT64_C(1) << (page % UINT16_C(64)))) != 0U;

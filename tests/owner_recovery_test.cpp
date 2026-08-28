@@ -131,13 +131,13 @@ TEST_F(OwnerRecoveryPlatform,
 
   nalloc_page_id run = nalloc_page_id_invalid();
   ASSERT_TRUE(
-      nalloc_page_arena_allocate_run(&original, &layout_, 0U, 4U, &run));
+      nalloc_page_arena_allocate_range(&original, &layout_, 0U, 4U, &run));
 
   std::uint64_t lifecycle_before[2]{};
   const nalloc_chunk_id chunks[2]{first, second};
   for (std::size_t index = 0U; index < 2U; ++index) {
     std::uintptr_t address = 0U;
-    ASSERT_TRUE(nalloc_geometry_layout_lifecycle_record_checked(
+    ASSERT_TRUE(nalloc_geometry_layout_try_lifecycle_record(
         &layout_, chunks[index], &address));
     // NOLINTBEGIN(performance-no-int-to-ptr)
     auto *const record =
@@ -167,7 +167,7 @@ TEST_F(OwnerRecoveryPlatform,
 
   for (std::size_t index = 0U; index < 2U; ++index) {
     std::uintptr_t address = 0U;
-    ASSERT_TRUE(nalloc_geometry_layout_lifecycle_record_checked(
+    ASSERT_TRUE(nalloc_geometry_layout_try_lifecycle_record(
         &layout_, chunks[index], &address));
     // NOLINTBEGIN(performance-no-int-to-ptr)
     auto *const record =

@@ -333,7 +333,7 @@ TEST(ChunkLifecycle, StalledInitializerDoesNotBlockAnotherChunk) {
     }
     if (nalloc_chunk_lifecycle_abort_initialization(
             first_record, first_stamp) != NALLOC_CHUNK_LIFECYCLE_OK ||
-        !nalloc_chunk_claim_group_release_checked(group, chunk)) {
+        !nalloc_chunk_claim_group_try_release(group, chunk)) {
       worker_failed.store(true, std::memory_order_relaxed);
     }
   });
@@ -373,7 +373,7 @@ TEST(ChunkLifecycle, StalledInitializerDoesNotBlockAnotherChunk) {
             NALLOC_CHUNK_LIFECYCLE_OK);
   ASSERT_EQ(nalloc_chunk_lifecycle_finish_retire(second_record, second_stamp),
             NALLOC_CHUNK_LIFECYCLE_OK);
-  EXPECT_TRUE(nalloc_chunk_claim_group_release_checked(group, second_chunk));
+  EXPECT_TRUE(nalloc_chunk_claim_group_try_release(group, second_chunk));
 }
 
 TEST(ChunkLifecycle, GenerationExhaustionQuarantinesInsteadOfWrapping) {

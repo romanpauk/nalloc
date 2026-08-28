@@ -42,9 +42,9 @@ TEST(ReciprocalModel, MatchesDivisionAcrossEveryRetainedSlabOffset) {
 
     for (std::uint8_t class_id = 0; class_id < candidate.count; ++class_id) {
       const std::uint32_t class_size = candidate.sizes[class_id];
-      nalloc_slab_shape shape{};
-      ASSERT_TRUE(
-          nalloc_slab_shape_search(class_size, NALLOC_SHAPE_PACKED, &shape));
+      nalloc_small_slab_shape shape{};
+      ASSERT_TRUE(nalloc_small_slab_shape_search(class_size,
+                                                 NALLOC_SHAPE_PACKED, &shape));
       const std::uint32_t slab_bytes =
           static_cast<std::uint32_t>(shape.slab_pages) *
           NALLOC_SHAPE_PAGE_BYTES;
@@ -111,9 +111,9 @@ TEST(ReciprocalModel, AcceptsOnlyExactLiveSlotStarts) {
 
     for (std::uint8_t class_id = 0; class_id < candidate.count; ++class_id) {
       const std::uint32_t class_size = candidate.sizes[class_id];
-      nalloc_slab_shape shape{};
-      ASSERT_TRUE(
-          nalloc_slab_shape_search(class_size, NALLOC_SHAPE_PACKED, &shape));
+      nalloc_small_slab_shape shape{};
+      ASSERT_TRUE(nalloc_small_slab_shape_search(class_size,
+                                                 NALLOC_SHAPE_PACKED, &shape));
       const std::uint32_t slab_bytes =
           static_cast<std::uint32_t>(shape.slab_pages) *
           NALLOC_SHAPE_PAGE_BYTES;
@@ -122,7 +122,7 @@ TEST(ReciprocalModel, AcceptsOnlyExactLiveSlotStarts) {
 
       for (std::uint32_t offset = 0; offset < slab_bytes; ++offset) {
         std::uint16_t slot = std::numeric_limits<std::uint16_t>::max();
-        const bool valid = nalloc_slot_from_address_checked(
+        const bool valid = nalloc_slot_try_from_address(
             reciprocal, slab_base, slab_base + offset, slab_bytes,
             shape.slot_count, &slot);
         const bool expected =
@@ -147,30 +147,30 @@ TEST(ReciprocalModel, ChecksBoundsBeforeAddressSubtraction) {
   constexpr std::uint32_t slab_bytes = 4096U;
   std::uint16_t slot = 99U;
 
-  EXPECT_FALSE(nalloc_slot_from_address_checked(
+  EXPECT_FALSE(nalloc_slot_try_from_address(
       reciprocal, slab_base, slab_base - 1U, slab_bytes, 64U, &slot));
-  EXPECT_FALSE(nalloc_slot_from_address_checked(
+  EXPECT_FALSE(nalloc_slot_try_from_address(
       reciprocal, slab_base, slab_base + slab_bytes, slab_bytes, 64U, &slot));
-  EXPECT_FALSE(nalloc_slot_from_address_checked(
+  EXPECT_FALSE(nalloc_slot_try_from_address(
       reciprocal, slab_base, slab_base + 1U, slab_bytes, 64U, &slot));
-  EXPECT_FALSE(nalloc_slot_from_address_checked(
+  EXPECT_FALSE(nalloc_slot_try_from_address(
       reciprocal, slab_base, slab_base + 32U, slab_bytes, 64U, &slot));
-  EXPECT_FALSE(nalloc_slot_from_address_checked(reciprocal, slab_base,
-                                                slab_base + last_slot_offset,
-                                                slab_bytes, 63U, &slot));
-  EXPECT_FALSE(nalloc_slot_from_address_checked(reciprocal, slab_base,
-                                                slab_base, 0U, 64U, &slot));
-  EXPECT_FALSE(nalloc_slot_from_address_checked(
+  EXPECT_FALSE(nalloc_slot_try_from_address(reciprocal, slab_base,
+                                            slab_base + last_slot_offset,
+                                            slab_bytes, 63U, &slot));
+  EXPECT_FALSE(nalloc_slot_try_from_address(reciprocal, slab_base, slab_base,
+                                            0U, 64U, &slot));
+  EXPECT_FALSE(nalloc_slot_try_from_address(
       reciprocal, slab_base, slab_base, NALLOC_RECIPROCAL_MAX_SLAB_BYTES + 1U,
       64U, &slot));
-  EXPECT_FALSE(nalloc_slot_from_address_checked(
-      reciprocal, slab_base, slab_base, slab_bytes, 0U, &slot));
-  EXPECT_FALSE(nalloc_slot_from_address_checked(
-      reciprocal, slab_base, slab_base, slab_bytes, 64U, nullptr));
+  EXPECT_FALSE(nalloc_slot_try_from_address(reciprocal, slab_base, slab_base,
+                                            slab_bytes, 0U, &slot));
+  EXPECT_FALSE(nalloc_slot_try_from_address(reciprocal, slab_base, slab_base,
+                                            slab_bytes, 64U, nullptr));
 
-  ASSERT_TRUE(nalloc_slot_from_address_checked(reciprocal, slab_base,
-                                               slab_base + last_slot_offset,
-                                               slab_bytes, 64U, &slot));
+  ASSERT_TRUE(nalloc_slot_try_from_address(reciprocal, slab_base,
+                                           slab_base + last_slot_offset,
+                                           slab_bytes, 64U, &slot));
   EXPECT_EQ(slot, 63U);
 }
 
@@ -182,11 +182,11 @@ TEST(ReciprocalModel, SupportsHighUnsignedAddressesWithoutSignedArithmetic) {
   constexpr std::uintptr_t slot_offset = std::uintptr_t{48} * 31U;
   std::uint16_t slot = 0U;
 
-  ASSERT_TRUE(nalloc_slot_from_address_checked(
+  ASSERT_TRUE(nalloc_slot_try_from_address(
       reciprocal, slab_base, slab_base + slot_offset, 4096U, 32U, &slot));
   EXPECT_EQ(slot, 31U);
-  EXPECT_FALSE(nalloc_slot_from_address_checked(
-      reciprocal, slab_base, slab_base - 1U, 4096U, 32U, &slot));
+  EXPECT_FALSE(nalloc_slot_try_from_address(reciprocal, slab_base,
+                                            slab_base - 1U, 4096U, 32U, &slot));
 }
 
 } // namespace

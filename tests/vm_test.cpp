@@ -243,21 +243,21 @@ TEST(Vm, ValidatesDispatchWithoutCallingTheBackend) {
 TEST(Vm, SelectsOnlyCompleteHugePagesWithoutSignedArithmetic) {
   constexpr std::size_t huge = 2U * std::size_t{1024U} * 1024U;
   nalloc_vm_region interior{17U, 19U};
-  EXPECT_TRUE(nalloc_vm_huge_page_range_checked(UINT32_C(0x101000), 5U * huge,
-                                                huge, &interior));
+  EXPECT_TRUE(nalloc_vm_try_huge_page_range(UINT32_C(0x101000), 5U * huge, huge,
+                                            &interior));
   EXPECT_EQ(interior.base, UINT32_C(0x200000));
   EXPECT_EQ(interior.bytes, 4U * huge);
 
   const nalloc_vm_region unchanged = interior;
-  EXPECT_FALSE(nalloc_vm_huge_page_range_checked(UINT32_C(0x101000), huge, huge,
-                                                 &interior));
+  EXPECT_FALSE(
+      nalloc_vm_try_huge_page_range(UINT32_C(0x101000), huge, huge, &interior));
   EXPECT_EQ(interior.base, unchanged.base);
   EXPECT_EQ(interior.bytes, unchanged.bytes);
-  EXPECT_FALSE(nalloc_vm_huge_page_range_checked(
+  EXPECT_FALSE(nalloc_vm_try_huge_page_range(
       std::numeric_limits<std::uintptr_t>::max() - 4095U, 8192U, huge,
       &interior));
-  EXPECT_FALSE(nalloc_vm_huge_page_range_checked(1U, huge, 3U, &interior));
-  EXPECT_FALSE(nalloc_vm_huge_page_range_checked(1U, huge, huge, nullptr));
+  EXPECT_FALSE(nalloc_vm_try_huge_page_range(1U, huge, 3U, &interior));
+  EXPECT_FALSE(nalloc_vm_try_huge_page_range(1U, huge, huge, nullptr));
 }
 
 TEST(Vm, InjectedBackendModelsLifecycleAndFailureRollback) {

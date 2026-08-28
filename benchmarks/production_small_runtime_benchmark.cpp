@@ -42,7 +42,7 @@ public:
              nalloc_small_allocate_slow(&runtime_, &thread_, size_, &address)
                      .outcome == NALLOC_SMALL_OK;
     if (ready_) {
-      nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+      nalloc_small_deallocate(&thread_, &layout_, address);
     }
   }
 
@@ -66,7 +66,8 @@ protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool pool_{};
-  std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
+  std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
+      density_{};
   nalloc_small_runtime runtime_{};
   nalloc_thread thread_{};
   nalloc_thread peer_{};
@@ -76,7 +77,7 @@ protected:
   bool ready_{};
 };
 
-BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return_unchecked)
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return)
 (benchmark::State &state) {
   if (!ready_) {
     state.SkipWithError("small-runtime setup failed");
@@ -85,17 +86,17 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return_unchecked)
   for (auto ignored : state) {
     static_cast<void>(ignored);
     std::uintptr_t address = 0U;
-    if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+    if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
       state.SkipWithError("small-runtime active allocation failed");
       break;
     }
     benchmark::DoNotOptimize(address);
-    nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+    nalloc_small_deallocate(&thread_, &layout_, address);
   }
   state.SetItemsProcessed(state.iterations());
 }
 
-BENCHMARK_REGISTER_F(SmallRuntimeFixture, allocate_return_unchecked)
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, allocate_return)
     ->Arg(0)
     ->Arg(3)
     ->Arg(15)
@@ -113,12 +114,12 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return_routed)
   for (auto ignored : state) {
     static_cast<void>(ignored);
     std::uintptr_t address = 0U;
-    if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+    if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
       state.SkipWithError("small-runtime active allocation failed");
       break;
     }
     benchmark::DoNotOptimize(address);
-    nalloc_small_deallocate_routed_unchecked(&thread_, &layout_, address);
+    nalloc_small_deallocate_routed(&thread_, &layout_, address);
   }
   state.SetItemsProcessed(state.iterations());
 }
@@ -139,20 +140,19 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_return_routed_contended)
     return;
   }
   std::uintptr_t address = 0U;
-  if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+  if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
     state.SkipWithError("small-runtime active allocation failed");
     return;
   }
   for (auto ignored : state) {
     static_cast<void>(ignored);
-    nalloc_small_deallocate_routed_unchecked(&peer_, &layout_, address);
+    nalloc_small_deallocate_routed(&peer_, &layout_, address);
     benchmark::ClobberMemory();
   }
   nalloc_bitmap_drain_result drained{};
-  benchmark::DoNotOptimize(nalloc_slab_drain_remote_checked(
+  benchmark::DoNotOptimize(nalloc_small_slab_try_drain_remote(
       &layout_, thread_.domain.arena.owner, size_class_,
-      nalloc_active_slab_page_unchecked(&thread_.active, size_class_),
-      &drained));
+      nalloc_small_slab_active_page(&thread_.active, size_class_), &drained));
   state.SetItemsProcessed(state.iterations());
 }
 
@@ -169,22 +169,21 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_one_slot)
     return;
   }
   std::uintptr_t address = 0U;
-  if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+  if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
     state.SkipWithError("one-slot active allocation failed");
     return;
   }
   for (auto ignored : state) {
     static_cast<void>(ignored);
-    nalloc_small_deallocate_routed_unchecked(&peer_, &layout_, address);
-    if (nalloc_small_allocate_refill_unchecked(&runtime_, &thread_, size_,
-                                               &address)
+    nalloc_small_deallocate_routed(&peer_, &layout_, address);
+    if (nalloc_small_allocate_transition(&runtime_, &thread_, size_, &address)
             .outcome != NALLOC_SMALL_OK) {
       state.SkipWithError("one-slot remote drain failed");
       break;
     }
     benchmark::DoNotOptimize(address);
   }
-  nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+  nalloc_small_deallocate(&thread_, &layout_, address);
   state.SetItemsProcessed(state.iterations());
 }
 
@@ -198,10 +197,8 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, older_remote_poll_reuse_one_slot)
     return;
   }
   std::uintptr_t objects[2] = {0U, 0U};
-  if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_,
-                                       &objects[0]) ||
-      nalloc_small_allocate_refill_unchecked(&runtime_, &thread_, size_,
-                                             &objects[1])
+  if (!nalloc_small_allocate(&thread_, &layout_, size_, &objects[0]) ||
+      nalloc_small_allocate_transition(&runtime_, &thread_, size_, &objects[1])
               .outcome != NALLOC_SMALL_OK) {
     state.SkipWithError("two-slab polling setup failed");
     return;
@@ -209,10 +206,9 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, older_remote_poll_reuse_one_slot)
   std::size_t target = 0U;
   for (auto ignored : state) {
     static_cast<void>(ignored);
-    nalloc_small_deallocate_routed_unchecked(&peer_, &layout_, objects[target]);
+    nalloc_small_deallocate_routed(&peer_, &layout_, objects[target]);
     std::uintptr_t reused = 0U;
-    if (nalloc_small_allocate_refill_unchecked(&runtime_, &thread_, size_,
-                                               &reused)
+    if (nalloc_small_allocate_transition(&runtime_, &thread_, size_, &reused)
                 .outcome != NALLOC_SMALL_OK ||
         reused != objects[target]) {
       state.SkipWithError("older remote slab was not reused");
@@ -221,8 +217,8 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, older_remote_poll_reuse_one_slot)
     benchmark::DoNotOptimize(reused);
     target ^= 1U;
   }
-  nalloc_small_deallocate_unchecked(&thread_, &layout_, objects[0]);
-  nalloc_small_deallocate_unchecked(&thread_, &layout_, objects[1]);
+  nalloc_small_deallocate(&thread_, &layout_, objects[0]);
+  nalloc_small_deallocate(&thread_, &layout_, objects[1]);
   state.SetItemsProcessed(state.iterations());
 }
 
@@ -251,7 +247,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, abandon_reclaim_empty_slab)
       state.SkipWithError("replacement slab creation failed");
       break;
     }
-    nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+    nalloc_small_deallocate(&thread_, &layout_, address);
   }
   state.SetItemsProcessed(state.iterations());
 }
@@ -268,7 +264,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture,
     return;
   }
   std::uintptr_t address = 0U;
-  if (!nalloc_small_allocate_unchecked(&thread_, &layout_, size_, &address)) {
+  if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
     state.SkipWithError("live abandoned slab setup failed");
     return;
   }
@@ -280,7 +276,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture,
       state.SkipWithError("live abandoned slab was not preserved");
       break;
     }
-    nalloc_small_deallocate_routed_unchecked(&peer_, &layout_, address);
+    nalloc_small_deallocate_routed(&peer_, &layout_, address);
     if (nalloc_small_reaper_try_reclaim(&runtime_, &reaper_, 0U, 1U).outcome !=
             NALLOC_SMALL_OK ||
         nalloc_thread_register(&runtime_, 0U, &thread_).outcome !=
@@ -293,7 +289,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture,
     benchmark::DoNotOptimize(address);
   }
   if (thread_.state == NALLOC_THREAD_REGISTERED && address != 0U) {
-    nalloc_small_deallocate_unchecked(&thread_, &layout_, address);
+    nalloc_small_deallocate(&thread_, &layout_, address);
   }
   state.SetItemsProcessed(state.iterations());
 }

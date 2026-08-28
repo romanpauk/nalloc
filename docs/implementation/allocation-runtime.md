@@ -3,7 +3,7 @@
 Date: 2026-08-26
 
 Status: three-regime allocation/free/calloc/realloc/aligned dispatch with
-prepared small and variable-run medium and large unit slabs;
+cached-slot small and variable-slot medium and large slabs;
 metadata-only usable-size lookup, counter-free statistics, and Linux
 normal-signature symbols are integrated
 
@@ -18,9 +18,9 @@ per-allocation state.
 
 The explicit caller supplies a registered 456-byte `nalloc_thread`: 336 bytes
 of small active/candidate state, an eight-byte medium cursor, a 20-byte large
-variable-run active/candidate record, the 80-byte stable owner domain, eight
+variable-slot active/candidate record, the 80-byte stable owner domain, eight
 bytes of bounded claim/lifecycle state, and four bytes of tail alignment. The
-same owner token governs all three prepared regimes.
+same owner token governs all three slot regimes.
 
 This is an internal integration boundary, not a normal-signature allocator
 API. It deliberately does not bootstrap process state, select TLS, interpose
@@ -30,7 +30,7 @@ API. It deliberately does not bootstrap process state, select TLS, interpose
 
 The trusted hot entry requires a canonical runtime, a registered thread,
 nonzero size, power-of-two alignment, and nonnull output. It performs generated
-policy routing inline. A small active-slab hit is:
+policy routing inline. A small small-slab-active hit is:
 
 ```text
 size/alignment -> class
@@ -50,16 +50,16 @@ allocation use shared out-of-line transitions.
 The header retains that inline trusted helper for future fixed-class C++ use.
 Generic C-semantic wrappers instead call one noinline registered-thread symbol,
 so `calloc` and both `realloc` allocation edges do not clone the complete
-policy/active-slab machinery. The checked allocator validates context once and
+policy/small-slab-active machinery. The validating allocator validates context once and
 then calls the same symbol. This is an explicit code-size choice, not an added
 policy layer.
 
 Medium requests reuse the thread's existing ordinary-chunk claim cursor. Large
 requests use generated zones only when a transition needs an aligned backing
 container. Only exhaustion derives and claims a bounded starting extent.
-Shared claim contention is therefore outside the repeated prepared path.
+Shared claim contention is therefore outside the repeated active path.
 
-The checked boundary validates complete contexts and normalizes size zero to
+The validating boundary validates complete contexts and normalizes size zero to
 one byte. It rejects zero/non-power-of-two alignment and size or alignment
 above the generated 1-GiB ceiling without changing output. Later
 `aligned_alloc` and `posix_memalign` semantics impose their distinct rules above
@@ -85,11 +85,11 @@ The eventual void C `free` wrapper must define retry/progress handling before
 normal-signature export; this checkpoint does not silently lose a medium remote
 return.
 
-Usable-size lookup is a checked, metadata-only operation:
+Usable-size lookup is a validating, metadata-only operation:
 
 - slabs return the generated class stride after exact slot-start validation;
-- prepared medium and large runs return their exact page-rounded span after
-  exact-base and run-start descriptor validation; the large check additionally
+- medium slot slab and large runs return their exact page-rounded span after
+  exact-base and slot-range descriptor validation; the large check additionally
   proves large-partition membership.
 
 The caller must synchronize allocation lifetime with usable-size inspection,
@@ -101,7 +101,7 @@ diagnose an otherwise invalid query.
 ## `calloc` and `realloc`
 
 Both semantic operations have a trusted registered-thread path and a cold
-checked path. The checked path proves the complete runtime/thread context and,
+validating path. The validating path proves the complete runtime/thread context and,
 for a nonnull `realloc` input, the exact live allocation base before entering
 trusted arithmetic. Failure never changes the caller's output address.
 
@@ -115,7 +115,7 @@ descriptor load determines physical zero state:
 
 - a slab allocation always clears the requested user-visible bytes because a
   page-level zero fact cannot describe reuse of an individual slot;
-- a newly published medium or large prepared run may skip
+- a newly published medium or large slot range may skip
   clearing only while its external live descriptor proves the complete
   allocation lifetime fresh and zeroed;
 - retained medium/large storage has the zero bit cleared during retirement, so
@@ -167,7 +167,7 @@ allocation failure. Every invalid, unsupported, or failed call leaves output
 unchanged.
 
 Power-of-two alignment through one native page uses the generated compatible
-C40 class or medium page run. Larger alignment uses a large prepared container
+C40 class or medium page range. Larger alignment uses a large active slab
 whose cold zone selection and hot cursor adjustment preserve the requested
 alignment. No prefix header or payload metadata is added.
 Trusted wrappers validate the public semantic dimensions and tail-call the one
@@ -183,9 +183,9 @@ payload, or metadata field. It delegates mutation to existing mechanisms:
 |---|---|---|
 | Small allocation/local free | caller-owned active/local bitmap lines | bounded, no atomic |
 | Small remote free | isolated remote bitmap word | one release RMW |
-| Medium allocation/local free | prepared unit-slab cursor and owner line | one capacity branch, bounded owner-local work |
-| Medium remote free | isolated target unit-slab remote line | one release RMW |
-| Large allocation/local free | prepared cursor/start descriptor and owner return line | bounded owner-local work |
+| Medium allocation/local free | active slab cursor and owner line | one capacity branch, bounded owner-local work |
+| Medium remote free | isolated target slab remote line | one release RMW |
+| Large allocation/local free | active cursor/start descriptor and owner return line | bounded owner-local work |
 | Large remote free | isolated start-segment remote line | one release RMW |
 | Large transition | independent claim group and external container heads | bounded lock-free claim/retire |
 
@@ -207,10 +207,10 @@ model coverage below the dispatcher.
 
 The measurement paragraphs below record the earlier explicit-context
 integration checkpoints. Exact-run medium resize and its mechanism-size delta
-are historical because that production path was removed. Current prepared
+are historical because that production path was removed. Current slot-based
 medium and large measurements and code-size evidence are owned by
-[unit-slab.md](unit-slab.md) and [large-runtime.md](large-runtime.md), with raw
-historical fixed-cell prepared-large evidence in
+[slab.md](slab.md) and [large-runtime.md](large-runtime.md), with raw
+historical fixed-slot fixed-slot large evidence in
 [`2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt).
 Current variable-large Release footprint and assembly evidence are in
 [`2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).
@@ -224,12 +224,12 @@ run and must be rerun on a quiet host before using the difference as a gate.
 
 Checked metadata-only usable-size medians were 109/155/170 ns with GCC and
 106/147/170 ns with Clang for slab/medium/large examples. These deliberately
-include complete context validation; they are not a proposed hot unchecked
+include complete context validation; they are not a proposed hot direct
 `malloc_usable_size` cost.
 
 The earlier allocation/free dispatcher object contributed 2,180 bytes of GCC
 or 2,284 bytes of Clang executable sections. With shared registered allocation,
-`calloc`, `realloc`, and their checked boundaries, it now contributes 3,548
+`calloc`, `realloc`, and their validating boundaries, it now contributes 3,548
 bytes with GCC and 3,736 bytes with Clang: deltas of 1,368 and 1,452 bytes. No
 metadata or context grows. Sharing one allocation copy removed 1,124 GCC
 executable bytes from the first correct but mechanically duplicated version.
@@ -249,7 +249,7 @@ and 4,132 Clang executable bytes, deltas of 416 and 396 bytes over the
 are 56/56 bytes with GCC and 56/52 bytes with Clang; no context or metadata
 grows.
 
-GCC lifecycle medians for slab/page-run/over-page-aligned large samples were
+GCC lifecycle medians for slab/page-range/over-page-aligned large samples were
 12.8/267/209 ns for `aligned_alloc` and 12.9/279/232 ns for POSIX semantics.
 Clang measured 13.8/301/227 ns and 14.1/317/231 ns. The samples include the
 existing allocation/free mechanisms, not only semantic validation. AArch64
@@ -290,11 +290,11 @@ The separate cold statistics scopes and costs are in
 The first Phase 6 exact owner-retained decommit transaction is in
 [retained-reclamation.md](retained-reclamation.md), and its compact bounded
 owner selection is in [retention-policy.md](retention-policy.md). Continue with
-the checked explicit owner hook in
+the validating explicit owner hook in
 [runtime-reclamation.md](runtime-reclamation.md), then process scheduling and
 RSS/reuse/refault policy selection, using exact snapshots as validation rather
 than adding mandatory operation counters. Normal-signature symbols, implicit
 process bootstrap, and TLS now remain scoped to the constrained Phase 7 target.
-Variable large runs reuse prepared tails and exact LIFO returns; non-LIFO
+Variable large runs reuse active tails and exact LIFO returns; non-LIFO
 rollover and container-retention policy remain the next measured boundary
 rather than a head-resize protocol.

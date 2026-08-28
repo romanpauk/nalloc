@@ -110,14 +110,15 @@ nalloc_geometry_layout large_plane_layout(LargePlaneStorage &storage) {
   layout.usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] = page_size;
   const std::uintptr_t head_address =
       reinterpret_cast<std::uintptr_t>(storage.heads.data());
-  layout.bases[NALLOC_GEOMETRY_REGION_RUN] =
+  layout.bases[NALLOC_GEOMETRY_REGION_PAGE_RANGE] =
       head_address -
-      (std::uintptr_t{anchor_page} * NALLOC_GEOMETRY_RUN_RECORD_BYTES);
-  layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN] =
-      layout.geometry.page_count * NALLOC_GEOMETRY_RUN_RECORD_BYTES;
-  layout.bases[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] =
+      (std::uintptr_t{anchor_page} * NALLOC_GEOMETRY_PAGE_RANGE_RECORD_BYTES);
+  layout.usable_bytes[NALLOC_GEOMETRY_REGION_PAGE_RANGE] =
+      layout.geometry.page_count * NALLOC_GEOMETRY_PAGE_RANGE_RECORD_BYTES;
+  layout.bases[NALLOC_GEOMETRY_REGION_PAGE_RANGE_COMMIT_STATE] =
       reinterpret_cast<std::uintptr_t>(storage.head_state.data());
-  layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] = page_size;
+  layout.usable_bytes[NALLOC_GEOMETRY_REGION_PAGE_RANGE_COMMIT_STATE] =
+      page_size;
   layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] =
       reinterpret_cast<std::uintptr_t>(storage.commit_state.data());
   layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE] = page_size;

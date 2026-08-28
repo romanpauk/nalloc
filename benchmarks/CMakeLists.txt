@@ -3,7 +3,7 @@ add_executable(
   production_abandoned_set_benchmark.cpp
   production_allocation_runtime_benchmark.cpp
   production_allocation_policy_benchmark.cpp
-  production_active_slab_benchmark.cpp
+  production_small_slab_active_benchmark.cpp
   core_geometry_benchmark.cpp
   descriptor_benchmark.cpp
   foundation_benchmark.cpp
@@ -35,10 +35,10 @@ add_executable(
   production_process_runtime_benchmark.cpp
   production_registry_plane_benchmark.cpp
   production_registry_slot_pool_benchmark.cpp
-  production_slab_benchmark.cpp
+  production_small_slab_benchmark.cpp
   production_small_runtime_benchmark.cpp
   production_threshold_benchmark.cpp
-  production_unit_slab_benchmark.cpp
+  production_slab_benchmark.cpp
   reciprocal_benchmark.cpp
   production_size_class_benchmark.cpp
   production_vm_benchmark.cpp

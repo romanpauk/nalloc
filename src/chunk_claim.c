@@ -22,7 +22,7 @@ static bool nalloc_chunk_claim_group_context_is_valid(
 bool nalloc_chunk_claim_group_atomics_are_lock_free(
     const nalloc_chunk_claim_group *group) {
   return group != NULL &&
-         nalloc_atomic_slot_claim_atomics_are_lock_free_unchecked(
+         nalloc_atomic_slot_claim_atomics_are_lock_free(
              group->available_words, &group->nonempty_word_mask);
 }
 
@@ -34,7 +34,7 @@ bool nalloc_chunk_claim_group_initialize(nalloc_chunk_claim_group *group,
     return false;
   }
   const uint8_t word_count = nalloc_atomic_slot_claim_word_count(chunk_count);
-  if (!nalloc_atomic_slot_claim_initialize_unchecked(
+  if (!nalloc_atomic_slot_claim_initialize(
           group->available_words, &group->nonempty_word_mask, chunk_count)) {
     return false;
   }
@@ -55,14 +55,14 @@ bool nalloc_chunk_claim_group_try_claim(nalloc_chunk_claim_group *group,
       claimed_chunk == NULL || start_local >= group->chunk_count) {
     return false;
   }
-  return nalloc_atomic_slot_claim_try_mapped_unchecked(
+  return nalloc_atomic_slot_claim_try_mapped(
       group->available_words, &group->nonempty_word_mask, group->chunk_count,
       group->word_count, start_local, group->first_chunk.value, UINT32_C(1),
       &claimed_chunk->value);
 }
 
-bool nalloc_chunk_claim_group_release_checked(nalloc_chunk_claim_group *group,
-                                              nalloc_chunk_id chunk) {
+bool nalloc_chunk_claim_group_try_release(nalloc_chunk_claim_group *group,
+                                          nalloc_chunk_id chunk) {
   if (!nalloc_chunk_claim_group_context_is_valid(group) ||
       !nalloc_chunk_id_is_valid(chunk) ||
       chunk.value < group->first_chunk.value) {
@@ -72,7 +72,7 @@ bool nalloc_chunk_claim_group_release_checked(nalloc_chunk_claim_group *group,
   if (local >= group->chunk_count) {
     return false;
   }
-  return nalloc_atomic_slot_claim_release_unchecked(
+  return nalloc_atomic_slot_claim_release(
       group->available_words, &group->nonempty_word_mask, (uint16_t)local);
 }
 
@@ -81,8 +81,8 @@ bool nalloc_chunk_claim_group_has_available(
   if (!nalloc_chunk_claim_group_context_is_valid(group)) {
     return false;
   }
-  return nalloc_atomic_slot_claim_has_available_unchecked(
-      group->available_words, group->word_count);
+  return nalloc_atomic_slot_claim_has_available(group->available_words,
+                                                group->word_count);
 }
 
 bool nalloc_chunk_claim_group_snapshot_read(
@@ -92,7 +92,7 @@ bool nalloc_chunk_claim_group_snapshot_read(
     return false;
   }
   nalloc_atomic_slot_claim_snapshot slots;
-  nalloc_atomic_slot_claim_snapshot_read_unchecked(
+  nalloc_atomic_slot_claim_snapshot_read(
       group->available_words, &group->nonempty_word_mask, group->chunk_count,
       group->word_count, &slots);
   *snapshot = (nalloc_chunk_claim_snapshot){0};
@@ -110,7 +110,7 @@ bool nalloc_chunk_claim_group_snapshot_read(
 bool nalloc_chunk_claim_group_is_canonical(
     const nalloc_chunk_claim_group *group) {
   return nalloc_chunk_claim_group_context_is_valid(group) &&
-         nalloc_atomic_slot_claim_is_canonical_unchecked(
+         nalloc_atomic_slot_claim_is_canonical(
              group->available_words, &group->nonempty_word_mask,
              group->chunk_count, group->word_count);
 }

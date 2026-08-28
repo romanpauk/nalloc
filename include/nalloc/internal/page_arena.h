@@ -72,13 +72,13 @@ bool nalloc_page_arena_initialize(nalloc_page_arena *arena,
 
 /* These owner-only operations mutate ordinary chunk bitmaps. Search wraps
  * once from start_entry and never touches payload memory. */
-bool nalloc_page_arena_allocate_run(nalloc_page_arena *arena,
-                                    const nalloc_geometry_layout *layout,
-                                    uint8_t start_entry, uint16_t page_count,
-                                    nalloc_page_id *first_page);
+bool nalloc_page_arena_allocate_range(nalloc_page_arena *arena,
+                                      const nalloc_geometry_layout *layout,
+                                      uint8_t start_entry, uint16_t page_count,
+                                      nalloc_page_id *first_page);
 /* Isolated chunks remain owned by this arena but are excluded from ordinary
  * run allocation. A suballocator may use the same owner-only chunk bitmap
- * through allocate_isolated_range and release_run_checked. Isolation and
+ * through allocate_isolated_range and try_release_range. Isolation and
  * restoration require a completely free chunk. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_page_arena_isolate_empty_chunk(nalloc_page_arena *arena,
@@ -94,35 +94,35 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_release_terminal_isolation(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     uint8_t entry_index);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_page_arena_isolated_entry_checked(const nalloc_page_arena *arena,
-                                         nalloc_chunk_id chunk,
-                                         uint8_t *entry_index);
+nalloc_page_arena_try_isolated_entry(const nalloc_page_arena *arena,
+                                     nalloc_chunk_id chunk,
+                                     uint8_t *entry_index);
 /* Owner-only lifecycle inspection for an isolated suballocator. The returned
  * bitmap remains external metadata and is valid only while the arena keeps the
  * exact entry isolated. */
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_isolated_bitmap_checked(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_try_isolated_bitmap(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     uint8_t entry_index, nalloc_chunk_page_bitmap **bitmap);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_allocate_isolated_range(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     uint8_t start_entry, uint16_t minimum_pages, nalloc_page_id *first_page,
     uint16_t *page_count, uint8_t *entry_index);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_claim_run_checked(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_try_claim_range(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_reserved_run_is_canonical(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_reserved_range_is_canonical(
     const nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);
-bool nalloc_page_arena_release_run_checked(nalloc_page_arena *arena,
-                                           const nalloc_geometry_layout *layout,
-                                           nalloc_page_id first_page,
-                                           uint16_t page_count);
+bool nalloc_page_arena_try_release_range(nalloc_page_arena *arena,
+                                         const nalloc_geometry_layout *layout,
+                                         nalloc_page_id first_page,
+                                         uint16_t page_count);
 
 /* Prepares the external descriptor page and captures the physical state of an
  * exclusively reserved logical run. It never returns the logical pages or
  * performs payload VM work. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
-nalloc_page_arena_prepare_reserved_run(
+nalloc_page_arena_prepare_reserved_range(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     const nalloc_vm_backend *backend, nalloc_page_id first_page,
     uint16_t page_count, nalloc_descriptor_span_free_state *state);
@@ -131,11 +131,11 @@ nalloc_page_arena_prepare_reserved_run(
  * either publish a complete live descriptor span or terminally mark the exact
  * logical reservation unavailable after uncertain payload VM work. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
-nalloc_page_arena_publish_prepared_run(nalloc_page_arena *arena,
-                                       const nalloc_geometry_layout *layout,
-                                       nalloc_page_id first_page,
-                                       uint16_t page_count,
-                                       nalloc_page_descriptor descriptor);
+nalloc_page_arena_publish_slot_range(nalloc_page_arena *arena,
+                                     const nalloc_geometry_layout *layout,
+                                     nalloc_page_id first_page,
+                                     uint16_t page_count,
+                                     nalloc_page_descriptor descriptor);
 
 /* Best-effort density policy hook. After descriptor publication fills a
  * complete accessible chunk, advise its huge-page-aligned payload interior at
@@ -155,14 +155,13 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status
 nalloc_page_arena_advise_huge_isolated_committed(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     const nalloc_vm_backend *backend, uint8_t entry_index);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_quarantine_reserved_run(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_quarantine_reserved_range(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);
 
 /* The owner validates and clears the complete descriptor span before returning
  * the logical pages. This is slab/run lifecycle work, not object free. */
-NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_page_arena_release_described_run_checked(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_arena_try_release_described_range(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);
 
@@ -172,11 +171,11 @@ nalloc_page_arena_release_described_run_checked(
  * publishes QUARANTINED and keeps the exact claim unavailable. No payload byte
  * is accessed. Policy chooses when and which retained run to reclaim. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
-nalloc_page_arena_reclaim_retained_run(nalloc_page_arena *arena,
-                                       const nalloc_geometry_layout *layout,
-                                       const nalloc_vm_backend *backend,
-                                       nalloc_page_id first_page,
-                                       uint16_t page_count);
+nalloc_page_arena_reclaim_retained_range(nalloc_page_arena *arena,
+                                         const nalloc_geometry_layout *layout,
+                                         const nalloc_vm_backend *backend,
+                                         nalloc_page_id first_page,
+                                         uint16_t page_count);
 
 /* Refill claims one chunk and publishes its lifecycle only after its external
  * page bitmap is committed and initialized. It never polls another owner. */

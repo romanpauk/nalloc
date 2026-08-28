@@ -16,7 +16,7 @@ bool make_record(nalloc_chunk_page_bitmap &record, std::uint16_t free_pages) {
     return false;
   }
   return free_pages == 0U ||
-         nalloc_chunk_page_bitmap_release_run_checked(
+         nalloc_chunk_page_bitmap_try_release_range(
              &record, nalloc_chunk_page_id_make(0U), free_pages);
 }
 

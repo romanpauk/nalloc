@@ -12,7 +12,7 @@ The immutable allocation runtime now exposes ordinary retained-page
 reclamation without adding work to allocation or free:
 
 ```c
-nalloc_retention_result nalloc_allocation_reclaim_owner_checked(
+nalloc_retention_result nalloc_allocation_try_reclaim_owner(
     const nalloc_allocation_runtime *runtime,
     nalloc_thread *thread,
     const nalloc_retention_policy *policy);

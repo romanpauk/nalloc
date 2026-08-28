@@ -67,14 +67,15 @@ nalloc_geometry_layout plane_layout(LargePlaneStorage &storage) {
   layout.usable_bytes[NALLOC_GEOMETRY_REGION_CHUNK] = page_size;
   layout.bases[NALLOC_GEOMETRY_REGION_DESCRIPTOR] = std::uintptr_t{0x30000000U};
   layout.usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] = page_size;
-  layout.bases[NALLOC_GEOMETRY_REGION_RUN] =
+  layout.bases[NALLOC_GEOMETRY_REGION_PAGE_RANGE] =
       reinterpret_cast<std::uintptr_t>(storage.heads.data()) -
-      std::uintptr_t{anchor_page} * NALLOC_GEOMETRY_RUN_RECORD_BYTES;
-  layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN] =
-      layout.geometry.page_count * NALLOC_GEOMETRY_RUN_RECORD_BYTES;
-  layout.bases[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] =
+      std::uintptr_t{anchor_page} * NALLOC_GEOMETRY_PAGE_RANGE_RECORD_BYTES;
+  layout.usable_bytes[NALLOC_GEOMETRY_REGION_PAGE_RANGE] =
+      layout.geometry.page_count * NALLOC_GEOMETRY_PAGE_RANGE_RECORD_BYTES;
+  layout.bases[NALLOC_GEOMETRY_REGION_PAGE_RANGE_COMMIT_STATE] =
       reinterpret_cast<std::uintptr_t>(storage.head_state.data());
-  layout.usable_bytes[NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE] = page_size;
+  layout.usable_bytes[NALLOC_GEOMETRY_REGION_PAGE_RANGE_COMMIT_STATE] =
+      page_size;
   layout.bases[NALLOC_GEOMETRY_REGION_COMMIT_STATE] =
       reinterpret_cast<std::uintptr_t>(storage.commit_state.data());
   layout.usable_bytes[NALLOC_GEOMETRY_REGION_COMMIT_STATE] = page_size;
@@ -125,7 +126,7 @@ bool descriptor_storage_initialize(std::uint32_t requested_pages,
   const std::size_t usable = static_cast<std::size_t>(chunks) * page_size;
   storage.bytes.assign(usable + page_size, std::byte{});
   std::uintptr_t base = 0U;
-  if (!nalloc_uintptr_align_up_checked(
+  if (!nalloc_uintptr_try_align_up(
           reinterpret_cast<std::uintptr_t>(storage.bytes.data()), page_size,
           &base)) {
     return false;
@@ -156,10 +157,10 @@ void large_descriptor_publish_retire(benchmark::State &state) {
   }
   for (auto iteration : state) {
     static_cast<void>(iteration);
-    bool succeeded = nalloc_large_descriptor_publish_checked(
+    bool succeeded = nalloc_large_descriptor_try_publish(
                          &storage.layout, anchor, requested_pages, live) &&
-                     nalloc_large_descriptor_retire_checked(
-                         &storage.layout, anchor, requested_pages, live);
+                     nalloc_large_descriptor_try_retire(&storage.layout, anchor,
+                                                        requested_pages, live);
     benchmark::DoNotOptimize(succeeded);
   }
   state.SetItemsProcessed(state.iterations() *

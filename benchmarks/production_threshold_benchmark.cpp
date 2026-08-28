@@ -25,7 +25,7 @@ struct AddressRange {
   std::uintptr_t end{};
 };
 
-struct SelectedCell {
+struct SelectedSlot {
   std::uintptr_t begin{};
   std::size_t pages{};
 };
@@ -34,7 +34,7 @@ class ThresholdRuntimeFixture : public benchmark::Fixture {
 public:
   void SetUp(const benchmark::State &state) override {
     range_count_ = 0U;
-    cell_count_ = 0U;
+    slot_count_ = 0U;
     ready_ = false;
     owner_ = {};
     node_pool_ = {};
@@ -43,7 +43,7 @@ public:
     backend_ = nalloc_vm_platform_backend();
     const auto policy_id = static_cast<nalloc_allocation_policy_id>(
         static_cast<std::uint8_t>(state.range(0)));
-    policy_ = nalloc_allocation_policy_record_checked(policy_id);
+    policy_ = nalloc_allocation_policy_try_record(policy_id);
     if (backend_ == nullptr || policy_ == nullptr ||
         nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
                                          &layout_) != NALLOC_VM_OK ||
@@ -98,13 +98,11 @@ protected:
     const std::size_t bytes =
         static_cast<std::size_t>(pages) * layout_.page_size;
     const nalloc_allocation_route route =
-        nalloc_allocation_policy_route_unchecked(policy_, bytes,
-                                                 layout_.page_size);
+        nalloc_allocation_policy_route(policy_, bytes, layout_.page_size);
     std::uintptr_t address = 0U;
     const nalloc_allocation_result allocated =
-        nalloc_allocation_allocate_route_unchecked(&allocation_runtime_,
-                                                   &owner_, route, bytes,
-                                                   layout_.page_size, &address);
+        nalloc_allocation_allocate_route(&allocation_runtime_, &owner_, route,
+                                         bytes, layout_.page_size, &address);
     if (allocated.outcome != NALLOC_DISPATCH_OK) {
       return false;
     }
@@ -113,8 +111,8 @@ protected:
   }
 
   bool deallocate(const Allocation &allocation) {
-    return nalloc_allocation_deallocate_unchecked(&allocation_runtime_, &owner_,
-                                                  allocation.address)
+    return nalloc_allocation_deallocate(&allocation_runtime_, &owner_,
+                                        allocation.address)
                .outcome == NALLOC_DISPATCH_OK;
   }
 
@@ -130,7 +128,7 @@ protected:
       ranges_[range_count_++] = {allocation.address,
                                  allocation.address + allocation.bytes};
     }
-    record_cell(allocation);
+    record_slot(allocation);
   }
 
   bool warm_one(std::uint16_t pages) {
@@ -145,11 +143,11 @@ protected:
   void publish_footprint(benchmark::State &state, std::size_t peak_live_pages) {
     const std::size_t resident_pages = observe_resident_pages();
     std::size_t selected_pages = 0U;
-    for (std::size_t index = 0U; index < cell_count_; ++index) {
-      selected_pages += cells_[index].pages;
+    for (std::size_t index = 0U; index < slot_count_; ++index) {
+      selected_pages += slots_[index].pages;
     }
     state.counters["resident_pages"] = static_cast<double>(resident_pages);
-    state.counters["selected_cell_pages"] = static_cast<double>(selected_pages);
+    state.counters["selected_slot_pages"] = static_cast<double>(selected_pages);
     state.counters["resident_over_peak"] =
         benchmark::Counter(static_cast<double>(resident_pages) /
                                static_cast<double>(peak_live_pages),
@@ -161,47 +159,48 @@ protected:
   nalloc_geometry_layout layout_{};
   nalloc_node_pool node_pool_{};
   nalloc_large_pool large_pool_{};
-  std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
+  std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
+      density_{};
   nalloc_small_runtime small_runtime_{};
   nalloc_medium_runtime medium_runtime_{};
   nalloc_large_runtime large_runtime_{};
   nalloc_allocation_runtime allocation_runtime_{};
   nalloc_thread owner_{};
   std::array<AddressRange, maximum_observations> ranges_{};
-  std::array<SelectedCell, maximum_observations> cells_{};
+  std::array<SelectedSlot, maximum_observations> slots_{};
   std::size_t range_count_{};
-  std::size_t cell_count_{};
+  std::size_t slot_count_{};
   bool ready_{};
 
 private:
-  void record_cell(const Allocation &allocation) {
+  void record_slot(const Allocation &allocation) {
     nalloc_page_id page = nalloc_page_id_invalid();
-    if (!nalloc_geometry_page_id_checked(&layout_.geometry, allocation.address,
-                                         &page)) {
+    if (!nalloc_geometry_try_page_id(&layout_.geometry, allocation.address,
+                                     &page)) {
       return;
     }
-    const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(page);
-    const std::uintptr_t begin = nalloc_geometry_page_address_unchecked(
+    const nalloc_chunk_id chunk = nalloc_geometry_chunk_id(page);
+    const std::uintptr_t begin = nalloc_geometry_page_address(
         &layout_.geometry,
         nalloc_page_id_make(chunk.value << NALLOC_CHUNK_PAGE_SHIFT));
     std::size_t pages = NALLOC_CHUNK_PAGES;
     if (allocation.regime == NALLOC_ALLOCATION_LARGE) {
       nalloc_large_zone_id zone = nalloc_large_zone_id_invalid();
-      if (!nalloc_large_zone_map_checked(allocation.bytes, layout_.page_size,
-                                         &zone)) {
+      if (!nalloc_large_zone_try_map(allocation.bytes, layout_.page_size,
+                                     &zone)) {
         return;
       }
       pages = static_cast<std::size_t>(
                   nalloc_large_zone_record_for(zone)->stride_chunks) *
               NALLOC_CHUNK_PAGES;
     }
-    for (std::size_t index = 0U; index < cell_count_; ++index) {
-      if (cells_[index].begin == begin) {
+    for (std::size_t index = 0U; index < slot_count_; ++index) {
+      if (slots_[index].begin == begin) {
         return;
       }
     }
-    if (cell_count_ < cells_.size()) {
-      cells_[cell_count_++] = {begin, pages};
+    if (slot_count_ < slots_.size()) {
+      slots_[slot_count_++] = {begin, pages};
     }
   }
 

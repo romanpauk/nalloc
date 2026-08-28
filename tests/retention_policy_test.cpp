@@ -134,8 +134,8 @@ protected:
 
   nalloc_page_id chunk_first(nalloc_chunk_id chunk) {
     nalloc_page_id first = nalloc_page_id_invalid();
-    EXPECT_TRUE(nalloc_geometry_chunk_first_page_checked(&layout_.geometry,
-                                                         chunk, &first));
+    EXPECT_TRUE(
+        nalloc_geometry_try_chunk_first_page(&layout_.geometry, chunk, &first));
     return first;
   }
 
@@ -143,27 +143,26 @@ protected:
     std::uintptr_t payload = 0U;
     std::size_t bytes = 0U;
     nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_FRESH;
-    return nalloc_page_arena_claim_run_checked(&arena_, &layout_, first,
-                                               page_count) &&
-           nalloc_page_arena_prepare_reserved_run(&arena_, &layout_, backend_,
-                                                  first, page_count, &state)
+    return nalloc_page_arena_try_claim_range(&arena_, &layout_, first,
+                                             page_count) &&
+           nalloc_page_arena_prepare_reserved_range(&arena_, &layout_, backend_,
+                                                    first, page_count, &state)
                    .outcome == NALLOC_PAGE_ARENA_OK &&
-           nalloc_geometry_page_address_checked(&layout_.geometry, first,
-                                                &payload) &&
-           nalloc_size_multiply_checked(layout_.page_size, page_count,
-                                        &bytes) &&
+           nalloc_geometry_try_page_address(&layout_.geometry, first,
+                                            &payload) &&
+           nalloc_size_try_multiply(layout_.page_size, page_count, &bytes) &&
            nalloc_vm_commit(backend_, payload, bytes) == NALLOC_VM_OK &&
-           nalloc_descriptor_span_mark_retained_checked(&layout_, first,
-                                                        page_count) &&
-           nalloc_page_arena_release_run_checked(&arena_, &layout_, first,
-                                                 page_count);
+           nalloc_descriptor_span_try_mark_retained(&layout_, first,
+                                                    page_count) &&
+           nalloc_page_arena_try_release_range(&arena_, &layout_, first,
+                                               page_count);
   }
 
   nalloc_page_kind kind(nalloc_page_id page) {
     std::uintptr_t address = 0U;
     EXPECT_TRUE(
-        nalloc_geometry_descriptor_checked(&layout_.geometry, page, &address));
-    // The test prepared the descriptor page before inspection.
+        nalloc_geometry_try_descriptor(&layout_.geometry, page, &address));
+    // The test made the descriptor page accessible before inspection.
     // NOLINTBEGIN(performance-no-int-to-ptr)
     return nalloc_page_descriptor_kind(
         *reinterpret_cast<const nalloc_page_descriptor *>(address));
@@ -202,7 +201,7 @@ TEST_F(RetentionPolicyPlatform, PrefersWholeRetainedChunkBeforeEarlierRun) {
   ASSERT_TRUE(retain(partial, 32U));
   ASSERT_TRUE(retain(whole, NALLOC_CHUNK_PAGES));
   const std::uintptr_t whole_payload =
-      nalloc_geometry_page_address_unchecked(&layout_.geometry, whole);
+      nalloc_geometry_page_address(&layout_.geometry, whole);
   ASSERT_EQ(nalloc_vm_protect(backend_, whole_payload,
                               layout_.page_size * NALLOC_CHUNK_PAGES,
                               NALLOC_VM_ACCESS_NONE),
@@ -264,7 +263,7 @@ TEST_F(RetentionPolicyPlatform, AppliesMinimumAndPageBudgetToPartialRuns) {
   EXPECT_EQ(result.reclaimed_pages, 20U);
   EXPECT_EQ(result.reclaimed_runs, 1U);
   EXPECT_EQ(recording.decommitted_address,
-            nalloc_geometry_page_address_unchecked(&layout_.geometry, larger));
+            nalloc_geometry_page_address(&layout_.geometry, larger));
   EXPECT_EQ(recording.decommitted_bytes, layout_.page_size * 20U);
   EXPECT_EQ(kind(first), NALLOC_PAGE_KIND_RETAINED);
   EXPECT_EQ(kind(larger), NALLOC_PAGE_KIND_UNUSED);
@@ -303,8 +302,7 @@ TEST_F(RetentionPolicyPlatform, RejectsCrossPlaneMismatchBeforeVmWork) {
   const nalloc_chunk_id chunk = acquire(0U);
   const nalloc_page_id first = chunk_first(chunk);
   ASSERT_TRUE(retain(first, 16U));
-  ASSERT_TRUE(
-      nalloc_page_arena_claim_run_checked(&arena_, &layout_, first, 1U));
+  ASSERT_TRUE(nalloc_page_arena_try_claim_range(&arena_, &layout_, first, 1U));
 
   RecordingBackend recording{backend_};
   const nalloc_vm_backend injected = make_recording_backend(recording);
@@ -317,7 +315,7 @@ TEST_F(RetentionPolicyPlatform, RejectsCrossPlaneMismatchBeforeVmWork) {
   EXPECT_EQ(result.attempted_pages, 0U);
   EXPECT_EQ(recording.decommit_calls, 0U);
   EXPECT_TRUE(
-      nalloc_page_arena_release_run_checked(&arena_, &layout_, first, 1U));
+      nalloc_page_arena_try_release_range(&arena_, &layout_, first, 1U));
 }
 
 TEST_F(RetentionPolicyPlatform, ReclaimsEightChunkProductionCeiling) {
@@ -329,8 +327,7 @@ TEST_F(RetentionPolicyPlatform, ReclaimsEightChunkProductionCeiling) {
     ASSERT_TRUE(retain(first, NALLOC_CHUNK_PAGES));
     ASSERT_EQ(
         nalloc_vm_protect(
-            backend_,
-            nalloc_geometry_page_address_unchecked(&layout_.geometry, first),
+            backend_, nalloc_geometry_page_address(&layout_.geometry, first),
             layout_.page_size * NALLOC_CHUNK_PAGES, NALLOC_VM_ACCESS_NONE),
         NALLOC_VM_OK);
   }

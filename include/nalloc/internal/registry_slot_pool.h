@@ -67,8 +67,8 @@ nalloc_registry_slot_pool_try_acquire(nalloc_registry_slot_pool *pool,
 /* Release-publishes completed registry close before the slot becomes
  * selectable. Duplicate or out-of-range releases are rejected. */
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_registry_slot_pool_release_checked(nalloc_registry_slot_pool *pool,
-                                          nalloc_slot_id slot);
+nalloc_registry_slot_pool_try_release(nalloc_registry_slot_pool *pool,
+                                      nalloc_slot_id slot);
 
 bool nalloc_registry_slot_pool_atomics_are_lock_free(
     const nalloc_registry_slot_pool *pool);

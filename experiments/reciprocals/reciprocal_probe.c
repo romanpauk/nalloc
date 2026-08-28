@@ -17,9 +17,10 @@ static bool probe_profile(nalloc_size_class_profile profile) {
   printf("profile,class,size,slab_bytes,slots,multiplier,corrections,rate\n");
   for (uint8_t class_id = 0U; class_id < candidate.count; ++class_id) {
     const uint32_t class_size = candidate.sizes[class_id];
-    nalloc_slab_shape shape;
+    nalloc_small_slab_shape shape;
     nalloc_reciprocal_u32 reciprocal;
-    if (!nalloc_slab_shape_search(class_size, NALLOC_SHAPE_PACKED, &shape) ||
+    if (!nalloc_small_slab_shape_search(class_size, NALLOC_SHAPE_PACKED,
+                                        &shape) ||
         !nalloc_reciprocal_generate(class_size, &reciprocal)) {
       return false;
     }

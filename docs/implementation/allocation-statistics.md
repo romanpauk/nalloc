@@ -14,8 +14,8 @@ symbols are unchanged. Both calls are cold, noinline, allocation-free, and
 leave caller output unchanged on failure:
 
 ```c
-nalloc_allocation_owner_statistics_snapshot_checked(runtime, owner, &output);
-nalloc_allocation_large_statistics_snapshot_checked(runtime, &output);
+nalloc_allocation_try_owner_statistics_snapshot(runtime, owner, &output);
+nalloc_allocation_try_large_statistics_snapshot(runtime, &output);
 ```
 
 The scopes are intentionally separate. Ordinary small and medium state is
@@ -55,7 +55,7 @@ request stream to compute requested/live ratios; adding per-object requested
 size solely for statistics would violate the footprint goal.
 
 The owner scan validates the arena, lifecycle records, page bitmaps, complete
-descriptors, slab bitmaps, and prepared unit-slab heads/return maps. It
+descriptors, slab bitmaps, and owned slab heads/return maps. It
 distinguishes fresh available, retained, quarantined, and
 allocated-but-unresolved ordinary pages. Remote-pending slab objects and
 returned-start medium runs are logically free and reported separately from live
@@ -66,8 +66,8 @@ The large scan first validates the immutable directory and every authoritative
 group bitmap, then visits backing extents arithmetically. Available extents with
 no materialized head are skipped without touching an uncommitted shadow page. A
 stable `AVAILABLE` head contributes its retained physical prefix. A stable
-`PREPARED` container marker validates its first segment and scans the bounded
-dense descriptor range. Every exact `PREPARED_RUN` start supplies requested
+`OWNED` container marker validates its first segment and scans the bounded
+dense descriptor range. Every exact `SLOT_RANGE` start supplies requested
 bytes and page-rounded usable bytes; the start segment's local/remote bit says
 whether the run is live or logically returned. Committed container pages minus
 live run pages are retained payload, including returned runs, alignment gaps,
@@ -79,19 +79,19 @@ not guessed.
 
 The owner scan is bounded by 8 chunks, 4,096 descriptors, 40 active size
 classes, and four remote bitmap words per slab. The global scan is bounded by
-the generated maximum of 1,510 groups × 256 extents; each prepared container
+the generated maximum of 1,510 groups × 256 extents; each owned slab
 adds a linear scan of at most 262,144 dense descriptors and constant work per
 live/returned run start. The current G1 profile contains 112 groups and 24,004
 backing extents.
 
-The previously recorded fixed-cell large snapshot timing and binary delta are
+The previously recorded fixed-slot large snapshot timing and binary delta are
 historical and do not describe this variable-container scanner. New optimized
 GCC/Clang representative and ceiling measurements are required. Statistics are
 cold diagnostic work and never allocation latency.
 
-The earlier fixed-cell scanner grew the archive by 3,128/3,692 GCC/Clang text
+The earlier fixed-slot scanner grew the archive by 3,128/3,692 GCC/Clang text
 bytes against commit `6cf8e77`. Those object deltas are retained as historical
-evidence only; they do not describe the variable-run descriptor scan and must
+evidence only; they do not describe the variable-slot descriptor scan and must
 not be reported as its footprint.
 
 ## Verification

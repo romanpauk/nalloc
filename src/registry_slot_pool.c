@@ -108,8 +108,8 @@ nalloc_registry_slot_pool_try_acquire(nalloc_registry_slot_pool *pool,
   return NALLOC_REGISTRY_SLOT_POOL_UNAVAILABLE;
 }
 
-bool nalloc_registry_slot_pool_release_checked(nalloc_registry_slot_pool *pool,
-                                               nalloc_slot_id slot) {
+bool nalloc_registry_slot_pool_try_release(nalloc_registry_slot_pool *pool,
+                                           nalloc_slot_id slot) {
   if (!nalloc_registry_slot_pool_dimensions_are_valid(pool) ||
       !nalloc_slot_id_is_valid(slot) || slot.value < pool->first_slot) {
     return false;

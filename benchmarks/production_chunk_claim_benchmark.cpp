@@ -32,7 +32,7 @@ void chunk_claim_allocate_release(benchmark::State &state) {
     nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
     bool claimed = nalloc_chunk_claim_group_try_claim(group, hint, &chunk);
     bool released =
-        claimed && nalloc_chunk_claim_group_release_checked(group, chunk);
+        claimed && nalloc_chunk_claim_group_try_release(group, chunk);
     benchmark::DoNotOptimize(released);
     hint = static_cast<std::uint16_t>((chunk.value + 1U) %
                                       NALLOC_CHUNK_CLAIM_CAPACITY);
@@ -102,7 +102,7 @@ void chunk_claim_independent_groups(benchmark::State &state) {
     nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
     bool claimed = nalloc_chunk_claim_group_try_claim(group, hint, &chunk);
     bool released =
-        claimed && nalloc_chunk_claim_group_release_checked(group, chunk);
+        claimed && nalloc_chunk_claim_group_try_release(group, chunk);
     benchmark::DoNotOptimize(released);
     hint = static_cast<std::uint16_t>((chunk.value + 1U) %
                                       NALLOC_CHUNK_CLAIM_CAPACITY);
@@ -126,7 +126,7 @@ void chunk_claim_shared_group(benchmark::State &state) {
     nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
     bool claimed = nalloc_chunk_claim_group_try_claim(group, hint, &chunk);
     bool released =
-        claimed && nalloc_chunk_claim_group_release_checked(group, chunk);
+        claimed && nalloc_chunk_claim_group_try_release(group, chunk);
     benchmark::DoNotOptimize(released);
     hint = static_cast<std::uint16_t>((chunk.value + 1U) %
                                       NALLOC_CHUNK_CLAIM_CAPACITY);

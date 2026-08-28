@@ -41,7 +41,7 @@ Each immutable record is eight bytes: a 32-bit usable page count, 16-bit stride
 in 2-MiB chunks, and a reserved 16-bit zero. The complete table is 200 bytes.
 Stride rounds capacity upward to complete chunks, so every slot begins on a
 chunk boundary and virtual tail waste is less than one chunk. The extent bit
-owns this complete virtual cell, but the future runtime will commit only the
+owns this complete virtual slot, but the future runtime will commit only the
 native-page-rounded requested range. Unused class capacity and the chunk tail
 remain uncommitted unless a later operation explicitly grows into them.
 First-fit mapping additionally requires stride bytes to be divisible by the

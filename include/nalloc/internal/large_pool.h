@@ -103,12 +103,10 @@ _Static_assert(NALLOC_LARGE_POOL_GROUPS_OFFSET % NALLOC_CACHE_LINE_BYTES == 0U,
 
 bool nalloc_large_pool_has_reservation(const nalloc_large_pool *pool);
 bool nalloc_large_pool_is_ready(const nalloc_large_pool *pool);
-bool nalloc_large_pool_sizes_checked(size_t page_size,
-                                     size_t leading_guard_bytes,
-                                     nalloc_geometry_profile profile,
-                                     uint16_t *group_count,
-                                     size_t *usable_bytes,
-                                     size_t *reservation_bytes);
+bool nalloc_large_pool_try_sizes(size_t page_size, size_t leading_guard_bytes,
+                                 nalloc_geometry_profile profile,
+                                 uint16_t *group_count, size_t *usable_bytes,
+                                 size_t *reservation_bytes);
 
 /* Bootstrap is exclusive cold work. It commits and initializes only separate
  * allocator metadata, then publishes READY to its caller. */
@@ -140,7 +138,7 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_pool_try_claim(
     nalloc_page_id *anchor_page);
 
 /* Descriptor/head retirement must happen before this release publication. */
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_pool_release_extent_checked(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_pool_try_release_extent(
     nalloc_large_pool *pool, nalloc_large_zone_id zone,
     nalloc_large_group_id group, nalloc_page_id anchor_page);
 

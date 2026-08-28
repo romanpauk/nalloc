@@ -8,24 +8,24 @@ free outside the isolated throwing `operator new` adapter.
 
 The current Linux checkpoint builds `libnalloc.so` and interposes the ordinary
 malloc family for controlled preload measurements. Small allocation consumes a
-prepared slot batch from an owner-local slab. Medium allocation treats native
-pages as variable units in the same unit-slab contract: one prepared isolated
-chunk serves mixed medium sizes until its remaining range is insufficient.
+bounded slot cache from an owner-local small slab. Medium allocation treats
+native pages as slots in the shared slab contract: one active isolated slab
+serves mixed medium sizes until its remaining capacity is insufficient.
 Same-owner operations are non-atomic; a remote small or medium free performs
 one release bitmap OR in a separate metadata cache line and never touches the
-payload page. Large allocation uses the same variable-page-run consumer over a
-larger prepared backing container. Repeated allocation advances one compact TLS
-page cursor and publishes one exact external run-start descriptor; remote free
+payload page. Large allocation uses the same variable-slot consumer over a
+larger active slab. Repeated allocation advances one compact TLS slab cursor
+and publishes one exact external slot-range descriptor; remote free
 is one isolated bitmap OR. Fallible extent claim, VM commitment, container
 publication, and reclamation remain out-of-line transitions. The former
 fixed-cell and direct exact-extent allocation lifecycles have been removed.
 
-The earlier exact-page-run medium allocator, run-head records, registry return
-queue, and fixed-stride prepared-span prototype have been removed from all
+The earlier exact-page-range medium allocator, run-head records, registry return
+queue, and fixed-stride span prototype have been removed from all
 production, test, and benchmark targets. Their documents and raw benchmark
 files remain historical design evidence only. Current mechanism contracts live
-in [unit-slab.md](docs/implementation/unit-slab.md) and
-[prepared-medium-range.md](docs/implementation/prepared-medium-range.md).
+in [slab.md](docs/implementation/slab.md) and
+[medium-slots.md](docs/implementation/medium-slots.md).
 
 Start with:
 

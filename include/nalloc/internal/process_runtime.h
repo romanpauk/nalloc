@@ -30,7 +30,7 @@ typedef struct {
   NALLOC_ALIGNAS(64) nalloc_node_pool node_pool;
   nalloc_large_pool large_pool;
   nalloc_geometry_layout layout;
-  nalloc_slab_density_policy density[NALLOC_SIZE_CLASS_COUNT];
+  nalloc_small_slab_density_policy density[NALLOC_SIZE_CLASS_COUNT];
   nalloc_small_runtime small;
   nalloc_medium_runtime medium;
   nalloc_large_runtime large;

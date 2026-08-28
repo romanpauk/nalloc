@@ -76,7 +76,7 @@ void make_record(nalloc_chunk_page_bitmap &record,
   ASSERT_TRUE(
       nalloc_chunk_page_bitmap_initialize(&record, valid_page_count, false));
   if (free_page_count != 0U) {
-    ASSERT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+    ASSERT_TRUE(nalloc_chunk_page_bitmap_try_release_range(
         &record, nalloc_chunk_page_id_make(0U), free_page_count));
   }
 }

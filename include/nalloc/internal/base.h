@@ -42,8 +42,8 @@ static inline bool nalloc_size_is_power_of_two(size_t value) {
   return value != 0U && (value & (value - 1U)) == 0U;
 }
 
-static inline bool nalloc_size_add_checked(size_t left, size_t right,
-                                           size_t *result) {
+static inline bool nalloc_size_try_add(size_t left, size_t right,
+                                       size_t *result) {
   if (result == NULL || left > SIZE_MAX - right) {
     return false;
   }
@@ -51,8 +51,8 @@ static inline bool nalloc_size_add_checked(size_t left, size_t right,
   return true;
 }
 
-static inline bool nalloc_size_multiply_checked(size_t left, size_t right,
-                                                size_t *result) {
+static inline bool nalloc_size_try_multiply(size_t left, size_t right,
+                                            size_t *result) {
   if (result == NULL || (left != 0U && right > SIZE_MAX / left)) {
     return false;
   }
@@ -60,11 +60,11 @@ static inline bool nalloc_size_multiply_checked(size_t left, size_t right,
   return true;
 }
 
-static inline bool nalloc_size_align_up_checked(size_t value, size_t alignment,
-                                                size_t *result) {
+static inline bool nalloc_size_try_align_up(size_t value, size_t alignment,
+                                            size_t *result) {
   size_t with_slack = 0U;
   if (!nalloc_size_is_power_of_two(alignment) ||
-      !nalloc_size_add_checked(value, alignment - 1U, &with_slack) ||
+      !nalloc_size_try_add(value, alignment - 1U, &with_slack) ||
       result == NULL) {
     return false;
   }
@@ -72,8 +72,8 @@ static inline bool nalloc_size_align_up_checked(size_t value, size_t alignment,
   return true;
 }
 
-static inline bool nalloc_uintptr_add_checked(uintptr_t left, uintptr_t right,
-                                              uintptr_t *result) {
+static inline bool nalloc_uintptr_try_add(uintptr_t left, uintptr_t right,
+                                          uintptr_t *result) {
   if (result == NULL || left > UINTPTR_MAX - right) {
     return false;
   }
@@ -81,9 +81,8 @@ static inline bool nalloc_uintptr_add_checked(uintptr_t left, uintptr_t right,
   return true;
 }
 
-static inline bool nalloc_uintptr_multiply_checked(uintptr_t left,
-                                                   uintptr_t right,
-                                                   uintptr_t *result) {
+static inline bool nalloc_uintptr_try_multiply(uintptr_t left, uintptr_t right,
+                                               uintptr_t *result) {
   if (result == NULL || (left != 0U && right > UINTPTR_MAX / left)) {
     return false;
   }
@@ -93,15 +92,15 @@ static inline bool nalloc_uintptr_multiply_checked(uintptr_t left,
 
 // Value and alignment deliberately use their standard address/size types.
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-static inline bool nalloc_uintptr_align_up_checked(uintptr_t value,
-                                                   size_t alignment,
-                                                   uintptr_t *result) {
+static inline bool nalloc_uintptr_try_align_up(uintptr_t value,
+                                               size_t alignment,
+                                               uintptr_t *result) {
   if (alignment > UINTPTR_MAX || !nalloc_size_is_power_of_two(alignment)) {
     return false;
   }
   const uintptr_t mask = (uintptr_t)alignment - (uintptr_t)1U;
   uintptr_t with_slack = 0U;
-  if (!nalloc_uintptr_add_checked(value, mask, &with_slack) || result == NULL) {
+  if (!nalloc_uintptr_try_add(value, mask, &with_slack) || result == NULL) {
     return false;
   }
   *result = with_slack & ~mask;
@@ -109,13 +108,12 @@ static inline bool nalloc_uintptr_align_up_checked(uintptr_t value,
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
-static inline bool nalloc_uintptr_range_end_checked(uintptr_t begin,
-                                                    size_t bytes,
-                                                    uintptr_t *end) {
+static inline bool nalloc_uintptr_try_range_end(uintptr_t begin, size_t bytes,
+                                                uintptr_t *end) {
   if (bytes > UINTPTR_MAX) {
     return false;
   }
-  return nalloc_uintptr_add_checked(begin, (uintptr_t)bytes, end);
+  return nalloc_uintptr_try_add(begin, (uintptr_t)bytes, end);
 }
 
 static inline bool nalloc_uintptr_ranges_overlap(uintptr_t first_begin,

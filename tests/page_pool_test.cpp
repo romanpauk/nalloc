@@ -147,7 +147,7 @@ nalloc_vm_backend make_pool_backend(PoolFakeVm &fake) {
 std::uintptr_t aligned_storage_base(std::vector<std::byte> &storage,
                                     std::size_t page_size) {
   std::uintptr_t base = 0U;
-  EXPECT_TRUE(nalloc_uintptr_align_up_checked(
+  EXPECT_TRUE(nalloc_uintptr_try_align_up(
       reinterpret_cast<std::uintptr_t>(storage.data()), page_size, &base));
   return base;
 }
@@ -168,8 +168,8 @@ protected:
     const std::size_t descriptor_logical =
         static_cast<std::size_t>(page_count) * NALLOC_DESCRIPTOR_BYTES;
     std::size_t descriptor_bytes = 0U;
-    ASSERT_TRUE(nalloc_size_align_up_checked(descriptor_logical, page_size,
-                                             &descriptor_bytes));
+    ASSERT_TRUE(nalloc_size_try_align_up(descriptor_logical, page_size,
+                                         &descriptor_bytes));
 
     descriptor_storage.assign(descriptor_bytes + page_size, std::byte{});
     chunk_storage.assign(chunk_bytes + page_size, std::byte{});
@@ -243,11 +243,11 @@ TEST_F(PagePoolTest,
   std::uintptr_t first = 0U;
   std::uintptr_t last = 0U;
   std::uintptr_t next = 0U;
-  ASSERT_TRUE(nalloc_geometry_layout_chunk_record_checked(
+  ASSERT_TRUE(nalloc_geometry_layout_try_chunk_record(
       &layout, nalloc_chunk_id_make(0U), &first));
-  ASSERT_TRUE(nalloc_geometry_layout_chunk_record_checked(
+  ASSERT_TRUE(nalloc_geometry_layout_try_chunk_record(
       &layout, nalloc_chunk_id_make(255U), &last));
-  ASSERT_TRUE(nalloc_geometry_layout_chunk_record_checked(
+  ASSERT_TRUE(nalloc_geometry_layout_try_chunk_record(
       &layout, nalloc_chunk_id_make(256U), &next));
   EXPECT_EQ(last, first + 255U * NALLOC_GEOMETRY_CHUNK_RECORD_BYTES);
   EXPECT_EQ(next, first + PoolFakeVm::large_page_size);
@@ -259,22 +259,22 @@ TEST_F(PagePoolTest, OpensLazilyReusesDenseChunksAndReconcilesSnapshot) {
   EXPECT_TRUE(nalloc_page_pool_shard_is_canonical(&shard, &layout));
 
   nalloc_page_id page = nalloc_page_id_invalid();
-  ASSERT_EQ(
-      nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 7U, &page),
-      NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout, 7U,
+                                                  &page),
+            NALLOC_VM_OK);
   EXPECT_EQ(page.value, 0U);
   EXPECT_EQ(fake.commit_calls, 2U);
   ASSERT_TRUE(
-      nalloc_page_pool_shard_release_run_checked(&shard, &layout, page, 7U));
+      nalloc_page_pool_shard_try_release_range(&shard, &layout, page, 7U));
 
   nalloc_page_id whole = nalloc_page_id_invalid();
-  ASSERT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout,
-                                                NALLOC_CHUNK_PAGES, &whole),
+  ASSERT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout,
+                                                  NALLOC_CHUNK_PAGES, &whole),
             NALLOC_VM_OK);
   EXPECT_EQ(whole.value, 0U);
   nalloc_page_id second = nalloc_page_id_invalid();
-  ASSERT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 1U,
-                                                &second),
+  ASSERT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout, 1U,
+                                                  &second),
             NALLOC_VM_OK);
   EXPECT_EQ(second.value, NALLOC_CHUNK_PAGES);
   EXPECT_EQ(fake.commit_calls, 3U);
@@ -295,8 +295,8 @@ TEST_F(PagePoolTest, RollsBackEveryFallibleMetadataCommit) {
   initialize();
   fake.failed_commit_call = 1U;
   nalloc_page_id output = nalloc_page_id_make(123U);
-  EXPECT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 1U,
-                                                &output),
+  EXPECT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout, 1U,
+                                                  &output),
             NALLOC_VM_OUT_OF_MEMORY);
   EXPECT_EQ(output.value, 123U);
   EXPECT_EQ(fake.decommit_calls, 0U);
@@ -305,8 +305,8 @@ TEST_F(PagePoolTest, RollsBackEveryFallibleMetadataCommit) {
   initialize();
   fake.failed_commit_call = 2U;
   output = nalloc_page_id_make(456U);
-  EXPECT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 1U,
-                                                &output),
+  EXPECT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout, 1U,
+                                                  &output),
             NALLOC_VM_OUT_OF_MEMORY);
   EXPECT_EQ(output.value, 456U);
   EXPECT_EQ(fake.decommit_calls, 1U);
@@ -319,8 +319,8 @@ TEST_F(PagePoolTest, RollsBackEveryFallibleMetadataCommit) {
   initialize();
   fake.failed_commit_call = 2U;
   fake.failed_decommit_call = 1U;
-  EXPECT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 1U,
-                                                &output),
+  EXPECT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout, 1U,
+                                                  &output),
             NALLOC_VM_SYSTEM_ERROR);
   ASSERT_TRUE(nalloc_page_pool_shard_snapshot_read(&shard, &layout, &snapshot));
   EXPECT_EQ(snapshot.open_chunks, 0U);
@@ -330,8 +330,8 @@ TEST_F(PagePoolTest, RollsBackEveryFallibleMetadataCommit) {
 
   fake.failed_commit_call = 0U;
   fake.failed_decommit_call = 0U;
-  ASSERT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 1U,
-                                                &output),
+  ASSERT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout, 1U,
+                                                  &output),
             NALLOC_VM_OK);
   EXPECT_EQ(output.value, 0U);
   EXPECT_EQ(fake.commit_calls, 3U);
@@ -343,11 +343,11 @@ TEST_F(PagePoolTest, HandlesLargeNativePagesAndFinalPartialChunk) {
   initialize();
   nalloc_page_id first = nalloc_page_id_invalid();
   nalloc_page_id second = nalloc_page_id_invalid();
-  ASSERT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout,
-                                                NALLOC_CHUNK_PAGES, &first),
+  ASSERT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout,
+                                                  NALLOC_CHUNK_PAGES, &first),
             NALLOC_VM_OK);
-  ASSERT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout,
-                                                NALLOC_CHUNK_PAGES, &second),
+  ASSERT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout,
+                                                  NALLOC_CHUNK_PAGES, &second),
             NALLOC_VM_OK);
   EXPECT_EQ(first.value, 0U);
   EXPECT_EQ(second.value, NALLOC_CHUNK_PAGES);
@@ -355,16 +355,16 @@ TEST_F(PagePoolTest, HandlesLargeNativePagesAndFinalPartialChunk) {
 
   configure(4096U, NALLOC_CHUNK_PAGES + 137U);
   initialize(2U);
-  ASSERT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout,
-                                                NALLOC_CHUNK_PAGES, &first),
+  ASSERT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout,
+                                                  NALLOC_CHUNK_PAGES, &first),
             NALLOC_VM_OK);
   second = nalloc_page_id_make(999U);
-  EXPECT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 138U,
-                                                &second),
+  EXPECT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout,
+                                                  138U, &second),
             NALLOC_VM_OUT_OF_MEMORY);
   EXPECT_EQ(second.value, 999U);
-  ASSERT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 137U,
-                                                &second),
+  ASSERT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout,
+                                                  137U, &second),
             NALLOC_VM_OK);
   EXPECT_EQ(second.value, NALLOC_CHUNK_PAGES);
 }
@@ -413,7 +413,7 @@ TEST_F(PagePoolTest, MatchesIndependentRandomDensityAndRunModel) {
     if (!live.empty() && (value & 3U) == 0U) {
       const std::size_t index = value % live.size();
       const LiveRun run = live[index];
-      ASSERT_TRUE(nalloc_page_pool_shard_release_run_checked(
+      ASSERT_TRUE(nalloc_page_pool_shard_try_release_range(
           &shard, &layout, nalloc_page_id_make(run.first), run.count));
       const std::uint16_t chunk =
           static_cast<std::uint16_t>(run.first / NALLOC_CHUNK_PAGES);
@@ -461,7 +461,7 @@ TEST_F(PagePoolTest, MatchesIndependentRandomDensityAndRunModel) {
       }
 
       nalloc_page_id allocated = nalloc_page_id_invalid();
-      const nalloc_vm_status status = nalloc_page_pool_shard_allocate_run(
+      const nalloc_vm_status status = nalloc_page_pool_shard_allocate_range(
           &shard, &backend, &layout, count, &allocated);
       ASSERT_EQ(status, expected_chunk == UINT16_MAX ? NALLOC_VM_OUT_OF_MEMORY
                                                      : NALLOC_VM_OK);
@@ -503,8 +503,8 @@ TEST_F(PagePoolTest, SerializesConcurrentAllocationAndCrossThreadRelease) {
       while (!start.load(std::memory_order_acquire)) {
       }
       for (nalloc_page_id &page : pages[thread]) {
-        EXPECT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout,
-                                                      1U, &page),
+        EXPECT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend,
+                                                        &layout, 1U, &page),
                   NALLOC_VM_OK);
       }
     });
@@ -528,8 +528,8 @@ TEST_F(PagePoolTest, SerializesConcurrentAllocationAndCrossThreadRelease) {
     threads[thread] = std::thread([&, thread] {
       const std::size_t source = (thread + 1U) % thread_count;
       for (const nalloc_page_id page : pages[source]) {
-        EXPECT_TRUE(nalloc_page_pool_shard_release_run_checked(&shard, &layout,
-                                                               page, 1U));
+        EXPECT_TRUE(nalloc_page_pool_shard_try_release_range(&shard, &layout,
+                                                             page, 1U));
       }
     });
   }
@@ -549,11 +549,11 @@ TEST_F(PagePoolTest, RejectsInvalidShardAndRunBoundariesWithoutMutation) {
                                                  nalloc_chunk_id_make(1U), 1U));
   initialize(2U);
   nalloc_page_id output = nalloc_page_id_make(77U);
-  EXPECT_EQ(nalloc_page_pool_shard_allocate_run(&shard, &backend, &layout, 0U,
-                                                &output),
+  EXPECT_EQ(nalloc_page_pool_shard_allocate_range(&shard, &backend, &layout, 0U,
+                                                  &output),
             NALLOC_VM_INVALID_ARGUMENT);
   EXPECT_EQ(output.value, 77U);
-  EXPECT_FALSE(nalloc_page_pool_shard_release_run_checked(
+  EXPECT_FALSE(nalloc_page_pool_shard_try_release_range(
       &shard, &layout, nalloc_page_id_make(0U), 1U));
   EXPECT_EQ(fake.commit_calls, 0U);
   EXPECT_TRUE(nalloc_page_pool_shard_is_canonical(&shard, &layout));
@@ -586,8 +586,8 @@ TEST(PagePoolPlatform, CommitsOnlyExternalMetadataForTheFirstRun) {
     return;
   }
   nalloc_page_id first = nalloc_page_id_invalid();
-  const nalloc_vm_status allocation =
-      nalloc_page_pool_shard_allocate_run(&shard, backend, &layout, 7U, &first);
+  const nalloc_vm_status allocation = nalloc_page_pool_shard_allocate_range(
+      &shard, backend, &layout, 7U, &first);
   EXPECT_EQ(allocation, NALLOC_VM_OK);
   if (allocation != NALLOC_VM_OK) {
     EXPECT_EQ(nalloc_geometry_layout_release(backend, &layout), NALLOC_VM_OK);
@@ -595,8 +595,8 @@ TEST(PagePoolPlatform, CommitsOnlyExternalMetadataForTheFirstRun) {
   }
   EXPECT_EQ(first.value, 0U);
   uintptr_t descriptor_address = 0U;
-  if (nalloc_geometry_descriptor_checked(&layout.geometry, first,
-                                         &descriptor_address)) {
+  if (nalloc_geometry_try_descriptor(&layout.geometry, first,
+                                     &descriptor_address)) {
     // NOLINTBEGIN(performance-no-int-to-ptr)
     const auto *descriptor =
         reinterpret_cast<const nalloc_page_descriptor *>(descriptor_address);
@@ -607,7 +607,7 @@ TEST(PagePoolPlatform, CommitsOnlyExternalMetadataForTheFirstRun) {
     ADD_FAILURE() << "descriptor reconstruction failed";
   }
   EXPECT_TRUE(
-      nalloc_page_pool_shard_release_run_checked(&shard, &layout, first, 7U));
+      nalloc_page_pool_shard_try_release_range(&shard, &layout, first, 7U));
   EXPECT_TRUE(nalloc_page_pool_shard_is_canonical(&shard, &layout));
   EXPECT_EQ(nalloc_geometry_layout_release(backend, &layout), NALLOC_VM_OK);
 }

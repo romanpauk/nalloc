@@ -95,9 +95,9 @@ TEST(SizeClassModel, ShapesRespectPageSlotAndBitmapLimits) {
     for (std::uint8_t index = 0; index < candidate.count; ++index) {
       for (nalloc_shape_layout layout = NALLOC_SHAPE_PACKED;
            layout <= NALLOC_SHAPE_PAGE_CONTAINED; ++layout) {
-        nalloc_slab_shape shape{};
-        ASSERT_TRUE(
-            nalloc_slab_shape_search(candidate.sizes[index], layout, &shape));
+        nalloc_small_slab_shape shape{};
+        ASSERT_TRUE(nalloc_small_slab_shape_search(candidate.sizes[index],
+                                                   layout, &shape));
         EXPECT_GE(shape.slab_pages, 1U);
         EXPECT_LE(shape.slab_pages, NALLOC_SHAPE_MAX_PAGES);
         EXPECT_GE(shape.slot_count, 1U);
@@ -120,11 +120,11 @@ TEST(SizeClassModel, ShapesRespectPageSlotAndBitmapLimits) {
 }
 
 TEST(SizeClassModel, BalancedScoreAvoidsOversizedExactFitSlabs) {
-  nalloc_slab_shape tiny{};
-  nalloc_slab_shape largest{};
-  ASSERT_TRUE(nalloc_slab_shape_search(16U, NALLOC_SHAPE_PACKED, &tiny));
-  ASSERT_TRUE(nalloc_slab_shape_search(NALLOC_SIZE_CLASS_SMALL_LIMIT,
-                                       NALLOC_SHAPE_PACKED, &largest));
+  nalloc_small_slab_shape tiny{};
+  nalloc_small_slab_shape largest{};
+  ASSERT_TRUE(nalloc_small_slab_shape_search(16U, NALLOC_SHAPE_PACKED, &tiny));
+  ASSERT_TRUE(nalloc_small_slab_shape_search(NALLOC_SIZE_CLASS_SMALL_LIMIT,
+                                             NALLOC_SHAPE_PACKED, &largest));
 
   EXPECT_EQ(tiny.slab_pages, 1U);
   EXPECT_EQ(tiny.slot_count, 256U);

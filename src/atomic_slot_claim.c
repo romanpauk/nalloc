@@ -15,7 +15,7 @@ static uint64_t nalloc_atomic_slot_claim_valid_word(uint16_t slot_count,
   return nalloc_u64_low_bits((unsigned int)(slot_count - first));
 }
 
-bool nalloc_atomic_slot_claim_atomics_are_lock_free_unchecked(
+bool nalloc_atomic_slot_claim_atomics_are_lock_free(
     const nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     const nalloc_atomic_slot_claim_summary *nonempty_word_mask) {
@@ -30,7 +30,7 @@ bool nalloc_atomic_slot_claim_atomics_are_lock_free_unchecked(
   return true;
 }
 
-bool nalloc_atomic_slot_claim_initialize_unchecked(
+bool nalloc_atomic_slot_claim_initialize(
     nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     nalloc_atomic_slot_claim_summary *nonempty_word_mask, uint16_t slot_count) {
@@ -40,8 +40,8 @@ bool nalloc_atomic_slot_claim_initialize_unchecked(
                 nalloc_atomic_slot_claim_valid_word(slot_count, word));
   }
   atomic_init(nonempty_word_mask, (uint32_t)nalloc_u64_low_bits(word_count));
-  return nalloc_atomic_slot_claim_atomics_are_lock_free_unchecked(
-      available_words, nonempty_word_mask);
+  return nalloc_atomic_slot_claim_atomics_are_lock_free(available_words,
+                                                        nonempty_word_mask);
 }
 
 static void nalloc_atomic_slot_claim_repair_empty_summary(
@@ -136,7 +136,7 @@ static bool nalloc_atomic_slot_claim_search(
              mapped_value);
 }
 
-bool nalloc_atomic_slot_claim_try_mapped_unchecked(
+bool nalloc_atomic_slot_claim_try_mapped(
     nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     nalloc_atomic_slot_claim_summary *nonempty_word_mask, uint16_t slot_count,
@@ -158,7 +158,7 @@ bool nalloc_atomic_slot_claim_try_mapped_unchecked(
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
-bool nalloc_atomic_slot_claim_try_exact_unchecked(
+bool nalloc_atomic_slot_claim_try_exact(
     nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     nalloc_atomic_slot_claim_summary *nonempty_word_mask, uint16_t slot) {
@@ -181,7 +181,7 @@ bool nalloc_atomic_slot_claim_try_exact_unchecked(
   return false;
 }
 
-bool nalloc_atomic_slot_claim_release_unchecked(
+bool nalloc_atomic_slot_claim_release(
     nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     nalloc_atomic_slot_claim_summary *nonempty_word_mask, uint16_t slot) {
@@ -196,7 +196,7 @@ bool nalloc_atomic_slot_claim_release_unchecked(
   return (previous & bit) == 0U;
 }
 
-bool nalloc_atomic_slot_claim_has_available_unchecked(
+bool nalloc_atomic_slot_claim_has_available(
     const nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     uint8_t word_count) {
@@ -210,7 +210,7 @@ bool nalloc_atomic_slot_claim_has_available_unchecked(
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-void nalloc_atomic_slot_claim_snapshot_read_unchecked(
+void nalloc_atomic_slot_claim_snapshot_read(
     const nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     const nalloc_atomic_slot_claim_summary *nonempty_word_mask,
@@ -233,14 +233,14 @@ void nalloc_atomic_slot_claim_snapshot_read_unchecked(
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-bool nalloc_atomic_slot_claim_is_canonical_unchecked(
+bool nalloc_atomic_slot_claim_is_canonical(
     const nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     const nalloc_atomic_slot_claim_summary *nonempty_word_mask,
     uint16_t slot_count, uint8_t word_count) {
   nalloc_atomic_slot_claim_snapshot snapshot;
-  nalloc_atomic_slot_claim_snapshot_read_unchecked(
-      available_words, nonempty_word_mask, slot_count, word_count, &snapshot);
+  nalloc_atomic_slot_claim_snapshot_read(available_words, nonempty_word_mask,
+                                         slot_count, word_count, &snapshot);
   uint32_t expected_summary = 0U;
   for (uint8_t word = 0U; word < NALLOC_ATOMIC_SLOT_CLAIM_WORDS; ++word) {
     const uint64_t valid =

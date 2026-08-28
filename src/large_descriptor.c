@@ -31,36 +31,35 @@ nalloc_large_descriptor_layout_is_valid(const nalloc_geometry_layout *layout) {
          layout->geometry.descriptor_base ==
              layout->bases[NALLOC_GEOMETRY_REGION_DESCRIPTOR] &&
          layout->geometry.descriptor_bytes <= SIZE_MAX &&
-         nalloc_size_multiply_checked((size_t)layout->geometry.page_count,
-                                      NALLOC_DESCRIPTOR_BYTES,
-                                      &expected_descriptor_bytes) &&
+         nalloc_size_try_multiply((size_t)layout->geometry.page_count,
+                                  NALLOC_DESCRIPTOR_BYTES,
+                                  &expected_descriptor_bytes) &&
          (size_t)layout->geometry.descriptor_bytes ==
              expected_descriptor_bytes &&
          layout->usable_bytes[NALLOC_GEOMETRY_REGION_DESCRIPTOR] >=
              (size_t)layout->geometry.descriptor_bytes;
 }
 
-static bool nalloc_large_descriptor_range_checked(
-    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
-    uint32_t page_count, nalloc_large_descriptor_range *range) {
+static bool
+nalloc_large_descriptor_try_range(const nalloc_geometry_layout *layout,
+                                  nalloc_page_id anchor, uint32_t page_count,
+                                  nalloc_large_descriptor_range *range) {
   if (!nalloc_large_descriptor_layout_is_valid(layout) || range == NULL ||
       !nalloc_page_id_is_valid(anchor) || page_count == 0U ||
       page_count > NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX ||
       anchor.value >= layout->geometry.page_count ||
       page_count > layout->geometry.page_count - anchor.value ||
-      nalloc_geometry_page_in_chunk_unchecked(anchor).value != 0U ||
-      nalloc_geometry_chunk_id_unchecked(anchor).value <
-          layout->ordinary_chunk_count) {
+      nalloc_geometry_page_in_chunk(anchor).value != 0U ||
+      nalloc_geometry_chunk_id(anchor).value < layout->ordinary_chunk_count) {
     return false;
   }
   const nalloc_page_id last =
       nalloc_page_id_make(anchor.value + page_count - UINT32_C(1));
   uintptr_t first_address = 0U;
   uintptr_t last_address = 0U;
-  if (!nalloc_geometry_descriptor_checked(&layout->geometry, anchor,
-                                          &first_address) ||
-      !nalloc_geometry_descriptor_checked(&layout->geometry, last,
-                                          &last_address) ||
+  if (!nalloc_geometry_try_descriptor(&layout->geometry, anchor,
+                                      &first_address) ||
+      !nalloc_geometry_try_descriptor(&layout->geometry, last, &last_address) ||
       first_address > last_address ||
       last_address - first_address !=
           (uintptr_t)(page_count - UINT32_C(1)) * NALLOC_DESCRIPTOR_BYTES) {
@@ -86,8 +85,8 @@ bool nalloc_large_descriptor_range_is_valid(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, nalloc_page_descriptor descriptor) {
   nalloc_large_descriptor_range range;
-  return nalloc_large_descriptor_range_checked(layout, anchor, page_count,
-                                               &range) &&
+  return nalloc_large_descriptor_try_range(layout, anchor, page_count,
+                                           &range) &&
          nalloc_large_descriptor_matches(anchor, descriptor);
 }
 
@@ -103,26 +102,25 @@ nalloc_metadata_transaction_result nalloc_large_descriptor_prepare(
     const nalloc_geometry_layout *layout, const nalloc_vm_backend *backend,
     nalloc_owner_token claimant, nalloc_page_id anchor, uint32_t page_count) {
   nalloc_large_descriptor_range range;
-  if (!nalloc_large_descriptor_range_checked(layout, anchor, page_count,
-                                             &range) ||
+  if (!nalloc_large_descriptor_try_range(layout, anchor, page_count, &range) ||
       !nalloc_owner_token_is_valid(claimant) ||
       !nalloc_vm_backend_is_complete(backend)) {
     return nalloc_large_descriptor_invalid_result();
   }
-  uint32_t prepared = 0U;
-  while (prepared < page_count) {
-    const uint32_t remaining = page_count - prepared;
+  uint32_t completed = 0U;
+  while (completed < page_count) {
+    const uint32_t remaining = page_count - completed;
     const uint16_t chunk_pages = remaining < NALLOC_CHUNK_PAGES
                                      ? (uint16_t)remaining
                                      : (uint16_t)NALLOC_CHUNK_PAGES;
     const nalloc_metadata_transaction_result result =
         nalloc_descriptor_span_prepare(
             layout, backend, claimant,
-            nalloc_page_id_make(anchor.value + prepared), chunk_pages);
+            nalloc_page_id_make(anchor.value + completed), chunk_pages);
     if (result.outcome != NALLOC_METADATA_TRANSACTION_READY) {
       return result;
     }
-    prepared += chunk_pages;
+    completed += chunk_pages;
   }
   return (nalloc_metadata_transaction_result){
       .outcome = NALLOC_METADATA_TRANSACTION_READY,
@@ -136,12 +134,11 @@ bool nalloc_large_descriptor_resolve_live(const nalloc_geometry_layout *layout,
   if (!nalloc_large_descriptor_layout_is_valid(layout) || descriptor == NULL ||
       !nalloc_page_id_is_valid(page) ||
       page.value >= layout->geometry.page_count ||
-      nalloc_geometry_chunk_id_unchecked(page).value <
-          layout->ordinary_chunk_count) {
+      nalloc_geometry_chunk_id(page).value < layout->ordinary_chunk_count) {
     return false;
   }
   uintptr_t address = 0U;
-  if (!nalloc_geometry_descriptor_checked(&layout->geometry, page, &address) ||
+  if (!nalloc_geometry_try_descriptor(&layout->geometry, page, &address) ||
       !nalloc_metadata_page_is_ready(layout, NALLOC_GEOMETRY_REGION_DESCRIPTOR,
                                      address)) {
     return false;
@@ -157,12 +154,12 @@ bool nalloc_large_descriptor_resolve_live(const nalloc_geometry_layout *layout,
   return true;
 }
 
-bool nalloc_large_descriptor_free_state_checked(
+bool nalloc_large_descriptor_try_free_state(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, nalloc_descriptor_span_free_state *state) {
   nalloc_large_descriptor_range range;
-  if (state == NULL || !nalloc_large_descriptor_range_checked(
-                           layout, anchor, page_count, &range)) {
+  if (state == NULL ||
+      !nalloc_large_descriptor_try_range(layout, anchor, page_count, &range)) {
     return false;
   }
   bool has_fresh = false;
@@ -184,12 +181,11 @@ bool nalloc_large_descriptor_free_state_checked(
   return true;
 }
 
-bool nalloc_large_descriptor_free_prefix_checked(
+bool nalloc_large_descriptor_try_free_prefix(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, uint32_t retained_pages) {
   nalloc_large_descriptor_range range;
-  if (!nalloc_large_descriptor_range_checked(layout, anchor, page_count,
-                                             &range) ||
+  if (!nalloc_large_descriptor_try_range(layout, anchor, page_count, &range) ||
       retained_pages > NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX) {
     return false;
   }
@@ -205,12 +201,11 @@ bool nalloc_large_descriptor_free_prefix_checked(
   return true;
 }
 
-bool nalloc_large_descriptor_mark_retained_checked(
+bool nalloc_large_descriptor_try_mark_retained(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count) {
   nalloc_large_descriptor_range range;
-  if (!nalloc_large_descriptor_range_checked(layout, anchor, page_count,
-                                             &range)) {
+  if (!nalloc_large_descriptor_try_range(layout, anchor, page_count, &range)) {
     return false;
   }
   for (uint32_t page = 0U; page < range.page_count; ++page) {
@@ -225,12 +220,12 @@ bool nalloc_large_descriptor_mark_retained_checked(
   return true;
 }
 
-bool nalloc_large_descriptor_publish_checked(
-    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
-    uint32_t page_count, nalloc_page_descriptor descriptor) {
+bool nalloc_large_descriptor_try_publish(const nalloc_geometry_layout *layout,
+                                         nalloc_page_id anchor,
+                                         uint32_t page_count,
+                                         nalloc_page_descriptor descriptor) {
   nalloc_large_descriptor_range range;
-  if (!nalloc_large_descriptor_range_checked(layout, anchor, page_count,
-                                             &range) ||
+  if (!nalloc_large_descriptor_try_range(layout, anchor, page_count, &range) ||
       !nalloc_large_descriptor_matches(anchor, descriptor)) {
     return false;
   }
@@ -245,12 +240,12 @@ bool nalloc_large_descriptor_publish_checked(
   return true;
 }
 
-bool nalloc_large_descriptor_retire_checked(
-    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
-    uint32_t page_count, nalloc_page_descriptor expected) {
+bool nalloc_large_descriptor_try_retire(const nalloc_geometry_layout *layout,
+                                        nalloc_page_id anchor,
+                                        uint32_t page_count,
+                                        nalloc_page_descriptor expected) {
   nalloc_large_descriptor_range range;
-  if (!nalloc_large_descriptor_range_checked(layout, anchor, page_count,
-                                             &range) ||
+  if (!nalloc_large_descriptor_try_range(layout, anchor, page_count, &range) ||
       !nalloc_large_descriptor_matches(anchor, expected)) {
     return false;
   }
@@ -271,12 +266,11 @@ bool nalloc_large_descriptor_retire_checked(
   return true;
 }
 
-bool nalloc_large_descriptor_quarantine_checked(
+bool nalloc_large_descriptor_try_quarantine(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count) {
   nalloc_large_descriptor_range range;
-  if (!nalloc_large_descriptor_range_checked(layout, anchor, page_count,
-                                             &range)) {
+  if (!nalloc_large_descriptor_try_range(layout, anchor, page_count, &range)) {
     return false;
   }
   for (uint32_t page = 0U; page < range.page_count; ++page) {

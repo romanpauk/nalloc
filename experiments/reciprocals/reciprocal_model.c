@@ -50,10 +50,10 @@ uint32_t nalloc_reciprocal_quotient_bounded(nalloc_reciprocal_u32 reciprocal,
                     NALLOC_RECIPROCAL_FRACTION_BITS);
 }
 
-bool nalloc_slot_from_address_checked(nalloc_reciprocal_u32 reciprocal,
-                                      uintptr_t slab_base, uintptr_t address,
-                                      uint32_t slab_bytes, uint16_t slot_count,
-                                      uint16_t *slot) {
+bool nalloc_slot_try_from_address(nalloc_reciprocal_u32 reciprocal,
+                                  uintptr_t slab_base, uintptr_t address,
+                                  uint32_t slab_bytes, uint16_t slot_count,
+                                  uint16_t *slot) {
   if (slot == NULL || address < slab_base || slab_bytes == 0U ||
       slab_bytes > NALLOC_RECIPROCAL_MAX_SLAB_BYTES || slot_count == 0U) {
     return false;

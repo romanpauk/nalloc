@@ -53,9 +53,9 @@ metadata_per_live_mib(const nalloc_size_class_candidate *candidate,
                       metadata_measurement measurement) {
   long double ratio_sum = 0.0L;
   for (uint8_t index = 0; index < candidate->count; ++index) {
-    nalloc_slab_shape shape;
-    (void)nalloc_slab_shape_search(candidate->sizes[index], measurement.layout,
-                                   &shape);
+    nalloc_small_slab_shape shape;
+    (void)nalloc_small_slab_shape_search(candidate->sizes[index],
+                                         measurement.layout, &shape);
     const uint32_t metadata =
         NALLOC_SHAPE_CONTROL_BYTES +
         (uint32_t)shape.slab_pages * NALLOC_SHAPE_DESCRIPTOR_BYTES;
@@ -114,12 +114,12 @@ measure_candidate(const nalloc_size_class_candidate *candidate) {
         metrics.maximum_step_ppm = step_ppm;
       }
     }
-    nalloc_slab_shape shape;
-    nalloc_slab_shape contained;
-    (void)nalloc_slab_shape_search(candidate->sizes[index], NALLOC_SHAPE_PACKED,
-                                   &shape);
-    (void)nalloc_slab_shape_search(candidate->sizes[index],
-                                   NALLOC_SHAPE_PAGE_CONTAINED, &contained);
+    nalloc_small_slab_shape shape;
+    nalloc_small_slab_shape contained;
+    (void)nalloc_small_slab_shape_search(candidate->sizes[index],
+                                         NALLOC_SHAPE_PACKED, &shape);
+    (void)nalloc_small_slab_shape_search(
+        candidate->sizes[index], NALLOC_SHAPE_PAGE_CONTAINED, &contained);
     const uint32_t slab_bytes =
         (uint32_t)shape.slab_pages * NALLOC_SHAPE_PAGE_BYTES;
     const uint32_t contained_slab_bytes =
@@ -201,12 +201,13 @@ static void print_csv_rows(nalloc_size_class_profile profile,
                            const nalloc_size_class_candidate *candidate) {
   const char *name = nalloc_size_class_profile_name(profile);
   for (uint8_t index = 0; index < candidate->count; ++index) {
-    nalloc_slab_shape packed;
-    nalloc_slab_shape contained;
+    nalloc_small_slab_shape packed;
+    nalloc_small_slab_shape contained;
     const uint32_t class_size = candidate->sizes[index];
-    (void)nalloc_slab_shape_search(class_size, NALLOC_SHAPE_PACKED, &packed);
-    (void)nalloc_slab_shape_search(class_size, NALLOC_SHAPE_PAGE_CONTAINED,
-                                   &contained);
+    (void)nalloc_small_slab_shape_search(class_size, NALLOC_SHAPE_PACKED,
+                                         &packed);
+    (void)nalloc_small_slab_shape_search(
+        class_size, NALLOC_SHAPE_PAGE_CONTAINED, &contained);
     printf("%s,%" PRIu8 ",%" PRIu32 ",packed,%" PRIu8 ",%" PRIu16 ",%" PRIu8
            ",%" PRIu32 ",%" PRIu32 ",%u\n",
            name, index, class_size, packed.slab_pages, packed.slot_count,

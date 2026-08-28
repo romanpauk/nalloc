@@ -53,8 +53,8 @@ TEST(RegistrySlotPool, StartsAtHintWrapsAndMapsOneGlobalRange) {
             NALLOC_REGISTRY_SLOT_POOL_ACQUIRED);
   EXPECT_EQ(wrapped.value, first_slot);
 
-  EXPECT_TRUE(nalloc_registry_slot_pool_release_checked(pool, first));
-  EXPECT_FALSE(nalloc_registry_slot_pool_release_checked(pool, first));
+  EXPECT_TRUE(nalloc_registry_slot_pool_try_release(pool, first));
+  EXPECT_FALSE(nalloc_registry_slot_pool_try_release(pool, first));
   nalloc_slot_id reacquired = nalloc_slot_id_invalid();
   EXPECT_EQ(nalloc_registry_slot_pool_try_acquire(pool, 65U, &reacquired),
             NALLOC_REGISTRY_SLOT_POOL_ACQUIRED);
@@ -110,7 +110,7 @@ TEST(RegistrySlotPool, ConcurrentChurnNeverDuplicatesALiveClaim) {
           return;
         }
         if (!live[local].exchange(false) ||
-            !nalloc_registry_slot_pool_release_checked(pool, slot)) {
+            !nalloc_registry_slot_pool_try_release(pool, slot)) {
           failed.store(true, std::memory_order_relaxed);
           return;
         }
@@ -136,10 +136,10 @@ TEST(RegistrySlotPool, RejectsInvalidDimensionsCorruptionAndOutputs) {
   EXPECT_EQ(unchanged.value, 77U);
   EXPECT_EQ(nalloc_registry_slot_pool_try_acquire(nullptr, 0U, &unchanged),
             NALLOC_REGISTRY_SLOT_POOL_INVALID);
-  EXPECT_FALSE(nalloc_registry_slot_pool_release_checked(
-      pool, nalloc_slot_id_make(4089U)));
-  EXPECT_FALSE(nalloc_registry_slot_pool_release_checked(
-      pool, nalloc_slot_id_make(4095U)));
+  EXPECT_FALSE(
+      nalloc_registry_slot_pool_try_release(pool, nalloc_slot_id_make(4089U)));
+  EXPECT_FALSE(
+      nalloc_registry_slot_pool_try_release(pool, nalloc_slot_id_make(4095U)));
   ASSERT_TRUE(nalloc_test_registry_slot_pool_force_word(0U, 63U, 1U));
   EXPECT_FALSE(nalloc_registry_slot_pool_is_canonical(pool));
 }

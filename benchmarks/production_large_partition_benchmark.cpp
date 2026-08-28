@@ -13,7 +13,7 @@ void large_partition_ordinary(benchmark::State &state) {
   std::uint32_t chunk = 0U;
   for (auto _ : state) {
     (void)_;
-    bool ordinary = nalloc_large_partition_chunk_is_ordinary_checked(
+    bool ordinary = nalloc_large_partition_try_chunk_is_ordinary(
         profile, nalloc_chunk_id_make(chunk));
     benchmark::DoNotOptimize(ordinary);
     chunk = chunk + 7919U < limit ? chunk + 7919U : 0U;
@@ -29,7 +29,7 @@ void large_partition_route(benchmark::State &state) {
   for (auto _ : state) {
     (void)_;
     nalloc_large_partition_route route{};
-    auto kind = nalloc_large_partition_classify_checked(
+    auto kind = nalloc_large_partition_try_classify(
         profile, nalloc_chunk_id_make(partition.ordinary_chunk_count + offset),
         &route);
     benchmark::DoNotOptimize(kind);

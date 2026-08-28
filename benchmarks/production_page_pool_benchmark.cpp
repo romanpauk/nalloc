@@ -34,7 +34,7 @@ nalloc_vm_status benchmark_release(void *, nalloc_vm_region) {
 std::uintptr_t align_base(std::vector<std::byte> &storage,
                           std::size_t alignment) {
   std::uintptr_t result = 0U;
-  if (!nalloc_uintptr_align_up_checked(
+  if (!nalloc_uintptr_try_align_up(
           reinterpret_cast<std::uintptr_t>(storage.data()), alignment,
           &result)) {
     return 0U;
@@ -87,20 +87,20 @@ public:
     }
     if (warm) {
       nalloc_page_id page = nalloc_page_id_invalid();
-      return nalloc_page_pool_shard_allocate_run(&shard_, &backend_, &layout_,
-                                                 1U, &page) == NALLOC_VM_OK &&
-             nalloc_page_pool_shard_release_run_checked(&shard_, &layout_, page,
-                                                        1U);
+      return nalloc_page_pool_shard_allocate_range(&shard_, &backend_, &layout_,
+                                                   1U, &page) == NALLOC_VM_OK &&
+             nalloc_page_pool_shard_try_release_range(&shard_, &layout_, page,
+                                                      1U);
     }
     return true;
   }
 
   bool allocate_release(std::uint16_t count) {
     nalloc_page_id page = nalloc_page_id_invalid();
-    return nalloc_page_pool_shard_allocate_run(&shard_, &backend_, &layout_,
-                                               count, &page) == NALLOC_VM_OK &&
-           nalloc_page_pool_shard_release_run_checked(&shard_, &layout_, page,
-                                                      count);
+    return nalloc_page_pool_shard_allocate_range(
+               &shard_, &backend_, &layout_, count, &page) == NALLOC_VM_OK &&
+           nalloc_page_pool_shard_try_release_range(&shard_, &layout_, page,
+                                                    count);
   }
 
   nalloc_page_pool_shard &shard() { return shard_; }
@@ -155,10 +155,11 @@ void page_pool_first_open_synthetic_vm(benchmark::State &state) {
         BenchmarkPagePool::chunk_count);
     state.ResumeTiming();
     nalloc_page_id page = nalloc_page_id_invalid();
-    nalloc_vm_status status = initialized ? nalloc_page_pool_shard_allocate_run(
-                                                &pool.shard(), &pool.backend(),
-                                                &pool.layout(), 1U, &page)
-                                          : NALLOC_VM_SYSTEM_ERROR;
+    nalloc_vm_status status =
+        initialized
+            ? nalloc_page_pool_shard_allocate_range(
+                  &pool.shard(), &pool.backend(), &pool.layout(), 1U, &page)
+            : NALLOC_VM_SYSTEM_ERROR;
     benchmark::DoNotOptimize(status);
     benchmark::DoNotOptimize(page.value);
   }
@@ -176,12 +177,12 @@ void page_pool_first_open_platform_vm(benchmark::State &state) {
   uintptr_t record_page = 0U;
   nalloc_page_id first_geometry_page = nalloc_page_id_invalid();
   uintptr_t descriptor_page = 0U;
-  if (!nalloc_geometry_layout_chunk_record_checked(
+  if (!nalloc_geometry_layout_try_chunk_record(
           &layout, nalloc_chunk_id_make(0U), &record_page) ||
-      !nalloc_geometry_chunk_first_page_checked(
+      !nalloc_geometry_try_chunk_first_page(
           &layout.geometry, nalloc_chunk_id_make(0U), &first_geometry_page) ||
-      !nalloc_geometry_descriptor_checked(&layout.geometry, first_geometry_page,
-                                          &descriptor_page)) {
+      !nalloc_geometry_try_descriptor(&layout.geometry, first_geometry_page,
+                                      &descriptor_page)) {
     state.SkipWithError("platform metadata address reconstruction failed");
     static_cast<void>(nalloc_geometry_layout_release(backend, &layout));
     return;
@@ -196,8 +197,8 @@ void page_pool_first_open_platform_vm(benchmark::State &state) {
     state.ResumeTiming();
     nalloc_page_id page = nalloc_page_id_invalid();
     nalloc_vm_status status =
-        initialized ? nalloc_page_pool_shard_allocate_run(&shard, backend,
-                                                          &layout, 1U, &page)
+        initialized ? nalloc_page_pool_shard_allocate_range(&shard, backend,
+                                                            &layout, 1U, &page)
                     : NALLOC_VM_SYSTEM_ERROR;
     benchmark::DoNotOptimize(status);
     benchmark::DoNotOptimize(page.value);

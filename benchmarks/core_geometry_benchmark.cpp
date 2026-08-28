@@ -30,14 +30,13 @@ void core_descriptor_from_page(benchmark::State &state) {
   for (auto iteration : state) {
     static_cast<void>(iteration);
     const nalloc_page_id page_id = nalloc_page_id_make(value);
-    std::uintptr_t descriptor =
-        nalloc_geometry_descriptor_unchecked(&geometry, page_id);
+    std::uintptr_t descriptor = nalloc_geometry_descriptor(&geometry, page_id);
     benchmark::DoNotOptimize(descriptor);
     value = (value + 1U) & page_mask;
   }
 }
 
-void core_descriptor_from_address_checked(benchmark::State &state) {
+void core_descriptor_try_from_address(benchmark::State &state) {
   ensure_geometry();
   std::uint32_t value = 0U;
   constexpr std::uint32_t page_mask = (UINT32_C(1) << 30U) - 1U;
@@ -46,8 +45,8 @@ void core_descriptor_from_address_checked(benchmark::State &state) {
     const std::uintptr_t address =
         geometry.user_base + (static_cast<std::uintptr_t>(value) << 12U);
     std::uintptr_t descriptor = 0U;
-    bool valid = nalloc_geometry_descriptor_for_address_checked(
-        &geometry, address, &descriptor);
+    bool valid = nalloc_geometry_try_descriptor_for_address(&geometry, address,
+                                                            &descriptor);
     benchmark::DoNotOptimize(valid);
     benchmark::DoNotOptimize(descriptor);
     value = (value + 1U) & page_mask;
@@ -62,7 +61,7 @@ void core_shadow_dependency_chain(benchmark::State &state) {
   for (auto iteration : state) {
     static_cast<void>(iteration);
     std::uintptr_t descriptor =
-        nalloc_shadow_for_address_unchecked(&geometry.descriptors, address);
+        nalloc_shadow_for_address(&geometry.descriptors, address);
     benchmark::DoNotOptimize(descriptor);
     const std::uintptr_t next_page =
         ((descriptor - geometry.descriptor_base) / NALLOC_DESCRIPTOR_BYTES +
@@ -79,15 +78,15 @@ void core_page_id_to_address(benchmark::State &state) {
   constexpr std::uint32_t page_mask = (UINT32_C(1) << 30U) - 1U;
   for (auto iteration : state) {
     static_cast<void>(iteration);
-    std::uintptr_t address = nalloc_geometry_page_address_unchecked(
-        &geometry, nalloc_page_id_make(value));
+    std::uintptr_t address =
+        nalloc_geometry_page_address(&geometry, nalloc_page_id_make(value));
     benchmark::DoNotOptimize(address);
     value = (value + 1U) & page_mask;
   }
 }
 
 BENCHMARK(core_descriptor_from_page);
-BENCHMARK(core_descriptor_from_address_checked);
+BENCHMARK(core_descriptor_try_from_address);
 BENCHMARK(core_shadow_dependency_chain);
 BENCHMARK(core_page_id_to_address);
 

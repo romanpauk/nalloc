@@ -210,8 +210,9 @@ static uint64_t final_word_mask(uint16_t slots) {
   return valid_bits == 0U ? UINT64_MAX : (UINT64_C(1) << valid_bits) - 1U;
 }
 
-bool nalloc_slab_shape_search(uint32_t class_size, nalloc_shape_layout layout,
-                              nalloc_slab_shape *shape) {
+bool nalloc_small_slab_shape_search(uint32_t class_size,
+                                    nalloc_shape_layout layout,
+                                    nalloc_small_slab_shape *shape) {
   if (shape == NULL || class_size == 0U ||
       class_size > NALLOC_SIZE_CLASS_SMALL_LIMIT ||
       (layout != NALLOC_SHAPE_PACKED &&
@@ -219,7 +220,7 @@ bool nalloc_slab_shape_search(uint32_t class_size, nalloc_shape_layout layout,
     return false;
   }
   bool found = false;
-  nalloc_slab_shape best = {0};
+  nalloc_small_slab_shape best = {0};
   for (uint32_t pages = 1; pages <= NALLOC_SHAPE_MAX_PAGES; ++pages) {
     const uint32_t slab_bytes = pages * NALLOC_SHAPE_PAGE_BYTES;
     uint32_t slots = slab_bytes / class_size;

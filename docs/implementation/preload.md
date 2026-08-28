@@ -1,7 +1,7 @@
 # Phase 7 Linux preload bootstrap
 
-Status: constrained `libnalloc.so` with zero-default prepared small lanes and
-one prepared-run model for medium and variable-run large allocation,
+Status: constrained `libnalloc.so` with zero-default cached-slot small lanes and
+one slot-range model for medium and variable-slot large allocation,
 2026-08-27
 
 ## Change contract
@@ -28,7 +28,7 @@ Mutation and cache-line ownership:
   lines. The slot hint pays one RMW per registering thread, never per
   allocation.
 - Each registered thread exclusively mutates 480 bytes of initial-exec TLS:
-  the pointer-free 456-byte `nalloc_thread` state plus one 24-byte prepared
+  the pointer-free 456-byte `nalloc_thread` state plus one 24-byte active
   return lane. Existing isolated remote-return records remain the only shared
   free targets.
 - The process composition root lives in the DSO's private data mapping. Node,
@@ -53,15 +53,15 @@ Input dimensions and production ceilings:
 Common-path atomics, locks, OS calls, and payload accesses:
 
 - Local `malloc` first consumes a zero-safe class lane: size mapping, one TLS
-  active-reference load, one prepared-count decrement, one byte slot-ID load,
+  active-reference load, one cached-count decrement, one byte slot-ID load,
   and address arithmetic. It has no lifecycle-state branch, singleton atomic,
-  lock, or OS call on a prepared hit. Zero-filled unregistered TLS naturally
+  lock, or OS call on a cached hit. Zero-filled unregistered TLS naturally
   fails this attempt and reaches registration out of line.
 - A medium request then compares its page count with one owner-local remaining-
   range value. On a fit it advances the page-ID cursor, publishes one external
-  run-start descriptor, and constructs the address. Zero-filled medium state
+  slot-range descriptor, and constructs the address. Zero-filled medium state
   is exhausted without a registration branch; insufficient capacity or first
-  preparation transitions out of line. A prepared medium consume has no call,
+  preparation transitions out of line. A medium slot slab consume has no call,
   atomic, OS operation, or payload access.
 - A large request consumes an exact page-rounded run from one 20-byte
   owner-local `(next page, remaining pages, container, candidates, live)`
@@ -69,10 +69,10 @@ Common-path atomics, locks, OS calls, and payload accesses:
   adds bounded address rounding. A hit has no zone lookup, atomic, OS call,
   descriptor validation, or payload access. Exhaustion drains/selects at most
   four inactive containers before a fallible backing-container/VM transition.
-- Same-owner variable-run free updates only the start segment's owner bitmap;
+- Same-owner variable-slot free updates only the start segment's owner bitmap;
   cross-owner free performs one release OR in the separate remote line and
   does not access payload.
-- Same-owner `free` first consumes a prepared recent-slab lane. A miss consumes
+- Same-owner `free` first consumes a bound recent-slab lane. A miss consumes
   the slab's published dense page descriptor in an out-of-line route. Neither
   path has an atomic, lock, OS call, or payload access. Cross-owner slab free
   retains its one release bitmap RMW.
@@ -198,7 +198,7 @@ DSO `.text` grows from 85,852 to 86,268 bytes (+416, 0.48%); `.tbss` remains
 416 bytes and `.bss` remains 1,224 bytes. In the subsequent same-run allocator
 comparison, nalloc used 9.0% more cycles than jemalloc at batch 1 and 60.0% more
 at batch 1,024. The latter is traced to repeated exact page scans after the one
-per-class partial hint overflows. Direct active-slab and allocation-runtime
+per-class partial hint overflows. Direct small-slab-active and allocation-runtime
 pairs remain about 8 and 13 ns respectively, so the mechanism is not being
 replaced blindly. A proposed tiny/wide mapper split retired fewer instructions
 but did not reduce cycles and added code, so it was rejected.
@@ -245,14 +245,14 @@ non-active full-to-partial transition prepends a compact page ID to one
 complete owner-only chain. Later occupancy changes set a reorder bit; refill
 derives occupancy from only those candidates and density-orders them. Cold
 retirement finds the target before mutation and unlinks it directly after the
-checked retirement succeeds. Corrupt topology is rejected instead of causing
+validating retirement succeeds. Corrupt topology is rejected instead of causing
 an arena-wide reconstruction.
 
 Each slab now uses only four padding bytes for its encoded next ID. The change
 adds no TLS, BSS, mapped metadata, atomic operation, or payload access. The
 Release DSO is 89,052 bytes of `.text`, 416 bytes of `.tbss`, and 1,224 bytes
 of `.bss`: `.text` is 1,696 bytes (+1.9%) above the predecessor index. This
-cost removes the repeated checked descriptor scan that dominated several
+cost removes the repeated validating descriptor scan that dominated several
 larger-class preload workloads.
 
 Pinned measurements over five million allocation/free pairs reduced the
@@ -267,7 +267,7 @@ Raw commands, counters, predecessor timings, isolated reorder measurements,
 footprint, and limitations are recorded in
 [`benchmark-results/2026-08-25-preload-candidate-chain-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-candidate-chain-wsl2-aarch64.txt).
 
-## Prepared return epoch
+## Active return epoch
 
 The next iteration prepares data for repeated consumption instead of decoding
 the same structure after each allocation. `malloc` classifies a request once
@@ -281,7 +281,7 @@ class, anchor, owner, shape, or policy.
 One lane alone favors immediate/recent return but cannot represent a FIFO batch
 spanning several slabs. Growing a linear recent-slab array would increase TLS
 and add a search to every free. Instead, a miss consumes the immutable eight-
-byte page descriptor already prepared by slab publication. That O(1) fallback
+byte page descriptor already active by slab publication. That O(1) fallback
 is isolated in a 328-byte out-of-line function, keeping the 376-byte public
 `free` body and its lane-hit instruction footprint compact. Non-slab regime
 work remains in the generic out-of-line dispatcher.
@@ -289,7 +289,7 @@ work remains in the generic out-of-line dispatcher.
 On the same pinned WSL2 AArch64 workload and complete-candidate-chain baseline,
 seven-run arithmetic means are:
 
-| Request / live batch | Baseline cycles | Prepared cycles | Change |
+| Request / live batch | Baseline cycles | Active cycles | Change |
 |---|---:|---:|---:|
 | 64 / 1 | 279,029,887 | 192,701,900 | -30.9% |
 | 64 / 1,024 | 165,096,740 | 163,513,440 | -1.0% |
@@ -304,7 +304,7 @@ mimalloc/system. These remain narrow single-thread results, not a general
 ranking.
 
 The focused allocate/return Google Benchmark shows why both representations
-remain useful. Prepared power-of-two class medians improve from 5.94--6.19 ns
+remain useful. Active power-of-two class medians improve from 5.94--6.19 ns
 to 5.51--5.72 ns. Representative reciprocal classes are neutral to modestly
 faster at 5.88--5.98 ns because their generic multiply-high was already cheap;
 their larger benefit in the public path is removal of descriptor and owner
@@ -322,7 +322,7 @@ call, descriptor load, or payload access. Full commands, counters, rejected
 layouts, footprint, and limitations are recorded in
 [`benchmark-results/2026-08-25-preload-prepared-return-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-prepared-return-wsl2-aarch64.txt).
 
-## Zero-default prepared allocation epoch
+## Zero-default cached allocation epoch
 
 This checkpoint removes thread-lifecycle checks and bitmap mutation from
 the repeated small-allocation dependency chain. The C40 class table is followed
@@ -334,12 +334,12 @@ out-of-line transition.
 
 The existing 64-byte owner-local record now divides its 28 tail bytes into a
 23-byte slot-ID stack, one byte count, and the existing four-byte candidate
-link. A prepared hit decrements the count, loads one byte, computes the payload
-address, and returns. Empty prepared capacity extracts up to 23 slots from the
+link. A cached hit decrements the count, loads one byte, computes the payload
+address, and returns. Empty cached capacity extracts up to 23 slots from the
 backing bitmap out of line. Local free pushes while the stack has room; on full
 capacity it sets only the returned slot in the backing bitmap. It does not
-flush or repair the prepared stack. This preserves the rule that consumers use
-already prepared data until they actually need new data.
+flush or repair the slot cache. This preserves the rule that consumers use
+already active data until they actually need new data.
 
 The active table grows from 328 to 336 bytes because it holds 41 biased
 references instead of 40 raw IDs. `nalloc_thread` consequently grows from 416
@@ -350,7 +350,7 @@ extra sentinel avoids a separate medium/large branch before the failed attempt.
 Pinned GCC 16.2 Release `perf stat` arithmetic means over five million warmed
 allocation/free pairs are:
 
-| Request / live batch | Prepared-slot cycles | Prior prepared-return cycles |
+| Request / live batch | Cached-slot cycles | Prior active-return cycles |
 |---|---:|---:|
 | 64 / 1 | 105,125,141 | 192,701,900 |
 | 64 / 1,024 | 153,735,603 | 163,513,440 |
@@ -374,7 +374,7 @@ limitations are in
 An immediate follow-up measures every generated C40 class boundary at live
 batches 1 and 16 against the same-session system allocator, jemalloc, and
 mimalloc. Nalloc uses fewer cycles than the best alternative at all 40 batch-1
-sizes, by 12.7--63.7%. This shows that the repeated prepared hit remains cheap
+sizes, by 12.7--63.7%. This shows that the repeated cached hit remains cheap
 even for upper classes: payload size does not itself lengthen that path.
 
 Batch 16 gives a different result. Nalloc beats the best alternative only at
@@ -383,7 +383,7 @@ ahead of the system allocator and mimalloc through 14,336 bytes, but its first
 large cliff appears at 2,048 bytes, where the generated slab shape drops from
 at least 16 slots to 12. At 16,384 bytes and above, a slab holds one slot and
 nalloc also falls behind the system allocator and mimalloc. The counters track
-repeated active-slab transitions as slot count falls, not the arithmetic
+repeated small-slab-active transitions as slot count falls, not the arithmetic
 allocation hit. The next optimization must therefore prepare enough upper-
 class allocation capacity per transition or make a transition substantially
 cheaper; it must not add lifecycle or regime branches to the common hit.
@@ -395,7 +395,7 @@ The final 440-test development, 439-test ASan+UBSan, and 439-test TSan suites
 pass. Dependency-aware clang-tidy, clang-format, dependency-free Release,
 MinGW Windows x64, and GCC/Clang Release assembly gates also pass.
 
-## Prepared medium epoch
+## Active medium epoch
 
 The current production checkpoint adds one eight-byte `(next page ID,
 remaining pages)` record after the small active table. The first medium request
@@ -412,34 +412,34 @@ ceilings. The unified variable-large record adds only 20 bytes, making the
 current ceilings 456 and 480 bytes while keeping the small and medium hot
 offsets unchanged.
 The prior fixed-stride numbers remain historical experiment evidence in
-[prepared-span.md](prepared-span.md); they do not measure the variable-run
+[span-history.md](span-history.md); they do not measure the variable-slot
 production implementation and must not be used as its result. Equivalent
 Release comparison, hot assembly, `.text`, RSS, fault, and mixed-size evidence
-for the variable-run implementation remains required. See
-[prepared-medium-range.md](prepared-medium-range.md) and
-[unit-slab.md](unit-slab.md).
+for the variable-slot implementation remains required. See
+[medium-slots.md](medium-slots.md) and
+[slab.md](slab.md).
 
 ## Variable-run large epoch
 
 The current public `malloc` body page-rounds a large request and attempts the
-same prepared-run pattern as medium against a distinct 20-byte large record.
+same slot-range pattern as medium against a distinct 20-byte large record.
 Zero TLS naturally has an exhausted container reference; first use and ordinary
 exhaustion share the out-of-line transition without testing registration state.
-The prepared hit consumes exact pages, publishes one external run-start
-descriptor, and reconstructs the address. Returned holes are not checked or
-repaired until the prepared tail cannot satisfy a request.
+The cached hit consumes exact pages, publishes one external slot-range
+descriptor, and reconstructs the address. Returned holes are not inspected or
+repaired until the active tail cannot satisfy a request.
 
 The same-owner public free path mirrors medium's exact LIFO case: if the
 described run ends at the active large cursor, it rewinds the cursor and retires
 the external start descriptor immediately. The next identical allocation then
-uses the same prepared address. Older local returns still publish one ordinary
+uses the same active address. Older local returns still publish one ordinary
 returned-start bit, and remote frees still publish one release OR; neither is
 read on an allocation hit.
 
-The former fixed-cell checkpoint measured a noisy WSL2 batch-one median of
+The former fixed-slot checkpoint measured a noisy WSL2 batch-one median of
 22.6 ns/pair at 1,048,577 bytes and added 304 TLS bytes. Those results describe
 retired code and are retained only as comparison history. The current record
-adds 20 bytes over the post-medium thread state, and the old fixed-cell/direct
+adds 20 bytes over the post-medium thread state, and the old fixed-slot/direct
 production APIs, dispatch, tests, and benchmark have been removed. New Release
 assembly, `.text`, latency, RSS, fault, and mixed-size measurements are required
 before accepting the replacement. Historical raw output remains in
@@ -447,17 +447,17 @@ before accepting the replacement. Historical raw output remains in
 
 ## Next performance checkpoints
 
-1. Measure the variable-run medium epoch against the historical fixed-stride
+1. Measure the variable-slot medium epoch against the historical fixed-stride
    and baseline paths at exact-size, mixed-size, rollover, and returned-hole
    workloads. Reject it if the extra descriptor store or full-chunk commitment
    loses the cycles/RSS/fault objective.
 2. Add multithread local scaling and producer/consumer remote-free child
    workloads, then compare system, jemalloc, mimalloc, and TCMalloc when it is
    locally available.
-3. Test prepared capacity/representation against randomized and realistic size
+3. Test cached capacity/representation against randomized and realistic size
    and lifetime distributions; retain a class-specific variant only when both
    cycles and metadata working set justify it.
-4. Measure variable-run large containers at prepared hit, exhaustion, inactive
+4. Measure variable-slot large containers at cached hit, exhaustion, inactive
    reuse, cross-thread return, RSS, and fault boundaries. Compare exact-size
    containers with the current `max(request, 16 MiB)` backing policy and tune
    only with cycle and physical-working-set evidence. The batch-one owner-LIFO

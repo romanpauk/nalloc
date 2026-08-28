@@ -70,7 +70,7 @@ BENCHMARK_DEFINE_F(ManifestPlaneFixture, resolve_unready)
 
 BENCHMARK_REGISTER_F(ManifestPlaneFixture, resolve_unready);
 
-BENCHMARK_DEFINE_F(ManifestPlaneFixture, checked_location)
+BENCHMARK_DEFINE_F(ManifestPlaneFixture, try_location)
 (benchmark::State &state) {
   if (!ready_) {
     state.SkipWithError("manifest-plane setup failed");
@@ -81,14 +81,14 @@ BENCHMARK_DEFINE_F(ManifestPlaneFixture, checked_location)
   for (auto iteration : state) {
     static_cast<void>(iteration);
     std::uintptr_t address = 0U;
-    bool mapped = nalloc_geometry_layout_manifest_record_checked(&layout_, slot,
-                                                                 &address);
+    bool mapped =
+        nalloc_geometry_layout_try_manifest_record(&layout_, slot, &address);
     benchmark::DoNotOptimize(mapped);
     benchmark::DoNotOptimize(address);
   }
 }
 
-BENCHMARK_REGISTER_F(ManifestPlaneFixture, checked_location)
+BENCHMARK_REGISTER_F(ManifestPlaneFixture, try_location)
     ->ArgName("last")
     ->Arg(0)
     ->Arg(1);

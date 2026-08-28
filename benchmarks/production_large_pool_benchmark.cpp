@@ -62,7 +62,7 @@ public:
   void TearDown(const benchmark::State &) override {
     const nalloc_large_zone_id zone = nalloc_large_zone_id_make(0U);
     for (std::size_t index = 0U; index < held_count_; ++index) {
-      benchmark::DoNotOptimize(nalloc_large_pool_release_extent_checked(
+      benchmark::DoNotOptimize(nalloc_large_pool_try_release_extent(
           &pool_, zone, held_[index].group, held_[index].page));
     }
     if (nalloc_large_pool_has_reservation(&pool_)) {
@@ -99,7 +99,7 @@ BENCHMARK_DEFINE_F(LargePoolFixture, claim_release)(benchmark::State &state) {
         &pool_, nalloc_large_zone_id_make(0U), nalloc_large_group_id_make(0U),
         hint, &group, &extent, &page);
     bool released =
-        claimed && nalloc_large_pool_release_extent_checked(
+        claimed && nalloc_large_pool_try_release_extent(
                        &pool_, nalloc_large_zone_id_make(0U), group, page);
     benchmark::DoNotOptimize(released);
     hint = nalloc_extent_id_make(

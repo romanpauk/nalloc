@@ -34,7 +34,7 @@ int main(void) {
   const nalloc_vm_backend *const backend = nalloc_vm_platform_backend();
   nalloc_geometry_layout layout = {0};
   nalloc_node_pool pool = {0};
-  nalloc_slab_density_policy density[NALLOC_SIZE_CLASS_COUNT] = {{0}};
+  nalloc_small_slab_density_policy density[NALLOC_SIZE_CLASS_COUNT] = {{0}};
   nalloc_small_runtime runtime = {0};
   nalloc_thread owner = {0};
   nalloc_thread peer = {0};
@@ -68,7 +68,7 @@ int main(void) {
     const nalloc_size_class_record *const record =
         nalloc_size_class_record_for(nalloc_class_id_make(value));
     const uint16_t slots = nalloc_size_class_slot_count(record);
-    density[value] = (nalloc_slab_density_policy){
+    density[value] = (nalloc_small_slab_density_policy){
         (uint16_t)((slots * UINT16_C(3) + UINT16_C(3)) / UINT16_C(4)), false,
         0U};
   }
@@ -86,27 +86,26 @@ int main(void) {
   object_live = true;
 
   /* Warm the exact metadata-only route/drain and observation paths. */
-  nalloc_small_deallocate_routed_unchecked(&peer, &layout, object);
+  nalloc_small_deallocate_routed(&peer, &layout, object);
   object_live = false;
-  if (nalloc_small_allocate_refill_unchecked(
-          &runtime, &owner, NALLOC_SIZE_CLASS_SMALL_LIMIT, &object)
+  if (nalloc_small_allocate_transition(&runtime, &owner,
+                                       NALLOC_SIZE_CLASS_SMALL_LIMIT, &object)
           .outcome != NALLOC_SMALL_OK) {
     fprintf(stderr, "cold-payload warmup drain failed\n");
     goto cleanup;
   }
   object_live = true;
 
-  const nalloc_page_id page =
-      nalloc_geometry_page_id_unchecked(&layout.geometry, object);
+  const nalloc_page_id page = nalloc_geometry_page_id(&layout.geometry, object);
   const uintptr_t descriptor_address =
-      nalloc_geometry_descriptor_unchecked(&layout.geometry, page);
+      nalloc_geometry_descriptor(&layout.geometry, page);
   const nalloc_page_descriptor descriptor =
       *(const nalloc_page_descriptor *)descriptor_address;
   const nalloc_class_id size_class =
       nalloc_page_descriptor_slab_class(descriptor);
-  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
+  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk(
       page, nalloc_page_descriptor_slab_anchor(descriptor));
-  slab_base = nalloc_geometry_page_address_unchecked(&layout.geometry, anchor);
+  slab_base = nalloc_geometry_page_address(&layout.geometry, anchor);
   slab_bytes =
       nalloc_size_class_slab_bytes(nalloc_size_class_record_for(size_class));
   payload = (nalloc_discard_region){
@@ -126,7 +125,7 @@ int main(void) {
   if (!nalloc_fault_count_read(&before)) {
     goto cleanup;
   }
-  nalloc_small_deallocate_routed_unchecked(&peer, &layout, object);
+  nalloc_small_deallocate_routed(&peer, &layout, object);
   object_live = false;
   if (!nalloc_fault_count_read(&after) ||
       !observe_operation(before, after, &payload, &remote)) {
@@ -137,8 +136,8 @@ int main(void) {
   if (!nalloc_fault_count_read(&before)) {
     goto cleanup;
   }
-  if (nalloc_small_allocate_refill_unchecked(
-          &runtime, &owner, NALLOC_SIZE_CLASS_SMALL_LIMIT, &reused)
+  if (nalloc_small_allocate_transition(&runtime, &owner,
+                                       NALLOC_SIZE_CLASS_SMALL_LIMIT, &reused)
           .outcome != NALLOC_SMALL_OK) {
     fprintf(stderr, "cold-payload owner-drain observation failed\n");
     goto cleanup;
@@ -188,7 +187,7 @@ int main(void) {
 
 cleanup:
   if (object_live && owner.state == NALLOC_THREAD_REGISTERED) {
-    nalloc_small_deallocate_unchecked(&owner, &layout, object);
+    nalloc_small_deallocate(&owner, &layout, object);
   }
   if (peer.state == NALLOC_THREAD_REGISTERED) {
     (void)nalloc_thread_close(&runtime, &peer);

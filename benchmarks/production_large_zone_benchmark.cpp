@@ -23,7 +23,7 @@ void large_zone_map(benchmark::State &state) {
   for (auto iteration : state) {
     static_cast<void>(iteration);
     auto zone = nalloc_large_zone_id_invalid();
-    bool mapped = nalloc_large_zone_map_checked(size, 4096U, &zone);
+    bool mapped = nalloc_large_zone_try_map(size, 4096U, &zone);
     benchmark::DoNotOptimize(mapped);
     benchmark::DoNotOptimize(zone.value);
     size += 4096U;
@@ -46,8 +46,7 @@ void large_zone_claim_release(benchmark::State &state) {
     auto page = nalloc_page_id_invalid();
     bool claimed =
         nalloc_large_zone_group_try_claim(group, hint, &extent, &page);
-    bool released =
-        claimed && nalloc_large_zone_group_release_checked(group, page);
+    bool released = claimed && nalloc_large_zone_try_group_release(group, page);
     benchmark::DoNotOptimize(released);
     hint = nalloc_extent_id_make(static_cast<std::uint16_t>(
         (extent.value + 1U) % NALLOC_LARGE_ZONE_GROUP_CAPACITY));
@@ -70,8 +69,7 @@ void large_zone_independent_groups(benchmark::State &state) {
     auto page = nalloc_page_id_invalid();
     bool claimed =
         nalloc_large_zone_group_try_claim(group, hint, &extent, &page);
-    bool released =
-        claimed && nalloc_large_zone_group_release_checked(group, page);
+    bool released = claimed && nalloc_large_zone_try_group_release(group, page);
     benchmark::DoNotOptimize(released);
     hint = nalloc_extent_id_make(static_cast<std::uint16_t>(
         (extent.value + 1U) % NALLOC_LARGE_ZONE_GROUP_CAPACITY));
@@ -97,8 +95,7 @@ void large_zone_shared_group(benchmark::State &state) {
     auto page = nalloc_page_id_invalid();
     bool claimed =
         nalloc_large_zone_group_try_claim(group, hint, &extent, &page);
-    bool released =
-        claimed && nalloc_large_zone_group_release_checked(group, page);
+    bool released = claimed && nalloc_large_zone_try_group_release(group, page);
     benchmark::DoNotOptimize(released);
     hint = nalloc_extent_id_make(static_cast<std::uint16_t>(
         (extent.value + 1U) % NALLOC_LARGE_ZONE_GROUP_CAPACITY));
@@ -117,8 +114,7 @@ void large_zone_shared_group_same_cursor(benchmark::State &state) {
     auto page = nalloc_page_id_invalid();
     bool claimed = nalloc_large_zone_group_try_claim(
         group, nalloc_extent_id_make(0U), &extent, &page);
-    bool released =
-        claimed && nalloc_large_zone_group_release_checked(group, page);
+    bool released = claimed && nalloc_large_zone_try_group_release(group, page);
     benchmark::DoNotOptimize(released);
   }
 }

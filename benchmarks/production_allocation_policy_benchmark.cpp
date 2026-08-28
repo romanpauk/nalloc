@@ -25,7 +25,7 @@ void allocation_policy_random_small(benchmark::State &state) {
         random_state,
         static_cast<std::size_t>(NALLOC_SIZE_CLASS_SMALL_LIMIT - 1U));
     nalloc_allocation_route route =
-        nalloc_allocation_policy_route_unchecked(policy, request, 16U);
+        nalloc_allocation_policy_route(policy, request, 16U);
     benchmark::DoNotOptimize(route);
   }
 }
@@ -42,7 +42,7 @@ void allocation_policy_random_alignment(benchmark::State &state) {
     const std::size_t alignment = std::size_t{1U} << static_cast<unsigned int>(
                                       (random_state >> 27U) % 13U);
     nalloc_allocation_route route =
-        nalloc_allocation_policy_route_unchecked(policy, request, alignment);
+        nalloc_allocation_policy_route(policy, request, alignment);
     benchmark::DoNotOptimize(route);
   }
 }
@@ -53,7 +53,7 @@ void allocation_policy_fixed_small(benchmark::State &state) {
   for (auto iteration : state) {
     static_cast<void>(iteration);
     nalloc_allocation_route route =
-        nalloc_allocation_policy_route_unchecked(policy, 64U, 16U);
+        nalloc_allocation_policy_route(policy, 64U, 16U);
     benchmark::DoNotOptimize(route);
   }
 }
@@ -64,7 +64,7 @@ void allocation_policy_fixed_overaligned(benchmark::State &state) {
   for (auto iteration : state) {
     static_cast<void>(iteration);
     nalloc_allocation_route route =
-        nalloc_allocation_policy_route_unchecked(policy, 33U, 64U);
+        nalloc_allocation_policy_route(policy, 33U, 64U);
     benchmark::DoNotOptimize(route);
   }
 }
@@ -78,7 +78,7 @@ void allocation_policy_mixed_regime(benchmark::State &state) {
   std::size_t index = 0U;
   for (auto iteration : state) {
     static_cast<void>(iteration);
-    nalloc_allocation_route route = nalloc_allocation_policy_route_unchecked(
+    nalloc_allocation_route route = nalloc_allocation_policy_route(
         policy, requests[index], index == 1U ? 4096U : 16U);
     benchmark::DoNotOptimize(route);
     index = (index + 1U) & 7U;

@@ -175,8 +175,8 @@ static uint8_t nalloc_word_find_first_run(uint64_t free_bits,
 }
 
 static bool
-nalloc_chunk_page_bitmap_find_run(const nalloc_chunk_page_bitmap *bitmap,
-                                  uint16_t page_count, uint16_t *first_page) {
+nalloc_chunk_page_bitmap_find_range(const nalloc_chunk_page_bitmap *bitmap,
+                                    uint16_t page_count, uint16_t *first_page) {
   uint16_t carried_suffix = 0U;
   for (uint8_t word = 0U; word < bitmap->word_count; ++word) {
     const uint8_t prefix = bitmap->free_prefix_by_word[word];
@@ -199,8 +199,8 @@ nalloc_chunk_page_bitmap_find_run(const nalloc_chunk_page_bitmap *bitmap,
   return false;
 }
 
-static uint64_t nalloc_page_run_word_mask(uint16_t first_page,
-                                          uint16_t page_count, uint8_t word) {
+static uint64_t nalloc_page_range_word_mask(uint16_t first_page,
+                                            uint16_t page_count, uint8_t word) {
   const uint16_t word_first = (uint16_t)((uint16_t)word * UINT16_C(64));
   const uint16_t run_end = (uint16_t)(first_page + page_count);
   const uint16_t begin = first_page > word_first ? first_page : word_first;
@@ -211,15 +211,15 @@ static uint64_t nalloc_page_run_word_mask(uint16_t first_page,
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
-bool nalloc_chunk_page_bitmap_allocate_run(nalloc_chunk_page_bitmap *bitmap,
-                                           uint16_t page_count,
-                                           nalloc_chunk_page_id *first_page) {
+bool nalloc_chunk_page_bitmap_allocate_range(nalloc_chunk_page_bitmap *bitmap,
+                                             uint16_t page_count,
+                                             nalloc_chunk_page_id *first_page) {
   if (!nalloc_chunk_page_bitmap_can_allocate(bitmap, page_count) ||
       first_page == NULL) {
     return false;
   }
   uint16_t first = 0U;
-  if (!nalloc_chunk_page_bitmap_find_run(bitmap, page_count, &first)) {
+  if (!nalloc_chunk_page_bitmap_find_range(bitmap, page_count, &first)) {
     return false;
   }
   const uint8_t first_word = (uint8_t)(first / UINT16_C(64));
@@ -227,16 +227,16 @@ bool nalloc_chunk_page_bitmap_allocate_run(nalloc_chunk_page_bitmap *bitmap,
       (uint8_t)((first + page_count - UINT16_C(1)) / UINT16_C(64));
   for (uint8_t word = first_word; word <= last_word; ++word) {
     bitmap->free_words[word] &=
-        ~nalloc_page_run_word_mask(first, page_count, word);
+        ~nalloc_page_range_word_mask(first, page_count, word);
   }
   nalloc_chunk_page_bitmap_update_range(bitmap, first_word, last_word);
   *first_page = nalloc_chunk_page_id_make(first);
   return true;
 }
 
-bool nalloc_chunk_page_bitmap_claim_run_checked(
-    nalloc_chunk_page_bitmap *bitmap, nalloc_chunk_page_id first_page,
-    uint16_t page_count) {
+bool nalloc_chunk_page_bitmap_try_claim_range(nalloc_chunk_page_bitmap *bitmap,
+                                              nalloc_chunk_page_id first_page,
+                                              uint16_t page_count) {
   if (bitmap == NULL || !nalloc_chunk_page_id_is_valid(first_page) ||
       page_count == 0U || first_page.value >= bitmap->valid_page_count ||
       page_count > (uint16_t)(bitmap->valid_page_count - first_page.value)) {
@@ -247,20 +247,20 @@ bool nalloc_chunk_page_bitmap_claim_run_checked(
       (uint8_t)((first_page.value + page_count - UINT16_C(1)) / UINT16_C(64));
   for (uint8_t word = first_word; word <= last_word; ++word) {
     const uint64_t mask =
-        nalloc_page_run_word_mask(first_page.value, page_count, word);
+        nalloc_page_range_word_mask(first_page.value, page_count, word);
     if ((bitmap->free_words[word] & mask) != mask) {
       return false;
     }
   }
   for (uint8_t word = first_word; word <= last_word; ++word) {
     bitmap->free_words[word] &=
-        ~nalloc_page_run_word_mask(first_page.value, page_count, word);
+        ~nalloc_page_range_word_mask(first_page.value, page_count, word);
   }
   nalloc_chunk_page_bitmap_update_range(bitmap, first_word, last_word);
   return true;
 }
 
-bool nalloc_chunk_page_bitmap_release_run_checked(
+bool nalloc_chunk_page_bitmap_try_release_range(
     nalloc_chunk_page_bitmap *bitmap, nalloc_chunk_page_id first_page,
     uint16_t page_count) {
   if (bitmap == NULL || !nalloc_chunk_page_id_is_valid(first_page) ||
@@ -273,20 +273,20 @@ bool nalloc_chunk_page_bitmap_release_run_checked(
       (uint8_t)((first_page.value + page_count - UINT16_C(1)) / UINT16_C(64));
   for (uint8_t word = first_word; word <= last_word; ++word) {
     const uint64_t mask =
-        nalloc_page_run_word_mask(first_page.value, page_count, word);
+        nalloc_page_range_word_mask(first_page.value, page_count, word);
     if ((bitmap->free_words[word] & mask) != 0U) {
       return false;
     }
   }
   for (uint8_t word = first_word; word <= last_word; ++word) {
     bitmap->free_words[word] |=
-        nalloc_page_run_word_mask(first_page.value, page_count, word);
+        nalloc_page_range_word_mask(first_page.value, page_count, word);
   }
   nalloc_chunk_page_bitmap_update_range(bitmap, first_word, last_word);
   return true;
 }
 
-bool nalloc_chunk_page_bitmap_run_is_allocated(
+bool nalloc_chunk_page_bitmap_range_is_allocated(
     const nalloc_chunk_page_bitmap *bitmap, nalloc_chunk_page_id first_page,
     uint16_t page_count) {
   if (bitmap == NULL || !nalloc_chunk_page_id_is_valid(first_page) ||
@@ -299,7 +299,7 @@ bool nalloc_chunk_page_bitmap_run_is_allocated(
       (uint8_t)((first_page.value + page_count - UINT16_C(1)) / UINT16_C(64));
   for (uint8_t word = first_word; word <= last_word; ++word) {
     const uint64_t mask =
-        nalloc_page_run_word_mask(first_page.value, page_count, word);
+        nalloc_page_range_word_mask(first_page.value, page_count, word);
     if ((bitmap->free_words[word] & mask) != 0U) {
       return false;
     }

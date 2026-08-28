@@ -101,9 +101,9 @@ static inline size_t nalloc_allocation_policy_medium_limit(
 /* Requires a canonical policy, nonzero size through the generated production
  * ceiling, and power-of-two alignment through that ceiling. These bounds prove
  * every rounding addition and the uint32_t page-count narrowing below. */
-static inline nalloc_allocation_route nalloc_allocation_policy_route_unchecked(
-    const nalloc_allocation_policy_record *policy, size_t size,
-    size_t alignment) {
+static inline nalloc_allocation_route
+nalloc_allocation_policy_route(const nalloc_allocation_policy_record *policy,
+                               size_t size, size_t alignment) {
   if (size <= NALLOC_SIZE_CLASS_SMALL_LIMIT &&
       alignment <= NALLOC_ALLOCATION_POLICY_MAX_ALIGNMENT) {
     const size_t effective_alignment =
@@ -138,11 +138,11 @@ static inline nalloc_allocation_route nalloc_allocation_policy_route_unchecked(
 }
 
 NALLOC_NOINLINE NALLOC_COLD const nalloc_allocation_policy_record *
-nalloc_allocation_policy_record_checked(nalloc_allocation_policy_id policy);
+nalloc_allocation_policy_try_record(nalloc_allocation_policy_id policy);
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_allocation_policy_record_is_canonical(
     const nalloc_allocation_policy_record *policy);
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_route
-nalloc_allocation_policy_route_checked(
+nalloc_allocation_policy_try_route(
     const nalloc_allocation_policy_record *policy, size_t page_size,
     size_t size, size_t alignment);
 

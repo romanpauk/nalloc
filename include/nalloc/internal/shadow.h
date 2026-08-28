@@ -31,16 +31,16 @@ bool nalloc_shadow_configure(nalloc_shadow_config config,
                              nalloc_shadow_mapper *mapper);
 
 static inline uintptr_t
-nalloc_shadow_for_address_unchecked(const nalloc_shadow_mapper *mapper,
-                                    uintptr_t address) {
+nalloc_shadow_for_address(const nalloc_shadow_mapper *mapper,
+                          uintptr_t address) {
   const uintptr_t index =
       (address - mapper->payload_base) >> mapper->granule_shift;
   return mapper->shadow_base + index * (uintptr_t)mapper->entry_bytes;
 }
 
 static inline bool
-nalloc_shadow_for_address_checked(const nalloc_shadow_mapper *mapper,
-                                  uintptr_t address, uintptr_t *shadow) {
+nalloc_shadow_try_for_address(const nalloc_shadow_mapper *mapper,
+                              uintptr_t address, uintptr_t *shadow) {
   if (mapper == NULL || shadow == NULL || address < mapper->payload_base) {
     return false;
   }
@@ -48,13 +48,13 @@ nalloc_shadow_for_address_checked(const nalloc_shadow_mapper *mapper,
   if (offset >= mapper->payload_bytes) {
     return false;
   }
-  *shadow = nalloc_shadow_for_address_unchecked(mapper, address);
+  *shadow = nalloc_shadow_for_address(mapper, address);
   return true;
 }
 
 static inline bool
-nalloc_shadow_for_index_checked(const nalloc_shadow_mapper *mapper,
-                                uintptr_t index, uintptr_t *shadow) {
+nalloc_shadow_try_for_index(const nalloc_shadow_mapper *mapper, uintptr_t index,
+                            uintptr_t *shadow) {
   if (mapper == NULL || shadow == NULL || index >= mapper->entry_count) {
     return false;
   }
@@ -63,8 +63,8 @@ nalloc_shadow_for_index_checked(const nalloc_shadow_mapper *mapper,
 }
 
 static inline bool
-nalloc_shadow_index_for_address_checked(const nalloc_shadow_mapper *mapper,
-                                        uintptr_t address, uintptr_t *index) {
+nalloc_shadow_try_index_for_address(const nalloc_shadow_mapper *mapper,
+                                    uintptr_t address, uintptr_t *index) {
   if (mapper == NULL || index == NULL || address < mapper->payload_base) {
     return false;
   }

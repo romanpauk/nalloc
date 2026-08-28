@@ -84,7 +84,7 @@ TEST(SizeClass, DerivesExactBoundedSlotQuotients) {
   }
 }
 
-TEST(SizeClass, CheckedSlotMappingAcceptsOnlyExactObjectStarts) {
+TEST(SizeClass, TrySlotMappingAcceptsOnlyExactObjectStarts) {
   constexpr std::uintptr_t slab_base = std::uintptr_t{0x10000000};
   for (std::uint8_t index = 0U; index < NALLOC_SIZE_CLASS_COUNT; ++index) {
     const nalloc_class_id size_class = nalloc_class_id_make(index);
@@ -96,37 +96,36 @@ TEST(SizeClass, CheckedSlotMappingAcceptsOnlyExactObjectStarts) {
       const std::uintptr_t address =
           slab_base + static_cast<std::uintptr_t>(expected) * class_size;
       nalloc_slot_id slot = nalloc_slot_id_invalid();
-      ASSERT_TRUE(nalloc_size_class_slot_checked(size_class, slab_base, address,
-                                                 &slot));
+      ASSERT_TRUE(
+          nalloc_size_class_try_slot(size_class, slab_base, address, &slot));
       EXPECT_EQ(slot.value, expected);
       if (class_size > 1U) {
-        EXPECT_FALSE(nalloc_size_class_slot_checked(size_class, slab_base,
-                                                    address + 1U, &slot));
+        EXPECT_FALSE(nalloc_size_class_try_slot(size_class, slab_base,
+                                                address + 1U, &slot));
       }
     }
   }
 
   nalloc_slot_id slot = nalloc_slot_id_invalid();
-  EXPECT_FALSE(nalloc_size_class_slot_checked(
-      nalloc_class_id_make(0U), slab_base, slab_base - 1U, &slot));
-  EXPECT_FALSE(nalloc_size_class_slot_checked(
+  EXPECT_FALSE(nalloc_size_class_try_slot(nalloc_class_id_make(0U), slab_base,
+                                          slab_base - 1U, &slot));
+  EXPECT_FALSE(nalloc_size_class_try_slot(
       nalloc_class_id_make(0U), slab_base,
       slab_base + NALLOC_SIZE_CLASS_PAGE_BYTES, &slot));
-  EXPECT_FALSE(nalloc_size_class_slot_checked(
-      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT), slab_base, slab_base,
-      &slot));
-  EXPECT_FALSE(nalloc_size_class_slot_checked(nalloc_class_id_make(0U),
-                                              slab_base, slab_base, nullptr));
+  EXPECT_FALSE(
+      nalloc_size_class_try_slot(nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT),
+                                 slab_base, slab_base, &slot));
+  EXPECT_FALSE(nalloc_size_class_try_slot(nalloc_class_id_make(0U), slab_base,
+                                          slab_base, nullptr));
 }
 
 TEST(SizeClass, ColdValidationRejectsCorruptRecordsAndIds) {
-  EXPECT_EQ(nalloc_size_class_record_checked(nalloc_class_id_make(0U)),
+  EXPECT_EQ(nalloc_size_class_try_record(nalloc_class_id_make(0U)),
             &nalloc_size_class_records[0]);
-  EXPECT_EQ(nalloc_size_class_record_checked(
+  EXPECT_EQ(nalloc_size_class_try_record(
                 nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT)),
             nullptr);
-  EXPECT_EQ(nalloc_size_class_record_checked(nalloc_class_id_invalid()),
-            nullptr);
+  EXPECT_EQ(nalloc_size_class_try_record(nalloc_class_id_invalid()), nullptr);
   EXPECT_FALSE(nalloc_size_class_record_is_canonical(nullptr));
 
   nalloc_size_class_record corrupt = nalloc_size_class_records[12];

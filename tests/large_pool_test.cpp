@@ -125,8 +125,8 @@ TEST(LargePool, FreezesProfileCeilingsAndGuardedSizes) {
     std::uint16_t groups = 0U;
     std::size_t usable = 0U;
     std::size_t reservation = 0U;
-    ASSERT_TRUE(nalloc_large_pool_sizes_checked(
-        page_size, page_size, profile, &groups, &usable, &reservation));
+    ASSERT_TRUE(nalloc_large_pool_try_sizes(page_size, page_size, profile,
+                                            &groups, &usable, &reservation));
     EXPECT_EQ(groups, expected_groups[profile]);
     EXPECT_EQ(usable, expected_usable[profile]);
     EXPECT_EQ(reservation, expected_reservation[profile]);
@@ -134,11 +134,11 @@ TEST(LargePool, FreezesProfileCeilingsAndGuardedSizes) {
   std::uint16_t groups = 0U;
   std::size_t usable = 0U;
   std::size_t reservation = 0U;
-  EXPECT_FALSE(nalloc_large_pool_sizes_checked(0U, page_size, 0U, &groups,
-                                               &usable, &reservation));
-  EXPECT_FALSE(nalloc_large_pool_sizes_checked(
-      page_size, page_size, NALLOC_LARGE_PARTITION_PROFILE_COUNT, &groups,
-      &usable, &reservation));
+  EXPECT_FALSE(nalloc_large_pool_try_sizes(0U, page_size, 0U, &groups, &usable,
+                                           &reservation));
+  EXPECT_FALSE(nalloc_large_pool_try_sizes(page_size, page_size,
+                                           NALLOC_LARGE_PARTITION_PROFILE_COUNT,
+                                           &groups, &usable, &reservation));
   EXPECT_EQ(sizeof(nalloc_large_pool_directory),
             NALLOC_LARGE_POOL_DIRECTORY_BYTES);
   EXPECT_EQ(sizeof(nalloc_large_pool), NALLOC_LARGE_POOL_HANDLE_BYTES);
@@ -183,7 +183,7 @@ TEST(LargePool, BootstrapsEveryGeneratedGroupBeforePublishing) {
     const auto &zone = components.directory->zones[index];
     EXPECT_EQ(zone.first_group, flattened);
     std::uint16_t expected = 0U;
-    ASSERT_TRUE(nalloc_large_partition_group_count_checked(
+    ASSERT_TRUE(nalloc_large_partition_try_group_count(
         NALLOC_GEOMETRY_G16, nalloc_large_zone_id_make(index), &expected));
     EXPECT_EQ(zone.group_count, expected);
     flattened = static_cast<std::uint16_t>(flattened + expected);
@@ -213,9 +213,9 @@ TEST(LargePool, ClaimsAcrossGroupsAndReleasesExactAnchors) {
     EXPECT_EQ(groups[index].value, index < 256U ? 0U : 1U);
   }
   for (std::size_t index = 0U; index < pages.size(); ++index) {
-    EXPECT_TRUE(nalloc_large_pool_release_extent_checked(
-        &pool, zone, groups[index], pages[index]));
-    EXPECT_FALSE(nalloc_large_pool_release_extent_checked(
+    EXPECT_TRUE(nalloc_large_pool_try_release_extent(&pool, zone, groups[index],
+                                                     pages[index]));
+    EXPECT_FALSE(nalloc_large_pool_try_release_extent(
         &pool, zone, groups[index], pages[index]));
   }
   EXPECT_EQ(nalloc_large_pool_release(&backend, &pool), NALLOC_VM_OK);
@@ -251,8 +251,8 @@ TEST(LargePool, ExhaustsACompleteZoneWithoutDuplicateClaims) {
   EXPECT_FALSE(nalloc_extent_id_is_valid(unchanged_extent));
   EXPECT_FALSE(nalloc_page_id_is_valid(unchanged_page));
   for (std::size_t index = 0U; index < extent_count; ++index) {
-    EXPECT_TRUE(nalloc_large_pool_release_extent_checked(
-        &pool, zone, groups[index], pages[index]));
+    EXPECT_TRUE(nalloc_large_pool_try_release_extent(&pool, zone, groups[index],
+                                                     pages[index]));
   }
   EXPECT_EQ(nalloc_large_pool_release(&backend, &pool), NALLOC_VM_OK);
 }
@@ -306,8 +306,8 @@ TEST(LargePool, ConcurrentClaimsRemainUniqueAcrossGroupBoundary) {
   }
   EXPECT_FALSE(failed.load(std::memory_order_relaxed));
   for (std::size_t index = 0U; index < pages.size(); ++index) {
-    EXPECT_TRUE(nalloc_large_pool_release_extent_checked(
-        &pool, zone, groups[index], pages[index]));
+    EXPECT_TRUE(nalloc_large_pool_try_release_extent(&pool, zone, groups[index],
+                                                     pages[index]));
   }
   EXPECT_TRUE(nalloc_large_pool_is_canonical(&pool));
   EXPECT_EQ(nalloc_large_pool_release(&backend, &pool), NALLOC_VM_OK);

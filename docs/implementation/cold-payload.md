@@ -81,5 +81,5 @@ Raw environment, commands, observations, and PMU diagnostics are in
 ## Next boundary
 
 Phase 4 is complete. The historical first Phase 5 exact-run composition was
-later removed. Current prepared medium uses the same payload-free return
-invariant through isolated unit-slab bitmaps; see [unit-slab.md](unit-slab.md).
+later removed. Current medium slot slab uses the same payload-free return
+invariant through isolated slab bitmaps; see [slab.md](slab.md).

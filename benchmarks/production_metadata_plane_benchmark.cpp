@@ -93,7 +93,7 @@ void geometry_lifecycle_record(benchmark::State &state) {
   for (auto iteration : state) {
     static_cast<void>(iteration);
     std::uintptr_t record = 0U;
-    bool mapped = nalloc_geometry_layout_lifecycle_record_checked(
+    bool mapped = nalloc_geometry_layout_try_lifecycle_record(
         &layout, nalloc_chunk_id_make(chunk), &record);
     benchmark::DoNotOptimize(mapped);
     benchmark::DoNotOptimize(record);
@@ -109,7 +109,7 @@ void geometry_commit_location(benchmark::State &state) {
     const std::uintptr_t target =
         layout.bases[NALLOC_GEOMETRY_REGION_CHUNK] + page * page_size;
     nalloc_geometry_commit_location location{};
-    bool mapped = nalloc_geometry_layout_commit_location_checked(
+    bool mapped = nalloc_geometry_layout_try_commit_location(
         &layout, NALLOC_GEOMETRY_REGION_CHUNK, target, &location);
     benchmark::DoNotOptimize(mapped);
     benchmark::DoNotOptimize(location);

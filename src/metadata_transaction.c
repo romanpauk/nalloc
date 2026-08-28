@@ -16,7 +16,7 @@ static bool nalloc_metadata_transaction_range_is_valid(uintptr_t address,
   uintptr_t end = 0U;
   return address != 0U && nalloc_size_is_power_of_two(bytes) &&
          address % bytes == 0U &&
-         nalloc_uintptr_range_end_checked(address, bytes, &end);
+         nalloc_uintptr_try_range_end(address, bytes, &end);
 }
 
 static nalloc_metadata_transaction_result

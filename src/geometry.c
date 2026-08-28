@@ -8,8 +8,8 @@ static bool address_ranges_are_separate(uintptr_t first_base,
                                         uintptr_t second_bytes) {
   uintptr_t first_end = 0U;
   uintptr_t second_end = 0U;
-  return nalloc_uintptr_add_checked(first_base, first_bytes, &first_end) &&
-         nalloc_uintptr_add_checked(second_base, second_bytes, &second_end) &&
+  return nalloc_uintptr_try_add(first_base, first_bytes, &first_end) &&
+         nalloc_uintptr_try_add(second_base, second_bytes, &second_end) &&
          !nalloc_uintptr_ranges_overlap(first_base, first_end, second_base,
                                         second_end);
 }
@@ -35,8 +35,8 @@ bool nalloc_shadow_configure(nalloc_shadow_config config,
   const uintptr_t entry_count =
       (uintptr_t)config.payload_bytes >> config.granule_shift;
   uintptr_t shadow_bytes = 0U;
-  if (!nalloc_uintptr_multiply_checked(
-          entry_count, (uintptr_t)config.entry_bytes, &shadow_bytes) ||
+  if (!nalloc_uintptr_try_multiply(entry_count, (uintptr_t)config.entry_bytes,
+                                   &shadow_bytes) ||
       !address_ranges_are_separate(config.payload_base,
                                    (uintptr_t)config.payload_bytes,
                                    config.shadow_base, shadow_bytes)) {

@@ -203,11 +203,11 @@ TEST(NodePool, BootstrapsGuardedPlanesBeforePublishingComponents) {
             NALLOC_CHUNK_CLAIM_DIRECTORY_CLAIMED);
   EXPECT_EQ(chunk.value, 2U * NALLOC_CHUNK_CLAIM_CAPACITY);
   EXPECT_EQ(claimed_group, 0U);
-  EXPECT_TRUE(nalloc_chunk_claim_directory_release_checked(
+  EXPECT_TRUE(nalloc_chunk_claim_directory_try_release(
       components.claim_directory, components.claim_groups,
       components.group_count, chunk));
   EXPECT_TRUE(
-      nalloc_registry_slot_pool_release_checked(components.slot_pool, slot));
+      nalloc_registry_slot_pool_try_release(components.slot_pool, slot));
   EXPECT_TRUE(nalloc_node_pool_is_canonical(&pool, &layout));
 
   EXPECT_EQ(nalloc_node_pool_release(&backend, &pool), NALLOC_VM_OK);
@@ -378,21 +378,21 @@ TEST(NodePool, SkipsAPageWhoseIndependentBootstrapOwnerIsPaused) {
 TEST(NodePool, ChecksCeilingSizesDimensionsCorruptionAndOutputs) {
   std::size_t usable = 0U;
   std::size_t reservation = 0U;
-  ASSERT_TRUE(nalloc_node_pool_sizes_checked(
-      page_size, page_size, NALLOC_CHUNK_CLAIM_DIRECTORY_CAPACITY, &usable,
-      &reservation));
+  ASSERT_TRUE(nalloc_node_pool_try_sizes(page_size, page_size,
+                                         NALLOC_CHUNK_CLAIM_DIRECTORY_CAPACITY,
+                                         &usable, &reservation));
   EXPECT_EQ(usable, 2105344U);
   EXPECT_EQ(reservation, 2113536U);
-  ASSERT_TRUE(nalloc_node_pool_sizes_checked(
-      65536U, 65536U, NALLOC_CHUNK_CLAIM_DIRECTORY_CAPACITY, &usable,
-      &reservation));
+  ASSERT_TRUE(nalloc_node_pool_try_sizes(65536U, 65536U,
+                                         NALLOC_CHUNK_CLAIM_DIRECTORY_CAPACITY,
+                                         &usable, &reservation));
   EXPECT_EQ(usable, 2162688U);
   EXPECT_EQ(reservation, 2293760U);
   EXPECT_FALSE(
-      nalloc_node_pool_sizes_checked(0U, page_size, 1U, &usable, &reservation));
-  EXPECT_FALSE(nalloc_node_pool_sizes_checked(page_size, page_size, 0U, &usable,
-                                              &reservation));
-  EXPECT_FALSE(nalloc_node_pool_sizes_checked(
+      nalloc_node_pool_try_sizes(0U, page_size, 1U, &usable, &reservation));
+  EXPECT_FALSE(nalloc_node_pool_try_sizes(page_size, page_size, 0U, &usable,
+                                          &reservation));
+  EXPECT_FALSE(nalloc_node_pool_try_sizes(
       page_size, page_size, NALLOC_CHUNK_CLAIM_DIRECTORY_CAPACITY + 1U, &usable,
       &reservation));
 

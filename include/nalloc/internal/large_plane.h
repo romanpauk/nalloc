@@ -11,10 +11,10 @@ extern "C" {
 
 #if defined(__cplusplus)
 static_assert(NALLOC_LARGE_HEAD_RECORD_BYTES ==
-              NALLOC_GEOMETRY_RUN_RECORD_BYTES);
+              NALLOC_GEOMETRY_PAGE_RANGE_RECORD_BYTES);
 #else
 _Static_assert(NALLOC_LARGE_HEAD_RECORD_BYTES ==
-                   NALLOC_GEOMETRY_RUN_RECORD_BYTES,
+                   NALLOC_GEOMETRY_PAGE_RANGE_RECORD_BYTES,
                "large heads share the allocation-head shadow stride");
 #endif
 

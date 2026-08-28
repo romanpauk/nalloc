@@ -66,8 +66,8 @@ TEST(ChunkClaim, ClaimsEveryBoundarySizedGroupInCircularOrder) {
 
     for (std::uint16_t local = 0U; local < chunk_count; ++local) {
       const nalloc_chunk_id chunk = nalloc_chunk_id_make(first_chunk + local);
-      EXPECT_TRUE(nalloc_chunk_claim_group_release_checked(group, chunk));
-      EXPECT_FALSE(nalloc_chunk_claim_group_release_checked(group, chunk));
+      EXPECT_TRUE(nalloc_chunk_claim_group_try_release(group, chunk));
+      EXPECT_FALSE(nalloc_chunk_claim_group_try_release(group, chunk));
     }
     ASSERT_TRUE(nalloc_chunk_claim_group_snapshot_read(group, &snapshot));
     EXPECT_EQ(snapshot.available_count, chunk_count);
@@ -115,7 +115,7 @@ TEST(ChunkClaim, MatchesDeterministicRandomCircularModel) {
       }
     } else {
       const bool expected = !available[candidate];
-      EXPECT_EQ(nalloc_chunk_claim_group_release_checked(
+      EXPECT_EQ(nalloc_chunk_claim_group_try_release(
                     group, nalloc_chunk_id_make(first_chunk + candidate)),
                 expected);
       if (expected) {
@@ -196,7 +196,7 @@ TEST(ChunkClaim, ConcurrentClaimsAreUniqueAndCrossThreadReturnsAreComplete) {
     releasers[thread] = std::thread([&, thread] {
       for (std::uint32_t local = static_cast<std::uint32_t>(thread);
            local < NALLOC_CHUNK_CLAIM_CAPACITY; local += thread_count) {
-        if (!nalloc_chunk_claim_group_release_checked(
+        if (!nalloc_chunk_claim_group_try_release(
                 group, nalloc_chunk_id_make(first_chunk + local))) {
           release_failed.store(true, std::memory_order_relaxed);
         }
@@ -247,7 +247,7 @@ TEST(ChunkClaim, ConcurrentClaimReleaseChurnLosesNoChunk) {
           failed.store(true, std::memory_order_relaxed);
         }
         if (occupants[local].fetch_sub(1U, std::memory_order_relaxed) != 1U ||
-            !nalloc_chunk_claim_group_release_checked(group, claimed)) {
+            !nalloc_chunk_claim_group_try_release(group, claimed)) {
           failed.store(true, std::memory_order_relaxed);
           return;
         }
@@ -291,14 +291,14 @@ TEST(ChunkClaim, RejectsInvalidGeometryAndOperations) {
   EXPECT_FALSE(nalloc_chunk_claim_group_try_claim(group, 0U, nullptr));
   EXPECT_FALSE(nalloc_chunk_claim_group_try_claim(group, 65U, &output));
   EXPECT_EQ(output.value, UINT32_C(123));
-  EXPECT_FALSE(nalloc_chunk_claim_group_release_checked(
+  EXPECT_FALSE(nalloc_chunk_claim_group_try_release(
       nullptr, nalloc_chunk_id_make(first_chunk)));
-  EXPECT_FALSE(nalloc_chunk_claim_group_release_checked(
+  EXPECT_FALSE(nalloc_chunk_claim_group_try_release(
       group, nalloc_chunk_id_make(first_chunk - 1U)));
-  EXPECT_FALSE(nalloc_chunk_claim_group_release_checked(
+  EXPECT_FALSE(nalloc_chunk_claim_group_try_release(
       group, nalloc_chunk_id_make(first_chunk + 65U)));
-  EXPECT_FALSE(nalloc_chunk_claim_group_release_checked(
-      group, nalloc_chunk_id_invalid()));
+  EXPECT_FALSE(
+      nalloc_chunk_claim_group_try_release(group, nalloc_chunk_id_invalid()));
   EXPECT_FALSE(nalloc_chunk_claim_group_snapshot_read(nullptr, nullptr));
   EXPECT_FALSE(nalloc_chunk_claim_group_snapshot_read(group, nullptr));
   EXPECT_FALSE(nalloc_chunk_claim_group_is_canonical(nullptr));

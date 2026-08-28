@@ -177,7 +177,7 @@ The guarded mappings and fake-backend-tested VM transaction are complete and
 recorded in [metadata-plane.md](metadata-plane.md). Their top-level claim and
 owner-local integration is recorded in [page-arena.md](page-arena.md).
 Descriptor publication is implemented in
-[descriptor-publication.md](descriptor-publication.md), and current unit-slab
-head/return state in [unit-slab.md](unit-slab.md). Owner recovery is recorded in
+[descriptor-publication.md](descriptor-publication.md), and current slab
+head/return state in [slab.md](slab.md). Owner recovery is recorded in
 [owner-recovery.md](owner-recovery.md). Guarded manifest placement and production
 recovery resolution are implemented in [manifest-plane.md](manifest-plane.md).

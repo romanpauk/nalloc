@@ -3,7 +3,7 @@
 Date: 2026-08-24
 
 Status: implemented through chunk ownership, local page ranges, slab descriptor
-publication, isolated unit-slab ranges, and dense-chunk huge-page preference;
+publication, isolated slab ranges, and dense-chunk huge-page preference;
 NUMA placement and reclamation policy remain
 
 ## Boundary and ownership
@@ -199,5 +199,5 @@ assembly notes are in
 The owner registry, abandoned-domain set, and compact
 [owned-chunk manifest](owned-chunk-manifest.md) are integrated by stable-domain
 recovery. Prepared medium uses the arena's isolated-chunk operations and
-descriptor-before-bitmap retirement through the current unit-slab mechanism.
+descriptor-before-bitmap retirement through the current slab mechanism.
 Guarded manifest placement and payload commitment remain separate boundaries.

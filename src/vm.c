@@ -11,7 +11,7 @@ bool nalloc_vm_backend_is_complete(const nalloc_vm_backend *backend) {
 static bool nalloc_vm_range_is_valid(uintptr_t address, size_t bytes) {
   uintptr_t end = 0U;
   return address != 0U && bytes != 0U &&
-         nalloc_uintptr_range_end_checked(address, bytes, &end);
+         nalloc_uintptr_try_range_end(address, bytes, &end);
 }
 
 static bool nalloc_vm_info_is_canonical(nalloc_vm_info info) {
@@ -127,16 +127,15 @@ nalloc_vm_status nalloc_vm_advise_huge(const nalloc_vm_backend *backend,
   return backend->advise_huge(backend->context, address, bytes, mode);
 }
 
-bool nalloc_vm_huge_page_range_checked(uintptr_t address, size_t bytes,
-                                       size_t huge_page_size,
-                                       nalloc_vm_region *interior) {
+bool nalloc_vm_try_huge_page_range(uintptr_t address, size_t bytes,
+                                   size_t huge_page_size,
+                                   nalloc_vm_region *interior) {
   uintptr_t end = 0U;
   uintptr_t aligned_begin = 0U;
   if (interior == NULL || address == 0U || bytes == 0U ||
       !nalloc_size_is_power_of_two(huge_page_size) ||
-      !nalloc_uintptr_range_end_checked(address, bytes, &end) ||
-      !nalloc_uintptr_align_up_checked(address, huge_page_size,
-                                       &aligned_begin)) {
+      !nalloc_uintptr_try_range_end(address, bytes, &end) ||
+      !nalloc_uintptr_try_align_up(address, huge_page_size, &aligned_begin)) {
     return false;
   }
   const uintptr_t mask = (uintptr_t)huge_page_size - (uintptr_t)1U;

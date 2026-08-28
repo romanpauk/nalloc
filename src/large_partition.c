@@ -32,15 +32,15 @@ static nalloc_large_partition_route nalloc_large_partition_invalid_route(void) {
 }
 
 const nalloc_large_partition_record *
-nalloc_large_partition_record_checked(nalloc_geometry_profile profile) {
+nalloc_large_partition_try_record(nalloc_geometry_profile profile) {
   return profile < NALLOC_LARGE_PARTITION_PROFILE_COUNT
              ? nalloc_large_partition_record_for(profile)
              : NULL;
 }
 
 const nalloc_large_partition_zone_span *
-nalloc_large_partition_zone_span_checked(nalloc_geometry_profile profile,
-                                         nalloc_large_zone_id zone) {
+nalloc_large_partition_try_zone_span(nalloc_geometry_profile profile,
+                                     nalloc_large_zone_id zone) {
   if (profile >= NALLOC_LARGE_PARTITION_PROFILE_COUNT ||
       !nalloc_large_zone_id_is_valid(zone) ||
       zone.value >= NALLOC_LARGE_ZONE_COUNT) {
@@ -74,7 +74,7 @@ bool nalloc_large_partition_is_canonical(
   for (uint8_t index = 0U; index < NALLOC_LARGE_ZONE_COUNT; ++index) {
     const nalloc_large_zone_id zone = nalloc_large_zone_id_make(index);
     const nalloc_large_zone_record *const zone_record =
-        nalloc_large_zone_record_checked(zone);
+        nalloc_large_zone_try_record(zone);
     const nalloc_large_partition_zone_span *const expected_span =
         &nalloc_large_partition_zone_spans[profile][index];
     const nalloc_large_partition_zone_span *const span = &spans[index];
@@ -101,25 +101,25 @@ bool nalloc_large_partition_is_canonical(
   return true;
 }
 
-bool nalloc_large_partition_chunk_is_ordinary_checked(
+bool nalloc_large_partition_try_chunk_is_ordinary(
     nalloc_geometry_profile profile, nalloc_chunk_id chunk) {
   const nalloc_large_partition_record *const partition =
-      nalloc_large_partition_record_checked(profile);
+      nalloc_large_partition_try_record(profile);
   return partition != NULL && nalloc_chunk_id_is_valid(chunk) &&
          chunk.value < partition->chunk_count &&
-         nalloc_large_partition_chunk_is_ordinary_unchecked(partition, chunk);
+         nalloc_large_partition_chunk_is_ordinary(partition, chunk);
 }
 
 nalloc_large_partition_chunk_kind
-nalloc_large_partition_classify_checked(nalloc_geometry_profile profile,
-                                        nalloc_chunk_id chunk,
-                                        nalloc_large_partition_route *route) {
+nalloc_large_partition_try_classify(nalloc_geometry_profile profile,
+                                    nalloc_chunk_id chunk,
+                                    nalloc_large_partition_route *route) {
   if (route == NULL) {
     return NALLOC_LARGE_PARTITION_CHUNK_INVALID;
   }
   *route = nalloc_large_partition_invalid_route();
   const nalloc_large_partition_record *const partition =
-      nalloc_large_partition_record_checked(profile);
+      nalloc_large_partition_try_record(profile);
   if (partition == NULL || !nalloc_chunk_id_is_valid(chunk) ||
       chunk.value >= partition->chunk_count) {
     return NALLOC_LARGE_PARTITION_CHUNK_INVALID;
@@ -163,11 +163,11 @@ nalloc_large_partition_classify_checked(nalloc_geometry_profile profile,
   return NALLOC_LARGE_PARTITION_CHUNK_LARGE;
 }
 
-bool nalloc_large_partition_group_count_checked(nalloc_geometry_profile profile,
-                                                nalloc_large_zone_id zone,
-                                                uint16_t *group_count) {
+bool nalloc_large_partition_try_group_count(nalloc_geometry_profile profile,
+                                            nalloc_large_zone_id zone,
+                                            uint16_t *group_count) {
   const nalloc_large_partition_zone_span *const span =
-      nalloc_large_partition_zone_span_checked(profile, zone);
+      nalloc_large_partition_try_zone_span(profile, zone);
   if (span == NULL || group_count == NULL) {
     return false;
   }
@@ -181,18 +181,17 @@ bool nalloc_large_partition_group_count_checked(nalloc_geometry_profile profile,
   return true;
 }
 
-bool nalloc_large_partition_group_config_checked(
+bool nalloc_large_partition_try_group_config(
     nalloc_geometry_profile profile, nalloc_large_zone_id zone,
     nalloc_large_group_id group, nalloc_large_partition_group_config *config) {
   const nalloc_large_partition_zone_span *const span =
-      nalloc_large_partition_zone_span_checked(profile, zone);
+      nalloc_large_partition_try_zone_span(profile, zone);
   const nalloc_large_zone_record *const zone_record =
-      nalloc_large_zone_record_checked(zone);
+      nalloc_large_zone_try_record(zone);
   uint16_t group_count = 0U;
   if (span == NULL || zone_record == NULL || config == NULL ||
       !nalloc_large_group_id_is_valid(group) ||
-      !nalloc_large_partition_group_count_checked(profile, zone,
-                                                  &group_count) ||
+      !nalloc_large_partition_try_group_count(profile, zone, &group_count) ||
       group.value >= group_count) {
     return false;
   }

@@ -479,7 +479,7 @@ TEST(MetadataPlanePlatform, CommitsStateThenLifecycleWithRealVm) {
     GTEST_SKIP() << "platform address space cannot host G1";
   }
   std::uintptr_t lifecycle = 0U;
-  ASSERT_TRUE(nalloc_geometry_layout_lifecycle_record_checked(
+  ASSERT_TRUE(nalloc_geometry_layout_try_lifecycle_record(
       &layout, nalloc_chunk_id_make(0U), &lifecycle));
   const nalloc_metadata_transaction_result result =
       nalloc_metadata_page_ensure(&layout, NALLOC_GEOMETRY_REGION_LIFECYCLE,

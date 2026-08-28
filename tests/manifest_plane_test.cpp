@@ -165,9 +165,9 @@ TEST(ManifestPlane, FailureAtEachLevelQuarantinesOnlyItsExactCommitUnit) {
     const nalloc_vm_backend backend = manifest_plane_backend(vm);
     uintptr_t address = 0U;
     ASSERT_TRUE(
-        nalloc_geometry_layout_manifest_record_checked(&layout, 0U, &address));
+        nalloc_geometry_layout_try_manifest_record(&layout, 0U, &address));
     nalloc_geometry_commit_location location{};
-    ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+    ASSERT_TRUE(nalloc_geometry_layout_try_commit_location(
         &layout, NALLOC_GEOMETRY_REGION_MANIFEST, address, &location));
     auto *const unchanged = reinterpret_cast<nalloc_owned_chunk_manifest *>(
         storage.manifests.data() + NALLOC_OWNED_CHUNK_MANIFEST_BYTES);

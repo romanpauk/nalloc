@@ -1,4 +1,4 @@
-# Compact active-slab policy
+# Compact small-slab-active policy
 
 Date: 2026-08-25
 
@@ -8,7 +8,7 @@ active-exhaustion remote drain, and bounded non-active remote polling
 
 ## Boundary and ownership
 
-`nalloc_active_slab_table` is owner-thread state containing one biased compact-
+`nalloc_small_slab_active_table` is owner-thread state containing one biased compact-
 reference array, one compact-ID array, and one packed policy word:
 
 ```text
@@ -21,7 +21,7 @@ total                               336 bytes
 
 It stores no metadata pointer, payload pointer, object cache, counter, lock, or
 atomic object. The small runtime places this table first in its pointer-free
-456-byte `nalloc_thread` state beside one eight-byte prepared-medium record,
+456-byte `nalloc_thread` state beside one eight-byte active-medium record,
 one 20-byte variable-large record, the 80-byte owner domain, and an eight-byte
 bounded claim/lifecycle tail.
 Different threads' states must not share a cache line.
@@ -33,7 +33,7 @@ links, and selected slab's local bitmap. Remote writers modify only the
 separate atomic return record. Local allocation and free use no atomic, lock,
 global mutation, OS call, tree/hash lookup, or payload access.
 
-Each 64-byte external local bitmap record contains a 23-byte prepared slot-ID
+Each 64-byte external local bitmap record contains a 23-byte cached slot-ID
 batch plus four policy bytes. Those final four bytes hold one owner-only encoded
 next page ID:
 
@@ -70,12 +70,12 @@ active = active_reference[class]
 if active is zero: transition
 anchor = active - 1
 local = local_base + anchor * 64
-if local.prepared_count is zero: transition
-slot = local.prepared_slots[--local.prepared_count]
+if local.cached_count is zero: transition
+slot = local.cached_slots[--local.cached_count]
 return user_base + anchor * page_size + slot * class_size
 ```
 
-Prepared-batch exhaustion first transitions out of line to extract up to 23
+Active-batch exhaustion first transitions out of line to extract up to 23
 backing-bitmap slots. Total local exhaustion then invokes the existing class-
 specific slab refill. Registration, regime selection, remote polling, VM
 allocation, and slab creation stay out of line. A replacement reference is
@@ -110,7 +110,7 @@ neither path supplies eligible capacity. Sparse fallback remains an explicit
 caller policy after logical arena exhaustion.
 
 Known-empty retirement first finds the target and predecessor in the bounded
-owner chain without mutation. It then runs the existing checked slab
+owner chain without mutation. It then runs the existing validating slab
 retirement. Only after that succeeds does it splice the target from the chain
 and clear a matching active ID. The post-retirement splice is infallible
 owner-only metadata mutation; a failed slab retirement preserves every
@@ -147,7 +147,7 @@ pages/owned chunk                512
 candidate-chain ceiling        4,096
 availability buckets             257
 persistent owner policy bytes     336
-semantic prepared bytes/record     24
+semantic active bytes/record     24
 semantic policy bytes/record        4
 additional mapped bytes             0
 reorder stack bytes             2,056
@@ -155,13 +155,13 @@ reorder stack bytes             2,056
 
 Reorder is `O(candidates + 256)` and cold arbitrary unlink is
 `O(candidates)`. Ordered selection is O(1). Active allocation is one biased
-reference load, one prepared-count decrement, one byte slot load, and address
+reference load, one cached-count decrement, one byte slot load, and address
 arithmetic. Same-owner free has no atomics;
 cross-owner free remains one release bitmap RMW and does not touch this chain.
 
 The predecessor implementation rebuilt the index by scanning 512--4,096 page
 descriptors whenever multiple transition hints collided. A pinned release
-profile attributed about 80% of a 4-KiB/batch-16 workload to those checked
+profile attributed about 80% of a 4-KiB/batch-16 workload to those validating
 mapping/descriptor probes. The complete-chain design removes that work:
 
 | Preload workload | Predecessor wall time | Complete chain wall time |
@@ -183,25 +183,25 @@ preserve the measured refill win and should first target the remaining
 one-slot-class instruction count rather than add another recovery structure.
 
 The obsolete exact arena scan remains available to tests and benchmarks as a
-diagnostic oracle, but lives in a separate archive object. Checked allocation
+diagnostic oracle, but lives in a separate archive object. Validating allocation
 adapters used only by tests/untrusted internal callers are separate as well.
 Production active policy references neither object, removing 1,024 aligned
-`.text` bytes from `libnalloc.so`; the production checked-free boundary remains.
+`.text` bytes from `libnalloc.so`; the production validating-free boundary remains.
 
-The biased-reference/prepared-slot checkpoint had 336 policy bytes, 424
+The biased-reference/cached-slot checkpoint had 336 policy bytes, 424
 explicit thread bytes, and 448 preload TLS bytes. Its 440 development, 439
 ASan+UBSan, and 439 TSan tests pass, as do formatting, dependency-aware tidy,
 dependency-free Release, and MinGW cross-build gates. Its allocator comparison
 and current footprint are recorded separately because they measure the public
 `malloc`/`free` path rather than candidate-chain policy in isolation. The
-The later prepared-medium record produced 432/456 bytes. The current
+The later active-medium record produced 432/456 bytes. The current
 variable-large record makes the thread/preload values 456/480 bytes without
 changing this table.
 
 Pinned allocator comparisons at the complete-chain checkpoint still showed
 important gaps: nalloc won the narrow 64-byte/batch-1,024 cycle measurement,
 but jemalloc remained faster for the measured 4-KiB and one-slot 16/32-KiB
-batches. The later prepared-slot epoch changes those narrow results without
+batches. The later cached-slot epoch changes those narrow results without
 establishing general allocator superiority.
 Environment, commands, counters, and limitations are recorded in
 [`benchmark-results/2026-08-25-preload-candidate-chain-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-candidate-chain-wsl2-aarch64.txt).
@@ -213,5 +213,5 @@ Current entry-path evidence is in
 The next scaling checkpoint adds multithread local and producer/consumer
 remote-free preload workloads. Batch-size and realistic-distribution evidence
 must determine whether all classes keep the 23-slot representation or whether
-some use a smaller prepared batch/direct bitmap consume path. Larger slab shapes
+some use a smaller slot cache/direct bitmap consume path. Larger slab shapes
 for one-/few-slot upper classes remain a separate RSS/fragmentation experiment.

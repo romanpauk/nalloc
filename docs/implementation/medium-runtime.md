@@ -2,14 +2,14 @@
 
 Date: 2026-08-25
 
-Status: archived exact-page-run Phase 5 checkpoint. Its allocator policy and
-runtime entry points were removed after production medium converged on prepared
+Status: archived exact-page-range Phase 5 checkpoint. Its allocator policy and
+runtime entry points were removed after production medium converged on the shared slab
 variable spans, 2026-08-26.
 
 The mechanisms below remain historical evidence for the generic page arena,
 run head, descriptor span, and returned-run components. They are not a second
 production medium allocator. Current medium behavior is specified in
-[prepared-medium-range.md](prepared-medium-range.md).
+[medium-slots.md](medium-slots.md).
 
 ## Boundary
 
@@ -42,7 +42,7 @@ The owner-only path performs these ordered steps:
    through the injected backend.
 7. Release-activate the run head with the stable owner token, exact page count,
    usable size, native alignment, and committed/whole-span-zero flags.
-8. Publish the immutable external page-run descriptor span last.
+8. Publish the immutable external page-range descriptor span last.
 9. Invoke the cold best-effort huge-page hook; its ordinary not-full check is
    O(1), and its result cannot change allocation success.
 10. Return the arithmetically reconstructed payload base.

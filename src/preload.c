@@ -30,7 +30,7 @@ typedef struct {
 
 typedef struct {
   nalloc_thread thread;
-  nalloc_slab_return_lane return_lane;
+  nalloc_small_slab_return_lane return_lane;
 } nalloc_preload_thread_context;
 
 _Static_assert(sizeof(unsigned int) == sizeof(uint32_t),
@@ -42,7 +42,7 @@ _Static_assert(sizeof(nalloc_preload_atomic_line) == NALLOC_CACHE_LINE_BYTES,
 _Static_assert(_Alignof(nalloc_preload_atomic_line) == NALLOC_CACHE_LINE_BYTES,
                "shared preload words remain cache-line aligned");
 _Static_assert(offsetof(nalloc_preload_thread_context, thread) == 0U,
-               "prepared preload state preserves the small-thread base");
+               "preload state preserves the small-thread base");
 _Static_assert(sizeof(nalloc_preload_thread_context) == 480U,
                "preload adds one 24-byte return lane to compact thread state");
 
@@ -90,7 +90,7 @@ NALLOC_NOINLINE static nalloc_thread *nalloc_current_thread_slow(void) {
     if (!nalloc_thread_initialize(thread)) {
       return NULL;
     }
-    nalloc_slab_return_lane_initialize(&nalloc_tls.return_lane);
+    nalloc_small_slab_return_lane_initialize(&nalloc_tls.return_lane);
   }
   if (thread->state != NALLOC_THREAD_INACTIVE) {
     return NULL;
@@ -125,12 +125,11 @@ nalloc_preload_pointer_owned_by(const nalloc_process_runtime *runtime,
     return false;
   }
   // The public pointer boundary intentionally converts representation to the
-  // allocator's unsigned address domain before checked geometry arithmetic.
+  // allocator's unsigned address domain before validating geometry arithmetic.
   // NOLINTBEGIN(performance-no-int-to-ptr)
   const uintptr_t address = (uintptr_t)pointer;
   // NOLINTEND(performance-no-int-to-ptr)
-  return nalloc_geometry_page_id_checked(&runtime->layout.geometry, address,
-                                         page);
+  return nalloc_geometry_try_page_id(&runtime->layout.geometry, address, page);
 }
 
 static nalloc_process_runtime *nalloc_preload_ready_process(void) {
@@ -143,25 +142,25 @@ static nalloc_process_runtime *nalloc_preload_ready_process(void) {
 static void nalloc_preload_prepare_return_lane(
     nalloc_thread *thread, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, uintptr_t address) {
-  nalloc_slab_return_lane *const lane = &nalloc_tls.return_lane;
-  if (nalloc_slab_return_lane_contains(lane, address)) {
+  nalloc_small_slab_return_lane *const lane = &nalloc_tls.return_lane;
+  if (nalloc_small_slab_return_lane_contains(lane, address)) {
     return;
   }
   const nalloc_page_id active =
-      nalloc_active_slab_page_unchecked(&thread->active, size_class);
+      nalloc_small_slab_active_page(&thread->active, size_class);
   if (!nalloc_page_id_is_valid(active)) {
     return;
   }
-  nalloc_slab_return_lane_prepare_unchecked(lane, layout, size_class, active);
+  nalloc_small_slab_return_lane_bind(lane, layout, size_class, active);
 }
 
 static void nalloc_preload_prepare_return_address(nalloc_thread *thread,
                                                   uintptr_t address) {
   const nalloc_geometry_layout *const layout = &nalloc_preload_runtime.layout;
   const nalloc_page_id page =
-      nalloc_geometry_page_id_unchecked(&layout->geometry, address);
+      nalloc_geometry_page_id(&layout->geometry, address);
   const uintptr_t descriptor_address =
-      nalloc_geometry_descriptor_unchecked(&layout->geometry, page);
+      nalloc_geometry_descriptor(&layout->geometry, page);
   // Successful allocation publication proves this external page accessible.
   // NOLINTBEGIN(performance-no-int-to-ptr)
   const nalloc_page_descriptor descriptor =
@@ -174,14 +173,15 @@ static void nalloc_preload_prepare_return_address(nalloc_thread *thread,
       thread, layout, nalloc_page_descriptor_slab_class(descriptor), address);
 }
 
-NALLOC_NOINLINE static void nalloc_preload_deallocate_page_unchecked(
-    nalloc_thread *thread, uintptr_t address, nalloc_page_id page) {
-  if (nalloc_allocation_try_deallocate_slab_page_unchecked(
+NALLOC_NOINLINE static void
+nalloc_preload_deallocate_page(nalloc_thread *thread, uintptr_t address,
+                               nalloc_page_id page) {
+  if (nalloc_allocation_try_deallocate_slab_page(
           &nalloc_preload_runtime.allocation, thread, address, page)) {
     return;
   }
-  (void)nalloc_allocation_deallocate_page_unchecked(
-      &nalloc_preload_runtime.allocation, thread, address, page);
+  (void)nalloc_allocation_deallocate_page(&nalloc_preload_runtime.allocation,
+                                          thread, address, page);
 }
 
 NALLOC_NOINLINE static void *
@@ -192,15 +192,13 @@ nalloc_preload_allocate_general_transition(size_t size) {
     return NULL;
   }
   const size_t effective_size = size == 0U ? 1U : size;
-  const nalloc_allocation_route route =
-      nalloc_allocation_policy_route_unchecked(
-          nalloc_preload_runtime.allocation.policy, effective_size,
-          NALLOC_SIZE_CLASS_MIN_ALIGNMENT);
+  const nalloc_allocation_route route = nalloc_allocation_policy_route(
+      nalloc_preload_runtime.allocation.policy, effective_size,
+      NALLOC_SIZE_CLASS_MIN_ALIGNMENT);
   uintptr_t address = 0U;
-  const nalloc_allocation_result result =
-      nalloc_allocation_allocate_route_unchecked(
-          &nalloc_preload_runtime.allocation, thread, route, effective_size,
-          NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address);
+  const nalloc_allocation_result result = nalloc_allocation_allocate_route(
+      &nalloc_preload_runtime.allocation, thread, route, effective_size,
+      NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address);
   if (result.outcome != NALLOC_DISPATCH_OK) {
     errno = ENOMEM;
     return NULL;
@@ -221,11 +219,11 @@ nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
   uintptr_t address = 0U;
   const nalloc_active_ref active = thread->active.by_class[size_class.value];
   if (!nalloc_active_ref_is_exhausted(active)) {
-    const nalloc_page_id anchor = nalloc_active_ref_page_unchecked(active);
-    nalloc_local_bitmap *const local = nalloc_slab_local_record_unchecked(
-        &nalloc_preload_runtime.layout, anchor);
+    const nalloc_page_id anchor = nalloc_active_ref_page(active);
+    nalloc_local_bitmap *const local =
+        nalloc_small_slab_local_record(&nalloc_preload_runtime.layout, anchor);
     if (local->nonempty_word_mask != 0U) {
-      if (!nalloc_slab_allocate_local_transition_unchecked(
+      if (!nalloc_small_slab_allocate_transition(
               &nalloc_preload_runtime.layout, size_class, anchor, &address)) {
         return nalloc_preload_allocate_general_transition(size);
       }
@@ -237,9 +235,8 @@ nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
   if (!nalloc_active_ref_is_exhausted(active) ||
       (size_class.value < NALLOC_SIZE_CLASS_COUNT &&
        thread->state == NALLOC_THREAD_REGISTERED)) {
-    const nalloc_small_result result =
-        nalloc_small_allocate_refill_class_unchecked(
-            &nalloc_preload_runtime.small, thread, size_class, &address);
+    const nalloc_small_result result = nalloc_small_allocate_class_transition(
+        &nalloc_preload_runtime.small, thread, size_class, &address);
     if (result.outcome != NALLOC_SMALL_OK) {
       errno = ENOMEM;
       return NULL;
@@ -255,9 +252,9 @@ nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
 NALLOC_NOINLINE static void
 nalloc_preload_deallocate_transition(nalloc_thread *thread, uintptr_t address) {
   if (thread->state == NALLOC_THREAD_REGISTERED) {
-    const nalloc_page_id page = nalloc_geometry_page_id_unchecked(
+    const nalloc_page_id page = nalloc_geometry_page_id(
         &nalloc_preload_runtime.layout.geometry, address);
-    nalloc_preload_deallocate_page_unchecked(thread, address, page);
+    nalloc_preload_deallocate_page(thread, address, page);
     return;
   }
   nalloc_process_runtime *const runtime = nalloc_preload_ready_process();
@@ -272,7 +269,7 @@ nalloc_preload_deallocate_transition(nalloc_thread *thread, uintptr_t address) {
   }
   // Ownership validation above establishes the fixed-window precondition. The
   // C free contract supplies an exact live allocation base.
-  nalloc_preload_deallocate_page_unchecked(thread, address, page);
+  nalloc_preload_deallocate_page(thread, address, page);
 }
 
 static void nalloc_preload_deallocate(void *pointer) {
@@ -283,8 +280,8 @@ static void nalloc_preload_deallocate(void *pointer) {
   // NOLINTBEGIN(performance-no-int-to-ptr)
   const uintptr_t address = (uintptr_t)pointer;
   // NOLINTEND(performance-no-int-to-ptr)
-  if (NALLOC_LIKELY(nalloc_slab_return_lane_try_unchecked(
-          &nalloc_tls.return_lane, address))) {
+  if (NALLOC_LIKELY(nalloc_small_slab_return_lane_try(&nalloc_tls.return_lane,
+                                                      address))) {
     return;
   }
   nalloc_preload_deallocate_transition(thread, address);
@@ -296,7 +293,7 @@ NALLOC_API void *nalloc_malloc(size_t size) {
   const nalloc_class_id size_class =
       nalloc_size_class_map_or_sentinel(effective_size);
   uintptr_t address = 0U;
-  if (NALLOC_LIKELY(nalloc_small_allocate_class_unchecked(
+  if (NALLOC_LIKELY(nalloc_small_allocate_class(
           thread, &nalloc_preload_runtime.layout, size_class, &address))) {
     // Active-slab publication proves this exact payload base.
     // NOLINTBEGIN(performance-no-int-to-ptr)
@@ -307,7 +304,7 @@ NALLOC_API void *nalloc_malloc(size_t size) {
     if (effective_size <= NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES) {
       const size_t page_count =
           ((effective_size - 1U) >> NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) + 1U;
-      if (nalloc_medium_allocate_prepared_unchecked(
+      if (nalloc_medium_allocate_active(
               &nalloc_preload_runtime.medium, &thread->medium_active,
               (uint16_t)page_count, effective_size, &address)) {
         // NOLINTNEXTLINE(performance-no-int-to-ptr)
@@ -318,7 +315,7 @@ NALLOC_API void *nalloc_malloc(size_t size) {
           (uint32_t)(((effective_size - 1U) >>
                       NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) +
                      1U);
-      if (nalloc_large_run_allocate_prepared_unchecked(
+      if (nalloc_large_allocate_active(
               &nalloc_preload_runtime.large, &thread->large_active, page_count,
               effective_size, NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address)) {
         // NOLINTNEXTLINE(performance-no-int-to-ptr)
@@ -336,7 +333,7 @@ NALLOC_API void *nalloc_calloc(size_t count, size_t size) {
     return NULL;
   }
   uintptr_t address = 0U;
-  const nalloc_allocation_result result = nalloc_allocation_calloc_unchecked(
+  const nalloc_allocation_result result = nalloc_allocation_calloc(
       &nalloc_preload_runtime.allocation, thread, count, size, &address);
   if (result.outcome != NALLOC_DISPATCH_OK) {
     errno = ENOMEM;
@@ -369,10 +366,8 @@ NALLOC_API void *nalloc_realloc(void *pointer, size_t size) {
   const uintptr_t old_address = (uintptr_t)pointer;
   // NOLINTEND(performance-no-int-to-ptr)
   uintptr_t address = 0U;
-  const nalloc_allocation_result result =
-      nalloc_allocation_reallocate_unchecked(&nalloc_preload_runtime.allocation,
-                                             thread, old_address, size,
-                                             &address);
+  const nalloc_allocation_result result = nalloc_allocation_reallocate(
+      &nalloc_preload_runtime.allocation, thread, old_address, size, &address);
   if (result.outcome != NALLOC_DISPATCH_OK) {
     errno = ENOMEM;
     return NULL;
@@ -401,10 +396,8 @@ NALLOC_API void *nalloc_aligned_alloc(size_t alignment, size_t size) {
     return NULL;
   }
   uintptr_t address = 0U;
-  const nalloc_allocation_result result =
-      nalloc_allocation_aligned_alloc_unchecked(
-          &nalloc_preload_runtime.allocation, thread, alignment, size,
-          &address);
+  const nalloc_allocation_result result = nalloc_allocation_aligned_alloc(
+      &nalloc_preload_runtime.allocation, thread, alignment, size, &address);
   if (result.outcome != NALLOC_DISPATCH_OK) {
     errno = ENOMEM;
     return NULL;
@@ -426,10 +419,8 @@ NALLOC_API int nalloc_posix_memalign(void **output, size_t alignment,
     return ENOMEM;
   }
   uintptr_t address = 0U;
-  const nalloc_allocation_result result =
-      nalloc_allocation_posix_memalign_unchecked(
-          &nalloc_preload_runtime.allocation, thread, alignment, size,
-          &address);
+  const nalloc_allocation_result result = nalloc_allocation_posix_memalign(
+      &nalloc_preload_runtime.allocation, thread, alignment, size, &address);
   if (result.outcome != NALLOC_DISPATCH_OK) {
     return ENOMEM;
   }

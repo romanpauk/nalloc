@@ -28,7 +28,7 @@ void registry_slot_pool_acquire_release(benchmark::State &state) {
     bool succeeded =
         nalloc_registry_slot_pool_try_acquire(pool, start, &slot) ==
             NALLOC_REGISTRY_SLOT_POOL_ACQUIRED &&
-        nalloc_registry_slot_pool_release_checked(pool, slot);
+        nalloc_registry_slot_pool_try_release(pool, slot);
     benchmark::DoNotOptimize(succeeded);
   }
 }

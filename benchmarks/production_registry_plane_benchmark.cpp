@@ -91,7 +91,7 @@ BENCHMARK_DEFINE_F(RegistryPlaneFixture, resolve_token)
 
 BENCHMARK_REGISTER_F(RegistryPlaneFixture, resolve_token);
 
-BENCHMARK_DEFINE_F(RegistryPlaneFixture, checked_location)
+BENCHMARK_DEFINE_F(RegistryPlaneFixture, try_location)
 (benchmark::State &state) {
   if (!ready_) {
     state.SkipWithError("registry-plane setup failed");
@@ -102,14 +102,14 @@ BENCHMARK_DEFINE_F(RegistryPlaneFixture, checked_location)
   for (auto iteration : state) {
     static_cast<void>(iteration);
     std::uintptr_t address = 0U;
-    bool mapped = nalloc_geometry_layout_registry_record_checked(&layout_, slot,
-                                                                 &address);
+    bool mapped =
+        nalloc_geometry_layout_try_registry_record(&layout_, slot, &address);
     benchmark::DoNotOptimize(mapped);
     benchmark::DoNotOptimize(address);
   }
 }
 
-BENCHMARK_REGISTER_F(RegistryPlaneFixture, checked_location)
+BENCHMARK_REGISTER_F(RegistryPlaneFixture, try_location)
     ->ArgName("last")
     ->Arg(0)
     ->Arg(1);

@@ -72,11 +72,11 @@ _Static_assert(sizeof(nalloc_allocation_large_statistics) ==
  * read-only, allocation-free, bounded, and leave output unchanged on failure.
  */
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_allocation_owner_statistics_snapshot_checked(
+nalloc_allocation_try_owner_statistics_snapshot(
     const nalloc_allocation_runtime *runtime, const nalloc_owner_domain *owner,
     nalloc_allocation_owner_statistics *statistics);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_allocation_large_statistics_snapshot_checked(
+nalloc_allocation_try_large_statistics_snapshot(
     const nalloc_allocation_runtime *runtime,
     nalloc_allocation_large_statistics *statistics);
 

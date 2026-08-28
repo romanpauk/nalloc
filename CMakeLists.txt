@@ -112,7 +112,7 @@ add_library(
     include/nalloc/internal/allocation_policy.h
     include/nalloc/internal/atomic_slot_claim.h
     include/nalloc/internal/abandoned_set.h
-    include/nalloc/internal/active_slab.h
+    include/nalloc/internal/small_slab_active.h
     include/nalloc/internal/base.h
     include/nalloc/internal/bitmap.h
     include/nalloc/internal/bits.h
@@ -152,8 +152,12 @@ add_library(
     include/nalloc/internal/retention_policy.h
     include/nalloc/internal/shadow.h
     include/nalloc/internal/slab.h
-    include/nalloc/internal/slab_density.h
+    include/nalloc/internal/slab_cursor.h
     include/nalloc/internal/slab_plane.h
+    include/nalloc/internal/slot_range_descriptor.h
+    include/nalloc/internal/small_slab.h
+    include/nalloc/internal/small_slab_density.h
+    include/nalloc/internal/bitmap_plane.h
     include/nalloc/internal/small_runtime.h
     include/nalloc/internal/size_class.h
     include/nalloc/internal/vm.h
@@ -162,9 +166,9 @@ add_library(
     src/allocation_statistics.c
     src/allocation_policy.c
     src/atomic_slot_claim.c
-    src/active_slab.c
-    src/active_slab_checked.c
-    src/active_slab_scan.c
+    src/small_slab_active.c
+    src/small_slab_active_try.c
+    src/small_slab_active_scan.c
     src/bitmap.c
     src/chunk_claim.c
     src/chunk_claim_directory.c
@@ -196,15 +200,15 @@ add_library(
     src/page_arena.c
     src/page_pool.c
     src/process_runtime.c
-    src/prepared_run_descriptor.c
+    src/slot_range_descriptor.c
     src/registry_plane.c
     src/registry_slot_pool.c
     src/retention_policy.c
-    src/unit_slab.c
-    src/unit_slab_plane.c
     src/slab.c
-    src/slab_density.c
     src/slab_plane.c
+    src/small_slab.c
+    src/small_slab_density.c
+    src/bitmap_plane.c
     src/small_runtime.c
     src/size_class.c
     src/vm.c

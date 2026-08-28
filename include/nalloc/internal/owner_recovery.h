@@ -47,8 +47,8 @@ nalloc_owner_recovery_abandon_range(nalloc_abandoned_set *set,
 
 /* Selects one abandoned domain, restores its private arena under the same
  * stable token, proves every referenced metadata page committed, validates the
- * exact external arena state, then release-publishes ACTIVE. Prepared
- * unit-span remote returns remain in their external remote plane and are
+ * exact external arena state, then release-publishes ACTIVE. Slab remote
+ * returns remain in their external remote plane and are
  * reconciled by the reaper after adoption. Outputs remain unchanged unless
  * recovery completes. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_owner_recovery_result

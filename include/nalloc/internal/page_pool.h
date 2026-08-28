@@ -80,12 +80,12 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_pool_shard_initialize(
 /* The following operations require a successfully initialized shard. Payload
  * commitment and descriptor publication remain caller-owned phases. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status
-nalloc_page_pool_shard_allocate_run(nalloc_page_pool_shard *shard,
-                                    const nalloc_vm_backend *backend,
-                                    const nalloc_geometry_layout *layout,
-                                    uint16_t page_count,
-                                    nalloc_page_id *first_page);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_pool_shard_release_run_checked(
+nalloc_page_pool_shard_allocate_range(nalloc_page_pool_shard *shard,
+                                      const nalloc_vm_backend *backend,
+                                      const nalloc_geometry_layout *layout,
+                                      uint16_t page_count,
+                                      nalloc_page_id *first_page);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_page_pool_shard_try_release_range(
     nalloc_page_pool_shard *shard, const nalloc_geometry_layout *layout,
     nalloc_page_id first_page, uint16_t page_count);
 

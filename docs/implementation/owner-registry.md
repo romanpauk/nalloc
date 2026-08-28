@@ -31,7 +31,7 @@ line.
 
 The retired exact-run design also stored a versioned MPSC head and a 20-bit
 publisher count in this record. No production path used those fields after
-medium return moved to the unit-slab remote bitmap, so the fields, APIs, tests,
+medium return moved to the slab remote bitmap, so the fields, APIs, tests,
 and benchmarks were deleted rather than retained as reference machinery.
 
 ## Lifecycle and progress
@@ -48,7 +48,7 @@ generation exhaustion -> QUARANTINED
 
 Activation claims `UNINITIALIZED` or `AVAILABLE`, publishes the next generation
 through `INITIALIZING`, and then publishes `ACTIVE`. Abandonment and adoption
-preserve the token so immutable slab and unit-slab heads need no rewrite.
+preserve the token so immutable slab and slab heads need no rewrite.
 Rejection restores `ABANDONED`; unrecoverable active-domain corruption moves to
 `QUARANTINED`. Final close is allowed only after the caller has reconciled all
 external returns and retired every chunk.

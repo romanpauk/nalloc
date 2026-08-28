@@ -9,7 +9,7 @@ threshold evidence
 ## Boundary
 
 This package is a read-only policy layer over the existing C40 slab, one-chunk
-medium, and variable-run large mechanisms. It does not allocate, publish
+medium, and variable-slot large mechanisms. It does not allocate, publish
 metadata, call the OS, or introduce a public allocation API. Given a bounded
 nonzero size and power-of-two alignment, it returns one compact eight-byte
 route:
@@ -23,7 +23,7 @@ uint16_t reserved
 
 Small routes carry a class ID. Medium and large routes both carry the exact
 page-rounded run length; backing-zone selection remains a cold large-container
-policy decision. Invalid checked inputs have a distinct route.
+policy decision. Invalid inputs have a distinct route.
 
 The generated immutable policy record contains only a 16-bit medium-page
 ceiling. Two records occupy four bytes:
@@ -34,23 +34,23 @@ candidate 1: 256 pages =   1 MiB  (generated default)
 ```
 
 The 32-KiB small ceiling, 4-KiB page geometry, and 16-byte fundamental
-alignment are derived from the generated size-class profile and checked with
+alignment are derived from the generated size-class profile and validated with
 compile-time assertions instead of being repeated per record.
 
 ## Routing
 
-The checked boundary requires the current production 4-KiB page profile,
+The validating boundary requires the current production 4-KiB page profile,
 nonzero size and alignment through the one-GiB production ceiling, a
 power-of-two alignment, and a canonical policy. Public zero-size and
 `aligned_alloc` conformance remain above this internal mechanism.
 
-The unchecked mapper, after those preconditions, performs:
+The direct mapper, after those preconditions, performs:
 
 1. For requests through 32 KiB and alignment through 4 KiB, round size up to
    `max(alignment, 16)` and map that value through C40.
 2. Otherwise, route requests through the selected 64- or 256-page ceiling with
    alignment at most 4 KiB to medium and return the rounded page count.
-3. Route larger sizes or alignment above 4 KiB to variable-run large and
+3. Route larger sizes or alignment above 4 KiB to variable-slot large and
    return the exact rounded page count.
 
 Every slab starts on a native-page boundary. Exhaustive testing over every
@@ -58,13 +58,13 @@ small size and power-of-two alignment from 1 through 4,096 proves that the
 selected class size is at least the request and divisible by the effective
 alignment. Thus every slot address satisfies the requested alignment without a
 payload prefix, per-object offset, alternate slab shape, or lookup table.
-Alignment above one page cannot rely on an arbitrary slab/page-run anchor and
+Alignment above one page cannot rely on an arbitrary slab/page-range anchor and
 therefore does not enter small or the current native-page-aligned medium
 mechanism.
 
-The bounded small-size check proves the unchecked alignment addition cannot
+The bounded small-size check proves the direct alignment addition cannot
 overflow. The generated medium and one-GiB large ceilings prove page rounding
-cannot overflow and page count fits 32 bits. The checked path rejects a
+cannot overflow and page count fits 32 bits. The validating path rejects a
 non-4-KiB profile or an over-ceiling size/alignment rather than silently
 narrowing or applying an incompatible generated policy.
 
@@ -75,7 +75,7 @@ atomic, lock, OS call, allocation, or payload access. The inline path uses
 arithmetic and the existing `clz` C40 mapper. Slow validation is out of line.
 
 The production object is 460 bytes with GCC and 436 bytes with Clang, including
-the four-byte candidate table and three checked/cold functions. The complete
+the four-byte candidate table and three validating/cold functions. The complete
 core archive grows by exactly that object: 75,924 to 76,384 bytes with GCC and
 86,331 to 86,767 bytes with Clang. No per-thread, per-page, or per-allocation
 state grows. Selecting the default adds no table byte, instruction, mutable
@@ -105,7 +105,7 @@ from the bounded random-small loop; both compilers fold fixed routes.
 The first retained single-size comparison was deliberately inconclusive. At
 256 KiB, large was 3--7% faster than medium; at 1 MiB, GCC was effectively tied
 and Clang medium was 20% faster. It did not measure reuse between size phases,
-selected virtual cells, or retained physical pages.
+selected virtual slots, or retained physical pages.
 
 The completed threshold benchmark composes the actual medium and large
 runtimes through each candidate. Its phase workload cycles page-rounded
@@ -118,7 +118,7 @@ ranges after logical free.
 
 Seven-repetition WSL2 AArch64 Release medians are:
 
-| Workload / medium ceiling | GCC | Clang | Resident pages | Selected cells |
+| Workload / medium ceiling | GCC | Clang | Resident pages | Selected slots |
 |---|---:|---:|---:|---:|
 | phase reuse / 256 KiB | 359 ns | 424 ns | 736 | 5 / 2,560 pages |
 | phase reuse / 1 MiB | 337 ns | 375 ns | 256 | 1 / 512 pages |
@@ -127,9 +127,9 @@ Seven-repetition WSL2 AArch64 Release medians are:
 
 Thus the 1-MiB ceiling was 6--13% faster in those mixed workloads and reduced
 retained resident pages by 56--65%. That experiment compared medium reuse with
-the now-retired size-segregated fixed-cell large path. It still explains the
+the now-retired size-segregated fixed-slot large path. It still explains the
 current generated default, but no longer validates the cutover against the
-variable-run large container. Both records remain so a renewed identical-input
+variable-slot large container. Both records remain so a renewed identical-input
 experiment can select policy without changing mechanism.
 
 The shared large-group claim line remains a separate scaling constraint.

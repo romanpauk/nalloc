@@ -27,8 +27,8 @@ nalloc_metadata_transaction_result nalloc_metadata_page_ensure(
     nalloc_metadata_initializer_fn initializer, void *initializer_context) {
   nalloc_geometry_commit_location location;
   if (initializer == NULL ||
-      !nalloc_geometry_layout_commit_location_checked(
-          layout, target_region, target_address, &location)) {
+      !nalloc_geometry_layout_try_commit_location(layout, target_region,
+                                                  target_address, &location)) {
     return (nalloc_metadata_transaction_result){
         .outcome = NALLOC_METADATA_TRANSACTION_INVALID,
         .operation_status = NALLOC_VM_INVALID_ARGUMENT,
@@ -63,8 +63,8 @@ bool nalloc_metadata_page_is_ready(const nalloc_geometry_layout *layout,
                                    nalloc_geometry_region_kind target_region,
                                    uintptr_t target_address) {
   nalloc_geometry_commit_location location;
-  if (!nalloc_geometry_layout_commit_location_checked(
-          layout, target_region, target_address, &location)) {
+  if (!nalloc_geometry_layout_try_commit_location(layout, target_region,
+                                                  target_address, &location)) {
     return false;
   }
   // Bootstrap keeps root records accessible until heap teardown.

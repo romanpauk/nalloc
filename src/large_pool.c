@@ -17,7 +17,7 @@ static bool
 nalloc_large_pool_profile_group_count(nalloc_geometry_profile profile,
                                       uint16_t *group_count) {
   const nalloc_large_partition_record *const partition =
-      nalloc_large_partition_record_checked(profile);
+      nalloc_large_partition_try_record(profile);
   if (partition == NULL || group_count == NULL ||
       !nalloc_large_partition_is_canonical(
           profile, partition, nalloc_large_partition_zone_spans[profile])) {
@@ -26,7 +26,7 @@ nalloc_large_pool_profile_group_count(nalloc_geometry_profile profile,
   uint32_t total = 0U;
   for (uint8_t index = 0U; index < NALLOC_LARGE_ZONE_COUNT; ++index) {
     uint16_t count = 0U;
-    if (!nalloc_large_partition_group_count_checked(
+    if (!nalloc_large_partition_try_group_count(
             profile, nalloc_large_zone_id_make(index), &count) ||
         count == 0U || count > NALLOC_LARGE_POOL_ZONE_GROUP_COUNT_MAX ||
         total > (uint32_t)NALLOC_LARGE_POOL_GROUP_COUNT_MAX - (uint32_t)count) {
@@ -62,9 +62,11 @@ nalloc_large_pool_expected_group_count(nalloc_geometry_profile profile,
   }
 }
 
-static bool nalloc_large_pool_sizes_for_count_checked(
-    size_t page_size, size_t leading_guard_bytes, uint16_t count,
-    size_t *usable_bytes, size_t *reservation_bytes) {
+static bool nalloc_large_pool_try_sizes_for_count(size_t page_size,
+                                                  size_t leading_guard_bytes,
+                                                  uint16_t count,
+                                                  size_t *usable_bytes,
+                                                  size_t *reservation_bytes) {
   if (!nalloc_size_is_power_of_two(page_size) ||
       page_size != NALLOC_LARGE_POOL_DIRECTORY_PAGE_BYTES ||
       !nalloc_size_is_power_of_two(leading_guard_bytes) ||
@@ -79,13 +81,13 @@ static bool nalloc_large_pool_sizes_for_count_checked(
   size_t aligned_usable = 0U;
   size_t guarded = 0U;
   size_t complete = 0U;
-  if (!nalloc_size_multiply_checked(
-          (size_t)count, NALLOC_LARGE_ZONE_GROUP_BYTES, &group_bytes) ||
-      !nalloc_size_add_checked(NALLOC_LARGE_POOL_GROUPS_OFFSET, group_bytes,
-                               &raw_usable) ||
-      !nalloc_size_align_up_checked(raw_usable, page_size, &aligned_usable) ||
-      !nalloc_size_add_checked(aligned_usable, leading_guard_bytes, &guarded) ||
-      !nalloc_size_add_checked(guarded, page_size, &complete)) {
+  if (!nalloc_size_try_multiply((size_t)count, NALLOC_LARGE_ZONE_GROUP_BYTES,
+                                &group_bytes) ||
+      !nalloc_size_try_add(NALLOC_LARGE_POOL_GROUPS_OFFSET, group_bytes,
+                           &raw_usable) ||
+      !nalloc_size_try_align_up(raw_usable, page_size, &aligned_usable) ||
+      !nalloc_size_try_add(aligned_usable, leading_guard_bytes, &guarded) ||
+      !nalloc_size_try_add(guarded, page_size, &complete)) {
     return false;
   }
   *usable_bytes = aligned_usable;
@@ -94,20 +96,18 @@ static bool nalloc_large_pool_sizes_for_count_checked(
 }
 
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-bool nalloc_large_pool_sizes_checked(size_t page_size,
-                                     size_t leading_guard_bytes,
-                                     nalloc_geometry_profile profile,
-                                     uint16_t *group_count,
-                                     size_t *usable_bytes,
-                                     size_t *reservation_bytes) {
+bool nalloc_large_pool_try_sizes(size_t page_size, size_t leading_guard_bytes,
+                                 nalloc_geometry_profile profile,
+                                 uint16_t *group_count, size_t *usable_bytes,
+                                 size_t *reservation_bytes) {
   uint16_t count = 0U;
   if (group_count == NULL ||
       !nalloc_large_pool_profile_group_count(profile, &count)) {
     return false;
   }
-  if (!nalloc_large_pool_sizes_for_count_checked(page_size, leading_guard_bytes,
-                                                 count, usable_bytes,
-                                                 reservation_bytes)) {
+  if (!nalloc_large_pool_try_sizes_for_count(page_size, leading_guard_bytes,
+                                             count, usable_bytes,
+                                             reservation_bytes)) {
     return false;
   }
   *group_count = count;
@@ -122,7 +122,7 @@ nalloc_large_pool_layout_is_supported(const nalloc_geometry_layout *layout) {
     return false;
   }
   const nalloc_large_partition_record *const partition =
-      nalloc_large_partition_record_checked(layout->geometry.profile);
+      nalloc_large_partition_try_record(layout->geometry.profile);
   return partition != NULL &&
          partition->chunk_count == layout->geometry.chunk_count &&
          partition->ordinary_chunk_count == layout->ordinary_chunk_count;
@@ -131,10 +131,10 @@ nalloc_large_pool_layout_is_supported(const nalloc_geometry_layout *layout) {
 static bool nalloc_large_pool_addresses(uintptr_t usable_base,
                                         uintptr_t *directory,
                                         uintptr_t *groups) {
-  return nalloc_uintptr_add_checked(
-             usable_base, (uintptr_t)NALLOC_LARGE_POOL_DIRECTORY_OFFSET,
-             directory) &&
-         nalloc_uintptr_add_checked(
+  return nalloc_uintptr_try_add(usable_base,
+                                (uintptr_t)NALLOC_LARGE_POOL_DIRECTORY_OFFSET,
+                                directory) &&
+         nalloc_uintptr_try_add(
              usable_base, (uintptr_t)NALLOC_LARGE_POOL_GROUPS_OFFSET, groups);
 }
 
@@ -161,7 +161,7 @@ nalloc_large_pool_initialize_metadata(uintptr_t usable_base,
   for (uint8_t index = 0U; index < NALLOC_LARGE_ZONE_COUNT; ++index) {
     const nalloc_large_zone_id zone = nalloc_large_zone_id_make(index);
     uint16_t count = 0U;
-    if (!nalloc_large_partition_group_count_checked(profile, zone, &count) ||
+    if (!nalloc_large_partition_try_group_count(profile, zone, &count) ||
         count == 0U || flattened > expected_group_count ||
         count > (uint16_t)(expected_group_count - flattened)) {
       return false;
@@ -169,7 +169,7 @@ nalloc_large_pool_initialize_metadata(uintptr_t usable_base,
     directory->zones[index] = (nalloc_large_pool_zone_record){flattened, count};
     for (uint16_t local = 0U; local < count; ++local) {
       nalloc_large_partition_group_config config;
-      if (!nalloc_large_partition_group_config_checked(
+      if (!nalloc_large_partition_try_group_config(
               profile, zone, nalloc_large_group_id_make(local), &config) ||
           !nalloc_large_zone_group_initialize(&groups[flattened + local],
                                               config.zone, config.first_chunk,
@@ -225,7 +225,7 @@ nalloc_large_pool_bootstrap(const nalloc_vm_backend *backend,
   }
 
   nalloc_large_pool candidate = {0};
-  if (!nalloc_large_pool_sizes_checked(
+  if (!nalloc_large_pool_try_sizes(
           info.page_size, info.allocation_granularity, layout->geometry.profile,
           &candidate.group_count, &candidate.usable_bytes,
           &candidate.reservation.bytes)) {
@@ -250,9 +250,9 @@ nalloc_large_pool_bootstrap(const nalloc_vm_backend *backend,
   uintptr_t usable_base = 0U;
   if (candidate.reservation.bytes != reservation_bytes ||
       candidate.reservation.base % info.allocation_granularity != 0U ||
-      !nalloc_uintptr_add_checked(candidate.reservation.base,
-                                  (uintptr_t)info.allocation_granularity,
-                                  &usable_base)) {
+      !nalloc_uintptr_try_add(candidate.reservation.base,
+                              (uintptr_t)info.allocation_granularity,
+                              &usable_base)) {
     return nalloc_large_pool_cleanup_failed_bootstrap(
         backend, &candidate,
         nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED,
@@ -291,7 +291,7 @@ static bool nalloc_large_pool_context_is_valid(const nalloc_large_pool *pool) {
   size_t expected_reservation = 0U;
   return nalloc_large_pool_expected_group_count(pool->profile,
                                                 &expected_groups) &&
-         nalloc_large_pool_sizes_for_count_checked(
+         nalloc_large_pool_try_sizes_for_count(
              pool->page_size, pool->leading_guard_bytes, expected_groups,
              &expected_usable, &expected_reservation) &&
          pool->group_count == expected_groups &&
@@ -312,9 +312,9 @@ bool nalloc_large_pool_resolve(const nalloc_large_pool *pool,
   uintptr_t usable_base = 0U;
   uintptr_t directory_address = 0U;
   uintptr_t groups_address = 0U;
-  if (!nalloc_uintptr_add_checked(pool->reservation.base,
-                                  (uintptr_t)pool->leading_guard_bytes,
-                                  &usable_base) ||
+  if (!nalloc_uintptr_try_add(pool->reservation.base,
+                              (uintptr_t)pool->leading_guard_bytes,
+                              &usable_base) ||
       !nalloc_large_pool_addresses(usable_base, &directory_address,
                                    &groups_address)) {
     return false;
@@ -330,7 +330,7 @@ bool nalloc_large_pool_resolve(const nalloc_large_pool *pool,
   return true;
 }
 
-static bool nalloc_large_pool_zone_record_checked(
+static bool nalloc_large_pool_try_zone_record(
     const nalloc_large_pool_components *components, nalloc_large_zone_id zone,
     nalloc_large_pool_zone_record *record) {
   if (components == NULL || record == NULL ||
@@ -357,7 +357,7 @@ bool nalloc_large_pool_group_resolve(const nalloc_large_pool *pool,
   nalloc_large_pool_zone_record zone_record;
   if (resolved == NULL || !nalloc_large_group_id_is_valid(group) ||
       !nalloc_large_pool_resolve(pool, &components) ||
-      !nalloc_large_pool_zone_record_checked(&components, zone, &zone_record) ||
+      !nalloc_large_pool_try_zone_record(&components, zone, &zone_record) ||
       group.value >= zone_record.group_count) {
     return false;
   }
@@ -383,7 +383,7 @@ bool nalloc_large_pool_try_claim(nalloc_large_pool *pool,
       !nalloc_extent_id_is_valid(start_extent) || claimed_group == NULL ||
       claimed_extent == NULL || anchor_page == NULL ||
       !nalloc_large_pool_resolve(pool, &components) ||
-      !nalloc_large_pool_zone_record_checked(&components, zone, &zone_record) ||
+      !nalloc_large_pool_try_zone_record(&components, zone, &zone_record) ||
       start_group.value >= zone_record.group_count) {
     return false;
   }
@@ -414,13 +414,13 @@ bool nalloc_large_pool_try_claim(nalloc_large_pool *pool,
   return false;
 }
 
-bool nalloc_large_pool_release_extent_checked(nalloc_large_pool *pool,
-                                              nalloc_large_zone_id zone,
-                                              nalloc_large_group_id group,
-                                              nalloc_page_id anchor_page) {
+bool nalloc_large_pool_try_release_extent(nalloc_large_pool *pool,
+                                          nalloc_large_zone_id zone,
+                                          nalloc_large_group_id group,
+                                          nalloc_page_id anchor_page) {
   nalloc_large_zone_group *resolved = NULL;
   return nalloc_large_pool_group_resolve(pool, zone, group, &resolved) &&
-         nalloc_large_zone_group_release_checked(resolved, anchor_page);
+         nalloc_large_zone_try_group_release(resolved, anchor_page);
 }
 
 bool nalloc_large_pool_atomics_are_lock_free(const nalloc_large_pool *pool) {
@@ -457,10 +457,9 @@ bool nalloc_large_pool_is_canonical(const nalloc_large_pool *pool) {
     const nalloc_large_zone_id zone = nalloc_large_zone_id_make(index);
     uint16_t expected_count = 0U;
     nalloc_large_pool_zone_record zone_record;
-    if (!nalloc_large_partition_group_count_checked(pool->profile, zone,
-                                                    &expected_count) ||
-        !nalloc_large_pool_zone_record_checked(&components, zone,
-                                               &zone_record) ||
+    if (!nalloc_large_partition_try_group_count(pool->profile, zone,
+                                                &expected_count) ||
+        !nalloc_large_pool_try_zone_record(&components, zone, &zone_record) ||
         zone_record.first_group != flattened ||
         zone_record.group_count != expected_count) {
       return false;

@@ -172,9 +172,9 @@ TEST(RegistryPlane, FailureAtEachLevelQuarantinesOnlyItsExactCommitUnit) {
     const nalloc_vm_backend backend = registry_plane_backend(vm);
     std::uintptr_t address = 0U;
     ASSERT_TRUE(
-        nalloc_geometry_layout_registry_record_checked(&layout, 0U, &address));
+        nalloc_geometry_layout_try_registry_record(&layout, 0U, &address));
     nalloc_geometry_commit_location location{};
-    ASSERT_TRUE(nalloc_geometry_layout_commit_location_checked(
+    ASSERT_TRUE(nalloc_geometry_layout_try_commit_location(
         &layout, NALLOC_GEOMETRY_REGION_REGISTRY, address, &location));
     auto *const unchanged = reinterpret_cast<nalloc_owner_registry_record *>(
         storage.records.data() + NALLOC_OWNER_REGISTRY_RECORD_BYTES);

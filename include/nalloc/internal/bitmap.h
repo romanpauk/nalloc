@@ -22,7 +22,7 @@ extern "C" {
 #define NALLOC_BITMAP_MAX_SLOTS UINT16_C(256)
 #define NALLOC_BITMAP_STORAGE_WORDS UINT8_C(8)
 #define NALLOC_BITMAP_STORAGE_SLOTS UINT16_C(512)
-#define NALLOC_BITMAP_PREPARED_CAPACITY UINT8_C(23)
+#define NALLOC_BITMAP_SLOT_CACHE_CAPACITY UINT8_C(23)
 #define NALLOC_BITMAP_POLICY_PADDING_BYTES UINT8_C(4)
 
 typedef struct {
@@ -30,8 +30,8 @@ typedef struct {
   uint16_t slot_count;
   uint8_t word_count;
   uint8_t nonempty_word_mask;
-  uint8_t prepared_count;
-  uint8_t prepared_slots[NALLOC_BITMAP_PREPARED_CAPACITY];
+  uint8_t cached_count;
+  uint8_t cached_slots[NALLOC_BITMAP_SLOT_CACHE_CAPACITY];
   uint8_t padding[NALLOC_BITMAP_POLICY_PADDING_BYTES];
 } nalloc_local_bitmap;
 
@@ -95,60 +95,58 @@ static inline uint64_t nalloc_bitmap_valid_word(uint16_t slot_count,
   return nalloc_u64_low_bits((unsigned int)remaining);
 }
 
-/* Representation-neutral cell bit used by fixed and variable unit slabs. */
-static inline void nalloc_bitmap_return_word_unchecked(uint64_t *words,
-                                                       uint16_t cell) {
-  words[cell / NALLOC_BITMAP_WORD_BITS] |= UINT64_C(1)
-                                           << (cell % NALLOC_BITMAP_WORD_BITS);
+/* Representation-neutral slot bit used by fixed and variable slabs. */
+static inline void nalloc_bitmap_return_word(uint64_t *words, uint16_t slot) {
+  words[slot / NALLOC_BITMAP_WORD_BITS] |= UINT64_C(1)
+                                           << (slot % NALLOC_BITMAP_WORD_BITS);
 }
 
 bool nalloc_local_bitmap_initialize(nalloc_local_bitmap *bitmap,
                                     uint16_t slot_count,
                                     bool initially_available);
 
-/* Replenishes a bounded owner-only slot batch after prepared exhaustion. */
+/* Replenishes a bounded owner-only slot batch after cached exhaustion. */
 NALLOC_NOINLINE bool
 nalloc_local_bitmap_allocate_transition(nalloc_local_bitmap *bitmap,
                                         nalloc_slot_id *slot);
 
 /* Fast local operations require a canonical bitmap and valid arguments. The
- * owner consumes prepared slot IDs without reading the backing bitmap. */
-static inline bool
-nalloc_local_bitmap_allocate_prepared(nalloc_local_bitmap *bitmap,
-                                      nalloc_slot_id *slot) {
-  const uint8_t count = bitmap->prepared_count;
+ * owner consumes cached slot IDs without reading the backing bitmap. */
+static inline bool nalloc_local_bitmap_take_cached(nalloc_local_bitmap *bitmap,
+                                                   nalloc_slot_id *slot) {
+  const uint8_t count = bitmap->cached_count;
   if (!NALLOC_LIKELY(count != 0U)) {
     return false;
   }
   const uint8_t next = (uint8_t)(count - UINT8_C(1));
-  bitmap->prepared_count = next;
-  *slot = nalloc_slot_id_make(bitmap->prepared_slots[next]);
+  bitmap->cached_count = next;
+  *slot = nalloc_slot_id_make(bitmap->cached_slots[next]);
   return true;
 }
 
 static inline bool nalloc_local_bitmap_allocate(nalloc_local_bitmap *bitmap,
                                                 nalloc_slot_id *slot) {
-  if (NALLOC_LIKELY(nalloc_local_bitmap_allocate_prepared(bitmap, slot))) {
+  if (NALLOC_LIKELY(nalloc_local_bitmap_take_cached(bitmap, slot))) {
     return true;
   }
   return nalloc_local_bitmap_allocate_transition(bitmap, slot);
 }
 
 static inline bool
-nalloc_local_bitmap_return_prepared(nalloc_local_bitmap *bitmap,
-                                    nalloc_slot_id slot) {
-  const uint8_t count = bitmap->prepared_count;
-  if (!NALLOC_LIKELY(count < NALLOC_BITMAP_PREPARED_CAPACITY)) {
+nalloc_local_bitmap_return_cached(nalloc_local_bitmap *bitmap,
+                                  nalloc_slot_id slot) {
+  const uint8_t count = bitmap->cached_count;
+  if (!NALLOC_LIKELY(count < NALLOC_BITMAP_SLOT_CACHE_CAPACITY)) {
     return false;
   }
-  bitmap->prepared_slots[count] = (uint8_t)slot.value;
-  bitmap->prepared_count = (uint8_t)(count + UINT8_C(1));
+  bitmap->cached_slots[count] = (uint8_t)slot.value;
+  bitmap->cached_count = (uint8_t)(count + UINT8_C(1));
   return true;
 }
 
 static inline void nalloc_local_bitmap_return(nalloc_local_bitmap *bitmap,
                                               nalloc_slot_id slot) {
-  if (NALLOC_LIKELY(nalloc_local_bitmap_return_prepared(bitmap, slot))) {
+  if (NALLOC_LIKELY(nalloc_local_bitmap_return_cached(bitmap, slot))) {
     return;
   }
   const uint8_t word_index = (uint8_t)(slot.value / NALLOC_BITMAP_WORD_BITS);
@@ -162,8 +160,8 @@ static inline void nalloc_local_bitmap_return(nalloc_local_bitmap *bitmap,
 }
 
 static inline uint16_t
-nalloc_local_bitmap_available_unchecked(const nalloc_local_bitmap *bitmap) {
-  uint16_t available = bitmap->prepared_count;
+nalloc_local_bitmap_available(const nalloc_local_bitmap *bitmap) {
+  uint16_t available = bitmap->cached_count;
   for (uint8_t word_index = 0U; word_index < bitmap->word_count; ++word_index) {
     available = (uint16_t)(available + nalloc_u64_population_count(
                                            bitmap->free_words[word_index]));
@@ -172,17 +170,17 @@ nalloc_local_bitmap_available_unchecked(const nalloc_local_bitmap *bitmap) {
 }
 
 static inline bool
-nalloc_local_bitmap_has_available_unchecked(const nalloc_local_bitmap *bitmap) {
-  return bitmap->prepared_count != 0U || bitmap->nonempty_word_mask != 0U;
+nalloc_local_bitmap_has_available(const nalloc_local_bitmap *bitmap) {
+  return bitmap->cached_count != 0U || bitmap->nonempty_word_mask != 0U;
 }
 
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_local_bitmap_return_checked(nalloc_local_bitmap *bitmap,
-                                   nalloc_slot_id slot);
+nalloc_local_bitmap_try_return(nalloc_local_bitmap *bitmap,
+                               nalloc_slot_id slot);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_local_bitmap_is_canonical(const nalloc_local_bitmap *bitmap);
 NALLOC_NOINLINE NALLOC_COLD uint16_t
-nalloc_local_bitmap_available(const nalloc_local_bitmap *bitmap);
+nalloc_local_bitmap_available_if_valid(const nalloc_local_bitmap *bitmap);
 
 void nalloc_remote_bitmap_initialize(nalloc_remote_bitmap *bitmap);
 
@@ -191,41 +189,42 @@ void nalloc_remote_bitmap_initialize(nalloc_remote_bitmap *bitmap);
  */
 #if !defined(__cplusplus)
 static inline void
-nalloc_remote_bitmap_return_unchecked_inline(nalloc_remote_bitmap *bitmap,
-                                             nalloc_slot_id slot) {
+nalloc_remote_bitmap_return_inline(nalloc_remote_bitmap *bitmap,
+                                   nalloc_slot_id slot) {
   const uint8_t word_index = (uint8_t)(slot.value / NALLOC_BITMAP_WORD_BITS);
   const uint64_t bit = UINT64_C(1) << (slot.value % NALLOC_BITMAP_WORD_BITS);
   (void)atomic_fetch_or_explicit(&bitmap->returned_words[word_index], bit,
                                  memory_order_release);
 }
 static inline uint64_t
-nalloc_remote_bitmap_return_cell_unchecked_inline(nalloc_remote_bitmap *bitmap,
-                                                  uint16_t cell) {
-  const uint8_t word_index = (uint8_t)(cell / NALLOC_BITMAP_WORD_BITS);
-  const uint64_t bit = UINT64_C(1) << (cell % NALLOC_BITMAP_WORD_BITS);
+nalloc_remote_bitmap_return_slot_inline(nalloc_remote_bitmap *bitmap,
+                                        uint16_t slot) {
+  const uint8_t word_index = (uint8_t)(slot / NALLOC_BITMAP_WORD_BITS);
+  const uint64_t bit = UINT64_C(1) << (slot % NALLOC_BITMAP_WORD_BITS);
   return atomic_fetch_or_explicit(&bitmap->returned_words[word_index], bit,
                                   memory_order_release);
 }
 static inline uint64_t
-nalloc_remote_bitmap_take_word_unchecked(nalloc_remote_bitmap *bitmap,
-                                         uint8_t word_index) {
+nalloc_remote_bitmap_take_word(nalloc_remote_bitmap *bitmap,
+                               uint8_t word_index) {
   return atomic_exchange_explicit(&bitmap->returned_words[word_index],
                                   UINT64_C(0), memory_order_acquire);
 }
 /* The relaxed load is advisory. A zero observation leaves a racing or stale
  * release OR in the authoritative word for the next drain. A nonzero
  * observation still uses acquire exchange to detach and synchronize returns. */
-static inline uint64_t nalloc_remote_bitmap_take_word_if_pending_unchecked(
-    nalloc_remote_bitmap *bitmap, uint8_t word_index) {
+static inline uint64_t
+nalloc_remote_bitmap_take_word_if_pending(nalloc_remote_bitmap *bitmap,
+                                          uint8_t word_index) {
   if (atomic_load_explicit(&bitmap->returned_words[word_index],
                            memory_order_relaxed) == 0U) {
     return UINT64_C(0);
   }
-  return nalloc_remote_bitmap_take_word_unchecked(bitmap, word_index);
+  return nalloc_remote_bitmap_take_word(bitmap, word_index);
 }
 static inline uint64_t
-nalloc_remote_bitmap_load_word_unchecked(const nalloc_remote_bitmap *bitmap,
-                                         uint8_t word_index) {
+nalloc_remote_bitmap_load_word(const nalloc_remote_bitmap *bitmap,
+                               uint8_t word_index) {
   return atomic_load_explicit(&bitmap->returned_words[word_index],
                               memory_order_relaxed);
 }
@@ -233,16 +232,16 @@ nalloc_remote_bitmap_load_word_unchecked(const nalloc_remote_bitmap *bitmap,
 void nalloc_remote_bitmap_return(nalloc_remote_bitmap *bitmap,
                                  nalloc_slot_id slot);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_remote_bitmap_return_checked(nalloc_remote_bitmap *bitmap,
-                                    uint16_t slot_count, nalloc_slot_id slot);
+nalloc_remote_bitmap_try_return(nalloc_remote_bitmap *bitmap,
+                                uint16_t slot_count, nalloc_slot_id slot);
 
 /* The owner alone drains and mutates the local bitmap. */
 void nalloc_remote_bitmap_drain(nalloc_local_bitmap *local,
                                 nalloc_remote_bitmap *remote);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_remote_bitmap_drain_checked(nalloc_local_bitmap *local,
-                                   nalloc_remote_bitmap *remote,
-                                   nalloc_bitmap_drain_result *result);
+nalloc_remote_bitmap_try_drain(nalloc_local_bitmap *local,
+                               nalloc_remote_bitmap *remote,
+                               nalloc_bitmap_drain_result *result);
 
 NALLOC_NOINLINE NALLOC_COLD uint16_t nalloc_remote_bitmap_pending(
     const nalloc_remote_bitmap *bitmap, uint8_t word_count);
@@ -250,9 +249,9 @@ NALLOC_NOINLINE NALLOC_COLD uint16_t nalloc_remote_bitmap_pending(
  * still atomic so a diagnostic weak snapshot cannot create a data race; an
  * overlap or out-of-shape remote bit is rejected. */
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_bitmap_snapshot_checked(const nalloc_local_bitmap *local,
-                               const nalloc_remote_bitmap *remote,
-                               nalloc_bitmap_snapshot *snapshot);
+nalloc_bitmap_try_snapshot(const nalloc_local_bitmap *local,
+                           const nalloc_remote_bitmap *remote,
+                           nalloc_bitmap_snapshot *snapshot);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_remote_bitmap_atomics_are_lock_free(const nalloc_remote_bitmap *bitmap);
 

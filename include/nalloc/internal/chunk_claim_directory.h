@@ -73,7 +73,7 @@ nalloc_chunk_claim_directory_try_claim(
     uint32_t *claimed_group);
 
 /* Publishes group availability only after the group's release store. */
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_chunk_claim_directory_release_checked(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_chunk_claim_directory_try_release(
     nalloc_chunk_claim_directory *directory, nalloc_chunk_claim_group *groups,
     uint32_t group_count, nalloc_chunk_id chunk);
 

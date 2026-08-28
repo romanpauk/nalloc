@@ -12,7 +12,7 @@ memory and does not drain allocation-return metadata itself.
 
 Small and medium return state remains in each allocation unit's external remote
 bitmap. After recovery publishes the restored domain `ACTIVE`, the exclusive
-reaper drains and validates those bitmaps through the slab and unit-slab
+reaper drains and validates those bitmaps through the slab and slab
 mechanisms. This separation avoids rebuilding a second return queue inside the
 registry.
 
@@ -53,7 +53,7 @@ republished. Each final transition is one exact CAS. Interference reports
 `STRANDED`; recovery never retries into a possibly later adoption epoch and
 never waits for a paused owner.
 
-The subsequent reaper owns unit-slab remote drain, empty retirement,
+The subsequent reaper owns slab remote drain, empty retirement,
 reabandonment of live allocations, and final close. Isolation bits in the
 manifest ensure prepared medium chunks cannot enter ordinary page selection
 during transfer.
@@ -76,6 +76,6 @@ is introduced.
 Focused tests cover described and undescribed arenas, the eight-chunk ceiling,
 missing advisory signaling, corrupt manifests, uncommitted forged metadata,
 generation mismatch rollback, invalid inputs, and unchanged outputs. Current
-reaper/unit-slab tests, rather than recovery tests, cover remote-return drain
+reaper/slab tests, rather than recovery tests, cover remote-return drain
 races. Historical exact-run recovery measurements remain archived but are not
 built as current benchmarks.

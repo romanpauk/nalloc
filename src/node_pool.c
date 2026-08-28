@@ -18,10 +18,9 @@ bool nalloc_node_pool_has_reservation(const nalloc_node_pool *pool) {
          pool->reservation.bytes != 0U;
 }
 
-bool nalloc_node_pool_sizes_checked(size_t page_size,
-                                    size_t leading_guard_bytes,
-                                    uint32_t group_count, size_t *usable_bytes,
-                                    size_t *reservation_bytes) {
+bool nalloc_node_pool_try_sizes(size_t page_size, size_t leading_guard_bytes,
+                                uint32_t group_count, size_t *usable_bytes,
+                                size_t *reservation_bytes) {
   if (!nalloc_size_is_power_of_two(page_size) ||
       !nalloc_size_is_power_of_two(leading_guard_bytes) ||
       leading_guard_bytes < page_size ||
@@ -35,15 +34,14 @@ bool nalloc_node_pool_sizes_checked(size_t page_size,
   size_t aligned_usable = 0U;
   size_t with_leading_guard = 0U;
   size_t complete = 0U;
-  if (!nalloc_size_multiply_checked(
-          (size_t)group_count, NALLOC_CHUNK_CLAIM_GROUP_BYTES, &group_bytes) ||
-      !nalloc_size_add_checked(NALLOC_NODE_POOL_GROUPS_OFFSET, group_bytes,
-                               &unaligned_usable) ||
-      !nalloc_size_align_up_checked(unaligned_usable, page_size,
-                                    &aligned_usable) ||
-      !nalloc_size_add_checked(aligned_usable, leading_guard_bytes,
-                               &with_leading_guard) ||
-      !nalloc_size_add_checked(with_leading_guard, page_size, &complete)) {
+  if (!nalloc_size_try_multiply((size_t)group_count,
+                                NALLOC_CHUNK_CLAIM_GROUP_BYTES, &group_bytes) ||
+      !nalloc_size_try_add(NALLOC_NODE_POOL_GROUPS_OFFSET, group_bytes,
+                           &unaligned_usable) ||
+      !nalloc_size_try_align_up(unaligned_usable, page_size, &aligned_usable) ||
+      !nalloc_size_try_add(aligned_usable, leading_guard_bytes,
+                           &with_leading_guard) ||
+      !nalloc_size_try_add(with_leading_guard, page_size, &complete)) {
     return false;
   }
   *usable_bytes = aligned_usable;
@@ -77,9 +75,9 @@ nalloc_node_pool_config_is_valid(const nalloc_geometry_layout *layout,
   }
   uintptr_t first_record = 0U;
   uintptr_t last_record = 0U;
-  return nalloc_geometry_layout_registry_record_checked(
-             layout, config.first_slot, &first_record) &&
-         nalloc_geometry_layout_registry_record_checked(
+  return nalloc_geometry_layout_try_registry_record(layout, config.first_slot,
+                                                    &first_record) &&
+         nalloc_geometry_layout_try_registry_record(
              layout,
              (uint16_t)(config.first_slot + config.slot_count - UINT16_C(1)),
              &last_record);
@@ -90,16 +88,16 @@ static bool nalloc_node_pool_metadata_addresses(uintptr_t usable_base,
                                                 uintptr_t *abandoned,
                                                 uintptr_t *slot_pool,
                                                 uintptr_t *groups) {
-  return nalloc_uintptr_add_checked(
-             usable_base, (uintptr_t)NALLOC_NODE_POOL_DIRECTORY_OFFSET,
-             directory) &&
-         nalloc_uintptr_add_checked(
-             usable_base, (uintptr_t)NALLOC_NODE_POOL_ABANDONED_OFFSET,
-             abandoned) &&
-         nalloc_uintptr_add_checked(
-             usable_base, (uintptr_t)NALLOC_NODE_POOL_SLOT_POOL_OFFSET,
-             slot_pool) &&
-         nalloc_uintptr_add_checked(
+  return nalloc_uintptr_try_add(usable_base,
+                                (uintptr_t)NALLOC_NODE_POOL_DIRECTORY_OFFSET,
+                                directory) &&
+         nalloc_uintptr_try_add(usable_base,
+                                (uintptr_t)NALLOC_NODE_POOL_ABANDONED_OFFSET,
+                                abandoned) &&
+         nalloc_uintptr_try_add(usable_base,
+                                (uintptr_t)NALLOC_NODE_POOL_SLOT_POOL_OFFSET,
+                                slot_pool) &&
+         nalloc_uintptr_try_add(
              usable_base, (uintptr_t)NALLOC_NODE_POOL_GROUPS_OFFSET, groups);
 }
 
@@ -160,19 +158,21 @@ nalloc_node_pool_prepare_registry(const nalloc_vm_backend *backend,
   uint16_t slot = config.first_slot;
   while (slot < end_slot) {
     nalloc_owner_registry_record *record = NULL;
-    const nalloc_metadata_transaction_result prepared =
+    const nalloc_metadata_transaction_result transaction =
         nalloc_registry_plane_prepare(layout, slot, bootstrap_owner, backend,
                                       &record);
     (void)record;
-    if (prepared.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    if (transaction.outcome != NALLOC_METADATA_TRANSACTION_READY) {
       nalloc_node_pool_outcome outcome = NALLOC_NODE_POOL_BOOTSTRAP_INVALID;
-      if (prepared.outcome == NALLOC_METADATA_TRANSACTION_SKIPPED ||
-          prepared.outcome == NALLOC_METADATA_TRANSACTION_RETRYABLE) {
+      if (transaction.outcome == NALLOC_METADATA_TRANSACTION_SKIPPED ||
+          transaction.outcome == NALLOC_METADATA_TRANSACTION_RETRYABLE) {
         outcome = NALLOC_NODE_POOL_BOOTSTRAP_RETRYABLE;
-      } else if (prepared.outcome == NALLOC_METADATA_TRANSACTION_QUARANTINED) {
+      } else if (transaction.outcome ==
+                 NALLOC_METADATA_TRANSACTION_QUARANTINED) {
         outcome = NALLOC_NODE_POOL_BOOTSTRAP_QUARANTINED;
       }
-      return nalloc_node_pool_result_make(outcome, prepared.operation_status);
+      return nalloc_node_pool_result_make(outcome,
+                                          transaction.operation_status);
     }
     const uint16_t page = (uint16_t)(slot / records_per_page);
     const uint32_t next =
@@ -218,9 +218,9 @@ nalloc_node_pool_result nalloc_node_pool_bootstrap(
   }
 
   nalloc_node_pool candidate = {0};
-  if (!nalloc_node_pool_sizes_checked(
-          info.page_size, info.allocation_granularity, config.group_count,
-          &candidate.usable_bytes, &candidate.reservation.bytes)) {
+  if (!nalloc_node_pool_try_sizes(info.page_size, info.allocation_granularity,
+                                  config.group_count, &candidate.usable_bytes,
+                                  &candidate.reservation.bytes)) {
     return nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
                                         NALLOC_VM_INVALID_ARGUMENT);
   }
@@ -247,10 +247,10 @@ nalloc_node_pool_result nalloc_node_pool_bootstrap(
   size_t expected_reservation = 0U;
   if (candidate.reservation.bytes != reservation_bytes ||
       candidate.reservation.base % info.allocation_granularity != 0U ||
-      !nalloc_uintptr_add_checked(candidate.reservation.base,
-                                  (uintptr_t)info.allocation_granularity,
-                                  &usable_base) ||
-      !nalloc_node_pool_sizes_checked(
+      !nalloc_uintptr_try_add(candidate.reservation.base,
+                              (uintptr_t)info.allocation_granularity,
+                              &usable_base) ||
+      !nalloc_node_pool_try_sizes(
           candidate.page_size, candidate.leading_guard_bytes,
           candidate.group_count, &expected_usable, &expected_reservation) ||
       candidate.usable_bytes != expected_usable ||
@@ -277,15 +277,15 @@ nalloc_node_pool_result nalloc_node_pool_bootstrap(
         pool);
   }
 
-  const nalloc_node_pool_result prepared =
+  const nalloc_node_pool_result bootstrapped =
       nalloc_node_pool_prepare_registry(backend, layout, config);
-  if (prepared.outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY) {
+  if (bootstrapped.outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY) {
     return nalloc_node_pool_cleanup_failed_bootstrap(backend, &candidate,
-                                                     prepared, pool);
+                                                     bootstrapped, pool);
   }
   candidate.state = NALLOC_NODE_POOL_READY;
   *pool = candidate;
-  return prepared;
+  return bootstrapped;
 }
 
 static bool nalloc_node_pool_context_is_valid(const nalloc_node_pool *pool) {
@@ -295,9 +295,9 @@ static bool nalloc_node_pool_context_is_valid(const nalloc_node_pool *pool) {
   }
   size_t expected_usable = 0U;
   size_t expected_reservation = 0U;
-  return nalloc_node_pool_sizes_checked(
-             pool->page_size, pool->leading_guard_bytes, pool->group_count,
-             &expected_usable, &expected_reservation) &&
+  return nalloc_node_pool_try_sizes(pool->page_size, pool->leading_guard_bytes,
+                                    pool->group_count, &expected_usable,
+                                    &expected_reservation) &&
          pool->usable_bytes == expected_usable &&
          pool->reservation.bytes == expected_reservation &&
          pool->reservation.base % pool->leading_guard_bytes == 0U &&
@@ -331,14 +331,14 @@ bool nalloc_node_pool_resolve(const nalloc_node_pool *pool,
   uintptr_t slot_pool_address = 0U;
   uintptr_t groups_address = 0U;
   uintptr_t registry_address = 0U;
-  if (!nalloc_uintptr_add_checked(pool->reservation.base,
-                                  (uintptr_t)pool->leading_guard_bytes,
-                                  &usable_base) ||
+  if (!nalloc_uintptr_try_add(pool->reservation.base,
+                              (uintptr_t)pool->leading_guard_bytes,
+                              &usable_base) ||
       !nalloc_node_pool_metadata_addresses(
           usable_base, &directory_address, &abandoned_address,
           &slot_pool_address, &groups_address) ||
-      !nalloc_geometry_layout_registry_record_checked(layout, pool->first_slot,
-                                                      &registry_address)) {
+      !nalloc_geometry_layout_try_registry_record(layout, pool->first_slot,
+                                                  &registry_address)) {
     return false;
   }
   const nalloc_node_pool_components candidate = {

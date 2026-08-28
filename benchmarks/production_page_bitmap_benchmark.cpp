@@ -17,7 +17,7 @@ void production_page_bitmap_single_recycle(benchmark::State &state) {
     nalloc_chunk_page_id page = nalloc_chunk_page_id_invalid();
     bool allocated = nalloc_chunk_page_bitmap_allocate(&bitmap, &page);
     bool released =
-        nalloc_chunk_page_bitmap_release_run_checked(&bitmap, page, 1U);
+        nalloc_chunk_page_bitmap_try_release_range(&bitmap, page, 1U);
     benchmark::DoNotOptimize(allocated);
     benchmark::DoNotOptimize(released);
     benchmark::DoNotOptimize(page.value);
@@ -35,9 +35,9 @@ void production_page_bitmap_run_recycle(benchmark::State &state) {
     static_cast<void>(iteration);
     nalloc_chunk_page_id first = nalloc_chunk_page_id_invalid();
     bool allocated =
-        nalloc_chunk_page_bitmap_allocate_run(&bitmap, page_count, &first);
-    bool released = nalloc_chunk_page_bitmap_release_run_checked(&bitmap, first,
-                                                                 page_count);
+        nalloc_chunk_page_bitmap_allocate_range(&bitmap, page_count, &first);
+    bool released =
+        nalloc_chunk_page_bitmap_try_release_range(&bitmap, first, page_count);
     benchmark::DoNotOptimize(allocated);
     benchmark::DoNotOptimize(released);
     benchmark::DoNotOptimize(first.value);

@@ -51,7 +51,7 @@ never accesses an uncommitted record under the `READY` invariant.
 ## Final close
 
 Final close is permitted only after the owner has retired all eight possible
-chunks and reconciled every slab/unit-slab remote bitmap. The implementation validates the
+chunks and reconciled every slab/slab remote bitmap. The implementation validates the
 compact token, node range, arena structure, and zero chunk count before shared
 mutation. It then advances the exact record:
 

@@ -24,7 +24,7 @@ TEST(LargeZone, FreezesCompactGeneratedGeometry) {
   for (std::uint8_t index = 0U; index < NALLOC_LARGE_ZONE_COUNT; ++index) {
     const auto zone = nalloc_large_zone_id_make(index);
     const nalloc_large_zone_record *const record =
-        nalloc_large_zone_record_checked(zone);
+        nalloc_large_zone_try_record(zone);
     ASSERT_NE(record, nullptr);
     EXPECT_TRUE(nalloc_large_zone_record_is_canonical(zone, record));
     EXPECT_GT(nalloc_large_zone_usable_bytes(record), previous);
@@ -66,7 +66,7 @@ TEST(LargeZone, MapsSizeAndAlignmentAgainstIndependentFirstFitModel) {
       }
     }
     auto zone = nalloc_large_zone_id_invalid();
-    EXPECT_EQ(nalloc_large_zone_map_checked(size, alignment, &zone),
+    EXPECT_EQ(nalloc_large_zone_try_map(size, alignment, &zone),
               expected != NALLOC_LARGE_ZONE_ID_INVALID_VALUE);
     if (expected != NALLOC_LARGE_ZONE_ID_INVALID_VALUE) {
       EXPECT_EQ(zone.value, expected);
@@ -92,8 +92,7 @@ TEST(LargeZone, SizeOnlyMapperMatchesEveryPageBoundary) {
                                            page_count * page_bytes};
     for (const std::size_t size : sizes) {
       const std::uint8_t expected = expected_zone(size);
-      const nalloc_large_zone_id actual =
-          nalloc_large_zone_map_size_unchecked(size);
+      const nalloc_large_zone_id actual = nalloc_large_zone_map_size(size);
       if (actual.value != expected) {
         ADD_FAILURE() << "size=" << size
                       << " expected=" << static_cast<unsigned int>(expected)
@@ -166,8 +165,8 @@ TEST(LargeZone, ClaimsEveryBoundaryCountInCircularExtentOrder) {
     for (std::uint16_t extent = 0U; extent < count; ++extent) {
       const auto page = nalloc_page_id_make((first_chunk + extent * stride) *
                                             NALLOC_CHUNK_PAGES);
-      EXPECT_TRUE(nalloc_large_zone_group_release_checked(group, page));
-      EXPECT_FALSE(nalloc_large_zone_group_release_checked(group, page));
+      EXPECT_TRUE(nalloc_large_zone_try_group_release(group, page));
+      EXPECT_FALSE(nalloc_large_zone_try_group_release(group, page));
     }
     nalloc_large_zone_snapshot snapshot{};
     ASSERT_TRUE(nalloc_large_zone_group_snapshot_read(group, &snapshot));
@@ -221,7 +220,7 @@ TEST(LargeZone, ClaimAndAnchorArithmeticMatchIndependentRandomModel) {
       const auto page = nalloc_page_id_make((first_chunk + candidate * stride) *
                                             NALLOC_CHUNK_PAGES);
       const bool expected = !available[candidate];
-      EXPECT_EQ(nalloc_large_zone_group_release_checked(group, page), expected);
+      EXPECT_EQ(nalloc_large_zone_try_group_release(group, page), expected);
       if (expected) {
         available[candidate] = true;
       }
@@ -298,7 +297,7 @@ TEST(LargeZone, ConcurrentClaimsAreUniqueAndCrossThreadReturnsAreComplete) {
     threads[thread] = std::thread([&, thread] {
       for (std::size_t extent = thread;
            extent < NALLOC_LARGE_ZONE_GROUP_CAPACITY; extent += thread_count) {
-        if (!nalloc_large_zone_group_release_checked(group, pages[extent])) {
+        if (!nalloc_large_zone_try_group_release(group, pages[extent])) {
           failed.store(true, std::memory_order_relaxed);
         }
       }
@@ -316,13 +315,13 @@ TEST(LargeZone, ConcurrentClaimsAreUniqueAndCrossThreadReturnsAreComplete) {
 
 TEST(LargeZone, RejectsInvalidTableGeometryAndClaims) {
   auto zone = nalloc_large_zone_id_make(7U);
-  EXPECT_FALSE(nalloc_large_zone_map_checked(0U, 16U, &zone));
-  EXPECT_FALSE(nalloc_large_zone_map_checked(1U, 0U, &zone));
-  EXPECT_FALSE(nalloc_large_zone_map_checked(1U, 24U, &zone));
-  EXPECT_FALSE(nalloc_large_zone_map_checked(
+  EXPECT_FALSE(nalloc_large_zone_try_map(0U, 16U, &zone));
+  EXPECT_FALSE(nalloc_large_zone_try_map(1U, 0U, &zone));
+  EXPECT_FALSE(nalloc_large_zone_try_map(1U, 24U, &zone));
+  EXPECT_FALSE(nalloc_large_zone_try_map(
       static_cast<std::size_t>(NALLOC_LARGE_ZONE_MAX_BYTES) + 1U, 16U, &zone));
-  EXPECT_FALSE(nalloc_large_zone_map_checked(1U, 16U, nullptr));
-  EXPECT_EQ(nalloc_large_zone_record_checked(nalloc_large_zone_id_invalid()),
+  EXPECT_FALSE(nalloc_large_zone_try_map(1U, 16U, nullptr));
+  EXPECT_EQ(nalloc_large_zone_try_record(nalloc_large_zone_id_invalid()),
             nullptr);
 
   nalloc_large_zone_record corrupt = nalloc_large_zone_records[7U];
@@ -349,7 +348,7 @@ TEST(LargeZone, RejectsInvalidTableGeometryAndClaims) {
   EXPECT_EQ(page.value, 99U);
   EXPECT_FALSE(nalloc_large_zone_group_extent_for_anchor(
       group, nalloc_page_id_make(1024U * NALLOC_CHUNK_PAGES + 1U), &extent));
-  EXPECT_FALSE(nalloc_large_zone_group_release_checked(
+  EXPECT_FALSE(nalloc_large_zone_try_group_release(
       group, nalloc_page_id_make((1024U + 1U) * NALLOC_CHUNK_PAGES)));
 }
 

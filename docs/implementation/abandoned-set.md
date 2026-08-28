@@ -157,4 +157,4 @@ The stable-domain transaction in [owner-recovery.md](owner-recovery.md) now
 combines manifest publication, registry abandonment, set signaling, acquire
 restoration, exact external-state validation, rollback signaling, and registry
 reactivation. Allocation-unit remote return reconciliation now occurs in the
-exclusive reaper through slab and unit-slab bitmaps after adoption.
+exclusive reaper through slab and slab bitmaps after adoption.

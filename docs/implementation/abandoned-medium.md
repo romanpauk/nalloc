@@ -3,8 +3,8 @@
 Date: 2026-08-25
 
 Status: archived exact-page-run Phase 5 checkpoint. Prepared-span abandonment
-is now handled by unit-slab reconciliation as described in
-[prepared-medium-range.md](prepared-medium-range.md), 2026-08-26.
+is now handled by slab reconciliation as described in
+[medium-slots.md](medium-slots.md), 2026-08-26.
 
 ## Boundary
 

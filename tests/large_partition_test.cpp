@@ -45,7 +45,7 @@ TEST(LargePartition, GeneratedProfilesAreCompactCanonicalAndBounded) {
   for (std::uint8_t profile = 0U;
        profile < NALLOC_LARGE_PARTITION_PROFILE_COUNT; ++profile) {
     const nalloc_large_partition_record *const partition =
-        nalloc_large_partition_record_checked(profile);
+        nalloc_large_partition_try_record(profile);
     ASSERT_NE(partition, nullptr);
     EXPECT_EQ(partition->chunk_count, expected_chunks[profile]);
     EXPECT_EQ(partition->ordinary_chunk_count,
@@ -58,7 +58,7 @@ TEST(LargePartition, GeneratedProfilesAreCompactCanonicalAndBounded) {
     for (std::uint8_t index = 0U; index < NALLOC_LARGE_ZONE_COUNT; ++index) {
       const auto zone = nalloc_large_zone_id_make(index);
       const nalloc_large_partition_zone_span *const span =
-          nalloc_large_partition_zone_span_checked(profile, zone);
+          nalloc_large_partition_try_zone_span(profile, zone);
       ASSERT_NE(span, nullptr);
       EXPECT_GE(span->first_chunk, previous_end);
       EXPECT_EQ(span->first_chunk %
@@ -80,7 +80,7 @@ TEST(LargePartition, RoutesZoneBoundariesAndEveryConfiguredGroup) {
       const auto &span = nalloc_large_partition_zone_spans[profile][index];
       const auto &zone_record = nalloc_large_zone_records[index];
       nalloc_large_partition_route route{};
-      EXPECT_EQ(nalloc_large_partition_classify_checked(
+      EXPECT_EQ(nalloc_large_partition_try_classify(
                     profile, nalloc_chunk_id_make(span.first_chunk), &route),
                 NALLOC_LARGE_PARTITION_CHUNK_LARGE);
       EXPECT_EQ(route.zone.value, index);
@@ -90,7 +90,7 @@ TEST(LargePartition, RoutesZoneBoundariesAndEveryConfiguredGroup) {
 
       const std::uint32_t last_chunk =
           span.first_chunk + span.extent_count * zone_record.stride_chunks - 1U;
-      EXPECT_EQ(nalloc_large_partition_classify_checked(
+      EXPECT_EQ(nalloc_large_partition_try_classify(
                     profile, nalloc_chunk_id_make(last_chunk), &route),
                 NALLOC_LARGE_PARTITION_CHUNK_LARGE);
       EXPECT_EQ(route.zone.value, index);
@@ -99,13 +99,13 @@ TEST(LargePartition, RoutesZoneBoundariesAndEveryConfiguredGroup) {
       EXPECT_EQ(route.chunk_offset, zone_record.stride_chunks - 1U);
 
       std::uint16_t group_count = 0U;
-      ASSERT_TRUE(nalloc_large_partition_group_count_checked(profile, zone,
-                                                             &group_count));
+      ASSERT_TRUE(
+          nalloc_large_partition_try_group_count(profile, zone, &group_count));
       ASSERT_GT(group_count, 0U);
       std::uint32_t covered = 0U;
       for (std::uint16_t group = 0U; group < group_count; ++group) {
         nalloc_large_partition_group_config config{};
-        ASSERT_TRUE(nalloc_large_partition_group_config_checked(
+        ASSERT_TRUE(nalloc_large_partition_try_group_config(
             profile, zone, nalloc_large_group_id_make(group), &config));
         EXPECT_EQ(config.zone.value, index);
         EXPECT_EQ(config.reserved, 0U);
@@ -115,7 +115,7 @@ TEST(LargePartition, RoutesZoneBoundariesAndEveryConfiguredGroup) {
         EXPECT_LE(config.extent_count, 256U);
         ASSERT_TRUE(nalloc_test_large_zone_group_reset(
             0U, config.zone, config.first_chunk, config.extent_count));
-        ASSERT_EQ(nalloc_large_partition_classify_checked(
+        ASSERT_EQ(nalloc_large_partition_try_classify(
                       profile, config.first_chunk, &route),
                   NALLOC_LARGE_PARTITION_CHUNK_LARGE);
         EXPECT_EQ(route.group.value, group);
@@ -125,7 +125,7 @@ TEST(LargePartition, RoutesZoneBoundariesAndEveryConfiguredGroup) {
       }
       EXPECT_EQ(covered, span.extent_count);
       nalloc_large_partition_group_config invalid{};
-      EXPECT_FALSE(nalloc_large_partition_group_config_checked(
+      EXPECT_FALSE(nalloc_large_partition_try_group_config(
           profile, zone, nalloc_large_group_id_make(group_count), &invalid));
     }
   }
@@ -140,7 +140,7 @@ TEST(LargePartition, BinaryClassificationMatchesIndependentLinearModel) {
       state = state * 1664525U + 1013904223U;
       const std::uint32_t chunk = state % partition.chunk_count;
       nalloc_large_partition_route route{};
-      EXPECT_EQ(nalloc_large_partition_classify_checked(
+      EXPECT_EQ(nalloc_large_partition_try_classify(
                     profile, nalloc_chunk_id_make(chunk), &route),
                 classify_linear(profile, chunk));
     }
@@ -149,23 +149,23 @@ TEST(LargePartition, BinaryClassificationMatchesIndependentLinearModel) {
 
 TEST(LargePartition, RejectsInvalidAndCorruptedInputs) {
   nalloc_large_partition_route route{};
-  EXPECT_EQ(nalloc_large_partition_classify_checked(
-                NALLOC_LARGE_PARTITION_PROFILE_COUNT, nalloc_chunk_id_make(0U),
-                &route),
-            NALLOC_LARGE_PARTITION_CHUNK_INVALID);
-  EXPECT_EQ(nalloc_large_partition_classify_checked(
-                0U, nalloc_chunk_id_invalid(), &route),
+  EXPECT_EQ(
+      nalloc_large_partition_try_classify(NALLOC_LARGE_PARTITION_PROFILE_COUNT,
+                                          nalloc_chunk_id_make(0U), &route),
+      NALLOC_LARGE_PARTITION_CHUNK_INVALID);
+  EXPECT_EQ(nalloc_large_partition_try_classify(0U, nalloc_chunk_id_invalid(),
+                                                &route),
             NALLOC_LARGE_PARTITION_CHUNK_INVALID);
   EXPECT_EQ(
-      nalloc_large_partition_classify_checked(
+      nalloc_large_partition_try_classify(
           0U,
           nalloc_chunk_id_make(nalloc_large_partition_records[0].chunk_count),
           &route),
       NALLOC_LARGE_PARTITION_CHUNK_INVALID);
-  EXPECT_EQ(nalloc_large_partition_classify_checked(
-                0U, nalloc_chunk_id_make(0U), nullptr),
+  EXPECT_EQ(nalloc_large_partition_try_classify(0U, nalloc_chunk_id_make(0U),
+                                                nullptr),
             NALLOC_LARGE_PARTITION_CHUNK_INVALID);
-  EXPECT_FALSE(nalloc_large_partition_chunk_is_ordinary_checked(
+  EXPECT_FALSE(nalloc_large_partition_try_chunk_is_ordinary(
       0U, nalloc_chunk_id_make(
               nalloc_large_partition_records[0].ordinary_chunk_count)));
 

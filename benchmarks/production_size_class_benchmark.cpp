@@ -24,7 +24,7 @@ void production_size_class_map_fast(benchmark::State &state) {
   }
 }
 
-void production_size_class_map_checked(benchmark::State &state) {
+void production_size_class_map_try(benchmark::State &state) {
   std::uint32_t random_state = 1U;
   for (auto iteration : state) {
     static_cast<void>(iteration);
@@ -75,7 +75,7 @@ void production_size_class_slot_quotient(benchmark::State &state) {
 }
 
 BENCHMARK(production_size_class_map_fast);
-BENCHMARK(production_size_class_map_checked);
+BENCHMARK(production_size_class_map_try);
 BENCHMARK(production_size_class_fixed_64);
 BENCHMARK(production_size_class_record_route);
 BENCHMARK(production_size_class_slot_quotient);

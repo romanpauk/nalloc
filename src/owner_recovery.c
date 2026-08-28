@@ -34,10 +34,10 @@ nalloc_owner_recovery_metadata_is_ready(const nalloc_page_arena *arena,
     const nalloc_chunk_id chunk = arena->entries[index].chunk;
     uintptr_t lifecycle_address = 0U;
     uintptr_t chunk_address = 0U;
-    if (!nalloc_geometry_layout_lifecycle_record_checked(layout, chunk,
-                                                         &lifecycle_address) ||
-        !nalloc_geometry_layout_chunk_record_checked(layout, chunk,
-                                                     &chunk_address) ||
+    if (!nalloc_geometry_layout_try_lifecycle_record(layout, chunk,
+                                                     &lifecycle_address) ||
+        !nalloc_geometry_layout_try_chunk_record(layout, chunk,
+                                                 &chunk_address) ||
         !nalloc_metadata_page_is_ready(layout, NALLOC_GEOMETRY_REGION_LIFECYCLE,
                                        lifecycle_address) ||
         !nalloc_metadata_page_is_ready(layout, NALLOC_GEOMETRY_REGION_CHUNK,
@@ -47,10 +47,10 @@ nalloc_owner_recovery_metadata_is_ready(const nalloc_page_arena *arena,
     if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << index)) != 0U) {
       nalloc_page_id first_page = nalloc_page_id_invalid();
       uintptr_t descriptor_address = 0U;
-      if (!nalloc_geometry_chunk_first_page_checked(&layout->geometry, chunk,
-                                                    &first_page) ||
-          !nalloc_geometry_descriptor_checked(&layout->geometry, first_page,
-                                              &descriptor_address) ||
+      if (!nalloc_geometry_try_chunk_first_page(&layout->geometry, chunk,
+                                                &first_page) ||
+          !nalloc_geometry_try_descriptor(&layout->geometry, first_page,
+                                          &descriptor_address) ||
           !nalloc_metadata_page_is_ready(
               layout, NALLOC_GEOMETRY_REGION_DESCRIPTOR, descriptor_address)) {
         return false;
@@ -85,10 +85,10 @@ nalloc_owner_recovery_result nalloc_owner_recovery_abandon_range(
     return NALLOC_OWNER_RECOVERY_INVALID;
   }
   nalloc_owned_chunk_manifest *manifest = NULL;
-  const nalloc_metadata_transaction_result prepared =
+  const nalloc_metadata_transaction_result transaction =
       nalloc_manifest_plane_prepare(layout, slot, token, backend, &manifest);
-  if (prepared.outcome != NALLOC_METADATA_TRANSACTION_READY) {
-    return prepared.outcome == NALLOC_METADATA_TRANSACTION_INVALID
+  if (transaction.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return transaction.outcome == NALLOC_METADATA_TRANSACTION_INVALID
                ? NALLOC_OWNER_RECOVERY_INVALID
                : NALLOC_OWNER_RECOVERY_METADATA_UNAVAILABLE;
   }

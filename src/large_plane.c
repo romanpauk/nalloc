@@ -27,10 +27,10 @@ nalloc_large_plane_anchor_is_valid(const nalloc_geometry_layout *layout,
       layout->ordinary_chunk_count == 0U ||
       layout->geometry.chunk_count != expected_chunks ||
       layout->ordinary_chunk_count >= layout->geometry.chunk_count ||
-      nalloc_geometry_page_in_chunk_unchecked(anchor).value != 0U) {
+      nalloc_geometry_page_in_chunk(anchor).value != 0U) {
     return false;
   }
-  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(anchor);
+  const nalloc_chunk_id chunk = nalloc_geometry_chunk_id(anchor);
   return chunk.value >= layout->ordinary_chunk_count &&
          chunk.value < layout->geometry.chunk_count;
 }
@@ -59,10 +59,10 @@ nalloc_large_plane_prepare(const nalloc_geometry_layout *layout,
                            nalloc_page_id anchor, nalloc_owner_token claimant,
                            const nalloc_vm_backend *backend,
                            nalloc_large_head_record **record) {
-  nalloc_geometry_run_commit_location location;
+  nalloc_geometry_page_range_commit_location location;
   if (record == NULL || !nalloc_large_plane_anchor_is_valid(layout, anchor) ||
-      !nalloc_geometry_layout_run_commit_location_checked(layout, anchor,
-                                                          &location)) {
+      !nalloc_geometry_layout_try_page_range_commit_location(layout, anchor,
+                                                             &location)) {
     return nalloc_large_plane_invalid_result();
   }
   const nalloc_metadata_transaction_result result =
@@ -80,10 +80,10 @@ nalloc_large_plane_prepare(const nalloc_geometry_layout *layout,
 bool nalloc_large_plane_resolve(const nalloc_geometry_layout *layout,
                                 nalloc_page_id anchor,
                                 nalloc_large_head_record **record) {
-  nalloc_geometry_run_commit_location location;
+  nalloc_geometry_page_range_commit_location location;
   if (record == NULL || !nalloc_large_plane_anchor_is_valid(layout, anchor) ||
-      !nalloc_geometry_layout_run_commit_location_checked(layout, anchor,
-                                                          &location) ||
+      !nalloc_geometry_layout_try_page_range_commit_location(layout, anchor,
+                                                             &location) ||
       !nalloc_metadata_deep_page_is_ready(&location)) {
     return false;
   }

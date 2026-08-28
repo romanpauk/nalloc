@@ -132,7 +132,7 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
     const nalloc_size_class_record *record =
         nalloc_size_class_record_for(nalloc_class_id_make(value));
     const uint16_t slot_count = nalloc_size_class_slot_count(record);
-    runtime->density[value] = (nalloc_slab_density_policy){
+    runtime->density[value] = (nalloc_small_slab_density_policy){
         .dense_min_live =
             (uint16_t)(((uint32_t)slot_count * UINT32_C(3) + UINT32_C(3)) /
                        UINT32_C(4)),

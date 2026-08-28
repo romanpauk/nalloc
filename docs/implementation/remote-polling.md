@@ -8,7 +8,7 @@ is implemented separately
 ## Decision and ownership
 
 Remote free remains the descriptor-routed single release RMW described in
-[remote-active-slab.md](remote-active-slab.md). No owner notification write,
+[small-slab-remote.md](small-slab-remote.md). No owner notification write,
 queue, pointer, or new metadata plane was added. Instead, an owner whose inline
 allocation missed polls external slab metadata on the refill path.
 
@@ -83,7 +83,7 @@ cost applies to the one-slot class. The alternating benchmark includes remote
 routing/RMW, owner polling/drain, density selection, and exact reallocation.
 
 The core archive grows from 67,048/75,329 to 68,016/76,245 text bytes with
-GCC/Clang, a 968/916-byte increase. `active_slab.c` grows from 3,116/3,248 to
+GCC/Clang, a 968/916-byte increase. `small_slab_active.c` grows from 3,116/3,248 to
 4,008/4,088 bytes and `small_runtime.c` from 3,572/4,912 to 3,648/4,988 bytes.
 The local and remote fast paths are unchanged; AArch64 inspection still shows
 one release atomic operation only on the remote branch.

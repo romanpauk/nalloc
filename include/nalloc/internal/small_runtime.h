@@ -1,10 +1,10 @@
 #ifndef NALLOC_INTERNAL_SMALL_RUNTIME_H
 #define NALLOC_INTERNAL_SMALL_RUNTIME_H
 
-#include "nalloc/internal/active_slab.h"
 #include "nalloc/internal/large_runtime.h"
 #include "nalloc/internal/owner_domain.h"
-#include "nalloc/internal/unit_slab.h"
+#include "nalloc/internal/slab.h"
+#include "nalloc/internal/small_slab_active.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -49,7 +49,7 @@ typedef struct {
   const nalloc_geometry_layout *layout;
   const nalloc_node_pool *pool;
   const nalloc_vm_backend *backend;
-  const nalloc_slab_density_policy *density;
+  const nalloc_small_slab_density_policy *density;
   const nalloc_large_runtime *large;
   uint32_t claim_attempt_budget;
   uint32_t reserved;
@@ -58,9 +58,9 @@ typedef struct {
 /* Exclusively owner-thread mutable. The active array intentionally remains at
  * offset zero for the eventual TLS wrapper. */
 typedef struct {
-  nalloc_active_slab_table active;
-  nalloc_unit_slab_active medium_active;
-  nalloc_large_run_active large_active;
+  nalloc_small_slab_active_table active;
+  nalloc_slab_cursor medium_active;
+  nalloc_large_active large_active;
   nalloc_owner_domain domain;
   uint32_t next_group;
   uint16_t next_local;
@@ -110,21 +110,21 @@ nalloc_thread_register(const nalloc_small_runtime *runtime, uint16_t start_slot,
 
 /* Requires a registered canonical thread and a size in the generated small
  * regime. False leaves output unchanged and requires the cold refill path. */
-static inline bool
-nalloc_small_allocate_unchecked(nalloc_thread *thread,
-                                const nalloc_geometry_layout *layout,
-                                size_t size, uintptr_t *address) {
-  return nalloc_active_slab_allocate_unchecked(
+static inline bool nalloc_small_allocate(nalloc_thread *thread,
+                                         const nalloc_geometry_layout *layout,
+                                         size_t size, uintptr_t *address) {
+  return nalloc_small_slab_active_allocate(
       &thread->active, layout, nalloc_size_class_map_small(size), address);
 }
 
 /* Canonical-class variant used by policy dispatch and the future fixed-class
  * C++ path. It avoids mapping an already classified request a second time. */
-static inline bool nalloc_small_allocate_class_unchecked(
-    nalloc_thread *thread, const nalloc_geometry_layout *layout,
-    nalloc_class_id size_class, uintptr_t *address) {
-  return nalloc_active_slab_allocate_prepared_unchecked(&thread->active, layout,
-                                                        size_class, address);
+static inline bool
+nalloc_small_allocate_class(nalloc_thread *thread,
+                            const nalloc_geometry_layout *layout,
+                            nalloc_class_id size_class, uintptr_t *address) {
+  return nalloc_small_slab_active_allocate_cached(&thread->active, layout,
+                                                  size_class, address);
 }
 
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_allocate_slow(
@@ -133,26 +133,24 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_allocate_slow(
 
 /* Normal refill after the inline attempt failed. Requires the same registered
  * canonical-thread and supported-small-size contract already established by
- * the runtime dispatcher; unlike the checked boundary it does not rescan the
+ * the runtime dispatcher; unlike the validating boundary it does not rescan the
  * complete owner domain. */
-NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_refill_unchecked(
+NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_transition(
     const nalloc_small_runtime *runtime, nalloc_thread *thread, size_t size,
     uintptr_t *address);
-NALLOC_NOINLINE nalloc_small_result
-nalloc_small_allocate_refill_class_unchecked(
+NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_class_transition(
     const nalloc_small_runtime *runtime, nalloc_thread *thread,
     nalloc_class_id size_class, uintptr_t *address);
 
 /* Valid live same-owner slab pointer contract. All routing and bookkeeping
  * remain in external metadata; no payload byte is accessed. */
-static inline void
-nalloc_small_deallocate_unchecked(nalloc_thread *thread,
-                                  const nalloc_geometry_layout *layout,
-                                  uintptr_t address) {
+static inline void nalloc_small_deallocate(nalloc_thread *thread,
+                                           const nalloc_geometry_layout *layout,
+                                           uintptr_t address) {
   const nalloc_page_id page =
-      nalloc_geometry_page_id_unchecked(&layout->geometry, address);
+      nalloc_geometry_page_id(&layout->geometry, address);
   const uintptr_t descriptor_address =
-      nalloc_geometry_descriptor_unchecked(&layout->geometry, page);
+      nalloc_geometry_descriptor(&layout->geometry, page);
   // Descriptor publication proves this external page accessible.
   // NOLINTBEGIN(performance-no-int-to-ptr)
   const nalloc_page_descriptor descriptor =
@@ -160,12 +158,12 @@ nalloc_small_deallocate_unchecked(nalloc_thread *thread,
   // NOLINTEND(performance-no-int-to-ptr)
   const nalloc_class_id size_class =
       nalloc_page_descriptor_slab_class(descriptor);
-  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
+  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk(
       page, nalloc_page_descriptor_slab_anchor(descriptor));
-  if (!nalloc_active_slab_return_prepared_unchecked(
-          &thread->active, layout, size_class, anchor, address)) {
-    nalloc_active_slab_return_nonactive_unchecked(&thread->active, layout,
-                                                  size_class, anchor, address);
+  if (!nalloc_small_slab_active_return_active(&thread->active, layout,
+                                              size_class, anchor, address)) {
+    nalloc_small_slab_active_return_nonactive(&thread->active, layout,
+                                              size_class, anchor, address);
   }
 }
 
@@ -174,24 +172,24 @@ nalloc_small_deallocate_unchecked(nalloc_thread *thread,
  * generic free does not repeat payload-to-shadow arithmetic or descriptor
  * loads after it identifies a slab. */
 #if !defined(__cplusplus)
-static inline void nalloc_small_deallocate_described_unchecked(
+static inline void nalloc_small_deallocate_described(
     nalloc_thread *thread, const nalloc_geometry_layout *layout,
     uintptr_t address, nalloc_page_id page, nalloc_page_descriptor descriptor) {
   const nalloc_class_id size_class =
       nalloc_page_descriptor_slab_class(descriptor);
-  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk_unchecked(
+  const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk(
       page, nalloc_page_descriptor_slab_anchor(descriptor));
-  if (nalloc_active_slab_return_prepared_unchecked(
-          &thread->active, layout, size_class, anchor, address)) {
+  if (nalloc_small_slab_active_return_active(&thread->active, layout,
+                                             size_class, anchor, address)) {
     return;
   }
   if (nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
                                thread->domain.arena.owner)) {
-    nalloc_active_slab_return_nonactive_unchecked(&thread->active, layout,
-                                                  size_class, anchor, address);
+    nalloc_small_slab_active_return_nonactive(&thread->active, layout,
+                                              size_class, anchor, address);
     return;
   }
-  nalloc_slab_return_remote_unchecked(layout, size_class, anchor, address);
+  nalloc_small_slab_return_remote(layout, size_class, anchor, address);
 }
 #endif
 
@@ -199,13 +197,13 @@ static inline void nalloc_small_deallocate_described_unchecked(
  * state and cross-owner returns to one release RMW in the isolated remote
  * shadow. The freeing thread must be registered but does not otherwise mutate
  * its own state. */
-void nalloc_small_deallocate_routed_unchecked(
-    nalloc_thread *thread, const nalloc_geometry_layout *layout,
-    uintptr_t address);
+void nalloc_small_deallocate_routed(nalloc_thread *thread,
+                                    const nalloc_geometry_layout *layout,
+                                    uintptr_t address);
 
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_small_deallocate_checked(const nalloc_small_runtime *runtime,
-                                nalloc_thread *thread, uintptr_t address);
+nalloc_small_try_deallocate(const nalloc_small_runtime *runtime,
+                            nalloc_thread *thread, uintptr_t address);
 
 /* Close drains each bounded external remote record, proves that every described
  * allocation is an empty slab, then retires slabs/chunks and finally releases

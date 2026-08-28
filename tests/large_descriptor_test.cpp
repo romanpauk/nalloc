@@ -88,10 +88,10 @@ protected:
     commit_storage_.assign(4U * page_size, std::byte{});
     std::uintptr_t descriptor_base = 0U;
     std::uintptr_t commit_base = 0U;
-    ASSERT_TRUE(nalloc_uintptr_align_up_checked(
+    ASSERT_TRUE(nalloc_uintptr_try_align_up(
         reinterpret_cast<std::uintptr_t>(descriptor_storage_.data()), page_size,
         &descriptor_base));
-    ASSERT_TRUE(nalloc_uintptr_align_up_checked(
+    ASSERT_TRUE(nalloc_uintptr_try_align_up(
         reinterpret_cast<std::uintptr_t>(commit_storage_.data()), page_size,
         &commit_base));
 
@@ -131,7 +131,7 @@ protected:
   }
 
   nalloc_page_descriptor &at(std::uint32_t page) {
-    const std::uintptr_t address = nalloc_geometry_descriptor_unchecked(
+    const std::uintptr_t address = nalloc_geometry_descriptor(
         &layout_.geometry, nalloc_page_id_make(page));
     // NOLINTNEXTLINE(performance-no-int-to-ptr)
     return *reinterpret_cast<nalloc_page_descriptor *>(address);
@@ -159,20 +159,20 @@ TEST_F(LargeDescriptor, PreparesPublishesResolvesAndRetiresAcrossChunks) {
   EXPECT_EQ(vm.commit_calls.load(std::memory_order_relaxed), 3U);
 
   nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_MIXED;
-  ASSERT_TRUE(nalloc_large_descriptor_free_state_checked(
-      &layout_, anchor, requested_pages, &state));
+  ASSERT_TRUE(nalloc_large_descriptor_try_free_state(&layout_, anchor,
+                                                     requested_pages, &state));
   EXPECT_EQ(state, NALLOC_DESCRIPTOR_SPAN_FRESH);
   const nalloc_page_descriptor live =
       large(NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
-  ASSERT_TRUE(nalloc_large_descriptor_publish_checked(&layout_, anchor,
-                                                      requested_pages, live));
+  ASSERT_TRUE(nalloc_large_descriptor_try_publish(&layout_, anchor,
+                                                  requested_pages, live));
   ASSERT_TRUE(nalloc_large_descriptor_resolve_live(
       &layout_, nalloc_page_id_make(anchor.value + requested_pages - 1U),
       &resolved));
   EXPECT_EQ(nalloc_page_descriptor_raw(resolved),
             nalloc_page_descriptor_raw(live));
-  ASSERT_TRUE(nalloc_large_descriptor_retire_checked(&layout_, anchor,
-                                                     requested_pages, live));
+  ASSERT_TRUE(nalloc_large_descriptor_try_retire(&layout_, anchor,
+                                                 requested_pages, live));
   EXPECT_EQ(nalloc_page_descriptor_kind(at(anchor.value)),
             NALLOC_PAGE_KIND_RETAINED);
   EXPECT_EQ(
@@ -192,12 +192,12 @@ TEST_F(LargeDescriptor, PreparesAndTransitionsTheOneGiBCeiling) {
             NALLOC_METADATA_TRANSACTION_READY);
   EXPECT_EQ(vm.commit_calls.load(std::memory_order_relaxed), 514U);
   const nalloc_page_descriptor live = large();
-  ASSERT_TRUE(nalloc_large_descriptor_publish_checked(
+  ASSERT_TRUE(nalloc_large_descriptor_try_publish(
       &layout_, anchor, NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX, live));
   EXPECT_EQ(nalloc_page_descriptor_raw(
                 at(anchor.value + NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX - 1U)),
             nalloc_page_descriptor_raw(live));
-  ASSERT_TRUE(nalloc_large_descriptor_retire_checked(
+  ASSERT_TRUE(nalloc_large_descriptor_try_retire(
       &layout_, anchor, NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX, live));
   EXPECT_EQ(nalloc_page_descriptor_kind(at(anchor.value)),
             NALLOC_PAGE_KIND_UNUSED);
@@ -233,15 +233,15 @@ TEST_F(LargeDescriptor, DetectsMixedCorruptionBeforeAnyMutation) {
   const nalloc_page_id anchor = nalloc_page_id_make(NALLOC_CHUNK_PAGES);
   const nalloc_page_descriptor live =
       large(NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED);
-  ASSERT_TRUE(nalloc_large_descriptor_publish_checked(&layout_, anchor,
-                                                      requested_pages, live));
+  ASSERT_TRUE(nalloc_large_descriptor_try_publish(&layout_, anchor,
+                                                  requested_pages, live));
   at(anchor.value + NALLOC_CHUNK_PAGES) = nalloc_page_descriptor_unused();
-  EXPECT_FALSE(nalloc_large_descriptor_retire_checked(&layout_, anchor,
-                                                      requested_pages, live));
+  EXPECT_FALSE(nalloc_large_descriptor_try_retire(&layout_, anchor,
+                                                  requested_pages, live));
   EXPECT_EQ(nalloc_page_descriptor_raw(at(anchor.value)),
             nalloc_page_descriptor_raw(live));
-  EXPECT_FALSE(nalloc_large_descriptor_quarantine_checked(&layout_, anchor,
-                                                          requested_pages));
+  EXPECT_FALSE(nalloc_large_descriptor_try_quarantine(&layout_, anchor,
+                                                      requested_pages));
 }
 
 TEST_F(LargeDescriptor, TracksMixedFreeStateAndQuarantinesExactRange) {
@@ -250,11 +250,11 @@ TEST_F(LargeDescriptor, TracksMixedFreeStateAndQuarantinesExactRange) {
   const nalloc_page_id anchor = nalloc_page_id_make(NALLOC_CHUNK_PAGES);
   at(anchor.value + 3U) = nalloc_page_descriptor_retained();
   nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_FRESH;
-  ASSERT_TRUE(nalloc_large_descriptor_free_state_checked(
-      &layout_, anchor, requested_pages, &state));
+  ASSERT_TRUE(nalloc_large_descriptor_try_free_state(&layout_, anchor,
+                                                     requested_pages, &state));
   EXPECT_EQ(state, NALLOC_DESCRIPTOR_SPAN_MIXED);
-  ASSERT_TRUE(nalloc_large_descriptor_quarantine_checked(&layout_, anchor,
-                                                         requested_pages));
+  ASSERT_TRUE(nalloc_large_descriptor_try_quarantine(&layout_, anchor,
+                                                     requested_pages));
   EXPECT_EQ(nalloc_page_descriptor_kind(at(anchor.value)),
             NALLOC_PAGE_KIND_QUARANTINED);
   EXPECT_EQ(
@@ -270,16 +270,16 @@ TEST_F(LargeDescriptor, ValidatesAnExactRetainedPhysicalPrefix) {
   for (std::uint32_t page = 0U; page < retained_pages; ++page) {
     at(anchor.value + page) = nalloc_page_descriptor_retained();
   }
-  EXPECT_TRUE(nalloc_large_descriptor_free_prefix_checked(
+  EXPECT_TRUE(nalloc_large_descriptor_try_free_prefix(
       &layout_, anchor, requested_pages, retained_pages));
-  EXPECT_TRUE(nalloc_large_descriptor_free_prefix_checked(
+  EXPECT_TRUE(nalloc_large_descriptor_try_free_prefix(
       &layout_, anchor, retained_pages, requested_pages));
 
   at(anchor.value + 2U) = nalloc_page_descriptor_unused();
   at(anchor.value + retained_pages) = nalloc_page_descriptor_retained();
-  EXPECT_FALSE(nalloc_large_descriptor_free_prefix_checked(
+  EXPECT_FALSE(nalloc_large_descriptor_try_free_prefix(
       &layout_, anchor, requested_pages, retained_pages));
-  EXPECT_FALSE(nalloc_large_descriptor_free_prefix_checked(
+  EXPECT_FALSE(nalloc_large_descriptor_try_free_prefix(
       &layout_, anchor, requested_pages,
       NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX + 1U));
 }

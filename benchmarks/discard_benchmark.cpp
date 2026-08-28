@@ -92,16 +92,16 @@ void inspect_refault_only(benchmark::State &state) {
     static_cast<void>(iteration);
     state.PauseTiming();
     int error_code = 0;
-    const bool prepared =
+    const bool ready =
         nalloc_discard_region_fill(&region, NALLOC_DISCARD_PATTERN) &&
         nalloc_discard_region_apply(&region, mode, &error_code);
     state.ResumeTiming();
     nalloc_content_observation content{};
-    if (!prepared || !nalloc_discard_region_retouch(
-                         &region,
-                         nalloc_retouch_pattern{NALLOC_DISCARD_PATTERN,
-                                                NALLOC_DISCARD_RETOUCH_PATTERN},
-                         &content)) {
+    if (!ready || !nalloc_discard_region_retouch(
+                      &region,
+                      nalloc_retouch_pattern{NALLOC_DISCARD_PATTERN,
+                                             NALLOC_DISCARD_RETOUCH_PATTERN},
+                      &content)) {
       state.SkipWithError("refault operation unsupported or failed");
       break;
     }
@@ -124,14 +124,13 @@ void write_refault_only(benchmark::State &state) {
     static_cast<void>(iteration);
     state.PauseTiming();
     int error_code = 0;
-    const bool prepared =
+    const bool ready =
         nalloc_discard_region_fill(&region, NALLOC_DISCARD_PATTERN) &&
         nalloc_discard_region_apply(&region, mode, &error_code);
     state.ResumeTiming();
     std::size_t page_count = 0U;
-    if (!prepared ||
-        !nalloc_discard_region_write_pages(
-            &region, NALLOC_DISCARD_RETOUCH_PATTERN, &page_count)) {
+    if (!ready || !nalloc_discard_region_write_pages(
+                      &region, NALLOC_DISCARD_RETOUCH_PATTERN, &page_count)) {
       state.SkipWithError("write refault operation unsupported or failed");
       break;
     }

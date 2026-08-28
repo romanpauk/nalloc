@@ -8,7 +8,7 @@
 namespace {
 
 void descriptor_slab_route(benchmark::State &state) {
-  const nalloc_slab_descriptor_fields fields{
+  const nalloc_small_slab_descriptor_fields fields{
       nalloc_owner_token_make(UINT32_C(0x12345678)),
       nalloc_chunk_page_id_make(341U),
       nalloc_class_id_make(39U),
@@ -24,9 +24,8 @@ void descriptor_slab_route(benchmark::State &state) {
     nalloc_class_id size_class = nalloc_page_descriptor_slab_class(descriptor);
     nalloc_chunk_page_id anchor =
         nalloc_page_descriptor_slab_anchor(descriptor);
-    nalloc_page_id anchor_page =
-        nalloc_geometry_page_id_in_same_chunk_unchecked(
-            nalloc_page_id_make(UINT32_C(0x76543210)), anchor);
+    nalloc_page_id anchor_page = nalloc_geometry_page_id_in_same_chunk(
+        nalloc_page_id_make(UINT32_C(0x76543210)), anchor);
     nalloc_owner_token owner = nalloc_page_descriptor_slab_owner(descriptor);
     benchmark::DoNotOptimize(kind);
     benchmark::DoNotOptimize(size_class.value);
@@ -37,7 +36,7 @@ void descriptor_slab_route(benchmark::State &state) {
 }
 
 void descriptor_validate_slab(benchmark::State &state) {
-  const nalloc_slab_descriptor_fields fields{
+  const nalloc_small_slab_descriptor_fields fields{
       nalloc_owner_token_make(UINT32_C(0x12345678)),
       nalloc_chunk_page_id_make(341U),
       nalloc_class_id_make(39U),

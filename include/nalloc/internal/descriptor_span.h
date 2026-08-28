@@ -42,35 +42,38 @@ nalloc_descriptor_span_prepare(const nalloc_geometry_layout *layout,
  * Publish replaces either free state. Retire requires an exact live match and
  * derives fresh versus retained from the live descriptor's COMMITTED flag.
  * Each transition validates the complete span before mutation. */
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_free_state_checked(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_try_free_state(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count, nalloc_descriptor_span_free_state *state);
 /* The caller owns a complete reserved span and has successfully committed its
  * payload. This converts only free UNUSED/RETAINED descriptors to RETAINED;
  * complete validation precedes mutation. */
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_mark_retained_checked(
-    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
-    uint16_t page_count);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_publish_checked(
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_span_try_mark_retained(const nalloc_geometry_layout *layout,
+                                         nalloc_page_id first_page,
+                                         uint16_t page_count);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_try_publish(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count, nalloc_page_descriptor descriptor);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_retire_checked(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_try_retire(
     const nalloc_geometry_layout *layout, nalloc_page_id first_page,
     uint16_t page_count, nalloc_page_descriptor expected);
 /* The owning page arena has removed an all-RETAINED free span from logical
  * selection before physical decommit. Success publishes fresh/inaccessible
  * UNUSED state; an uncertain VM failure publishes terminal QUARANTINED state.
  */
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_finish_decommit_checked(
-    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
-    uint16_t page_count);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_descriptor_span_abort_decommit_checked(
-    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
-    uint16_t page_count);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_descriptor_span_quarantine_checked(const nalloc_geometry_layout *layout,
+nalloc_descriptor_span_try_finish_decommit(const nalloc_geometry_layout *layout,
+                                           nalloc_page_id first_page,
+                                           uint16_t page_count);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_span_try_abort_decommit(const nalloc_geometry_layout *layout,
                                           nalloc_page_id first_page,
                                           uint16_t page_count);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_descriptor_span_try_quarantine(const nalloc_geometry_layout *layout,
+                                      nalloc_page_id first_page,
+                                      uint16_t page_count);
 
 /* The caller establishes that this chunk's descriptor metadata page is
  * committed and remains accessible. */

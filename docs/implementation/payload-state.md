@@ -2,8 +2,8 @@
 
 Date: 2026-08-25
 
-Status: slab, prepared-medium, and retained-page mechanism implemented;
-exact-page-run wording retired, 2026-08-26
+Status: slab, medium-slot, and retained-page mechanism implemented;
+exact-page-range wording retired, 2026-08-26
 
 ## Boundary and representation
 
@@ -20,9 +20,9 @@ QUARANTINED  not selectable; accessibility is uncertain
 `UNUSED` remains canonical zero, so a newly committed descriptor page describes
 fresh payload without initialization beyond zero-fill. `RETAINED` and
 `QUARANTINED` use two of the spare four-bit kind values and require no fields.
-A live `SLAB` descriptor carries `COMMITTED`. A prepared medium run has one
-`PREPARED_RUN` start descriptor carrying its page count, request size, and
-commit flags; the immutable unit-slab head independently records that the whole
+A live `SLAB` descriptor carries `COMMITTED`. A medium slot slab run has one
+`SLOT_RANGE` start descriptor carrying its page count, request size, and
+commit flags; the immutable slab head independently records that the whole
 isolated chunk was committed before publication.
 
 This costs zero new metadata bytes. The dense baseline remains eight bytes per
@@ -59,8 +59,8 @@ return unexpectedly fails, live descriptor publication over the retained span
 restores the prior state. This order never exposes selectable pages without a
 matching free descriptor state.
 
-Slab creation uses the full-span transaction. Prepared medium first commits and
-marks an entire isolated unit slab retained; individual allocations then write
+Slab creation uses the full-span transaction. Active medium first commits and
+marks an entire isolated slab retained; individual allocations then write
 only their start descriptor and reserve page bits. Small object allocation,
 local free, remote free, and remote drain remain payload-free.
 

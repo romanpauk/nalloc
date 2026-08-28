@@ -68,7 +68,7 @@ TEST(Bitmap, AllocatesAndReturnsEveryValidSlot) {
     nalloc_local_bitmap bitmap{};
     ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, slot_count, true));
     ASSERT_TRUE(nalloc_local_bitmap_is_canonical(&bitmap));
-    EXPECT_EQ(nalloc_local_bitmap_available(&bitmap), slot_count);
+    EXPECT_EQ(nalloc_local_bitmap_available_if_valid(&bitmap), slot_count);
 
     for (std::uint16_t expected = 0U; expected < slot_count; ++expected) {
       nalloc_slot_id slot = nalloc_slot_id_invalid();
@@ -78,20 +78,20 @@ TEST(Bitmap, AllocatesAndReturnsEveryValidSlot) {
     }
     nalloc_slot_id exhausted = nalloc_slot_id_invalid();
     EXPECT_FALSE(nalloc_local_bitmap_allocate(&bitmap, &exhausted));
-    EXPECT_EQ(nalloc_local_bitmap_available(&bitmap), 0U);
+    EXPECT_EQ(nalloc_local_bitmap_available_if_valid(&bitmap), 0U);
 
     for (std::uint16_t slot = slot_count; slot > 0U; --slot) {
       const nalloc_slot_id returned =
           nalloc_slot_id_make(static_cast<std::uint16_t>(slot - 1U));
-      EXPECT_TRUE(nalloc_local_bitmap_return_checked(&bitmap, returned));
-      EXPECT_FALSE(nalloc_local_bitmap_return_checked(&bitmap, returned));
+      EXPECT_TRUE(nalloc_local_bitmap_try_return(&bitmap, returned));
+      EXPECT_FALSE(nalloc_local_bitmap_try_return(&bitmap, returned));
     }
-    EXPECT_EQ(nalloc_local_bitmap_available(&bitmap), slot_count);
+    EXPECT_EQ(nalloc_local_bitmap_available_if_valid(&bitmap), slot_count);
     EXPECT_TRUE(nalloc_local_bitmap_is_canonical(&bitmap));
   }
 }
 
-TEST(Bitmap, UncheckedLocalPathMaintainsSummaryTransitions) {
+TEST(Bitmap, DirectLocalPathMaintainsSummaryTransitions) {
   nalloc_local_bitmap bitmap{};
   ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, 65U, true));
   for (std::uint16_t expected = 0U; expected < 65U; ++expected) {
@@ -102,12 +102,12 @@ TEST(Bitmap, UncheckedLocalPathMaintainsSummaryTransitions) {
   EXPECT_EQ(bitmap.nonempty_word_mask, 0U);
 
   nalloc_local_bitmap_return(&bitmap, nalloc_slot_id_make(64U));
-  EXPECT_EQ(bitmap.prepared_count, 1U);
+  EXPECT_EQ(bitmap.cached_count, 1U);
   EXPECT_EQ(bitmap.nonempty_word_mask, 0U);
   nalloc_slot_id slot = nalloc_slot_id_invalid();
-  ASSERT_TRUE(nalloc_local_bitmap_allocate_prepared(&bitmap, &slot));
+  ASSERT_TRUE(nalloc_local_bitmap_take_cached(&bitmap, &slot));
   EXPECT_EQ(slot.value, 64U);
-  EXPECT_EQ(bitmap.prepared_count, 0U);
+  EXPECT_EQ(bitmap.cached_count, 0U);
   EXPECT_EQ(bitmap.nonempty_word_mask, 0U);
 }
 
@@ -134,72 +134,72 @@ TEST(Bitmap, MatchesDeterministicRandomAvailabilityModel) {
       EXPECT_TRUE(available[allocated.value]);
       available[allocated.value] = false;
     } else {
-      ASSERT_TRUE(nalloc_local_bitmap_return_checked(
+      ASSERT_TRUE(nalloc_local_bitmap_try_return(
           &bitmap, nalloc_slot_id_make(candidate)));
       available[candidate] = true;
     }
     ASSERT_TRUE(nalloc_local_bitmap_is_canonical(&bitmap));
-    EXPECT_EQ(nalloc_local_bitmap_available(&bitmap),
+    EXPECT_EQ(nalloc_local_bitmap_available_if_valid(&bitmap),
               std::count(available.begin(), available.end(), true));
   }
 }
 
-TEST(Bitmap, PreparedBatchIsConsumedUntilExhaustion) {
+TEST(Bitmap, CachedSlotsIsConsumedUntilExhaustion) {
   nalloc_local_bitmap bitmap{};
   ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, 130U, true));
   nalloc_slot_id unchanged = nalloc_slot_id_make(717U);
-  EXPECT_FALSE(nalloc_local_bitmap_allocate_prepared(&bitmap, &unchanged));
+  EXPECT_FALSE(nalloc_local_bitmap_take_cached(&bitmap, &unchanged));
   EXPECT_EQ(unchanged.value, 717U);
 
-  for (std::uint16_t expected = 0U; expected < NALLOC_BITMAP_PREPARED_CAPACITY;
-       ++expected) {
+  for (std::uint16_t expected = 0U;
+       expected < NALLOC_BITMAP_SLOT_CACHE_CAPACITY; ++expected) {
     nalloc_slot_id allocated = nalloc_slot_id_invalid();
     if (expected == 0U) {
       ASSERT_TRUE(nalloc_local_bitmap_allocate(&bitmap, &allocated));
     } else {
-      ASSERT_TRUE(nalloc_local_bitmap_allocate_prepared(&bitmap, &allocated));
+      ASSERT_TRUE(nalloc_local_bitmap_take_cached(&bitmap, &allocated));
     }
     EXPECT_EQ(allocated.value, expected);
   }
-  EXPECT_EQ(bitmap.prepared_count, 0U);
-  EXPECT_FALSE(nalloc_local_bitmap_allocate_prepared(&bitmap, &unchanged));
+  EXPECT_EQ(bitmap.cached_count, 0U);
+  EXPECT_FALSE(nalloc_local_bitmap_take_cached(&bitmap, &unchanged));
 
   nalloc_local_bitmap_return(&bitmap, nalloc_slot_id_make(0U));
-  EXPECT_EQ(bitmap.prepared_count, 1U);
+  EXPECT_EQ(bitmap.cached_count, 1U);
   nalloc_slot_id next = nalloc_slot_id_invalid();
-  ASSERT_TRUE(nalloc_local_bitmap_allocate_prepared(&bitmap, &next));
+  ASSERT_TRUE(nalloc_local_bitmap_take_cached(&bitmap, &next));
   EXPECT_EQ(next.value, 0U);
-  EXPECT_EQ(bitmap.prepared_count, 0U);
+  EXPECT_EQ(bitmap.cached_count, 0U);
 }
 
-TEST(Bitmap, PreparedReturnOverflowUsesBackingBitmapWithoutRepair) {
+TEST(Bitmap, CachedReturnOverflowUsesBackingBitmapWithoutRepair) {
   nalloc_local_bitmap bitmap{};
   ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, 64U, false));
-  for (std::uint16_t slot = 0U; slot <= NALLOC_BITMAP_PREPARED_CAPACITY;
+  for (std::uint16_t slot = 0U; slot <= NALLOC_BITMAP_SLOT_CACHE_CAPACITY;
        ++slot) {
     ASSERT_TRUE(
-        nalloc_local_bitmap_return_checked(&bitmap, nalloc_slot_id_make(slot)));
+        nalloc_local_bitmap_try_return(&bitmap, nalloc_slot_id_make(slot)));
   }
-  EXPECT_EQ(bitmap.prepared_count, NALLOC_BITMAP_PREPARED_CAPACITY);
+  EXPECT_EQ(bitmap.cached_count, NALLOC_BITMAP_SLOT_CACHE_CAPACITY);
   EXPECT_EQ(bitmap.nonempty_word_mask, UINT8_C(1));
   EXPECT_EQ(bitmap.free_words[0], UINT64_C(1)
-                                      << NALLOC_BITMAP_PREPARED_CAPACITY);
-  EXPECT_EQ(nalloc_local_bitmap_available(&bitmap),
-            NALLOC_BITMAP_PREPARED_CAPACITY + 1U);
+                                      << NALLOC_BITMAP_SLOT_CACHE_CAPACITY);
+  EXPECT_EQ(nalloc_local_bitmap_available_if_valid(&bitmap),
+            NALLOC_BITMAP_SLOT_CACHE_CAPACITY + 1U);
 
-  for (std::uint16_t expected = NALLOC_BITMAP_PREPARED_CAPACITY; expected > 0U;
-       --expected) {
+  for (std::uint16_t expected = NALLOC_BITMAP_SLOT_CACHE_CAPACITY;
+       expected > 0U; --expected) {
     nalloc_slot_id allocated = nalloc_slot_id_invalid();
-    ASSERT_TRUE(nalloc_local_bitmap_allocate_prepared(&bitmap, &allocated));
+    ASSERT_TRUE(nalloc_local_bitmap_take_cached(&bitmap, &allocated));
     EXPECT_EQ(allocated.value, expected - 1U);
   }
   nalloc_slot_id overflow = nalloc_slot_id_invalid();
   ASSERT_TRUE(nalloc_local_bitmap_allocate(&bitmap, &overflow));
-  EXPECT_EQ(overflow.value, NALLOC_BITMAP_PREPARED_CAPACITY);
-  EXPECT_EQ(nalloc_local_bitmap_available(&bitmap), 0U);
+  EXPECT_EQ(overflow.value, NALLOC_BITMAP_SLOT_CACHE_CAPACITY);
+  EXPECT_EQ(nalloc_local_bitmap_available_if_valid(&bitmap), 0U);
 }
 
-TEST(Bitmap, CheckedOperationsRejectInvalidStateAndSlots) {
+TEST(Bitmap, TryOperationsRejectInvalidStateAndSlots) {
   nalloc_local_bitmap local{};
   EXPECT_FALSE(nalloc_local_bitmap_initialize(nullptr, 64U, true));
   EXPECT_FALSE(nalloc_local_bitmap_initialize(&local, 0U, true));
@@ -208,28 +208,28 @@ TEST(Bitmap, CheckedOperationsRejectInvalidStateAndSlots) {
 
   ASSERT_TRUE(nalloc_local_bitmap_initialize(&local, 65U, false));
   EXPECT_FALSE(
-      nalloc_local_bitmap_return_checked(&local, nalloc_slot_id_make(65U)));
+      nalloc_local_bitmap_try_return(&local, nalloc_slot_id_make(65U)));
   local.free_words[1] = UINT64_C(2);
   EXPECT_FALSE(nalloc_local_bitmap_is_canonical(&local));
   ASSERT_TRUE(nalloc_local_bitmap_initialize(&local, 65U, false));
-  local.prepared_count = 1U;
-  local.prepared_slots[0] = 65U;
+  local.cached_count = 1U;
+  local.cached_slots[0] = 65U;
   EXPECT_FALSE(nalloc_local_bitmap_is_canonical(&local));
-  local.prepared_slots[0] = 1U;
-  local.prepared_slots[1] = 1U;
-  local.prepared_count = 2U;
+  local.cached_slots[0] = 1U;
+  local.cached_slots[1] = 1U;
+  local.cached_count = 2U;
   EXPECT_FALSE(nalloc_local_bitmap_is_canonical(&local));
-  local.prepared_count = NALLOC_BITMAP_PREPARED_CAPACITY + 1U;
+  local.cached_count = NALLOC_BITMAP_SLOT_CACHE_CAPACITY + 1U;
   EXPECT_FALSE(nalloc_local_bitmap_is_canonical(&local));
 
   ASSERT_TRUE(nalloc_test_bitmap_records_reset(7U, 65U, false));
   nalloc_remote_bitmap *remote = nalloc_test_remote_bitmap(7U);
-  EXPECT_FALSE(nalloc_remote_bitmap_return_checked(nullptr, 65U,
-                                                   nalloc_slot_id_make(1U)));
   EXPECT_FALSE(
-      nalloc_remote_bitmap_return_checked(remote, 0U, nalloc_slot_id_make(1U)));
-  EXPECT_FALSE(nalloc_remote_bitmap_return_checked(remote, 65U,
-                                                   nalloc_slot_id_make(65U)));
+      nalloc_remote_bitmap_try_return(nullptr, 65U, nalloc_slot_id_make(1U)));
+  EXPECT_FALSE(
+      nalloc_remote_bitmap_try_return(remote, 0U, nalloc_slot_id_make(1U)));
+  EXPECT_FALSE(
+      nalloc_remote_bitmap_try_return(remote, 65U, nalloc_slot_id_make(65U)));
   EXPECT_EQ(nalloc_remote_bitmap_pending(remote, 1U), 0U);
   EXPECT_EQ(nalloc_remote_bitmap_pending(nullptr, 1U), 0U);
   EXPECT_EQ(nalloc_remote_bitmap_pending(remote, 0U), 0U);
@@ -245,23 +245,23 @@ TEST(Bitmap, RemoteDuplicateAndOwnerOverlapAreReported) {
   nalloc_local_bitmap *local = nalloc_test_local_bitmap(1U);
   nalloc_remote_bitmap *remote = nalloc_test_remote_bitmap(1U);
 
-  EXPECT_TRUE(nalloc_remote_bitmap_return_checked(remote, 128U,
-                                                  nalloc_slot_id_make(73U)));
-  EXPECT_FALSE(nalloc_remote_bitmap_return_checked(remote, 128U,
-                                                   nalloc_slot_id_make(73U)));
-  EXPECT_EQ(nalloc_local_bitmap_available(local), 0U);
+  EXPECT_TRUE(
+      nalloc_remote_bitmap_try_return(remote, 128U, nalloc_slot_id_make(73U)));
+  EXPECT_FALSE(
+      nalloc_remote_bitmap_try_return(remote, 128U, nalloc_slot_id_make(73U)));
+  EXPECT_EQ(nalloc_local_bitmap_available_if_valid(local), 0U);
   EXPECT_EQ(nalloc_remote_bitmap_pending(remote, local->word_count), 1U);
 
   nalloc_bitmap_drain_result first{};
-  ASSERT_TRUE(nalloc_remote_bitmap_drain_checked(local, remote, &first));
+  ASSERT_TRUE(nalloc_remote_bitmap_try_drain(local, remote, &first));
   EXPECT_EQ(first.returned_count, 1U);
   EXPECT_FALSE(first.overlap_with_local);
-  EXPECT_EQ(nalloc_local_bitmap_available(local), 1U);
+  EXPECT_EQ(nalloc_local_bitmap_available_if_valid(local), 1U);
 
-  EXPECT_TRUE(nalloc_remote_bitmap_return_checked(remote, 128U,
-                                                  nalloc_slot_id_make(73U)));
+  EXPECT_TRUE(
+      nalloc_remote_bitmap_try_return(remote, 128U, nalloc_slot_id_make(73U)));
   nalloc_bitmap_drain_result second{};
-  ASSERT_TRUE(nalloc_remote_bitmap_drain_checked(local, remote, &second));
+  ASSERT_TRUE(nalloc_remote_bitmap_try_drain(local, remote, &second));
   EXPECT_TRUE(second.overlap_with_local);
 }
 
@@ -273,18 +273,18 @@ TEST(Bitmap, ColdSnapshotDerivesDisjointLiveAndReturnedState) {
   nalloc_slot_id second = nalloc_slot_id_invalid();
   ASSERT_TRUE(nalloc_local_bitmap_allocate(local, &first));
   ASSERT_TRUE(nalloc_local_bitmap_allocate(local, &second));
-  ASSERT_TRUE(nalloc_remote_bitmap_return_checked(remote, 65U, second));
+  ASSERT_TRUE(nalloc_remote_bitmap_try_return(remote, 65U, second));
 
   nalloc_bitmap_snapshot snapshot{};
-  ASSERT_TRUE(nalloc_bitmap_snapshot_checked(local, remote, &snapshot));
+  ASSERT_TRUE(nalloc_bitmap_try_snapshot(local, remote, &snapshot));
   EXPECT_EQ(snapshot.available, 63U);
   EXPECT_EQ(snapshot.remote_pending, 1U);
   EXPECT_EQ(snapshot.live, 1U);
 
-  ASSERT_TRUE(nalloc_local_bitmap_return_checked(local, second));
+  ASSERT_TRUE(nalloc_local_bitmap_try_return(local, second));
   const nalloc_bitmap_snapshot unchanged{7U, 8U, 9U};
   snapshot = unchanged;
-  EXPECT_FALSE(nalloc_bitmap_snapshot_checked(local, remote, &snapshot));
+  EXPECT_FALSE(nalloc_bitmap_try_snapshot(local, remote, &snapshot));
   EXPECT_EQ(snapshot.available, unchanged.available);
   EXPECT_EQ(snapshot.remote_pending, unchanged.remote_pending);
   EXPECT_EQ(snapshot.live, unchanged.live);
@@ -302,7 +302,7 @@ TEST(Bitmap, RemoteFastPathDrainsAcrossAllWords) {
   EXPECT_EQ(nalloc_remote_bitmap_pending(remote, local->word_count),
             slots.size());
   nalloc_remote_bitmap_drain(local, remote);
-  EXPECT_EQ(nalloc_local_bitmap_available(local), slots.size());
+  EXPECT_EQ(nalloc_local_bitmap_available_if_valid(local), slots.size());
   EXPECT_EQ(nalloc_remote_bitmap_pending(remote, local->word_count), 0U);
 }
 
@@ -337,7 +337,7 @@ TEST(Bitmap, RemoteReturnsAreNotLostDuringDrain) {
   bool drain_succeeded = true;
   while (finished.load(std::memory_order_acquire) != producer_count) {
     nalloc_bitmap_drain_result result{};
-    if (!nalloc_remote_bitmap_drain_checked(local, remote, &result)) {
+    if (!nalloc_remote_bitmap_try_drain(local, remote, &result)) {
       drain_succeeded = false;
       break;
     }
@@ -357,11 +357,12 @@ TEST(Bitmap, RemoteReturnsAreNotLostDuringDrain) {
   }
   ASSERT_TRUE(drain_succeeded);
   nalloc_bitmap_drain_result final_result{};
-  ASSERT_TRUE(nalloc_remote_bitmap_drain_checked(local, remote, &final_result));
+  ASSERT_TRUE(nalloc_remote_bitmap_try_drain(local, remote, &final_result));
   returned_count += final_result.returned_count;
 
   EXPECT_EQ(returned_count, NALLOC_BITMAP_MAX_SLOTS);
-  EXPECT_EQ(nalloc_local_bitmap_available(local), NALLOC_BITMAP_MAX_SLOTS);
+  EXPECT_EQ(nalloc_local_bitmap_available_if_valid(local),
+            NALLOC_BITMAP_MAX_SLOTS);
   EXPECT_EQ(nalloc_remote_bitmap_pending(remote, local->word_count), 0U);
 }
 

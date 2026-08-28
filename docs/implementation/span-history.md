@@ -1,13 +1,13 @@
 # Prepared fixed-stride span groups
 
 Status: archived fixed-stride experiment; production source removed after it
-was superseded by the shared unit-slab mechanism, 2026-08-26
+was superseded by the shared slab mechanism, 2026-08-26
 
 The names and layouts below record the experiment as measured; they are not a
 second supported allocator mechanism. The raw benchmark records remain under
 `benchmark-results/`, while the former headers, sources, tests, and benchmark
 target were removed to prevent the fixed-stride prototype from growing in
-parallel with `unit_slab`.
+parallel with `slab`.
 
 ## Why the baseline lifecycle is not the repeated path
 
@@ -40,11 +40,11 @@ external bitmaps track individual object lifetimes.
 Mechanism and policy owner:
 
 - `nalloc_prepared_span_group` is an allocation-free, policy-neutral mechanism
-  for one externally described fixed-stride group of at most 64 cells.
+  for one externally described fixed-stride group of at most 64 slots.
 - Medium policy prepares the first exact `(requested_size, page_count)` shape
   used by a registered thread inside one ordinary 512-page chunk. All
   supported medium alignments normalize to the native page alignment.
-- Large policy chooses a generated zone and claims a bounded contiguous cell
+- Large policy chooses a generated zone and claims a bounded contiguous slot
   segment from one existing zone group.
 - Baseline arbitrary medium runs and individual large-extent transactions
   remain transition/fallback mechanisms. Promotion, active-group count,
@@ -62,23 +62,23 @@ Mutation and cache-line ownership:
 
 Input dimensions and production ceilings:
 
-- One group contains 1--64 cells, one exact request/alignment shape, and a
+- One group contains 1--64 slots, one exact request/alignment shape, and a
   stride of at least two pages. One-page objects remain slab policy.
-- The reusable encoding admits at most `2^20 - 1` pages per cell and requires
+- The reusable encoding admits at most `2^20 - 1` pages per slot and requires
   the complete fixed-stride range to remain inside the configured 32-bit page
   window. The baseline medium mechanism admits 2--512 pages; the current G1
   public policy sends 9--256-page requests to prepared medium. Large remains
   capped at 262,144 pages (1 GiB at 4 KiB).
-- The publication mechanism separately caps both governed cell pages and the
-  complete first-to-last-cell envelope at 262,144 pages. Its maximum scan is
-  therefore linear in one bounded page dimension, not in independent cell and
+- The publication mechanism separately caps both governed slot pages and the
+  complete first-to-last-slot envelope at 262,144 pages. Its maximum scan is
+  therefore linear in one bounded page dimension, not in independent slot and
   page dimensions. An unaligned envelope can intersect at most 513 geometry
   chunks; the chunk-aligned large policy intersects at most 512.
 - A medium group stays inside one 512-page chunk. Its capacity is
   `floor(512 / page_count)`, capped at 64; the unused suffix is explicit
   shape fragmentation.
 - A large group stays inside one generated zone group and uses that zone's
-  immutable extent stride. Policy may cap cell count below 64 to bound retained
+  immutable extent stride. Policy may cap slot count below 64 to bound retained
   committed bytes and physical sparsity.
 - Page IDs, group anchors, and active references remain 32-bit compact IDs.
 
@@ -96,7 +96,7 @@ Common-path atomics, locks, OS calls, and payload accesses:
 Worst-case time and metadata/code-size budget:
 
 - A consume operation is constant time. One transition handles at most 64
-  cells and one medium chunk or one bounded large-zone segment.
+  slots and one medium chunk or one bounded large-zone segment.
 - The implemented mechanism fits the existing dense descriptor, 32-byte
   allocation-head, 64-byte local, and 64-byte remote shadow budgets at the
   group anchor. It adds no payload metadata and no new virtual region. The
@@ -114,14 +114,14 @@ Worst-case time and metadata/code-size budget:
 
 Publication, failure atomicity, and rollback owner:
 
-- Preparation validates and claims all backing cells, commits required external
+- Preparation validates and claims all backing slots, commits required external
   metadata, initializes header/local/remote records, performs payload VM work,
   and publishes the complete dense descriptor route last.
 - A known-safe failure clears only descriptors published by the transaction
   and releases only backing claimed by it. Uncertain VM or metadata mutation
   quarantines the exact group and retains its claim.
 - Retirement first removes active/candidate selection, drains remote returns,
-  proves every cell free, clears the complete descriptor route, and only then
+  proves every slot free, clears the complete descriptor route, and only then
   releases global page/extent availability.
 
 Focused correctness, scaling, assembly, and footprint evidence:
@@ -142,17 +142,17 @@ Focused correctness, scaling, assembly, and footprint evidence:
 
 The candidate consumes one currently unused descriptor kind for a prepared
 span group. Every payload page in the group carries the same compact group
-anchor and cell-page shape. Pointer-to-page shadow arithmetic therefore finds
+anchor and slot-page shape. Pointer-to-page shadow arithmetic therefore finds
 the group without a hash table or payload header. The group header at the
-anchor contains immutable owner/generation, request size, alignment, cell page
-count, cell stride, and cell count. The local and remote records at that same
+anchor contains immutable owner/generation, request size, alignment, slot page
+count, slot stride, and slot count. The local and remote records at that same
 anchor hold separate bitmaps.
 
 ```text
 payload pages
   group anchor
-    cell 0: page_count user pages
-    cell 1: page_count user pages
+    slot 0: page_count user pages
+    slot 1: page_count user pages
     ...
     optional unused suffix or zone stride gaps
 
@@ -161,8 +161,8 @@ external metadata at group anchor
   64-byte owner-only line: uint64_t local_available
   64-byte isolated remote line: atomic uint64_t remote_available
 
-dense descriptor for every cell payload page
-  PREPARED_SPAN(group_anchor, cell_page_count, flags)
+dense descriptor for every slot payload page
+  PREPARED_SPAN(group_anchor, slot_page_count, flags)
 ```
 
 The descriptor identifies a container, not an individual user allocation.
@@ -211,11 +211,11 @@ return.
 
 The head prepares a ceiling Q32 reciprocal for `stride_pages` once. Prepared
 groups require at least two stride pages, so the reciprocal always fits in 32
-bits, including power-of-two strides. Exact live cell bases have page offsets
+bits, including power-of-two strides. Exact live slot bases have page offsets
 `slot * stride_pages`; initialization proves the high-half multiply reconstructs
 all 1--64 possible slot IDs. The repeated return therefore has no
 shift-versus-reciprocal branch. Checked routing additionally reconstructs the
-cell address and rejects payload interiors, stride gaps, and out-of-range
+slot address and rejects payload interiors, stride gaps, and out-of-range
 pointers before mutation.
 
 ## Descriptor-last publication transaction
@@ -234,11 +234,11 @@ payload commitment and huge-page policy. Publication then performs:
 validate complete shape, arithmetic ceilings, and partition containment
 prepare existing allocation-head metadata commit path
 prepare existing local and remote metadata commit paths
-prepare every descriptor commit unit intersecting a cell
+prepare every descriptor commit unit intersecting a slot
 initialize the exact head/local/remote records privately
 preflight every governed descriptor as UNUSED or RETAINED
-write the same PREPARED_SPAN(group_anchor, cell_pages, flags) route
-    to every cell payload page
+write the same PREPARED_SPAN(group_anchor, slot_pages, flags) route
+    to every slot payload page
 return the three prepared record addresses
 ```
 
@@ -258,11 +258,11 @@ caller retains the conflicting backing claim.
 
 Retirement requires the owner to remove the group from active and candidate
 selection first. It acquire-drains the isolated remote word, refuses any live
-cell, preflights every descriptor against the exact prepared route, replaces
-all cell descriptors with `UNUSED` or `RETAINED` from the physical flag, and
+slot, preflights every descriptor against the exact prepared route, replaces
+all slot descriptors with `UNUSED` or `RETAINED` from the physical flag, and
 then restores the allocation-head record for baseline reuse. Only after this
 return may medium/large policy publish the backing pages into a global pool.
-No legitimate remote writer can remain after all cells are externally free;
+No legitimate remote writer can remain after all slots are externally free;
 a duplicate, out-of-shape, or overlapping return is quarantined rather than
 silently retired.
 
@@ -277,20 +277,20 @@ lookup before selecting local or remote return.
 ## Historical medium integration
 
 This section records the measured fixed-stride experiment. Production medium
-no longer uses this route; see [prepared-medium-range.md](prepared-medium-range.md).
+no longer uses this route; see [medium-slots.md](medium-slots.md).
 
 Medium groups use exact requested-size keys rather than a 248-entry active
 table. The implemented first policy has one eight-byte active record. A zero
 key and zero biased reference are the safe inactive state, including freshly
 zeroed unregistered TLS. The first supported medium request after registration
-claims `min(64, floor(512 / page_count))` contiguous equal cells, commits the
+claims `min(64, floor(512 / page_count))` contiguous equal slots, commits the
 complete envelope without touching payload, publishes descriptors last,
-publishes the active record, and consumes the first cell. Its alignment is the
+publishes the active record, and consumes the first slot. Its alignment is the
 already-normalized native page alignment.
 
 A matching request consumes the group directly. Exhaustion enters the
 out-of-line transition, acquire-drains the isolated remote word once, and
-retries the owner bitmap. An exact request with no returned cell, or any
+retries the owner bitmap. An exact request with no returned slot, or any
 different requested size, uses the existing arbitrary-run allocator. The
 active group is deliberately stable for the registered lifetime: even when
 empty it remains prepared for reuse, and the initial policy does not replace
@@ -299,23 +299,23 @@ lifetime. Any later replacement policy must publish a nonwrapping generation
 and prove that stale remote returns cannot be misattributed.
 
 Same-owner free performs descriptor-to-anchor routing, reconstructs the exact
-cell through the prepared Q32 reciprocal, and ORs the owner-local bit. Remote
+slot through the prepared Q32 reciprocal, and ORs the owner-local bit. Remote
 free performs the same metadata-only route and one release OR in remote word
-zero. Owner close first drains remote bits and refuses to close while any cell
+zero. Owner close first drains remote bits and refuses to close while any slot
 is live. Once empty, it removes the active reference, retires the descriptor
 range, restores the native run-head slot, releases the complete page-arena
 claim as retained pages, and then continues normal chunk/domain close.
 Abandonment leaves the stable external group discoverable; the existing reaper
 uses the same reconciliation and retires it only after final remote return.
 
-Cold statistics derive each cell's state from the two bitmaps. They report the
-exact request key as live requested bytes and cell-page capacity as usable
-bytes. `calloc` clears a selected cell because a container-level fresh-zero bit
-cannot prove that a reused cell stayed zero. Prepared `realloc` reuses existing
-cell capacity or moves; only baseline single-run allocations attempt adjacent
+Cold statistics derive each slot's state from the two bitmaps. They report the
+exact request key as live requested bytes and slot-page capacity as usable
+bytes. `calloc` clears a selected slot because a container-level fresh-zero bit
+cannot prove that a reused slot stayed zero. Prepared `realloc` reuses existing
+slot capacity or moves; only baseline single-run allocations attempt adjacent
 in-place resize.
 
-The group packs equal cells prospectively, preferring dense pages. Cold or
+The group packs equal slots prospectively, preferring dense pages. Cold or
 mixed shapes keep using the existing arbitrary-run allocator. This hybrid is
 important: always grouping page runs would trade the current page-bitmap
 packing for up to `page_count - 1` unused suffix pages per chunk. The initial
@@ -326,11 +326,11 @@ promotion policy. Its one-group capacity limit is measured below.
 
 Large zones already provide equal-stride extents and compact arithmetic routes.
 Preparation batch-claims a bounded contiguous subset from one existing atomic
-zone group, then transfers those cells to stable thread ownership. Per-cell
+zone group, then transfers those slots to stable thread ownership. Per-slot
 allocation/free uses the prepared local/remote bitmaps; the original shared
 zone bits are touched again only when the complete prepared group retires.
 
-The capacity policy is byte-budgeted. A 1-GiB zone must not retain 64 cells per
+The capacity policy is byte-budgeted. A 1-GiB zone must not retain 64 slots per
 thread merely because the bitmap can represent them. Initial experiments must
 compare capacities 1, 2, 4, and a bounded byte budget against throughput,
 committed bytes, RSS, faults, and cross-thread reuse. Stable NUMA ownership and
@@ -338,7 +338,7 @@ first touch follow naturally.
 
 ## Implementation sequence
 
-1. **Implemented:** add the immutable private group head, one-word 64-cell
+1. **Implemented:** add the immutable private group head, one-word 64-slot
    local mechanism, isolated remote OR/drain mechanism, checked arithmetic,
    deterministic model, concurrency test, and Google Benchmark coverage.
 2. **Implemented:** add the prepared-span descriptor kind, allocation-head
@@ -366,7 +366,7 @@ The mechanism has three external records and no payload bytes:
 | Local availability | 64 | owner thread only |
 | Remote returns | 64 | remote release ORs; owner acquire drain |
 
-This is 160 bytes per governed group, or 2.5 bytes per cell at capacity 64;
+This is 160 bytes per governed group, or 2.5 bytes per slot at capacity 64;
 capacity one deliberately pays the complete 160-byte isolation cost. These
 records reuse already reserved planes, so the mechanism adds no mapped virtual
 region. Dense routing uses the existing eight bytes per governed payload page.
@@ -415,7 +415,7 @@ Publication transition results and its separate footprint report are in
 
 The production checkpoint adds eight bytes to `nalloc_thread` (432 bytes) and
 therefore to preload TLS (456 bytes). It adds no process BSS, payload metadata,
-virtual region, per-cell head, or per-operation counter. On the GCC Release
+virtual region, per-slot head, or per-operation counter. On the GCC Release
 build, the complete DSO `.text` is 100,156 bytes: 7,808 bytes above the
 92,348-byte descriptor-publication checkpoint. This narrowly satisfies the
 initial integration budget of less than 8 KiB, but an 8.6% DSO increase is not
@@ -426,7 +426,7 @@ clone them, and the next medium-policy change must report its incremental
 The GCC and Clang inlined public medium hits have one exact-key branch and one
 bitmap-exhaustion branch. After the key match they reconstruct the local record
 from the biased 32-bit page ID, load the owner word, use `rbit`/`clz`, clear one bit, and
-calculates the cell address. GCC emits no call, stack frame, atomic, division,
+calculates the slot address. GCC emits no call, stack frame, atomic, division,
 descriptor access, OS operation, or payload access on that allocation path.
 The generic local free performs the required dense descriptor route and uses
 one Q32 high-half multiply before its ordinary local OR. Integrated
@@ -443,7 +443,7 @@ Seven separate-process Release repetitions give these wall-time medians:
 | 1,048,575 / 1 | 9.616 ns | 10.151 ns | 85.217 ns | 10.242 ns |
 
 These exact repeated shapes remain inside the prepared group and validate the
-mechanism hypothesis only. At 1,048,575 bytes the two-cell group records a
+mechanism hypothesis only. At 1,048,575 bytes the two-slot group records a
 6.579-ns median at batch two, but batch four spills two allocations through the
 baseline transaction and takes 311.894 ns/pair versus jemalloc's 103.720 ns.
 That is the selected next medium-policy problem. It does not justify a large

@@ -28,17 +28,17 @@ bool nalloc_local_bitmap_allocate_transition(nalloc_local_bitmap *bitmap,
   if (bitmap->nonempty_word_mask == 0U) {
     return false;
   }
-  uint8_t prepared = 0U;
-  while (prepared < NALLOC_BITMAP_PREPARED_CAPACITY &&
+  uint8_t cached = 0U;
+  while (cached < NALLOC_BITMAP_SLOT_CACHE_CAPACITY &&
          bitmap->nonempty_word_mask != 0U) {
     const uint8_t word_index =
         (uint8_t)nalloc_u64_trailing_zeroes(bitmap->nonempty_word_mask);
     uint64_t available = bitmap->free_words[word_index];
-    while (prepared < NALLOC_BITMAP_PREPARED_CAPACITY && available != 0U) {
+    while (cached < NALLOC_BITMAP_SLOT_CACHE_CAPACITY && available != 0U) {
       const unsigned int bit_index = nalloc_u64_trailing_zeroes(available);
-      bitmap->prepared_slots[prepared] =
+      bitmap->cached_slots[cached] =
           (uint8_t)((uint16_t)word_index * NALLOC_BITMAP_WORD_BITS + bit_index);
-      ++prepared;
+      ++cached;
       available &= available - UINT64_C(1);
     }
     bitmap->free_words[word_index] = available;
@@ -46,18 +46,18 @@ bool nalloc_local_bitmap_allocate_transition(nalloc_local_bitmap *bitmap,
       bitmap->nonempty_word_mask &= (uint8_t)~(UINT8_C(1) << word_index);
     }
   }
-  for (uint8_t low = 0U, high = (uint8_t)(prepared - UINT8_C(1)); low < high;
+  for (uint8_t low = 0U, high = (uint8_t)(cached - UINT8_C(1)); low < high;
        ++low, --high) {
-    const uint8_t saved = bitmap->prepared_slots[low];
-    bitmap->prepared_slots[low] = bitmap->prepared_slots[high];
-    bitmap->prepared_slots[high] = saved;
+    const uint8_t saved = bitmap->cached_slots[low];
+    bitmap->cached_slots[low] = bitmap->cached_slots[high];
+    bitmap->cached_slots[high] = saved;
   }
-  bitmap->prepared_count = prepared;
-  return nalloc_local_bitmap_allocate_prepared(bitmap, slot);
+  bitmap->cached_count = cached;
+  return nalloc_local_bitmap_take_cached(bitmap, slot);
 }
 
-bool nalloc_local_bitmap_return_checked(nalloc_local_bitmap *bitmap,
-                                        nalloc_slot_id slot) {
+bool nalloc_local_bitmap_try_return(nalloc_local_bitmap *bitmap,
+                                    nalloc_slot_id slot) {
   if (bitmap == NULL || slot.value >= bitmap->slot_count) {
     return false;
   }
@@ -66,8 +66,8 @@ bool nalloc_local_bitmap_return_checked(nalloc_local_bitmap *bitmap,
   if ((bitmap->free_words[word_index] & bit) != 0U) {
     return false;
   }
-  for (uint8_t index = 0U; index < bitmap->prepared_count; ++index) {
-    if (bitmap->prepared_slots[index] == slot.value) {
+  for (uint8_t index = 0U; index < bitmap->cached_count; ++index) {
+    if (bitmap->cached_slots[index] == slot.value) {
       return false;
     }
   }
@@ -76,46 +76,46 @@ bool nalloc_local_bitmap_return_checked(nalloc_local_bitmap *bitmap,
 }
 
 static uint64_t
-nalloc_local_bitmap_prepared_word(const nalloc_local_bitmap *bitmap,
-                                  uint8_t word_index) {
-  uint64_t prepared_word = 0U;
-  for (uint8_t index = 0U; index < bitmap->prepared_count; ++index) {
-    const uint8_t slot = bitmap->prepared_slots[index];
+nalloc_local_bitmap_cached_word(const nalloc_local_bitmap *bitmap,
+                                uint8_t word_index) {
+  uint64_t cached_word = 0U;
+  for (uint8_t index = 0U; index < bitmap->cached_count; ++index) {
+    const uint8_t slot = bitmap->cached_slots[index];
     if (slot / NALLOC_BITMAP_WORD_BITS == word_index) {
-      prepared_word |= UINT64_C(1) << (slot % NALLOC_BITMAP_WORD_BITS);
+      cached_word |= UINT64_C(1) << (slot % NALLOC_BITMAP_WORD_BITS);
     }
   }
-  return prepared_word;
+  return cached_word;
 }
 
 bool nalloc_local_bitmap_is_canonical(const nalloc_local_bitmap *bitmap) {
   if (bitmap == NULL || bitmap->slot_count == 0U ||
       bitmap->slot_count > NALLOC_BITMAP_MAX_SLOTS ||
       bitmap->word_count != nalloc_bitmap_word_count(bitmap->slot_count) ||
-      bitmap->prepared_count > NALLOC_BITMAP_PREPARED_CAPACITY) {
+      bitmap->cached_count > NALLOC_BITMAP_SLOT_CACHE_CAPACITY) {
     return false;
   }
-  uint64_t prepared_words[NALLOC_BITMAP_MAX_WORDS] = {0U, 0U, 0U, 0U};
-  for (uint8_t index = 0U; index < bitmap->prepared_count; ++index) {
-    const uint8_t slot = bitmap->prepared_slots[index];
+  uint64_t cached_words[NALLOC_BITMAP_MAX_WORDS] = {0U, 0U, 0U, 0U};
+  for (uint8_t index = 0U; index < bitmap->cached_count; ++index) {
+    const uint8_t slot = bitmap->cached_slots[index];
     if (slot >= bitmap->slot_count) {
       return false;
     }
     const uint8_t word_index = (uint8_t)(slot / NALLOC_BITMAP_WORD_BITS);
     const uint64_t bit = UINT64_C(1) << (slot % NALLOC_BITMAP_WORD_BITS);
-    if ((prepared_words[word_index] & bit) != 0U) {
+    if ((cached_words[word_index] & bit) != 0U) {
       return false;
     }
-    prepared_words[word_index] |= bit;
+    cached_words[word_index] |= bit;
   }
   uint8_t expected_nonempty = 0U;
   for (uint8_t word_index = 0U; word_index < NALLOC_BITMAP_MAX_WORDS;
        ++word_index) {
     const uint64_t valid =
         nalloc_bitmap_valid_word(bitmap->slot_count, word_index);
-    const uint64_t prepared = prepared_words[word_index];
+    const uint64_t cached = cached_words[word_index];
     if ((bitmap->free_words[word_index] & ~valid) != 0U ||
-        (bitmap->free_words[word_index] & prepared) != 0U) {
+        (bitmap->free_words[word_index] & cached) != 0U) {
       return false;
     }
     if (bitmap->free_words[word_index] != 0U) {
@@ -128,11 +128,12 @@ bool nalloc_local_bitmap_is_canonical(const nalloc_local_bitmap *bitmap) {
   return true;
 }
 
-uint16_t nalloc_local_bitmap_available(const nalloc_local_bitmap *bitmap) {
+uint16_t
+nalloc_local_bitmap_available_if_valid(const nalloc_local_bitmap *bitmap) {
   if (!nalloc_local_bitmap_is_canonical(bitmap)) {
     return 0U;
   }
-  return nalloc_local_bitmap_available_unchecked(bitmap);
+  return nalloc_local_bitmap_available(bitmap);
 }
 
 void nalloc_remote_bitmap_initialize(nalloc_remote_bitmap *bitmap) {
@@ -144,17 +145,16 @@ void nalloc_remote_bitmap_initialize(nalloc_remote_bitmap *bitmap) {
 
 static uint64_t remote_return(nalloc_remote_bitmap *bitmap,
                               nalloc_slot_id slot) {
-  return nalloc_remote_bitmap_return_cell_unchecked_inline(bitmap, slot.value);
+  return nalloc_remote_bitmap_return_slot_inline(bitmap, slot.value);
 }
 
 void nalloc_remote_bitmap_return(nalloc_remote_bitmap *bitmap,
                                  nalloc_slot_id slot) {
-  nalloc_remote_bitmap_return_unchecked_inline(bitmap, slot);
+  nalloc_remote_bitmap_return_inline(bitmap, slot);
 }
 
-bool nalloc_remote_bitmap_return_checked(nalloc_remote_bitmap *bitmap,
-                                         uint16_t slot_count,
-                                         nalloc_slot_id slot) {
+bool nalloc_remote_bitmap_try_return(nalloc_remote_bitmap *bitmap,
+                                     uint16_t slot_count, nalloc_slot_id slot) {
   if (bitmap == NULL || slot_count == 0U ||
       slot_count > NALLOC_BITMAP_MAX_SLOTS || slot.value >= slot_count) {
     return false;
@@ -165,7 +165,7 @@ bool nalloc_remote_bitmap_return_checked(nalloc_remote_bitmap *bitmap,
 
 static uint64_t take_remote_word(nalloc_remote_bitmap *bitmap,
                                  uint8_t word_index) {
-  return nalloc_remote_bitmap_take_word_unchecked(bitmap, word_index);
+  return nalloc_remote_bitmap_take_word(bitmap, word_index);
 }
 
 static void merge_remote_word(nalloc_local_bitmap *local, uint8_t word_index,
@@ -183,9 +183,9 @@ void nalloc_remote_bitmap_drain(nalloc_local_bitmap *local,
   }
 }
 
-bool nalloc_remote_bitmap_drain_checked(nalloc_local_bitmap *local,
-                                        nalloc_remote_bitmap *remote,
-                                        nalloc_bitmap_drain_result *result) {
+bool nalloc_remote_bitmap_try_drain(nalloc_local_bitmap *local,
+                                    nalloc_remote_bitmap *remote,
+                                    nalloc_bitmap_drain_result *result) {
   if (!nalloc_local_bitmap_is_canonical(local) || remote == NULL ||
       result == NULL) {
     return false;
@@ -197,7 +197,7 @@ bool nalloc_remote_bitmap_drain_checked(nalloc_local_bitmap *local,
     result->returned_count = (uint16_t)(result->returned_count +
                                         nalloc_u64_population_count(returned));
     if (((local->free_words[word_index] |
-          nalloc_local_bitmap_prepared_word(local, word_index)) &
+          nalloc_local_bitmap_cached_word(local, word_index)) &
          returned) != 0U) {
       result->overlap_with_local = true;
     }
@@ -215,29 +215,29 @@ uint16_t nalloc_remote_bitmap_pending(const nalloc_remote_bitmap *bitmap,
   uint16_t pending = 0U;
   for (uint8_t word_index = 0U; word_index < word_count; ++word_index) {
     const uint64_t returned =
-        nalloc_remote_bitmap_load_word_unchecked(bitmap, word_index);
+        nalloc_remote_bitmap_load_word(bitmap, word_index);
     pending = (uint16_t)(pending + nalloc_u64_population_count(returned));
   }
   return pending;
 }
 
-bool nalloc_bitmap_snapshot_checked(const nalloc_local_bitmap *local,
-                                    const nalloc_remote_bitmap *remote,
-                                    nalloc_bitmap_snapshot *snapshot) {
+bool nalloc_bitmap_try_snapshot(const nalloc_local_bitmap *local,
+                                const nalloc_remote_bitmap *remote,
+                                nalloc_bitmap_snapshot *snapshot) {
   if (!nalloc_local_bitmap_is_canonical(local) || remote == NULL ||
       snapshot == NULL) {
     return false;
   }
-  nalloc_bitmap_snapshot candidate = {local->prepared_count, 0U, 0U};
+  nalloc_bitmap_snapshot candidate = {local->cached_count, 0U, 0U};
   for (uint8_t word_index = 0U; word_index < NALLOC_BITMAP_MAX_WORDS;
        ++word_index) {
     const uint64_t valid =
         nalloc_bitmap_valid_word(local->slot_count, word_index);
     const uint64_t returned =
-        nalloc_remote_bitmap_load_word_unchecked(remote, word_index);
+        nalloc_remote_bitmap_load_word(remote, word_index);
     if ((returned & ~valid) != 0U ||
         (returned & (local->free_words[word_index] |
-                     nalloc_local_bitmap_prepared_word(local, word_index))) !=
+                     nalloc_local_bitmap_cached_word(local, word_index))) !=
             0U) {
       return false;
     }
@@ -250,7 +250,7 @@ bool nalloc_bitmap_snapshot_checked(const nalloc_local_bitmap *local,
   }
   for (uint8_t word_index = NALLOC_BITMAP_MAX_WORDS;
        word_index < NALLOC_BITMAP_STORAGE_WORDS; ++word_index) {
-    if (nalloc_remote_bitmap_load_word_unchecked(remote, word_index) != 0U) {
+    if (nalloc_remote_bitmap_load_word(remote, word_index) != 0U) {
       return false;
     }
   }

@@ -41,7 +41,7 @@ nalloc_large_head_snapshot_is_canonical(nalloc_large_head_snapshot snapshot) {
   case NALLOC_LARGE_HEAD_LIVE:
   case NALLOC_LARGE_HEAD_RETIRING:
   case NALLOC_LARGE_HEAD_QUARANTINED:
-  case NALLOC_LARGE_HEAD_PREPARED:
+  case NALLOC_LARGE_HEAD_OWNED:
     return snapshot.generation != 0U;
   default:
     return false;
@@ -59,7 +59,7 @@ static bool
 nalloc_large_head_physical_is_valid(nalloc_large_zone_id zone,
                                     nalloc_large_head_physical physical) {
   const nalloc_large_zone_record *const zone_record =
-      nalloc_large_zone_record_checked(zone);
+      nalloc_large_zone_try_record(zone);
   if (zone_record == NULL || physical.reserved != 0U ||
       physical.numa_node == NALLOC_LARGE_HEAD_NUMA_NODE_INVALID ||
       physical.committed_pages > zone_record->usable_pages ||
@@ -75,7 +75,7 @@ nalloc_large_head_physical_is_valid(nalloc_large_zone_id zone,
 static bool
 nalloc_large_head_fields_are_valid(nalloc_large_head_fields fields) {
   const nalloc_large_zone_record *const zone_record =
-      nalloc_large_zone_record_checked(fields.zone);
+      nalloc_large_zone_try_record(fields.zone);
   if (zone_record == NULL || fields.requested_size == 0U ||
       (size_t)fields.requested_size >
           nalloc_large_zone_usable_bytes(zone_record) ||
@@ -110,8 +110,8 @@ static bool nalloc_large_head_record_reserved_is_zero(
   return true;
 }
 
-static nalloc_owner_token nalloc_large_head_record_prepared_owner(
-    const nalloc_large_head_record *record) {
+static nalloc_owner_token
+nalloc_large_head_record_owned_owner(const nalloc_large_head_record *record) {
   return nalloc_owner_token_make(
       (uint32_t)record->reserved[0] |
       ((uint32_t)record->reserved[1] << UINT32_C(8)) |
@@ -119,7 +119,7 @@ static nalloc_owner_token nalloc_large_head_record_prepared_owner(
       ((uint32_t)record->reserved[3] << UINT32_C(24)));
 }
 
-static bool nalloc_large_head_record_prepared_tail_is_zero(
+static bool nalloc_large_head_record_owned_tail_is_zero(
     const nalloc_large_head_record *record) {
   for (size_t index = 4U; index < sizeof(record->reserved); ++index) {
     if (record->reserved[index] != 0U) {
@@ -184,8 +184,8 @@ static void nalloc_large_head_write_live(nalloc_large_head_record *record,
   (void)memset(record->reserved, 0, sizeof(record->reserved));
 }
 
-static bool nalloc_large_head_prepared_fields_are_valid(
-    nalloc_large_head_prepared_fields fields) {
+static bool nalloc_large_head_owned_fields_are_valid(
+    nalloc_large_head_owned_fields fields) {
   const nalloc_large_head_physical physical = {
       .committed_pages = fields.committed_pages,
       .numa_node = fields.numa_node,
@@ -198,10 +198,10 @@ static bool nalloc_large_head_prepared_fields_are_valid(
          fields.committed_pages != 0U;
 }
 
-static nalloc_large_head_prepared_fields
-nalloc_large_head_record_prepared(const nalloc_large_head_record *record) {
-  return (nalloc_large_head_prepared_fields){
-      .owner = nalloc_large_head_record_prepared_owner(record),
+static nalloc_large_head_owned_fields
+nalloc_large_head_record_owned(const nalloc_large_head_record *record) {
+  return (nalloc_large_head_owned_fields){
+      .owner = nalloc_large_head_record_owned_owner(record),
       .control = nalloc_page_id_make(record->requested_size),
       .committed_pages = record->committed_pages,
       .numa_node = record->numa_node,
@@ -211,8 +211,8 @@ nalloc_large_head_record_prepared(const nalloc_large_head_record *record) {
 }
 
 static void
-nalloc_large_head_write_prepared(nalloc_large_head_record *record,
-                                 nalloc_large_head_prepared_fields fields) {
+nalloc_large_head_write_owned(nalloc_large_head_record *record,
+                              nalloc_large_head_owned_fields fields) {
   record->requested_size = fields.control.value;
   record->committed_pages = fields.committed_pages;
   record->numa_node = fields.numa_node;
@@ -292,7 +292,7 @@ nalloc_large_head_result nalloc_large_head_begin_activate(
     nalloc_large_head_record *record, nalloc_large_zone_id zone,
     nalloc_large_head_physical *prior, nalloc_large_head_stamp *stamp) {
   if (record == NULL || prior == NULL || stamp == NULL ||
-      nalloc_large_zone_record_checked(zone) == NULL) {
+      nalloc_large_zone_try_record(zone) == NULL) {
     return NALLOC_LARGE_HEAD_INVALID;
   }
   const uint64_t current =
@@ -403,12 +403,12 @@ nalloc_large_head_abort_activate(nalloc_large_head_record *record,
 }
 
 nalloc_large_head_result
-nalloc_large_head_publish_prepared(nalloc_large_head_record *record,
-                                   nalloc_large_head_stamp stamp,
-                                   nalloc_large_head_prepared_fields fields) {
+nalloc_large_head_publish_owned(nalloc_large_head_record *record,
+                                nalloc_large_head_stamp stamp,
+                                nalloc_large_head_owned_fields fields) {
   const bool stamp_is_valid = nalloc_large_head_stamp_is_valid(stamp);
   const bool fields_are_valid =
-      nalloc_large_head_prepared_fields_are_valid(fields);
+      nalloc_large_head_owned_fields_are_valid(fields);
   if (record == NULL || !stamp_is_valid || !fields_are_valid ||
       fields.zone.value != stamp.zone.value ||
       !nalloc_large_head_stamp_matches(record, stamp,
@@ -418,38 +418,39 @@ nalloc_large_head_publish_prepared(nalloc_large_head_record *record,
                ? NALLOC_LARGE_HEAD_INVALID
                : NALLOC_LARGE_HEAD_STATE_MISMATCH;
   }
-  nalloc_large_head_write_prepared(record, fields);
+  nalloc_large_head_write_owned(record, fields);
   return nalloc_large_head_cas(
       record,
       nalloc_large_head_pack(NALLOC_LARGE_HEAD_INITIALIZING, stamp.generation),
-      nalloc_large_head_pack(NALLOC_LARGE_HEAD_PREPARED, stamp.generation),
+      nalloc_large_head_pack(NALLOC_LARGE_HEAD_OWNED, stamp.generation),
       memory_order_release, memory_order_relaxed);
 }
 
-bool nalloc_large_head_prepared_fields_read(
+bool nalloc_large_head_owned_fields_read(
     const nalloc_large_head_record *record,
     nalloc_large_head_snapshot expected_snapshot,
-    nalloc_large_head_prepared_fields *fields) {
+    nalloc_large_head_owned_fields *fields) {
   if (record == NULL || fields == NULL ||
-      expected_snapshot.state != NALLOC_LARGE_HEAD_PREPARED ||
+      expected_snapshot.state != NALLOC_LARGE_HEAD_OWNED ||
       atomic_load_explicit(&record->word, memory_order_acquire) !=
           expected_snapshot.raw) {
     return false;
   }
-  const nalloc_large_head_prepared_fields candidate =
-      nalloc_large_head_record_prepared(record);
+  const nalloc_large_head_owned_fields candidate =
+      nalloc_large_head_record_owned(record);
   if (record->alignment_shift != 0U ||
-      !nalloc_large_head_record_prepared_tail_is_zero(record) ||
-      !nalloc_large_head_prepared_fields_are_valid(candidate)) {
+      !nalloc_large_head_record_owned_tail_is_zero(record) ||
+      !nalloc_large_head_owned_fields_are_valid(candidate)) {
     return false;
   }
   *fields = candidate;
   return true;
 }
 
-nalloc_large_head_result nalloc_large_head_begin_retire_prepared(
-    nalloc_large_head_record *record, nalloc_large_head_prepared_fields *fields,
-    nalloc_large_head_stamp *stamp) {
+nalloc_large_head_result
+nalloc_large_head_begin_retire_owned(nalloc_large_head_record *record,
+                                     nalloc_large_head_owned_fields *fields,
+                                     nalloc_large_head_stamp *stamp) {
   if (record == NULL || fields == NULL || stamp == NULL) {
     return NALLOC_LARGE_HEAD_INVALID;
   }
@@ -457,7 +458,7 @@ nalloc_large_head_result nalloc_large_head_begin_retire_prepared(
       atomic_load_explicit(&record->word, memory_order_acquire);
   const nalloc_large_head_snapshot snapshot = nalloc_large_head_unpack(current);
   if (!nalloc_large_head_snapshot_is_canonical(snapshot) ||
-      snapshot.state != NALLOC_LARGE_HEAD_PREPARED) {
+      snapshot.state != NALLOC_LARGE_HEAD_OWNED) {
     return nalloc_large_head_snapshot_is_canonical(snapshot)
                ? NALLOC_LARGE_HEAD_STATE_MISMATCH
                : NALLOC_LARGE_HEAD_INVALID;
@@ -469,11 +470,11 @@ nalloc_large_head_result nalloc_large_head_begin_retire_prepared(
   if (result != NALLOC_LARGE_HEAD_OK) {
     return result;
   }
-  const nalloc_large_head_prepared_fields observed =
-      nalloc_large_head_record_prepared(record);
+  const nalloc_large_head_owned_fields observed =
+      nalloc_large_head_record_owned(record);
   if (record->alignment_shift != 0U ||
-      !nalloc_large_head_record_prepared_tail_is_zero(record) ||
-      !nalloc_large_head_prepared_fields_are_valid(observed)) {
+      !nalloc_large_head_record_owned_tail_is_zero(record) ||
+      !nalloc_large_head_owned_fields_are_valid(observed)) {
     (void)nalloc_large_head_cas(
         record, retiring,
         nalloc_large_head_pack(NALLOC_LARGE_HEAD_QUARANTINED,
@@ -613,12 +614,12 @@ static bool nalloc_large_head_available_is_canonical(
              record->zone, nalloc_large_head_record_physical(record));
 }
 
-static bool nalloc_large_head_prepared_is_canonical(
-    const nalloc_large_head_record *record) {
+static bool
+nalloc_large_head_owned_is_canonical(const nalloc_large_head_record *record) {
   return record->alignment_shift == 0U &&
-         nalloc_large_head_record_prepared_tail_is_zero(record) &&
-         nalloc_large_head_prepared_fields_are_valid(
-             nalloc_large_head_record_prepared(record));
+         nalloc_large_head_record_owned_tail_is_zero(record) &&
+         nalloc_large_head_owned_fields_are_valid(
+             nalloc_large_head_record_owned(record));
 }
 
 bool nalloc_large_head_is_canonical(const nalloc_large_head_record *record) {
@@ -642,12 +643,12 @@ bool nalloc_large_head_is_canonical(const nalloc_large_head_record *record) {
     return (nalloc_large_head_record_reserved_is_zero(record) &&
             nalloc_large_head_fields_are_valid(
                 nalloc_large_head_record_fields(record))) ||
-           nalloc_large_head_prepared_is_canonical(record);
-  case NALLOC_LARGE_HEAD_PREPARED:
-    return nalloc_large_head_prepared_is_canonical(record);
+           nalloc_large_head_owned_is_canonical(record);
+  case NALLOC_LARGE_HEAD_OWNED:
+    return nalloc_large_head_owned_is_canonical(record);
   case NALLOC_LARGE_HEAD_QUARANTINED:
     return nalloc_large_head_record_reserved_is_zero(record) ||
-           nalloc_large_head_record_prepared_tail_is_zero(record);
+           nalloc_large_head_record_owned_tail_is_zero(record);
   default:
     return false;
   }

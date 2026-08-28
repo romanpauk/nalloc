@@ -48,12 +48,12 @@ static bool nalloc_retention_chunk_records(
   uintptr_t bitmap_address = 0U;
   uintptr_t descriptor_address = 0U;
   if (bitmap == NULL || descriptors == NULL || first_page == NULL ||
-      !nalloc_geometry_layout_chunk_record_checked(layout, chunk,
-                                                   &bitmap_address) ||
-      !nalloc_geometry_chunk_first_page_checked(&layout->geometry, chunk,
-                                                first_page) ||
-      !nalloc_geometry_descriptor_checked(&layout->geometry, *first_page,
-                                          &descriptor_address)) {
+      !nalloc_geometry_layout_try_chunk_record(layout, chunk,
+                                               &bitmap_address) ||
+      !nalloc_geometry_try_chunk_first_page(&layout->geometry, chunk,
+                                            first_page) ||
+      !nalloc_geometry_try_descriptor(&layout->geometry, *first_page,
+                                      &descriptor_address)) {
     return false;
   }
   // The canonical owned arena and described bit prove both records accessible.
@@ -107,7 +107,7 @@ static bool nalloc_retention_capture_chunks(
         const nalloc_page_kind kind =
             nalloc_page_descriptor_kind(descriptors[page]);
         const bool available =
-            nalloc_chunk_page_bitmap_page_is_available_unchecked(bitmap, page);
+            nalloc_chunk_page_bitmap_page_is_available(bitmap, page);
         if (!nalloc_retention_page_shape_is_valid(kind, available)) {
           return false;
         }
@@ -136,8 +136,8 @@ static nalloc_retention_result nalloc_retention_attempt(
   result.attempted_pages = (uint16_t)(result.attempted_pages + page_count);
   ++result.attempted_runs;
   const nalloc_page_arena_result reclaimed =
-      nalloc_page_arena_reclaim_retained_run(arena, layout, backend, first_page,
-                                             page_count);
+      nalloc_page_arena_reclaim_retained_range(arena, layout, backend,
+                                               first_page, page_count);
   if (reclaimed.outcome == NALLOC_PAGE_ARENA_OK) {
     result.reclaimed_pages = (uint16_t)(result.reclaimed_pages + page_count);
     ++result.reclaimed_runs;
@@ -172,7 +172,7 @@ static nalloc_retention_result nalloc_retention_reclaim_whole_chunks(
       continue;
     }
     nalloc_page_id first_page = nalloc_page_id_invalid();
-    if (!nalloc_geometry_chunk_first_page_checked(
+    if (!nalloc_geometry_try_chunk_first_page(
             &layout->geometry, chunks[entry].chunk, &first_page)) {
       result.outcome = NALLOC_RETENTION_INVALID;
       return result;

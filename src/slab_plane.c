@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "nalloc/internal/bitmap_plane.h"
 #include "nalloc/internal/metadata_plane.h"
 
 static nalloc_metadata_transaction_result
@@ -14,95 +15,107 @@ nalloc_slab_plane_invalid_result(void) {
 
 // Callback parameters retain the VM initializer ABI.
 // NOLINTBEGIN(bugprone-easily-swappable-parameters)
-static nalloc_vm_status
-nalloc_slab_plane_local_page_initialize(void *context, uintptr_t address,
-                                        size_t bytes) {
+static nalloc_vm_status nalloc_slab_head_page_initialize(void *context,
+                                                         uintptr_t address,
+                                                         size_t bytes) {
   // NOLINTEND(bugprone-easily-swappable-parameters)
   (void)context;
-  if (bytes % NALLOC_GEOMETRY_LOCAL_RECORD_BYTES != 0U) {
+  if (bytes == 0U || bytes % sizeof(nalloc_slab_head) != 0U) {
     return NALLOC_VM_INVALID_ARGUMENT;
   }
-  // NOLINTBEGIN(performance-no-int-to-ptr)
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
   (void)memset((void *)address, 0, bytes);
-  // NOLINTEND(performance-no-int-to-ptr)
-  return NALLOC_VM_OK;
-}
-
-// Callback parameters retain the VM initializer ABI.
-// NOLINTBEGIN(bugprone-easily-swappable-parameters)
-static nalloc_vm_status
-nalloc_slab_plane_remote_page_initialize(void *context, uintptr_t address,
-                                         size_t bytes) {
-  // NOLINTEND(bugprone-easily-swappable-parameters)
-  (void)context;
-  if (bytes % NALLOC_GEOMETRY_REMOTE_RECORD_BYTES != 0U) {
-    return NALLOC_VM_INVALID_ARGUMENT;
-  }
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  nalloc_remote_bitmap *const records = (nalloc_remote_bitmap *)address;
-  // NOLINTEND(performance-no-int-to-ptr)
-  const size_t count = bytes / NALLOC_GEOMETRY_REMOTE_RECORD_BYTES;
-  for (size_t index = 0U; index < count; ++index) {
-    nalloc_remote_bitmap_initialize(&records[index]);
-  }
   return NALLOC_VM_OK;
 }
 
 nalloc_metadata_transaction_result
 nalloc_slab_plane_prepare(const nalloc_geometry_layout *layout,
-                          nalloc_page_id anchor, nalloc_owner_token owner,
                           const nalloc_vm_backend *backend,
+                          nalloc_page_id anchor, nalloc_owner_token owner,
                           nalloc_slab_plane_records *records) {
-  nalloc_geometry_slab_commit_location local_location;
-  nalloc_geometry_slab_commit_location remote_location;
-  if (records == NULL ||
-      !nalloc_geometry_layout_slab_commit_location_checked(
-          layout, NALLOC_GEOMETRY_REGION_LOCAL, anchor, &local_location) ||
-      !nalloc_geometry_layout_slab_commit_location_checked(
-          layout, NALLOC_GEOMETRY_REGION_REMOTE, anchor, &remote_location)) {
+  if (layout == NULL || records == NULL || !nalloc_page_id_is_valid(anchor) ||
+      anchor.value >= layout->geometry.page_count ||
+      !nalloc_owner_token_is_valid(owner) ||
+      !nalloc_vm_backend_is_complete(backend)) {
     return nalloc_slab_plane_invalid_result();
   }
-  nalloc_metadata_transaction_result result = nalloc_metadata_deep_page_ensure(
-      layout, &local_location, owner, backend,
-      nalloc_slab_plane_local_page_initialize, NULL);
+  nalloc_geometry_page_range_commit_location head_location;
+  if (!nalloc_geometry_layout_try_page_range_commit_location(layout, anchor,
+                                                             &head_location)) {
+    return nalloc_slab_plane_invalid_result();
+  }
+  nalloc_metadata_transaction_result result =
+      nalloc_metadata_deep_page_ensure(layout, &head_location, owner, backend,
+                                       nalloc_slab_head_page_initialize, NULL);
   if (result.outcome != NALLOC_METADATA_TRANSACTION_READY) {
     return result;
   }
-  result = nalloc_metadata_deep_page_ensure(
-      layout, &remote_location, owner, backend,
-      nalloc_slab_plane_remote_page_initialize, NULL);
-  if (result.outcome == NALLOC_METADATA_TRANSACTION_READY) {
-    const nalloc_slab_plane_records candidate = {
-        // NOLINTBEGIN(performance-no-int-to-ptr)
-        .local = (nalloc_local_bitmap *)local_location.record,
-        .remote = (nalloc_remote_bitmap *)remote_location.record,
-        // NOLINTEND(performance-no-int-to-ptr)
-    };
-    *records = candidate;
+  nalloc_bitmap_plane_records bitmap_records;
+  result = nalloc_bitmap_plane_prepare(layout, anchor, owner, backend,
+                                       &bitmap_records);
+  if (result.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return result;
   }
+  *records = (nalloc_slab_plane_records){
+      // NOLINTNEXTLINE(performance-no-int-to-ptr)
+      .head = (nalloc_slab_head *)head_location.record,
+      .local = (nalloc_slab_local_returns *)bitmap_records.local,
+      .remote = (nalloc_slab_remote_returns *)bitmap_records.remote,
+  };
   return result;
+}
+
+bool nalloc_slab_plane_publish(const nalloc_geometry *geometry,
+                               nalloc_page_id anchor, nalloc_owner_token owner,
+                               uint32_t generation, uint16_t slot_count,
+                               uint8_t flags,
+                               nalloc_slab_plane_records records) {
+  return records.head != NULL && records.local != NULL &&
+         records.remote != NULL &&
+         nalloc_slab_initialize_private(anchor, owner, generation, slot_count,
+                                        flags, records.head, records.local,
+                                        records.remote) &&
+         nalloc_slab_head_is_canonical(geometry, records.head);
 }
 
 bool nalloc_slab_plane_resolve(const nalloc_geometry_layout *layout,
                                nalloc_page_id anchor,
                                nalloc_slab_plane_records *records) {
-  nalloc_geometry_slab_commit_location local_location;
-  nalloc_geometry_slab_commit_location remote_location;
-  if (records == NULL ||
-      !nalloc_geometry_layout_slab_commit_location_checked(
-          layout, NALLOC_GEOMETRY_REGION_LOCAL, anchor, &local_location) ||
-      !nalloc_metadata_deep_page_is_ready(&local_location) ||
-      !nalloc_geometry_layout_slab_commit_location_checked(
-          layout, NALLOC_GEOMETRY_REGION_REMOTE, anchor, &remote_location) ||
-      !nalloc_metadata_deep_page_is_ready(&remote_location)) {
+  nalloc_geometry_page_range_commit_location head_location;
+  nalloc_bitmap_plane_records bitmap_records;
+  if (layout == NULL || records == NULL ||
+      !nalloc_geometry_layout_try_page_range_commit_location(layout, anchor,
+                                                             &head_location) ||
+      !nalloc_metadata_deep_page_is_ready(&head_location) ||
+      !nalloc_bitmap_plane_resolve(layout, anchor, &bitmap_records) ||
+      !nalloc_slab_head_is_canonical(
+          &layout->geometry,
+          // NOLINTNEXTLINE(performance-no-int-to-ptr)
+          (const nalloc_slab_head *)head_location.record)) {
     return false;
   }
-  const nalloc_slab_plane_records candidate = {
-      // NOLINTBEGIN(performance-no-int-to-ptr)
-      .local = (nalloc_local_bitmap *)local_location.record,
-      .remote = (nalloc_remote_bitmap *)remote_location.record,
-      // NOLINTEND(performance-no-int-to-ptr)
+  *records = (nalloc_slab_plane_records){
+      // NOLINTNEXTLINE(performance-no-int-to-ptr)
+      .head = (nalloc_slab_head *)head_location.record,
+      .local = (nalloc_slab_local_returns *)bitmap_records.local,
+      .remote = (nalloc_slab_remote_returns *)bitmap_records.remote,
   };
-  *records = candidate;
+  return true;
+}
+
+bool nalloc_slab_plane_restore(nalloc_slab_plane_records records) {
+  if (records.head == NULL || records.local == NULL || records.remote == NULL) {
+    return false;
+  }
+  uint64_t returned_words[NALLOC_SLAB_WORDS];
+  nalloc_slab_drain_summary snapshot;
+  if (!nalloc_slab_try_returns_snapshot(records.local, records.remote,
+                                        records.head->slot_count,
+                                        returned_words, &snapshot) ||
+      snapshot.overlap || snapshot.out_of_shape ||
+      !nalloc_slab_returned_words_are_empty(returned_words)) {
+    return false;
+  }
+  *records.head = (nalloc_slab_head){0};
   return true;
 }

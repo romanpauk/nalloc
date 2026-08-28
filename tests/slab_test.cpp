@@ -1,460 +1,217 @@
-#include <algorithm>
 #include <array>
-#include <cstddef>
+#include <atomic>
 #include <cstdint>
-#include <vector>
+#include <thread>
 
 #include <gtest/gtest.h>
 
-#include "nalloc/internal/descriptor.h"
-#include "nalloc/internal/geometry_bootstrap.h"
-#include "nalloc/internal/page_arena.h"
 #include "nalloc/internal/slab.h"
-#include "test-support/chunk_claim_groups.h"
+#include "test-support/bitmap_records.h"
 
 namespace {
 
-constexpr std::uint32_t group_count = 1U;
-constexpr std::uint32_t owner_value = 43U;
-
-struct FailingCommitBackend {
-  const nalloc_vm_backend *inner{};
-  unsigned int commit_calls{};
-  unsigned int failed_commit_call{};
-  std::uintptr_t failed_address{};
-  unsigned int advice_calls{};
-};
-
-nalloc_vm_status forwarding_query(void *context, nalloc_vm_info *info) {
-  auto &failing = *static_cast<FailingCommitBackend *>(context);
-  return failing.inner->query(failing.inner->context, info);
-}
-
-nalloc_vm_status forwarding_reserve(void *context, std::size_t bytes,
-                                    std::size_t alignment,
-                                    nalloc_vm_region *region) {
-  auto &failing = *static_cast<FailingCommitBackend *>(context);
-  return failing.inner->reserve(failing.inner->context, bytes, alignment,
-                                region);
-}
-
-nalloc_vm_status failing_commit(void *context, std::uintptr_t address,
-                                std::size_t bytes) {
-  auto &failing = *static_cast<FailingCommitBackend *>(context);
-  ++failing.commit_calls;
-  if ((failing.failed_commit_call != 0U &&
-       failing.commit_calls == failing.failed_commit_call) ||
-      (failing.failed_address != 0U && address == failing.failed_address)) {
-    return NALLOC_VM_OUT_OF_MEMORY;
-  }
-  return failing.inner->commit(failing.inner->context, address, bytes);
-}
-
-nalloc_vm_status forwarding_decommit(void *context, std::uintptr_t address,
-                                     std::size_t bytes) {
-  auto &failing = *static_cast<FailingCommitBackend *>(context);
-  return failing.inner->decommit(failing.inner->context, address, bytes);
-}
-
-nalloc_vm_status forwarding_discard(void *context, std::uintptr_t address,
-                                    std::size_t bytes) {
-  auto &failing = *static_cast<FailingCommitBackend *>(context);
-  return failing.inner->discard(failing.inner->context, address, bytes);
-}
-
-nalloc_vm_status forwarding_protect(void *context, std::uintptr_t address,
-                                    std::size_t bytes,
-                                    nalloc_vm_access access) {
-  auto &failing = *static_cast<FailingCommitBackend *>(context);
-  return failing.inner->protect(failing.inner->context, address, bytes, access);
-}
-
-nalloc_vm_status forwarding_release(void *context, nalloc_vm_region region) {
-  auto &failing = *static_cast<FailingCommitBackend *>(context);
-  return failing.inner->release(failing.inner->context, region);
-}
-
-// NOLINTBEGIN(bugprone-easily-swappable-parameters)
-nalloc_vm_status recording_huge_advice(void *context, std::uintptr_t address,
-                                       std::size_t bytes,
-                                       nalloc_vm_huge_page_mode mode) {
-  auto &failing = *static_cast<FailingCommitBackend *>(context);
-  if (address == 0U || bytes == 0U || mode != NALLOC_VM_HUGE_PAGE_PREFER) {
-    return NALLOC_VM_INVALID_ARGUMENT;
-  }
-  ++failing.advice_calls;
-  return NALLOC_VM_OK;
-}
-// NOLINTEND(bugprone-easily-swappable-parameters)
-
-nalloc_vm_backend make_failing_backend(FailingCommitBackend &failing) {
-  return {&failing,           forwarding_query,    forwarding_reserve,
-          failing_commit,     forwarding_decommit, forwarding_discard,
-          forwarding_protect, forwarding_release,  recording_huge_advice};
-}
-
-bool reset_claim_plane() {
-  return nalloc_test_chunk_claim_group_reset(0U, nalloc_chunk_id_make(0U),
-                                             NALLOC_CHUNK_CLAIM_CAPACITY) &&
-         nalloc_test_chunk_claim_directory_reset(0U, group_count);
-}
-
-class SlabPlatform : public ::testing::Test {
-protected:
-  void SetUp() override {
-    backend_ = nalloc_vm_platform_backend();
-    if (backend_ == nullptr || !reset_claim_plane()) {
-      return;
-    }
-    status_ = nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
-                                               &layout_);
-    if (status_ != NALLOC_VM_OK ||
-        !nalloc_page_arena_initialize(&arena_,
-                                      nalloc_owner_token_make(owner_value))) {
-      return;
-    }
-    nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
-    acquire_ = nalloc_page_arena_acquire_chunk(
-        &arena_, nalloc_test_chunk_claim_directory(),
-        nalloc_test_chunk_claim_groups(), group_count, &layout_, backend_, 0U,
-        0U, group_count, &chunk);
-  }
-
-  void TearDown() override {
-    if (nalloc_geometry_layout_has_reservations(&layout_)) {
-      EXPECT_EQ(nalloc_geometry_layout_release(backend_, &layout_),
-                NALLOC_VM_OK);
+std::uint16_t returned_count(const std::uint64_t words[NALLOC_SLAB_WORDS]) {
+  std::uint16_t count = 0U;
+  for (std::size_t word = 0U; word < NALLOC_SLAB_WORDS; ++word) {
+    std::uint64_t starts = words[word];
+    while (starts != 0U) {
+      ++count;
+      starts &= starts - UINT64_C(1);
     }
   }
-
-  void require_arena() {
-    if (status_ != NALLOC_VM_OK || acquire_.outcome != NALLOC_PAGE_ARENA_OK) {
-      GTEST_SKIP() << "platform could not prepare guarded G1 slab fixture";
-    }
-  }
-
-  const nalloc_vm_backend *backend_{};
-  nalloc_vm_status status_{NALLOC_VM_SYSTEM_ERROR};
-  nalloc_page_arena_result acquire_{NALLOC_PAGE_ARENA_INVALID,
-                                    NALLOC_VM_SYSTEM_ERROR};
-  nalloc_geometry_layout layout_{};
-  nalloc_page_arena arena_{};
-};
-
-TEST(Slab, HasCompactResultAndRejectsInvalidCreation) {
-  EXPECT_EQ(sizeof(nalloc_slab_result), 2U);
-  EXPECT_EQ(sizeof(nalloc_slab_return_lane), 24U);
-  nalloc_page_id output = nalloc_page_id_make(91U);
-  const nalloc_slab_result result = nalloc_slab_create(
-      nullptr, nullptr, nullptr, nalloc_class_id_make(0U), 0U, &output);
-  EXPECT_EQ(result.outcome, NALLOC_SLAB_INVALID);
-  EXPECT_EQ(output.value, 91U);
+  return count;
 }
 
-TEST_F(SlabPlatform, PreparedReturnLaneConsumesOnlyItsOwnerSlabRange) {
-  require_arena();
-  const nalloc_class_id size_class = nalloc_class_id_make(3U);
-  nalloc_page_id anchor = nalloc_page_id_invalid();
-  ASSERT_EQ(
-      nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U, &anchor)
-          .outcome,
-      NALLOC_SLAB_OK);
-  std::uintptr_t address = 0U;
-  ASSERT_TRUE(nalloc_slab_allocate_local_unchecked(&layout_, size_class, anchor,
-                                                   &address));
-
-  nalloc_slab_return_lane lane{};
-  nalloc_slab_return_lane_initialize(&lane);
-  EXPECT_FALSE(nalloc_slab_return_lane_try_unchecked(&lane, address));
-  nalloc_slab_return_lane_prepare_unchecked(&lane, &layout_, size_class,
-                                            anchor);
-  EXPECT_TRUE(nalloc_slab_return_lane_contains(&lane, address));
-  EXPECT_FALSE(nalloc_slab_return_lane_try_unchecked(
-      &lane, lane.payload_base - std::uintptr_t{1}));
-  EXPECT_FALSE(nalloc_slab_return_lane_try_unchecked(
-      &lane, lane.payload_base + (static_cast<std::uintptr_t>(lane.slab_pages)
-                                  << NALLOC_SIZE_CLASS_PAGE_SHIFT)));
-  EXPECT_TRUE(nalloc_slab_return_lane_try_unchecked(&lane, address));
-  EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
+TEST(Slab, FreezesBoundedExternalMetadataShapes) {
+  EXPECT_EQ(NALLOC_SLAB_MAX_SLOTS, 512U);
+  EXPECT_EQ(NALLOC_SLAB_WORDS, 8U);
+  EXPECT_EQ(sizeof(nalloc_slab_head), 32U);
+  EXPECT_EQ(sizeof(nalloc_slab_cursor), 8U);
+  EXPECT_EQ(sizeof(nalloc_slab_local_returns), 64U);
+  EXPECT_EQ(alignof(nalloc_slab_local_returns), 64U);
+  EXPECT_EQ(sizeof(nalloc_slab_drain_summary), 2U);
 }
 
-TEST_F(SlabPlatform, GuardedPlanePreparesAndResolvesExternalRecords) {
-  require_arena();
-  const nalloc_page_id anchor = nalloc_page_id_make(7U);
-  nalloc_slab_plane_records records{};
-  EXPECT_FALSE(nalloc_slab_plane_resolve(&layout_, anchor, &records));
-  EXPECT_EQ(records.local, nullptr);
-  EXPECT_EQ(records.remote, nullptr);
+TEST(Slab, ZeroActiveTransitionsThenConsumesSlotRanges) {
+  nalloc_slab_cursor active{};
+  nalloc_page_id unchanged = nalloc_page_id_make(UINT32_C(717));
+  EXPECT_FALSE(nalloc_slab_take_slots(&active, 1U, &unchanged));
+  EXPECT_EQ(unchanged.value, 717U);
 
-  ASSERT_EQ(nalloc_slab_plane_prepare(&layout_, anchor,
-                                      nalloc_owner_token_make(owner_value),
-                                      backend_, &records)
-                .outcome,
-            NALLOC_METADATA_TRANSACTION_READY);
-  ASSERT_NE(records.local, nullptr);
-  ASSERT_NE(records.remote, nullptr);
-  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(records.local),
-            layout_.bases[NALLOC_GEOMETRY_REGION_LOCAL] +
-                static_cast<std::uintptr_t>(anchor.value) *
-                    NALLOC_GEOMETRY_LOCAL_RECORD_BYTES);
-  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(records.remote),
-            layout_.bases[NALLOC_GEOMETRY_REGION_REMOTE] +
-                static_cast<std::uintptr_t>(anchor.value) *
-                    NALLOC_GEOMETRY_REMOTE_RECORD_BYTES);
-  EXPECT_TRUE(nalloc_remote_bitmap_atomics_are_lock_free(records.remote));
-
-  const nalloc_slab_plane_records unchanged = records;
-  EXPECT_FALSE(nalloc_slab_plane_resolve(
-      &layout_, nalloc_page_id_make(layout_.geometry.page_count), &records));
-  EXPECT_EQ(records.local, unchanged.local);
-  EXPECT_EQ(records.remote, unchanged.remote);
+  active = {nalloc_page_id_make(UINT32_C(1000)), 10U};
+  nalloc_page_id first = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_slab_take_slots(&active, 3U, &first));
+  EXPECT_EQ(first.value, 1000U);
+  EXPECT_EQ(active.next_slot.value, 1003U);
+  EXPECT_EQ(active.available_slots, 7U);
+  ASSERT_TRUE(nalloc_slab_take_slots(&active, 7U, &first));
+  EXPECT_EQ(first.value, 1003U);
+  EXPECT_EQ(active.available_slots, 0U);
+  EXPECT_FALSE(nalloc_slab_take_slots(&active, 1U, &first));
 }
 
-TEST_F(SlabPlatform, EveryGeneratedClassCompletesOwnerLocalLifecycle) {
-  require_arena();
-  const nalloc_owner_token owner = nalloc_owner_token_make(owner_value);
-
-  for (std::uint8_t class_value = 0U; class_value < NALLOC_SIZE_CLASS_COUNT;
-       ++class_value) {
-    const nalloc_class_id size_class = nalloc_class_id_make(class_value);
-    const nalloc_size_class_record *const record =
-        nalloc_size_class_record_for(size_class);
-    const std::uint16_t slot_count = nalloc_size_class_slot_count(record);
-    const std::uint32_t object_size = nalloc_size_class_size(record);
-    nalloc_page_id anchor = nalloc_page_id_invalid();
-    ASSERT_EQ(
-        nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U, &anchor)
-            .outcome,
-        NALLOC_SLAB_OK)
-        << "class " << static_cast<unsigned int>(class_value);
-
-    std::vector<std::uintptr_t> objects;
-    objects.reserve(slot_count);
-    const std::uintptr_t slab_base =
-        nalloc_geometry_page_address_unchecked(&layout_.geometry, anchor);
-    for (std::uint16_t slot = 0U; slot < slot_count; ++slot) {
-      std::uintptr_t address = 0U;
-      ASSERT_TRUE(nalloc_slab_allocate_local_checked(
-          &layout_, owner, size_class, anchor, &address));
-      EXPECT_EQ(address,
-                slab_base + static_cast<std::uintptr_t>(slot) * object_size);
-      EXPECT_EQ(address % NALLOC_SIZE_CLASS_MIN_ALIGNMENT, 0U);
-      objects.push_back(address);
-    }
-    constexpr std::uintptr_t sentinel = std::uintptr_t{0x5a5a};
-    std::uintptr_t unchanged = sentinel;
-    EXPECT_FALSE(nalloc_slab_allocate_local_checked(&layout_, owner, size_class,
-                                                    anchor, &unchanged));
-    EXPECT_EQ(unchanged, sentinel);
-    EXPECT_FALSE(
-        nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
-
-    // A payload marker proves allocator bookkeeping does not overwrite the
-    // object while returning it.
-    // NOLINTBEGIN(performance-no-int-to-ptr)
-    *reinterpret_cast<std::uint8_t *>(objects.back()) = UINT8_C(0xa5);
-    // NOLINTEND(performance-no-int-to-ptr)
-    std::reverse(objects.begin(), objects.end());
-    nalloc_slab_return_lane lane{};
-    nalloc_slab_return_lane_prepare_unchecked(&lane, &layout_, size_class,
-                                              anchor);
-    ASSERT_TRUE(nalloc_slab_return_lane_try_unchecked(&lane, objects.front()));
-    for (auto object = objects.begin() + 1; object != objects.end(); ++object) {
-      const std::uintptr_t address = *object;
-      ASSERT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, address));
-    }
-    // NOLINTBEGIN(performance-no-int-to-ptr)
-    EXPECT_EQ(*reinterpret_cast<const std::uint8_t *>(objects.front()),
-              UINT8_C(0xa5));
-    // NOLINTEND(performance-no-int-to-ptr)
-    EXPECT_FALSE(
-        nalloc_slab_return_local_checked(&layout_, owner, objects.front()));
-    EXPECT_TRUE(
-        nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
-  }
-  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena_, &layout_));
-}
-
-TEST_F(SlabPlatform, FinalDenseSlabAdvisesTheCompletePayloadChunkOnce) {
-  require_arena();
-  const std::size_t chunk_bytes = layout_.page_size * NALLOC_CHUNK_PAGES;
-  layout_.huge_page_size = chunk_bytes;
-  layout_.vm_capabilities |=
-      NALLOC_VM_CAP_HUGE_PAGE_QUERY | NALLOC_VM_CAP_HUGE_PAGE_ADVISE;
-  FailingCommitBackend recording{backend_};
-  const nalloc_vm_backend advised = make_failing_backend(recording);
-  const nalloc_class_id size_class =
-      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - UINT8_C(1));
-  const std::uint16_t slab_pages =
-      nalloc_size_class_record_for(size_class)->slab_pages;
-  ASSERT_NE(slab_pages, 0U);
-  ASSERT_EQ(NALLOC_CHUNK_PAGES % slab_pages, 0U);
-  const std::uint16_t slab_count =
-      static_cast<std::uint16_t>(NALLOC_CHUNK_PAGES / slab_pages);
-  for (std::uint16_t index = 0U; index < slab_count; ++index) {
-    nalloc_page_id anchor = nalloc_page_id_invalid();
-    ASSERT_EQ(
-        nalloc_slab_create(&arena_, &layout_, &advised, size_class, 0U, &anchor)
-            .outcome,
-        NALLOC_SLAB_OK);
-  }
-  EXPECT_EQ(recording.advice_calls, 1U);
-  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena_, &layout_));
-}
-
-TEST_F(SlabPlatform, CheckedPathsRejectWrongRoutingAndInteriorPointers) {
-  require_arena();
-  const nalloc_owner_token owner = nalloc_owner_token_make(owner_value);
-  const nalloc_class_id size_class = nalloc_class_id_make(3U);
-  nalloc_geometry_layout unsupported = layout_;
-  unsupported.page_size = std::size_t{64U} * 1024U;
-  nalloc_page_id unchanged_anchor = nalloc_page_id_make(99U);
-  EXPECT_EQ(nalloc_slab_create(&arena_, &unsupported, backend_, size_class, 0U,
-                               &unchanged_anchor)
-                .outcome,
-            NALLOC_SLAB_INVALID);
-  EXPECT_EQ(unchanged_anchor.value, 99U);
-  nalloc_page_id anchor = nalloc_page_id_invalid();
-  ASSERT_EQ(
-      nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U, &anchor)
-          .outcome,
-      NALLOC_SLAB_OK);
-  std::uintptr_t object = 0U;
-  ASSERT_TRUE(nalloc_slab_allocate_local_checked(&layout_, owner, size_class,
-                                                 anchor, &object));
-  std::uintptr_t unchanged = 77U;
-  EXPECT_FALSE(nalloc_slab_allocate_local_checked(
-      &layout_, nalloc_owner_token_make(owner_value + 1U), size_class, anchor,
-      &unchanged));
-  EXPECT_EQ(unchanged, 77U);
-  EXPECT_FALSE(nalloc_slab_allocate_local_checked(
-      &layout_, owner, nalloc_class_id_make(4U), anchor, &unchanged));
-  EXPECT_FALSE(nalloc_slab_return_local_checked(&layout_, owner, object + 1U));
-  EXPECT_FALSE(nalloc_slab_return_local_checked(
-      &layout_, owner,
-      layout_.geometry.user_base +
-          static_cast<std::uintptr_t>(NALLOC_CHUNK_PAGES) * layout_.page_size));
-  EXPECT_FALSE(nalloc_slab_return_local_checked(
-      &layout_, nalloc_owner_token_make(owner_value + 1U), object));
-  EXPECT_TRUE(nalloc_slab_return_local_checked(&layout_, owner, object));
-  EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
-}
-
-TEST_F(SlabPlatform, RemoteReturnStaysExternalUntilOwnerDrain) {
-  require_arena();
-  const nalloc_owner_token owner = nalloc_owner_token_make(owner_value);
-  const nalloc_owner_token remote_owner =
-      nalloc_owner_token_make(owner_value + 1U);
-  const nalloc_class_id size_class = nalloc_class_id_make(3U);
-  const nalloc_size_class_record *const record =
-      nalloc_size_class_record_for(size_class);
-  nalloc_page_id anchor = nalloc_page_id_invalid();
-  ASSERT_EQ(
-      nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U, &anchor)
-          .outcome,
-      NALLOC_SLAB_OK);
-  std::uintptr_t object = 0U;
-  ASSERT_TRUE(nalloc_slab_allocate_local_checked(&layout_, owner, size_class,
-                                                 anchor, &object));
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  *reinterpret_cast<std::uint8_t *>(object) = UINT8_C(0x6d);
-  // NOLINTEND(performance-no-int-to-ptr)
-
-  EXPECT_FALSE(nalloc_slab_return_remote_checked(&layout_, owner, object));
-  const nalloc_page_id object_page =
-      nalloc_geometry_page_id_unchecked(&layout_.geometry, object);
-  const std::uintptr_t descriptor_address =
-      nalloc_geometry_descriptor_unchecked(&layout_.geometry, object_page);
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  auto *const descriptor =
-      reinterpret_cast<nalloc_page_descriptor *>(descriptor_address);
-  // NOLINTEND(performance-no-int-to-ptr)
-  const nalloc_page_descriptor saved_descriptor = *descriptor;
-  *descriptor = nalloc_page_descriptor_from_raw(
-      nalloc_page_descriptor_raw(saved_descriptor) |
-      NALLOC_DESCRIPTOR_SLAB_OWNER_MASK);
+TEST(Slab, VariableOwnerRewindsOnlyTheMostRecentSlotRangeInTheSameSlab) {
+  nalloc_slab_cursor active{nalloc_page_id_make(UINT32_C(120)), 40U};
   EXPECT_FALSE(
-      nalloc_slab_return_remote_checked(&layout_, remote_owner, object));
-  *descriptor = saved_descriptor;
-  EXPECT_TRUE(
-      nalloc_slab_return_remote_checked(&layout_, remote_owner, object));
+      nalloc_slab_restore_last(&active, nalloc_page_id_make(UINT32_C(100)), 80U,
+                               nalloc_page_id_make(UINT32_C(110)), 9U));
+  EXPECT_EQ(active.next_slot.value, 120U);
+  EXPECT_EQ(active.available_slots, 40U);
   EXPECT_FALSE(
-      nalloc_slab_return_remote_checked(&layout_, remote_owner, object));
-
-  nalloc_slab_plane_records records{};
-  ASSERT_TRUE(nalloc_slab_plane_resolve(&layout_, anchor, &records));
-  EXPECT_EQ(nalloc_local_bitmap_available(records.local),
-            nalloc_size_class_slot_count(record) - 1U);
-  EXPECT_EQ(
-      nalloc_remote_bitmap_pending(records.remote, records.local->word_count),
-      1U);
-  EXPECT_FALSE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
-
-  nalloc_bitmap_drain_result drained{};
-  ASSERT_TRUE(nalloc_slab_drain_remote_checked(&layout_, owner, size_class,
-                                               anchor, &drained));
-  EXPECT_EQ(drained.returned_count, 1U);
-  EXPECT_FALSE(drained.overlap_with_local);
-  EXPECT_EQ(nalloc_local_bitmap_available(records.local),
-            nalloc_size_class_slot_count(record));
-  EXPECT_EQ(
-      nalloc_remote_bitmap_pending(records.remote, records.local->word_count),
-      0U);
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  EXPECT_EQ(*reinterpret_cast<const std::uint8_t *>(object), UINT8_C(0x6d));
-  // NOLINTEND(performance-no-int-to-ptr)
-  EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, anchor));
+      nalloc_slab_restore_last(&active, nalloc_page_id_make(UINT32_C(121)), 80U,
+                               nalloc_page_id_make(UINT32_C(111)), 9U));
+  ASSERT_TRUE(nalloc_slab_restore_last(&active,
+                                       nalloc_page_id_make(UINT32_C(100)), 80U,
+                                       nalloc_page_id_make(UINT32_C(111)), 9U));
+  EXPECT_EQ(active.next_slot.value, 111U);
+  EXPECT_EQ(active.available_slots, 49U);
 }
 
-TEST_F(SlabPlatform, RetainedPayloadReuseSkipsCommit) {
-  require_arena();
-  const nalloc_class_id size_class = nalloc_class_id_make(3U);
-  nalloc_page_id warmed = nalloc_page_id_invalid();
-  ASSERT_EQ(
-      nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U, &warmed)
-          .outcome,
-      NALLOC_SLAB_OK);
-  ASSERT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, warmed));
-
-  FailingCommitBackend failing{backend_, 0U, 1U, 0U};
-  const nalloc_vm_backend failing_backend = make_failing_backend(failing);
-  nalloc_page_id output = nalloc_page_id_make(123U);
-  const nalloc_slab_result failed = nalloc_slab_create(
-      &arena_, &layout_, &failing_backend, size_class, 0U, &output);
-  EXPECT_EQ(failed.outcome, NALLOC_SLAB_OK);
-  EXPECT_EQ(failed.operation_status, NALLOC_VM_OK);
-  EXPECT_EQ(failing.commit_calls, 0U);
-  EXPECT_EQ(output.value, warmed.value);
-  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena_, &layout_));
-
-  EXPECT_TRUE(nalloc_slab_retire_empty(&arena_, &layout_, size_class, output));
+TEST(Slab, FixedOwnerSpecializationConsumesCachedSlots) {
+  nalloc_local_bitmap bitmap{};
+  ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, 65U, true));
+  nalloc_slot_id first = nalloc_slot_id_invalid();
+  ASSERT_TRUE(nalloc_local_bitmap_allocate_transition(&bitmap, &first));
+  EXPECT_EQ(first.value, 0U);
+  nalloc_slot_id second = nalloc_slot_id_invalid();
+  ASSERT_TRUE(nalloc_slab_take_slot(&bitmap, &second));
+  EXPECT_EQ(second.value, 1U);
+  nalloc_slab_return_slot_local(&bitmap, second);
+  nalloc_slot_id returned = nalloc_slot_id_invalid();
+  ASSERT_TRUE(nalloc_slab_take_slot(&bitmap, &returned));
+  EXPECT_EQ(returned.value, second.value);
 }
 
-TEST_F(SlabPlatform, FreshPayloadCommitFailureQuarantinesLogicalPages) {
-  require_arena();
-  const nalloc_class_id size_class = nalloc_class_id_make(3U);
-  const nalloc_size_class_record *record =
-      nalloc_size_class_record_checked(size_class);
-  ASSERT_NE(record, nullptr);
-  const std::uintptr_t payload = layout_.geometry.user_base;
-  FailingCommitBackend failing{backend_, 0U, 0U, payload};
-  const nalloc_vm_backend failing_backend = make_failing_backend(failing);
-  nalloc_page_id output = nalloc_page_id_make(123U);
-  const nalloc_slab_result failed = nalloc_slab_create(
-      &arena_, &layout_, &failing_backend, size_class, 0U, &output);
-  EXPECT_EQ(failed.outcome, NALLOC_SLAB_FAILED);
-  EXPECT_EQ(failed.operation_status, NALLOC_VM_OUT_OF_MEMORY);
-  EXPECT_GT(failing.commit_calls, 0U);
-  EXPECT_EQ(output.value, 123U);
+TEST(Slab, PrivateVariableReturnsDrainAcrossAllWords) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(0U, 1U, false));
+  nalloc_slab_head head{};
+  nalloc_slab_local_returns local{};
+  nalloc_slab_remote_returns *const remote = nalloc_test_remote_bitmap(0U);
+  ASSERT_NE(remote, nullptr);
+  ASSERT_TRUE(nalloc_slab_initialize_private(
+      nalloc_page_id_make(UINT32_C(100)), nalloc_owner_token_make(UINT32_C(9)),
+      UINT32_C(11), 512U, 1U, &head, &local, remote));
+  nalloc_geometry geometry{};
+  geometry.page_count = UINT32_C(1000);
+  EXPECT_TRUE(nalloc_slab_head_is_canonical(&geometry, &head));
 
-  nalloc_page_id recovered = nalloc_page_id_invalid();
-  ASSERT_EQ(nalloc_slab_create(&arena_, &layout_, backend_, size_class, 0U,
-                               &recovered)
-                .outcome,
-            NALLOC_SLAB_OK);
-  EXPECT_EQ(recovered.value, record->slab_pages);
-  EXPECT_TRUE(
-      nalloc_slab_retire_empty(&arena_, &layout_, size_class, recovered));
+  ASSERT_TRUE(nalloc_slab_try_return_local(&local, 512U, 0U));
+  ASSERT_TRUE(nalloc_slab_try_return_local(&local, 512U, 255U));
+  ASSERT_TRUE(nalloc_slab_try_return_remote(remote, 512U, 64U));
+  ASSERT_TRUE(nalloc_slab_try_return_remote(remote, 512U, 511U));
+  EXPECT_FALSE(nalloc_slab_try_return_remote(remote, 512U, 511U));
+
+  std::array<std::uint64_t, NALLOC_SLAB_WORDS> returned{};
+  nalloc_slab_drain_summary drained{};
+  ASSERT_TRUE(
+      nalloc_slab_try_drain(&local, remote, 512U, returned.data(), &drained));
+  EXPECT_EQ(returned_count(returned.data()), 4U);
+  EXPECT_FALSE(drained.overlap);
+  EXPECT_FALSE(drained.out_of_shape);
+  EXPECT_EQ(returned[0] & UINT64_C(1), UINT64_C(1));
+  EXPECT_EQ(returned[1] & UINT64_C(1), UINT64_C(1));
+  EXPECT_EQ(returned[3] & (UINT64_C(1) << 63U), UINT64_C(1) << 63U);
+  EXPECT_EQ(returned[7] & (UINT64_C(1) << 63U), UINT64_C(1) << 63U);
+
+  std::array<std::uint64_t, NALLOC_SLAB_WORDS> empty_words{};
+  nalloc_slab_drain_summary empty{};
+  ASSERT_TRUE(nalloc_slab_try_returns_snapshot(&local, remote, 512U,
+                                               empty_words.data(), &empty));
+  EXPECT_TRUE(nalloc_slab_returned_words_are_empty(empty_words.data()));
+}
+
+TEST(Slab, DrainReportsOwnerRemoteOverlapAndOutOfShapeBits) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(1U, 1U, false));
+  nalloc_slab_remote_returns *const remote = nalloc_test_remote_bitmap(1U);
+  ASSERT_NE(remote, nullptr);
+  nalloc_slab_local_returns local{};
+  ASSERT_TRUE(nalloc_slab_try_return_local(&local, 130U, 65U));
+  ASSERT_TRUE(nalloc_slab_try_return_remote(remote, 130U, 65U));
+  nalloc_slab_return_remote(remote, 511U);
+
+  std::array<std::uint64_t, NALLOC_SLAB_WORDS> returned{};
+  nalloc_slab_drain_summary drained{};
+  ASSERT_TRUE(
+      nalloc_slab_try_drain(&local, remote, 130U, returned.data(), &drained));
+  EXPECT_TRUE(drained.overlap);
+  EXPECT_TRUE(drained.out_of_shape);
+  EXPECT_EQ(returned_count(returned.data()), 2U);
+}
+
+TEST(Slab, RejectsInvalidDrainInputsWithoutChangingOutput) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(3U, 1U, false));
+  nalloc_slab_remote_returns *const remote = nalloc_test_remote_bitmap(3U);
+  ASSERT_NE(remote, nullptr);
+  nalloc_slab_local_returns local{};
+  std::array<std::uint64_t, NALLOC_SLAB_WORDS> returned;
+  returned.fill(UINT64_C(0xaaaaaaaaaaaaaaaa));
+  nalloc_slab_drain_summary summary{true, true};
+
+  EXPECT_FALSE(
+      nalloc_slab_try_drain(nullptr, remote, 512U, returned.data(), &summary));
+  EXPECT_FALSE(
+      nalloc_slab_try_drain(&local, remote, 0U, returned.data(), &summary));
+  EXPECT_FALSE(
+      nalloc_slab_try_drain(&local, remote, 513U, returned.data(), &summary));
+  EXPECT_FALSE(nalloc_slab_try_drain(&local, remote, 512U, nullptr, &summary));
+  EXPECT_FALSE(
+      nalloc_slab_try_drain(&local, remote, 512U, returned.data(), nullptr));
+  EXPECT_EQ(returned[0], UINT64_C(0xaaaaaaaaaaaaaaaa));
+  EXPECT_TRUE(summary.overlap);
+  EXPECT_TRUE(summary.out_of_shape);
+
+  std::array<std::uint64_t, NALLOC_SLAB_WORDS> empty{};
+  EXPECT_TRUE(nalloc_slab_returned_words_are_empty(empty.data()));
+  empty[7] = UINT64_C(1);
+  EXPECT_FALSE(nalloc_slab_returned_words_are_empty(empty.data()));
+  EXPECT_FALSE(nalloc_slab_returned_words_are_empty(nullptr));
+}
+
+TEST(Slab, ConcurrentRemoteReturnsAreNotLostDuringOwnerDrain) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(2U, 1U, false));
+  nalloc_slab_remote_returns *const remote = nalloc_test_remote_bitmap(2U);
+  ASSERT_NE(remote, nullptr);
+  nalloc_slab_local_returns local{};
+  std::atomic_bool start{false};
+  std::atomic_uint finished{0U};
+  std::array<std::thread, 4U> publishers;
+  for (std::size_t publisher = 0U; publisher < publishers.size(); ++publisher) {
+    publishers[publisher] = std::thread([&, publisher] {
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      for (std::uint16_t slot = static_cast<std::uint16_t>(publisher);
+           slot < 512U; slot += 4U) {
+        nalloc_slab_return_remote(remote, slot);
+      }
+      finished.fetch_add(1U, std::memory_order_release);
+    });
+  }
+
+  std::array<std::uint64_t, NALLOC_SLAB_WORDS> observed{};
+  start.store(true, std::memory_order_release);
+  do {
+    std::array<std::uint64_t, NALLOC_SLAB_WORDS> returned{};
+    nalloc_slab_drain_summary drained{};
+    ASSERT_TRUE(
+        nalloc_slab_try_drain(&local, remote, 512U, returned.data(), &drained));
+    for (std::size_t word = 0U; word < observed.size(); ++word) {
+      EXPECT_EQ(observed[word] & returned[word], 0U);
+      observed[word] |= returned[word];
+    }
+  } while (finished.load(std::memory_order_acquire) != publishers.size());
+  for (std::thread &publisher : publishers) {
+    publisher.join();
+  }
+  std::array<std::uint64_t, NALLOC_SLAB_WORDS> returned{};
+  nalloc_slab_drain_summary final{};
+  ASSERT_TRUE(
+      nalloc_slab_try_drain(&local, remote, 512U, returned.data(), &final));
+  for (std::size_t word = 0U; word < observed.size(); ++word) {
+    EXPECT_EQ(observed[word] & returned[word], 0U);
+    observed[word] |= returned[word];
+    EXPECT_EQ(observed[word], UINT64_MAX);
+  }
 }
 
 } // namespace

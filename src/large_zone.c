@@ -11,7 +11,7 @@ _Static_assert(sizeof(nalloc_large_zone_records) ==
                "large-zone table byte cost must remain explicit");
 
 const nalloc_large_zone_record *
-nalloc_large_zone_record_checked(nalloc_large_zone_id zone) {
+nalloc_large_zone_try_record(nalloc_large_zone_id zone) {
   return nalloc_large_zone_id_is_valid(zone) &&
                  zone.value < NALLOC_LARGE_ZONE_COUNT
              ? nalloc_large_zone_record_for(zone)
@@ -44,16 +44,15 @@ bool nalloc_large_zone_record_is_canonical(
   return true;
 }
 
-bool nalloc_large_zone_map_checked(size_t size, size_t alignment,
-                                   nalloc_large_zone_id *zone) {
+bool nalloc_large_zone_try_map(size_t size, size_t alignment,
+                               nalloc_large_zone_id *zone) {
   if (zone == NULL || size == 0U ||
       size > (size_t)NALLOC_LARGE_ZONE_MAX_BYTES ||
       !nalloc_size_is_power_of_two(alignment) ||
       alignment > (size_t)NALLOC_LARGE_ZONE_MAX_BYTES) {
     return false;
   }
-  const nalloc_large_zone_id mapped =
-      nalloc_large_zone_map_unchecked(size, alignment);
+  const nalloc_large_zone_id mapped = nalloc_large_zone_map(size, alignment);
   if (!nalloc_large_zone_id_is_valid(mapped)) {
     return false;
   }
@@ -72,7 +71,7 @@ nalloc_large_zone_group_context_is_valid(const nalloc_large_zone_group *group) {
     return false;
   }
   const nalloc_large_zone_record *const record =
-      nalloc_large_zone_record_checked(group->zone);
+      nalloc_large_zone_try_record(group->zone);
   return record != NULL && group->stride_chunks == record->stride_chunks &&
          group->first_chunk.value % group->stride_chunks == 0U;
 }
@@ -88,7 +87,7 @@ static bool nalloc_large_zone_group_end_is_valid(nalloc_chunk_id first_chunk,
 bool nalloc_large_zone_group_atomics_are_lock_free(
     const nalloc_large_zone_group *group) {
   return group != NULL &&
-         nalloc_atomic_slot_claim_atomics_are_lock_free_unchecked(
+         nalloc_atomic_slot_claim_atomics_are_lock_free(
              group->available_words, &group->nonempty_word_mask);
 }
 
@@ -97,7 +96,7 @@ bool nalloc_large_zone_group_initialize(nalloc_large_zone_group *group,
                                         nalloc_chunk_id first_chunk,
                                         uint16_t extent_count) {
   const nalloc_large_zone_record *const record =
-      nalloc_large_zone_record_checked(zone);
+      nalloc_large_zone_try_record(zone);
   if (group == NULL || record == NULL ||
       !nalloc_large_zone_record_is_canonical(zone, record) ||
       !nalloc_chunk_id_is_valid(first_chunk) || extent_count == 0U ||
@@ -105,7 +104,7 @@ bool nalloc_large_zone_group_initialize(nalloc_large_zone_group *group,
       first_chunk.value % record->stride_chunks != 0U ||
       !nalloc_large_zone_group_end_is_valid(first_chunk, extent_count,
                                             record->stride_chunks) ||
-      !nalloc_atomic_slot_claim_initialize_unchecked(
+      !nalloc_atomic_slot_claim_initialize(
           group->available_words, &group->nonempty_word_mask, extent_count)) {
     return false;
   }
@@ -135,7 +134,7 @@ bool nalloc_large_zone_group_try_claim(nalloc_large_zone_group *group,
                              << NALLOC_CHUNK_PAGE_SHIFT;
   const uint32_t stride_pages = (uint32_t)group->stride_chunks
                                 << NALLOC_CHUNK_PAGE_SHIFT;
-  if (!nalloc_unit_slab_claim_shared_fixed_unchecked(
+  if (!nalloc_slab_claim_shared_slot(
           group->available_words, &group->nonempty_word_mask,
           group->extent_count, group->word_count, start_extent.value, base_page,
           stride_pages, &anchor_page->value)) {
@@ -161,7 +160,7 @@ bool nalloc_large_zone_group_claim_following(nalloc_large_zone_group *group,
   while (count < requested_count &&
          count < (uint16_t)(group->extent_count - first_extent.value)) {
     const uint16_t extent = (uint16_t)(first_extent.value + count);
-    if (!nalloc_unit_slab_claim_shared_fixed_exact_unchecked(
+    if (!nalloc_slab_claim_shared_slot_exact(
             group->available_words, &group->nonempty_word_mask, extent)) {
       break;
     }
@@ -195,12 +194,12 @@ bool nalloc_large_zone_group_extent_for_anchor(
   return true;
 }
 
-bool nalloc_large_zone_group_release_checked(nalloc_large_zone_group *group,
-                                             nalloc_page_id anchor_page) {
+bool nalloc_large_zone_try_group_release(nalloc_large_zone_group *group,
+                                         nalloc_page_id anchor_page) {
   nalloc_extent_id extent = nalloc_extent_id_invalid();
   return nalloc_large_zone_group_extent_for_anchor(group, anchor_page,
                                                    &extent) &&
-         nalloc_atomic_slot_claim_release_unchecked(
+         nalloc_atomic_slot_claim_release(
              group->available_words, &group->nonempty_word_mask, extent.value);
 }
 
@@ -211,7 +210,7 @@ bool nalloc_large_zone_group_snapshot_read(
     return false;
   }
   nalloc_atomic_slot_claim_snapshot slots;
-  nalloc_atomic_slot_claim_snapshot_read_unchecked(
+  nalloc_atomic_slot_claim_snapshot_read(
       group->available_words, &group->nonempty_word_mask, group->extent_count,
       group->word_count, &slots);
   *snapshot = (nalloc_large_zone_snapshot){0};
@@ -233,7 +232,7 @@ bool nalloc_large_zone_group_is_canonical(
   if (!nalloc_large_zone_group_context_is_valid(group) ||
       !nalloc_large_zone_group_end_is_valid(
           group->first_chunk, group->extent_count, group->stride_chunks) ||
-      !nalloc_atomic_slot_claim_is_canonical_unchecked(
+      !nalloc_atomic_slot_claim_is_canonical(
           group->available_words, &group->nonempty_word_mask,
           group->extent_count, group->word_count)) {
     return false;

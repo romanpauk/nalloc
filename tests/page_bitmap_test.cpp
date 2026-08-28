@@ -93,7 +93,7 @@ TEST(PageBitmap, SinglePagePathUsesLowestNonemptyWord) {
   EXPECT_EQ(bitmap.free_longest, 0U);
 
   for (std::uint16_t page = page_count; page > 0U; --page) {
-    EXPECT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+    EXPECT_TRUE(nalloc_chunk_page_bitmap_try_release_range(
         &bitmap,
         nalloc_chunk_page_id_make(static_cast<std::uint16_t>(page - 1U)), 1U));
   }
@@ -106,43 +106,43 @@ TEST(PageBitmap, SplitsCoalescesAndFindsCrossWordRuns) {
   ASSERT_TRUE(nalloc_chunk_page_bitmap_initialize(&bitmap, 512U, true));
 
   nalloc_chunk_page_id first = nalloc_chunk_page_id_invalid();
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_run(&bitmap, 60U, &first));
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_range(&bitmap, 60U, &first));
   EXPECT_EQ(first.value, 0U);
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_run(&bitmap, 10U, &first));
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_range(&bitmap, 10U, &first));
   EXPECT_EQ(first.value, 60U);
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_run(&bitmap, 130U, &first));
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_range(&bitmap, 130U, &first));
   EXPECT_EQ(first.value, 70U);
-  EXPECT_TRUE(nalloc_chunk_page_bitmap_run_is_allocated(
+  EXPECT_TRUE(nalloc_chunk_page_bitmap_range_is_allocated(
       &bitmap, nalloc_chunk_page_id_make(60U), 140U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_run_is_allocated(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_range_is_allocated(
       &bitmap, nalloc_chunk_page_id_make(200U), 1U));
   EXPECT_EQ(bitmap.free_prefix, 0U);
   EXPECT_EQ(bitmap.free_suffix, 312U);
   EXPECT_EQ(bitmap.free_longest, 312U);
 
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(60U), 10U));
   EXPECT_EQ(bitmap.free_longest, 312U);
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(0U), 60U));
   EXPECT_EQ(bitmap.free_prefix, 70U);
 
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_run(&bitmap, 65U, &first));
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_range(&bitmap, 65U, &first));
   EXPECT_EQ(first.value, 0U);
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_run(&bitmap, 5U, &first));
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_range(&bitmap, 5U, &first));
   EXPECT_EQ(first.value, 65U);
   EXPECT_TRUE(nalloc_chunk_page_bitmap_is_canonical(&bitmap));
 
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(0U), 200U));
   EXPECT_EQ(bitmap.free_prefix, 512U);
   EXPECT_EQ(bitmap.free_suffix, 512U);
   EXPECT_EQ(bitmap.free_longest, 512U);
 
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_run(&bitmap, 512U, &first));
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_range(&bitmap, 512U, &first));
   EXPECT_EQ(first.value, 0U);
   EXPECT_EQ(bitmap.free_longest, 0U);
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(0U), 512U));
   EXPECT_TRUE(nalloc_chunk_page_bitmap_is_canonical(&bitmap));
 }
@@ -150,58 +150,58 @@ TEST(PageBitmap, SplitsCoalescesAndFindsCrossWordRuns) {
 TEST(PageBitmap, ExactRangeClaimIsBoundedAndFailureAtomic) {
   nalloc_chunk_page_bitmap bitmap{};
   ASSERT_TRUE(nalloc_chunk_page_bitmap_initialize(&bitmap, 130U, true));
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_claim_run_checked(
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_try_claim_range(
       &bitmap, nalloc_chunk_page_id_make(60U), 10U));
-  EXPECT_TRUE(nalloc_chunk_page_bitmap_run_is_allocated(
+  EXPECT_TRUE(nalloc_chunk_page_bitmap_range_is_allocated(
       &bitmap, nalloc_chunk_page_id_make(60U), 10U));
   EXPECT_EQ(nalloc_chunk_page_bitmap_available(&bitmap), 120U);
   EXPECT_TRUE(nalloc_chunk_page_bitmap_is_canonical(&bitmap));
 
   const nalloc_chunk_page_bitmap before = bitmap;
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_claim_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_claim_range(
       &bitmap, nalloc_chunk_page_id_make(59U), 2U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_claim_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_claim_range(
       &bitmap, nalloc_chunk_page_id_make(129U), 2U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_claim_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_claim_range(
       &bitmap, nalloc_chunk_page_id_invalid(), 1U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_claim_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_claim_range(
       &bitmap, nalloc_chunk_page_id_make(0U), 0U));
   EXPECT_EQ(std::memcmp(&bitmap, &before, sizeof(bitmap)), 0);
 
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(60U), 10U));
   EXPECT_EQ(nalloc_chunk_page_bitmap_available(&bitmap), 130U);
 }
 
-TEST(PageBitmap, PreservesStateWhenCheckedReleaseIsInvalid) {
+TEST(PageBitmap, PreservesStateWhenTryReleaseIsInvalid) {
   nalloc_chunk_page_bitmap bitmap{};
   ASSERT_TRUE(nalloc_chunk_page_bitmap_initialize(&bitmap, 130U, true));
   nalloc_chunk_page_id first = nalloc_chunk_page_id_invalid();
-  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_run(&bitmap, 20U, &first));
+  ASSERT_TRUE(nalloc_chunk_page_bitmap_allocate_range(&bitmap, 20U, &first));
   ASSERT_EQ(first.value, 0U);
 
   const nalloc_chunk_page_bitmap before = bitmap;
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_release_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_invalid(), 1U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_release_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(130U), 1U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_release_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(120U), 11U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_release_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(0U), 0U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_release_run_checked(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_try_release_range(
       &bitmap, nalloc_chunk_page_id_make(10U), 20U));
-  EXPECT_TRUE(nalloc_chunk_page_bitmap_run_is_allocated(
+  EXPECT_TRUE(nalloc_chunk_page_bitmap_range_is_allocated(
       &bitmap, nalloc_chunk_page_id_make(0U), 20U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_run_is_allocated(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_range_is_allocated(
       &bitmap, nalloc_chunk_page_id_make(10U), 20U));
-  EXPECT_FALSE(nalloc_chunk_page_bitmap_run_is_allocated(
+  EXPECT_FALSE(nalloc_chunk_page_bitmap_range_is_allocated(
       &bitmap, nalloc_chunk_page_id_invalid(), 1U));
   EXPECT_EQ(std::memcmp(&bitmap, &before, sizeof(bitmap)), 0);
 
   nalloc_chunk_page_id unchanged = nalloc_chunk_page_id_make(77U);
   EXPECT_FALSE(
-      nalloc_chunk_page_bitmap_allocate_run(&bitmap, 131U, &unchanged));
+      nalloc_chunk_page_bitmap_allocate_range(&bitmap, 131U, &unchanged));
   EXPECT_EQ(unchanged.value, 77U);
 }
 
@@ -224,7 +224,7 @@ TEST(PageBitmap, MatchesIndependentRandomFirstFitModel) {
     if (should_release) {
       const std::size_t index = random_state % live_runs.size();
       const auto [first, count] = live_runs[index];
-      ASSERT_TRUE(nalloc_chunk_page_bitmap_release_run_checked(
+      ASSERT_TRUE(nalloc_chunk_page_bitmap_try_release_range(
           &bitmap, nalloc_chunk_page_id_make(first), count));
       model_set_run(available, first, count, true);
       live_runs[index] = live_runs.back();
@@ -236,7 +236,7 @@ TEST(PageBitmap, MatchesIndependentRandomFirstFitModel) {
           model_find_first_run(available, valid_page_count, count);
       nalloc_chunk_page_id first = nalloc_chunk_page_id_invalid();
       const bool allocated =
-          nalloc_chunk_page_bitmap_allocate_run(&bitmap, count, &first);
+          nalloc_chunk_page_bitmap_allocate_range(&bitmap, count, &first);
       ASSERT_EQ(allocated, expected != no_page);
       if (allocated) {
         EXPECT_EQ(first.value, expected);

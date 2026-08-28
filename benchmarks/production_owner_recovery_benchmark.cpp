@@ -52,12 +52,12 @@ public:
       nalloc_descriptor_span_free_state free_state =
           NALLOC_DESCRIPTOR_SPAN_FRESH;
       ready_ =
-          nalloc_page_arena_allocate_run(&arena_, &layout_, 0U, 1U, &page) &&
-          nalloc_page_arena_prepare_reserved_run(&arena_, &layout_, backend_,
-                                                 page, 1U, &free_state)
+          nalloc_page_arena_allocate_range(&arena_, &layout_, 0U, 1U, &page) &&
+          nalloc_page_arena_prepare_reserved_range(&arena_, &layout_, backend_,
+                                                   page, 1U, &free_state)
                   .outcome == NALLOC_PAGE_ARENA_OK &&
           free_state == NALLOC_DESCRIPTOR_SPAN_FRESH &&
-          nalloc_page_arena_release_run_checked(&arena_, &layout_, page, 1U);
+          nalloc_page_arena_try_release_range(&arena_, &layout_, page, 1U);
     }
   }
 

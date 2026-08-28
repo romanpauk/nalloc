@@ -53,7 +53,7 @@ TEST(ChunkClaimDirectory, StartsAtHintAndReleasesWithNonzeroGroupBase) {
   EXPECT_EQ(group, 2U);
   EXPECT_EQ(chunk.value,
             (first_group + 2U) * NALLOC_CHUNK_CLAIM_CAPACITY + 17U);
-  EXPECT_TRUE(nalloc_chunk_claim_directory_release_checked(
+  EXPECT_TRUE(nalloc_chunk_claim_directory_try_release(
       directory, nalloc_test_chunk_claim_groups(), group_count, chunk));
   EXPECT_TRUE(nalloc_chunk_claim_directory_is_canonical(directory));
 }
@@ -69,7 +69,7 @@ TEST(ChunkClaimDirectory, FallsBackWhenParentSummaryIsStaleNegative) {
                 31U, 1U, &chunk, &group),
             NALLOC_CHUNK_CLAIM_DIRECTORY_CLAIMED);
   EXPECT_EQ(group, 3U);
-  EXPECT_TRUE(nalloc_chunk_claim_directory_release_checked(
+  EXPECT_TRUE(nalloc_chunk_claim_directory_try_release(
       directory, nalloc_test_chunk_claim_groups(), group_count, chunk));
   EXPECT_TRUE(nalloc_chunk_claim_directory_is_canonical(directory));
 }
@@ -92,7 +92,7 @@ TEST(ChunkClaimDirectory, ExhaustionAndRecoveryAreExact) {
                 0U, group_count, &extra, &group),
             NALLOC_CHUNK_CLAIM_DIRECTORY_UNAVAILABLE);
   for (const nalloc_chunk_id chunk : chunks) {
-    ASSERT_TRUE(nalloc_chunk_claim_directory_release_checked(
+    ASSERT_TRUE(nalloc_chunk_claim_directory_try_release(
         directory, nalloc_test_chunk_claim_groups(), group_count, chunk));
   }
   EXPECT_TRUE(nalloc_chunk_claim_directory_is_canonical(directory));
@@ -123,7 +123,7 @@ TEST(ChunkClaimDirectory, SharedSelectionDoesNotDuplicateClaims) {
         }
       }
       for (const nalloc_chunk_id chunk : held) {
-        if (!nalloc_chunk_claim_directory_release_checked(
+        if (!nalloc_chunk_claim_directory_try_release(
                 directory, nalloc_test_chunk_claim_groups(), group_count,
                 chunk)) {
           failed.store(true);
@@ -150,7 +150,7 @@ TEST(ChunkClaimDirectory, RejectsInvalidDimensionsAndOutputs) {
                 directory, nalloc_test_chunk_claim_groups(), group_count, 0U,
                 256U, 1U, &chunk, &group),
             NALLOC_CHUNK_CLAIM_DIRECTORY_INVALID);
-  EXPECT_FALSE(nalloc_chunk_claim_directory_release_checked(
+  EXPECT_FALSE(nalloc_chunk_claim_directory_try_release(
       directory, nalloc_test_chunk_claim_groups(), group_count,
       nalloc_chunk_id_invalid()));
 }

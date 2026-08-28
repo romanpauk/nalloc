@@ -52,7 +52,7 @@ typedef struct {
   uint8_t slab_pages;
   uint8_t bitmap_words;
   bool has_avoidable_page_crossing;
-} nalloc_slab_shape;
+} nalloc_small_slab_shape;
 
 bool nalloc_size_class_generate(nalloc_size_class_profile profile,
                                 nalloc_size_class_candidate *candidate);
@@ -76,8 +76,9 @@ void nalloc_size_class_build_full_map(
 uint8_t nalloc_size_class_map_full(
     const uint8_t full_map[NALLOC_SIZE_CLASS_MAP_ENTRIES], size_t size);
 
-bool nalloc_slab_shape_search(uint32_t class_size, nalloc_shape_layout layout,
-                              nalloc_slab_shape *shape);
+bool nalloc_small_slab_shape_search(uint32_t class_size,
+                                    nalloc_shape_layout layout,
+                                    nalloc_small_slab_shape *shape);
 
 #ifdef __cplusplus
 }

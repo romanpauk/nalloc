@@ -119,7 +119,7 @@ void production_vm_huge_page_range(benchmark::State &state) {
     static_cast<void>(iteration);
     nalloc_vm_region interior{};
     bool selected =
-        nalloc_vm_huge_page_range_checked(address, 5U * huge, huge, &interior);
+        nalloc_vm_try_huge_page_range(address, 5U * huge, huge, &interior);
     benchmark::DoNotOptimize(selected);
     benchmark::DoNotOptimize(interior.base);
     address += 4096U;

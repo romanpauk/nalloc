@@ -55,7 +55,7 @@ allocated, so an empty check fails. After publication, either the remote bit is
 pending or an owner drain has restored the local bit. An empty slab can retire
 only after all local bits and zero remote bits prove that no legal remote return
 still needs the record. Delayed duplicate frees remain invalid caller behavior;
-the checked path diagnoses duplicates until a drain and diagnoses owner/local
+the validating path diagnoses duplicates until a drain and diagnoses owner/local
 overlap at the next drain.
 
 Thread close makes one bounded pass over at most eight chunks. It acquire-drains
@@ -67,7 +67,7 @@ reports `NOT_EMPTY` and can be retried; it never waits.
 
 ## Runtime API and refill boundary
 
-`nalloc_small_deallocate_routed_unchecked` compares the descriptor's immutable
+`nalloc_small_deallocate_routed` compares the descriptor's immutable
 owner token with the registered freeing thread:
 
 ```text
@@ -75,18 +75,18 @@ same owner       -> existing local return and hint path
 different owner  -> external remote bitmap release OR
 ```
 
-The diagnostic checked API follows the same routing and validates exact object
+The diagnostic validating API follows the same routing and validates exact object
 starts and lock-free atomics. It detects a duplicate remote bit before owner
-drain. The unchecked contract requires a valid live slab object and a canonical
+drain. The direct contract requires a valid live slab object and a canonical
 registered freeing thread.
 
 The first integrated benchmark exposed that `nalloc_small_allocate_slow`
 revalidated the complete owner domain before every drain. That is appropriate
 for an untrusted diagnostic boundary but cost about 1.03 us for a one-slot
 remote-return/reuse cycle. The normal dispatcher now calls
-`nalloc_small_allocate_refill_unchecked` after its inline attempt fails. This
+`nalloc_small_allocate_transition` after its inline attempt fails. This
 out-of-line path relies on the already-established registered-thread and small-
-size contract, avoids whole-domain validation, and leaves the checked wrapper
+size contract, avoids whole-domain validation, and leaves the validating wrapper
 available. The measured one-slot cycle fell to 116/121 ns with GCC/Clang.
 
 ## Deliberate limitation
@@ -104,7 +104,7 @@ without allocating from live domains; see
 
 ## Verification and measured cost
 
-Focused tests cover checked cross-owner routing, duplicate detection before
+Focused tests cover validating cross-owner routing, duplicate detection before
 drain, payload-byte preservation, retirement rejection while a remote bit is
 pending, exact drain/reuse of a one-slot active slab, four-thread fan-in over all
 256 slots, and final close draining a remotely returned non-active slab. The
@@ -126,18 +126,18 @@ The routed-local comparison has no consistent regression above run variation.
 The remote-only benchmark repeatedly ORs one already-set bit to isolate routing
 plus contended RMW cost; it is a mechanism-cost benchmark, not a sequence of
 legal frees. The one-slot cycle is a legal remote free, acquire drain, and exact
-reuse through the normal unchecked refill boundary.
+reuse through the normal direct transition boundary.
 
 The core archive grows from 65,580/73,389 to 67,048/75,329 text bytes with
 GCC/Clang, a 1,468/1,940-byte increase. `bitmap.c` remains 1,668/1,572 bytes;
 the incremental code is routing, validation/drain composition, and the refill
 boundary. At this checkpoint persistent metadata remained 64 remote bytes per
-slab and 416 bytes per allocator thread; biased-reference/prepared-medium state
+slab and 416 bytes per allocator thread; biased-reference/active-medium state
 later reached 432 bytes, and the current variable-large composition is 456
 bytes.
 
 GCC and Clang AArch64 assembly for
-`nalloc_small_deallocate_routed_unchecked` performs descriptor arithmetic/load,
+`nalloc_small_deallocate_routed` performs descriptor arithmetic/load,
 owner comparison, reciprocal slot reconstruction, and one release atomic RMW
 on the remote branch. On this baseline AArch64 target both compilers emit their
 outline `__aarch64_ldset8_rel` helper rather than assuming LSE; this is one

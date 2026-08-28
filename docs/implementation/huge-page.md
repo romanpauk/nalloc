@@ -56,7 +56,7 @@ commit, different release/fallback handling, and should be evaluated with the
 large-allocation lifecycle rather than hidden under this hook. Other supported
 POSIX platforms currently return `UNSUPPORTED`.
 
-`nalloc_vm_huge_page_range_checked` uses checked unsigned `uintptr_t`
+`nalloc_vm_try_huge_page_range` uses checked unsigned `uintptr_t`
 arithmetic to select the maximal huge-aligned interior of a half-open payload
 range. It rejects overflow and ranges containing no complete huge page. Thus a
 platform whose allocator chunks contain several huge pages can advise them all,

@@ -74,7 +74,7 @@ hole for a soft target. This rule is policy and can be compared with a future
 aggressive purge profile without changing the exact reclamation mechanism.
 
 Each selected span is passed to
-`nalloc_page_arena_reclaim_retained_run()`. That mechanism exact-claims logical
+`nalloc_page_arena_reclaim_retained_range()`. That mechanism exact-claims logical
 bits, revalidates the span, performs one decommit, publishes fresh external
 descriptors, and restores logical availability. It exclusively owns uncertain
 failure quarantine. The policy stops after quarantine or any impossible exact

@@ -1,20 +1,20 @@
 # nalloc implementation roadmap
 
 Status: constrained Phase 7 Linux `libnalloc.so` preload checkpoint with
-prepared small and the variable-page-run medium/large consolidation implemented;
+cached-slot small and the variable-page-range medium/large consolidation implemented;
 allocator-wide comparison, loader/TLS compatibility, and Phase 6 scheduling
 remain, 2026-08-28
 
-Current boundary: production medium and large consume exact variable page runs
-from the shared prepared-run mechanism. Generated zones remain only a cold
+Current boundary: production medium and large consume exact variable slot ranges
+from the shared slot-range mechanism. Generated zones remain only a cold
 lock-free source of bounded backing containers; they
-are not allocation-size cells. The former fixed-cell prepared-large path and
+are not allocation-size slots. The former fixed-slot prepared-large path and
 its direct exact-extent fallback are retired together rather than retained as
-two production lifecycles. The historical exact-page-run allocator,
+two production lifecycles. The historical exact-page-range allocator,
 per-allocation run head,
-registry return queue/publisher leases, and fixed-stride prepared-span prototype
+registry return queue/publisher leases, and fixed-stride span prototype
 have been removed from source, tests, and benchmark targets. Generic page-range
-bitmaps remain because the current unit-slab transition uses them. Historical
+bitmaps remain because the current slab transition uses them. Historical
 phase descriptions and raw results below remain chronological evidence, not an
 inventory of compiled mechanisms.
 
@@ -52,7 +52,7 @@ publication, abandoned discovery, root-first committed-metadata preflight,
 exact arena validation, rollback signaling, and registry reactivation. Bounded
 two-pass returned-run reconciliation now clears descriptors, restores owner-
 local page bits, and quarantines only a corrupt detached domain. Guarded
-native-page run-shadow commitment and its production arithmetic resolver are
+native-page range-shadow commitment and its production arithmetic resolver are
 now implemented without increasing the eagerly committed root. Guarded
 owned-chunk manifest commitment and production recovery resolution are also
 implemented. The owner registry now has a separate guarded lazy plane with
@@ -70,8 +70,8 @@ unlink, and randomized density model are implemented. The explicit-context
 small-runtime engine now composes that table with the owner domain, bounded
 chunk refill, generic local-free routing, and
 complete close in a then-exact 432-byte owner-thread state. The retired
-fixed-cell prepared-large table temporarily grew that historical state to 736
-bytes; the current variable-run composition is 456 bytes. Normal-signature C
+fixed-slot large table temporarily grew that historical state to 736
+bytes; the current variable-slot composition is 456 bytes. Normal-signature C
 allocation symbols, implicit process bootstrap, and TLS placement were
 deliberately deferred to Phase 7 so validation executables could not interpose
 themselves; the constrained Phase 7 target remains isolated below.
@@ -89,7 +89,7 @@ ten optimized discard/residency runs now prove that remote return, owner drain,
 and reaping do not access or re-resident cold C39 payload pages. The current
 WSL2 AArch64 PMU exposes no HITM/cache-to-cache event; that counter remains a
 portability rerun on capable hardware rather than a proxy measurement. The
-first Phase 5 checkpoint now composes owner-local page-run reservation, guarded
+first Phase 5 checkpoint now composes owner-local page-range reservation, guarded
 run-head preparation, payload commitment, descriptor-last publication, exact
 local retirement, registry remote return, and bounded owner drain in an
 explicit-context medium engine. It supports native-page-aligned 2..512-page
@@ -114,8 +114,8 @@ growth above an exact retained prefix, publishes descriptors/head last, applies
 complete-subrange huge-page preference once per physical-prefix growth, and
 performs metadata-only free from any thread. A 32-byte immutable allocation
 runtime now composes the generated policy with all three regime contexts. Its
-trusted hot entry maps once and inlines active-slab allocation; arithmetic free
-dispatch and checked usable-size lookup access only external metadata. Checked
+trusted hot entry maps once and inlines small-slab-active allocation; arithmetic free
+dispatch and validating usable-size lookup access only external metadata. Validating
 multiplication/zeroing and metadata-derived `realloc` now provide retained-zero,
 in-capacity, moving-content, and failure-preservation semantics without headers.
 Distinct C/POSIX aligned rules now share that routing without headers. Requests
@@ -135,7 +135,7 @@ free, or remote-return path changes. A compact caller-owned policy now performs
 one bounded, quiescent owner scan, prefers whole retained chunks, and invokes at
 most eight exact transactions over at most 4,096 pages. It adds no persistent
 metadata or default automatic reclamation threshold.
-The explicit allocation runtime now provides a checked quiescent-owner hook
+The explicit allocation runtime now provides a validating quiescent-owner hook
 over that policy. It affects only already-retained ordinary pages and does not
 hide remote draining, slab retirement, shared-large reclamation, or scheduling.
 Initial real-runtime workloads now compare immediate retained and reclaimed
@@ -179,7 +179,7 @@ is explicitly needed to settle a listed decision.
 12. A state owned by another thread is skipped, not polled. Stalled-thread
     injection is required for every new shared lifecycle.
 13. Structure every repeated production path as prepare, consume, transition:
-    validate and publish a complete epoch once, consume it with unchecked
+    validate and publish a complete epoch once, consume it with direct
     bounded operations, and enter an out-of-line transition only on an explicit
     exhaustion/lifecycle signal. Shared mutation requires an acquired/versioned
     snapshot or atomic claim rather than an owner-only epoch.
@@ -294,7 +294,7 @@ Phase 1 is complete.
 - Hot helpers have reviewed compact Clang/GCC assembly.
 - Benchmark and `.text` reference summaries are recorded.
 
-## 5. Phase 2: VM and page-run mechanisms
+## 5. Phase 2: VM and page-range mechanisms
 
 Progress: the injected VM contract, Linux/Windows lifecycle backends, and
 transactional thirteen-region guarded geometry bootstrap are implemented and
@@ -357,7 +357,7 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 - Reference hierarchical chunk directory and transactional locked shard.
 - Atomic per-node available-chunk leaves with optional advisory summaries.
 - Lock-free chunk lifecycle publication and runtime atomic-capability gate.
-- Owner-local page arena that allocates page runs from exclusively owned chunks.
+- Owner-local page arena that allocates page ranges from exclusively owned chunks.
 - Skip-don't-wait metadata commit-unit lifecycle and failed-claim rollback.
 - Arithmetic lifecycle/commit-state/root mapping and guarded lazy VM
   transaction.
@@ -443,9 +443,9 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 ## 7. Phase 4: remote free and thread lifecycle
 
 Progress: cache-line-isolated multiword remote records, one-release-RMW routing,
-checked duplicate/overlap diagnostics, active-exhaustion acquire drain, and
+validating duplicate/overlap diagnostics, active-exhaustion acquire drain, and
 bounded final-close drain are implemented in
-[implementation/remote-active-slab.md](implementation/remote-active-slab.md).
+[implementation/small-slab-remote.md](implementation/small-slab-remote.md).
 The implementation adds no metadata bytes and preserves the local fast path.
 Bounded one-RMW-preserving discovery for older full slabs is implemented in
 [implementation/remote-polling.md](implementation/remote-polling.md).
@@ -494,7 +494,7 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 
 ### Deliverables
 
-- Medium owner-local page-run allocation/free. The explicit-context,
+- Medium owner-local page-range allocation/free. The explicit-context,
   native-page-aligned 2..512-page checkpoint, retained commit state, and
   abandoned-owner composition and three-regime internal dispatch are
   implemented; normal-signature public dispatch remains.
@@ -513,7 +513,7 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 - Experimental regime thresholds. The 4-KiB profile now selects the measured
   1-MiB medium ceiling while retaining the 256-KiB candidate for comparison.
 - `calloc` and `realloc` are implemented at the explicit-context boundary with
-  checked and trusted registered-thread variants; normal signatures remain.
+  validating and trusted registered-thread variants; normal signatures remain.
   `aligned_alloc` and `posix_memalign` now apply their distinct size/alignment
   validity rules over the same boundary; normal signatures/errno mapping remain.
 - External fresh-zero tracking is implemented for slab, medium, and large
@@ -583,7 +583,7 @@ physical facts without a VM call or payload access. Complete huge-aligned
 subranges are advised only after commitment and not again until the prefix
 grows. Mixed-phase and sparse-survivor Release benchmarks now select the 1-MiB
 medium ceiling: it reuses one owner-local chunk where the 256-KiB candidate
-retains five size-segregated cells, reducing measured resident pages from 736
+retains five size-segregated slots, reducing measured resident pages from 736
 to 256/320 and improving both GCC and Clang lifecycle time. Shared-group claim
 contention still scales poorly at one deliberately shared line, so public
 cursor policy must distribute groups. Both generated records remain available
@@ -624,27 +624,27 @@ grow+shrink pairs measure 214--557 ns with GCC and 228--584 ns with Clang over
 
 The preload comparison establishes that correct per-allocation medium and
 large transactions cannot be the repeated public path. The production medium
-redesign now uses the shared unit-slab contract with native pages as variable
-units: one eight-byte cursor consumes differently sized runs from a fully
-prepared isolated chunk until capacity fails. It has no exact-size key, so a
+redesign now uses the shared slab contract with native pages as variable
+slots: one eight-byte cursor consumes differently sized slot ranges from an
+active isolated chunk until capacity fails. It has no exact-size key, so a
 mixed 9/17/33-page sequence uses the same epoch while aggregate capacity fits.
 Same-owner LIFO free immediately rewinds the active cursor, while non-LIFO free
 sets one returned-start bit; remote free is one release OR. Drain reconstructs
-length from the external run-start descriptor. Isolation is preserved in owner
+length from the external slot-range descriptor. Isolation is preserved in owner
 manifests across abandonment/adoption, and fully committed isolated chunks
 have a dedicated huge-page advice hook. See
-[implementation/unit-slab.md](implementation/unit-slab.md) and
-[implementation/prepared-medium-range.md](implementation/prepared-medium-range.md).
+[implementation/slab.md](implementation/slab.md) and
+[implementation/medium-slots.md](implementation/medium-slots.md).
 
-The same source-level unit-slab contract now backs small prepared slots and
-variable-run medium and large ranges. Representation remains specialized:
+The same source-level slab contract now backs small cached slots and
+variable-slot medium and large ranges. Representation remains specialized:
 small does not pay for a 512-bit page-return map, and medium does not pay for a
 large-container policy record. Large uses one 20-byte active/candidate state,
-one returned-start segment per 2-MiB chunk, and exact run-start descriptors. A
+one returned-start segment per 2-MiB chunk, and exact slot-range descriptors. A
 transition drains or inspects at most four inactive containers before another
 fallible preparation. The most-recent same-owner free rewinds the active cursor;
-older local runs remain owner-only returned starts, and remote free is one
-release OR without payload access. The direct exact-extent and fixed-cell
+older local slot ranges remain owner-only returned starts, and remote free is one
+release OR without payload access. The direct exact-extent and fixed-slot
 lifecycles are removed. Batch-one 1-MiB+1 and 2-MiB results now beat the
 same-session system, jemalloc, and mimalloc medians; this is a focused mechanism
 result, not an allocator-wide claim. The next gate is non-LIFO rollover and
@@ -652,19 +652,19 @@ batch-transition assembly, complete `libnalloc.so` comparison, and
 RSS/fault/contention evidence for the 16-MiB default container policy. See
 [`benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt`](../benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt).
 
-Production medium no longer retains the exact-page-run allocator as a hidden
+Production medium no longer retains the exact-page-range allocator as a hidden
 availability fallback. Its allocation, returned-run handoff, in-place resize,
 deallocation policy, run-head/plane storage, registry queue, and their focused
 tests and benchmarks were removed. Generic page-range bitmap allocation remains
-an active unit-slab transition mechanism. The first deletion reduced GCC Release `medium_runtime.c`
+an active slab transition mechanism. The first deletion reduced GCC Release `medium_runtime.c`
 `.text` from 10,188 to 5,528 bytes and `libnalloc.so` `.text` from 102,236 to
 97,564 bytes. Deleting the remaining exact-run head/plane/queue and publisher
 lease code reduced the final DSO to 91,356 `.text` bytes (10,880 bytes below
-the 102,236-byte pre-consolidation artifact). The prepared allocation plus
+the 102,236-byte pre-consolidation artifact). The active slot allocation plus
 generic free median is 3.21--3.29 ns across 32 KiB through 1 MiB on the pinned
 WSL2 AArch64 host. Production medium now has
-one consume/return mechanism and reports unavailable if no bounded prepared
-span can be established.
+one consume/return mechanism and reports unavailable if no bounded active slab
+can be established.
 
 Counter-free statistics complete the Phase 5 inspection boundary. The
 128-byte owner output scans at most eight chunks and the 96-byte large output
@@ -688,7 +688,7 @@ layout grows. See
   integration remain. See
   [implementation/runtime-reclamation.md](implementation/runtime-reclamation.md).
 - Exact owner-exclusive eager retained-run transaction. Initial checkpoint
-  complete for ordinary 1--512-page runs, including failure quarantine and
+  complete for ordinary 1--512-page ranges, including failure quarantine and
   huge-advice invalidation; see
   [implementation/retained-reclamation.md](implementation/retained-reclamation.md).
 - Compact bounded retention selection. Initial checkpoint complete with an
@@ -753,7 +753,7 @@ interposition compatibility and C++.
 The exact `libnalloc.so` target exports prefixed and normal malloc-family names
 from one implementation, bootstraps a 1,024-byte process composition root
 without public allocation, and registers the 456-byte owner state in
-initial-exec TLS beside a 24-byte prepared return lane. Singleton publication
+initial-exec TLS beside a 24-byte bound return lane. Singleton publication
 is one-writer release/acquire; a
 contender never spins, while a registered thread performs no singleton atomic
 on ordinary malloc/free. A real CTest child not linked to nalloc reaches the DSO
@@ -777,7 +777,7 @@ arena. The severe 4--32-KiB repeated-refill scan cliff is removed. A subsequent
 discovery for recent slabs, while an out-of-line consumer of the already-
 published dense page descriptor handles older slabs without a TLS search. The
 current allocation epoch adds 41 biased zero-is-exhausted active references and
-uses the remaining owner-local record bytes as a 23-slot prepared batch. The
+uses the remaining owner-local record bytes as a 23-slot cache. The
 ordinary attempt therefore runs before registration/state testing; zero or
 prepared exhaustion enters the exact out-of-line transition. Current 64-byte
 batch-1 and batch-1,024 measurements beat the same-session system, mimalloc,
@@ -900,7 +900,7 @@ flags, allocator revision, affinity, page size, and THP state.
    metadata commit-unit lifecycle plus its guarded arithmetic planes and VM
    transaction are complete. The 4,224-byte top-level advisory directory and
    80-byte/eight-chunk owner-local page arena add bounded selection, guarded
-   acquisition, atomic-free local page runs, empty retirement, stale-summary
+   acquisition, atomic-free local page ranges, empty retirement, stale-summary
    repair, and skip-don't-wait independent-page progress. Owner registration,
    bounded abandoned-domain discovery, and compact arena serialization are
    complete. Stable-domain recovery now restores the exact arena only after
@@ -909,9 +909,9 @@ flags, allocator revision, affinity, page size, and THP state.
    drain after stable-domain adoption. The
    guarded node pool and production owner-domain transaction now register that
    arena against a real slot and recycle it only after complete final close.
-10. **Descriptor publication:** complete for slab, prepared-run start, and
+10. **Descriptor publication:** complete for slab, slot-range start, and
     large descriptors. The retired exact `PAGE_RUN` kind is noncanonical.
-11. **Unit-slab head:** complete as a 32-byte immutable per-chunk record with
+11. **Slab head:** complete as a 32-byte immutable per-chunk record with
     separate 64-byte owner and remote-return lines. The earlier atomic
     per-allocation run head and guarded resolver were removed.
 12. **Local slab:** guarded C40 slab records, create/publish, owner-local
@@ -925,7 +925,7 @@ flags, allocator revision, affinity, page size, and THP state.
 13. **Abandoned ownership:** registry state, bounded node-local discovery, and
     the compact immutable owned-chunk manifest are complete and connected to
     exact arena validation, rollback signaling, and stable-domain reactivation
-    without rewriting live descriptor ownership. Unit-slab remote bitmap
+    without rewriting live descriptor ownership. Slab remote bitmap
     drain, descriptor retirement, page-bitmap return, and terminal domain
     quarantine are complete. Guarded manifest mapping is complete. Guarded registry placement, lock-free range allocation, and
     nonzero-range abandoned discovery are also complete. The guarded node pool
@@ -938,23 +938,23 @@ flags, allocator revision, affinity, page size, and THP state.
     reaping, live reabandonment, exact-empty slab/chunk retirement, final remote
     return progress, and resumable close use an 88-byte caller-owned cold
     handle without growing the then-416-byte owner state; the later biased
-    active-reference entry contract grows it to 424 bytes, and the prepared
-    medium active record grew it to 432 bytes; the current 20-byte large active
+    active-reference entry contract grows it to 424 bytes, and the medium
+    active cursor grew it to 432 bytes; the current 20-byte large active
     record grows the composed owner state to 456 bytes.
-15. **Medium and regime policy:** prepared variable 9..256-page owner-local
-    runs, retained payload state, one-OR remote return/drain, abandoned
+15. **Medium and regime policy:** variable 9..256-page owner-local slot ranges,
+    retained payload state, one-OR remote return/drain, abandoned
     reconciliation, and generated size/alignment routing are complete. The measured 32-KiB small
     boundary is selected. The 1-MiB medium/large cutover remains the generated
     provisional default, while the 256-KiB record remains for renewed
     variable-large comparisons. Exact adjacent-suffix claim,
     versioned descriptor/head replacement, same-owner grow/shrink, and realloc
     move fallback are complete without metadata growth.
-16. **Variable-run large containers:** generated zones supply aligned backing
-    containers rather than allocation cells. One 20-byte owner state consumes
-    exact runs from a prepared range; segmented external bitmaps provide local
+16. **Variable-slot large containers:** generated zones supply aligned backing
+    containers rather than allocation slots. One 20-byte owner state consumes
+    exact slot ranges from an active slab; segmented external bitmaps provide local
     and one-OR remote return. A four-candidate scan drains inactive containers,
-    and close/reaping discovers them through prepared large-head markers. The
-    marker acquire now establishes one prepared arithmetic-mapping boundary for
+    and close/reaping discovers them through large slot slab-head markers. The
+    marker acquire now establishes one ownership/mapping boundary for
     rollover, removing repeated per-segment and per-return commitment-tree
     resolution while retaining semantic corruption checks. The focused
     batch-16 A/B reduces retired instructions by 60.3% and branches by 68.3%
@@ -963,7 +963,7 @@ flags, allocator revision, affinity, page size, and THP state.
     relaxed empty-word hint before acquire exchange; the next focused A/B
     removes another 30.3% of instructions and 28.8% of branches without DSO
     `.text` or metadata growth. The
-    fixed-cell/direct implementation, APIs, dispatch, tests, and benchmark were
+    fixed-slot/direct implementation, APIs, dispatch, tests, and benchmark were
     removed. Focused correctness, GCC/Clang Release assembly and `.text`,
     focused ASan/UBSan and TSan, dependency-free GCC, and Windows x64 gates
     pass. RSS/fault, mixed-lifetime, scaling, TCMalloc, complete sanitizer, and
@@ -985,7 +985,7 @@ remain non-interposing unless a child is explicitly launched with
 | Slots/slab | at most 256 | Phase 0A |
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
-| Large threshold | 1 MiB provisional default; 256 KiB retained for variable-run comparison | Phase 7 remeasurement |
+| Large threshold | 1 MiB provisional default; 256 KiB retained for variable-slot comparison | Phase 7 remeasurement |
 | Candidate heads | one 32-bit ID/class plus 64-bit reorder/cursor word | Phase 4 polling complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |

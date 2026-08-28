@@ -156,7 +156,7 @@ TEST(DiscardModel, TargetedPageoutNeverInventsPayloadContent) {
   nalloc_discard_region_destroy(&region);
 }
 
-TEST(DiscardModel, FaultDeltasAreCheckedAndMonotonic) {
+TEST(DiscardModel, FaultDeltasAreValidatedAndMonotonic) {
   nalloc_fault_count before{};
   nalloc_fault_count after{};
   ASSERT_TRUE(nalloc_fault_count_read(&before));

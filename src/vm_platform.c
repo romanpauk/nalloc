@@ -49,7 +49,7 @@ static nalloc_vm_status nalloc_platform_reserve(void *context, size_t bytes,
     return NALLOC_VM_INVALID_ARGUMENT;
   }
   size_t total = 0U;
-  if (!nalloc_size_add_checked(bytes, alignment, &total)) {
+  if (!nalloc_size_try_add(bytes, alignment, &total)) {
     return NALLOC_VM_INVALID_ARGUMENT;
   }
   for (unsigned int attempt = 0U; attempt < 8U; ++attempt) {
@@ -59,7 +59,7 @@ static nalloc_vm_status nalloc_platform_reserve(void *context, size_t bytes,
     }
     uintptr_t aligned = 0U;
     const bool alignment_ok =
-        nalloc_uintptr_align_up_checked((uintptr_t)raw, alignment, &aligned);
+        nalloc_uintptr_try_align_up((uintptr_t)raw, alignment, &aligned);
     (void)VirtualFree(raw, 0U, MEM_RELEASE);
     if (!alignment_ok) {
       return NALLOC_VM_INVALID_ARGUMENT;
@@ -218,7 +218,7 @@ static nalloc_vm_status nalloc_platform_reserve(void *context, size_t bytes,
     return NALLOC_VM_INVALID_ARGUMENT;
   }
   size_t total = 0U;
-  if (!nalloc_size_add_checked(bytes, alignment, &total)) {
+  if (!nalloc_size_try_add(bytes, alignment, &total)) {
     return NALLOC_VM_INVALID_ARGUMENT;
   }
   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -230,7 +230,7 @@ static nalloc_vm_status nalloc_platform_reserve(void *context, size_t bytes,
     return nalloc_vm_status_from_errno(errno);
   }
   uintptr_t aligned = 0U;
-  if (!nalloc_uintptr_align_up_checked((uintptr_t)raw, alignment, &aligned)) {
+  if (!nalloc_uintptr_try_align_up((uintptr_t)raw, alignment, &aligned)) {
     (void)munmap(raw, total);
     return NALLOC_VM_INVALID_ARGUMENT;
   }

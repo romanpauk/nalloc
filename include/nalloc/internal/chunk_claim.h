@@ -70,8 +70,8 @@ nalloc_chunk_claim_group_try_claim(nalloc_chunk_claim_group *group,
 
 /* Publishes prior chunk-record retirement before making the chunk claimable. */
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_chunk_claim_group_release_checked(nalloc_chunk_claim_group *group,
-                                         nalloc_chunk_id chunk);
+nalloc_chunk_claim_group_try_release(nalloc_chunk_claim_group *group,
+                                     nalloc_chunk_id chunk);
 
 /* Advisory parent structures use this acquire snapshot only while repairing a
  * cleared hint. False is authoritative only for the observed instant. */

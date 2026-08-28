@@ -122,12 +122,12 @@ nalloc_size_class_slot_from_offset(const nalloc_size_class_record *record,
 }
 
 NALLOC_NOINLINE NALLOC_COLD const nalloc_size_class_record *
-nalloc_size_class_record_checked(nalloc_class_id size_class);
+nalloc_size_class_try_record(nalloc_class_id size_class);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_size_class_record_is_canonical(const nalloc_size_class_record *record);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_size_class_slot_checked(nalloc_class_id size_class, uintptr_t slab_base,
-                               uintptr_t address, nalloc_slot_id *slot);
+nalloc_size_class_try_slot(nalloc_class_id size_class, uintptr_t slab_base,
+                           uintptr_t address, nalloc_slot_id *slot);
 
 #ifdef __cplusplus
 } // extern "C"

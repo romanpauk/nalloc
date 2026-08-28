@@ -11,7 +11,7 @@ _Static_assert(sizeof(nalloc_size_class_records) ==
                "generated class table size must remain exact");
 
 const nalloc_size_class_record *
-nalloc_size_class_record_checked(nalloc_class_id size_class) {
+nalloc_size_class_try_record(nalloc_class_id size_class) {
   return size_class.value < NALLOC_SIZE_CLASS_COUNT
              ? nalloc_size_class_record_for(size_class)
              : NULL;
@@ -40,11 +40,10 @@ bool nalloc_size_class_record_is_canonical(
              nalloc_bitmap_valid_word(slot_count, last_word);
 }
 
-bool nalloc_size_class_slot_checked(nalloc_class_id size_class,
-                                    uintptr_t slab_base, uintptr_t address,
-                                    nalloc_slot_id *slot) {
+bool nalloc_size_class_try_slot(nalloc_class_id size_class, uintptr_t slab_base,
+                                uintptr_t address, nalloc_slot_id *slot) {
   const nalloc_size_class_record *record =
-      nalloc_size_class_record_checked(size_class);
+      nalloc_size_class_try_record(size_class);
   if (record == NULL || slot == NULL || address < slab_base) {
     return false;
   }

@@ -22,7 +22,7 @@ reservation.
 | descriptor | payload page | 8 |
 | owner-local slab control | payload page | 64 |
 | shared remote-return control | payload page | 64 |
-| unit-slab/large head | payload page | 32 |
+| slab/large head | payload page | 32 |
 | chunk page/control record | 512-page chunk | 128 |
 | chunk lifecycle | 512-page chunk | 8 |
 | owned-chunk manifest | owner-registry slot | 64 |
@@ -144,8 +144,8 @@ The guarded planes and transaction are complete. Top-level claim-group
 selection and the exclusive owner-local page arena are recorded in
 [page-arena.md](page-arena.md). Descriptor publication and retirement are
 recorded in [descriptor-publication.md](descriptor-publication.md). Guarded
-unit-slab head state and commitment are recorded in
-[unit-slab.md](unit-slab.md), while owner-registry recovery is recorded in
+slab head state and commitment are recorded in
+[slab.md](slab.md), while owner-registry recovery is recorded in
 [owner-recovery.md](owner-recovery.md). Guarded manifest placement and recovery
 integration are recorded in [manifest-plane.md](manifest-plane.md).
 Guarded owner-registry placement and token routing are recorded in

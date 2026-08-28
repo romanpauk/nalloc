@@ -131,14 +131,14 @@ TEST_F(ProcessRuntimePlatform, ComposesAndReleasesEveryAllocationRegime) {
                   .outcome,
               NALLOC_DISPATCH_OK);
     nalloc_page_id page = nalloc_page_id_invalid();
-    EXPECT_TRUE(nalloc_geometry_page_id_checked(&runtime_.layout.geometry,
-                                                addresses[index], &page));
+    EXPECT_TRUE(nalloc_geometry_try_page_id(&runtime_.layout.geometry,
+                                            addresses[index], &page));
   }
   for (const std::uintptr_t address : addresses) {
-    EXPECT_EQ(nalloc_allocation_deallocate_unchecked(&runtime_.allocation,
-                                                     &thread_, address)
-                  .outcome,
-              NALLOC_DISPATCH_OK);
+    EXPECT_EQ(
+        nalloc_allocation_deallocate(&runtime_.allocation, &thread_, address)
+            .outcome,
+        NALLOC_DISPATCH_OK);
   }
 
   EXPECT_EQ(nalloc_thread_close(&runtime_.small, &thread_).outcome,

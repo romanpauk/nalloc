@@ -98,10 +98,9 @@ bool nalloc_node_pool_has_reservation(const nalloc_node_pool *pool);
 bool nalloc_node_pool_is_ready(const nalloc_node_pool *pool);
 
 /* Reports the committed interior and complete guarded reservation sizes. */
-bool nalloc_node_pool_sizes_checked(size_t page_size,
-                                    size_t leading_guard_bytes,
-                                    uint32_t group_count, size_t *usable_bytes,
-                                    size_t *reservation_bytes);
+bool nalloc_node_pool_try_sizes(size_t page_size, size_t leading_guard_bytes,
+                                uint32_t group_count, size_t *usable_bytes,
+                                size_t *reservation_bytes);
 
 /* Bootstrap is single-owner cold work. The supplied backend context owns NUMA
  * placement policy. The node is READY only after every registry page covering

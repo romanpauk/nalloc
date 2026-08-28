@@ -3,12 +3,12 @@
 Date: 2026-08-25
 
 Status: implemented integration for every generated C40 class, remote returns,
-and the zero-default/prepared-slot Phase 7 entry contract
+and the zero-default/cached-slot Phase 7 entry contract
 
 ## Boundary and state
 
 The small runtime is the first production composition of the previously
-independent geometry, node pool, owner domain, page arena, slab, active-slab,
+independent geometry, node pool, owner domain, page arena, slab, small-slab-active,
 and density packages. It remains an explicit-context internal engine. It does
 not introduce a process singleton, a TLS model, or symbols that can interpose
 GoogleTest, Google Benchmark, or sanitizer allocation.
@@ -46,24 +46,24 @@ and page/chunk state remain in separately mapped metadata regions. Payload
 decommit cannot remove allocator bookkeeping. Neither allocation nor free uses
 freed user bytes as an intrusive node.
 
-## API and unchecked contracts
+## API and direct contracts
 
 The runtime follows a prepare/consume/transition epoch. Initialization and
 registration validate the complete geometry, owner domain, policy, and empty
 active table once. Zero initialization is itself a safe exhausted allocation
 representation: active references are biased so zero is not a page, and the
-extra class-sentinel entry is also zero. Local allocation consumes the prepared
+extra class-sentinel entry is also zero. Local allocation consumes the active
 active class lane without repeating those proofs or checking lifecycle state.
-An empty prepared batch triggers out-of-line bitmap extraction; total local
+An empty slot cache triggers out-of-line bitmap extraction; total local
 exhaustion triggers candidate selection, remote drain, slab creation, or chunk
 acquisition. Successful refill prepares the next lane before returning.
 
-Return has two intended consume tiers. A pointer in the prepared active-slab
+Return has two intended consume tiers. A pointer in the active small-slab-active
 range can use the lane's established class, anchor, owner, and local-record
 preconditions directly. A non-active or cross-owner pointer uses deterministic
 page-to-descriptor routing and may transition candidate or remote state. The
-explicit-context engine implements unchecked descriptor routing; the preload
-adapter composes the short prepared active-return tier tracked in
+explicit-context engine implements direct descriptor routing; the preload
+adapter composes the short active active-return tier tracked in
 [preload.md](preload.md).
 
 Fresh storage is initialized once, registered against a node-pool slot, used by
@@ -73,31 +73,31 @@ its sole owner thread, and closed only after all allocations have been returned:
 nalloc_thread_initialize(thread);
 nalloc_thread_register(runtime, start_slot, thread);
 
-if (!nalloc_small_allocate_unchecked(thread, layout, size, &address))
-  result = nalloc_small_allocate_refill_unchecked(runtime, thread, size,
+if (!nalloc_small_allocate(thread, layout, size, &address))
+  result = nalloc_small_allocate_transition(runtime, thread, size,
                                                    &address);
 
-nalloc_small_deallocate_unchecked(thread, layout, address);
-nalloc_small_deallocate_routed_unchecked(thread, layout, address);
+nalloc_small_deallocate(thread, layout, address);
+nalloc_small_deallocate_routed(thread, layout, address);
 nalloc_thread_close(runtime, thread);
 ```
 
-The unchecked allocation helper requires a canonical registered state, a
-nonzero size no larger than 32,768, and writable output. The unchecked return
+The direct allocation helper requires a canonical registered state, a
+nonzero size no larger than 32,768, and writable output. The direct return
 requires a valid live exact object start in a slab owned by that same thread.
 Those preconditions let the hot path omit repeated bounds, ownership, shape,
-and duplicate-free checks. The cold checked return proves the descriptor page
+and duplicate-free checks. The cold validating return proves the descriptor page
 accessible, validates owner/class/anchor and exact reciprocal slot arithmetic,
 then diagnoses an invalid or duplicate local/undrained-remote return without
 touching payload.
 The Phase 4 routed helper preserves the local path and sends a different-owner
 pointer to its external atomic remote bitmap; details and current measurements
-are in [remote-active-slab.md](remote-active-slab.md).
+are in [small-slab-remote.md](small-slab-remote.md).
 
-The implementation uses unsigned `uintptr_t` for address ordering, checked
+The implementation uses unsigned `uintptr_t` for address ordering, validating
 boundaries, and subtraction. `intptr_t` would not prevent overflow: signed
 overflow is undefined, while the unsigned representation has defined modular
-semantics and is constrained before arithmetic at checked boundaries.
+semantics and is constrained before arithmetic at validating boundaries.
 
 ## Fast paths
 
@@ -108,11 +108,11 @@ size -> generated class or permanent non-small sentinel
 active[class] -> biased 32-bit reference
 zero -> out-of-line transition
 anchor -> external owner-local bitmap by arithmetic
-decrement prepared count and load one byte-sized slot ID
+decrement active count and load one byte-sized slot ID
 user_base + page_id * page_size + slot * class_size
 ```
 
-Prepared exhaustion extracts up to 23 backing-bitmap IDs out of line using
+Active exhaustion extracts up to 23 backing-bitmap IDs out of line using
 `ctz`; slab exhaustion enters the existing class-specific refill. An
 unregistered thread reaches registration by the same zero-reference transition,
 so the hot function has no separate uninitialized/inactive/registered branch.
@@ -121,7 +121,7 @@ The common same-owner return is:
 
 ```text
 recent slab range hit
-  prepared payload base/local bitmap/shift-or-reciprocal -> set local bit
+  active payload base/local bitmap/shift-or-reciprocal -> set local bit
 otherwise
   payload address -> page ID -> published external 8-byte descriptor
   descriptor -> class and chunk-local anchor
@@ -133,7 +133,7 @@ otherwise
 The first tier is an optional caller-owned slab mechanism used by the preload
 adapter; the explicit 456-byte `nalloc_thread` engine remains pointer-free. The
 second tier is the complete regime-independent route and is not a repair or
-revalidation pass: slab creation prepared the immutable descriptor before
+revalidation pass: slab creation active the immutable descriptor before
 publishing the payload allocation. Both tiers leave payload bytes untouched.
 
 Both paths contain no lock, atomic operation, global write, OS call, tree/hash
@@ -174,7 +174,7 @@ each slab's external remote words:
 1. Snapshot each external descriptor/slab record without mutation. Any live
    slot, pending remote bit, or other allocation regime returns `NOT_EMPTY`;
    corruption returns `QUARANTINED`.
-2. Retire the already-proven empty slab spans through indexed active-slab
+2. Retire the already-proven empty slab spans through indexed small-slab-active
    retirement, unlinking each retired record directly from its complete class
    candidate chain, then retire empty chunks from the arena tail.
 3. Close the owner domain and release its registry slot. A paused publisher
@@ -213,7 +213,7 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 | class 15 | 8.18 ns | 9.83 ns |
 | class 39 | 8.22 ns | 9.75 ns |
 
-Unlike the prior 5.9/7.3-ns active-slab microbenchmark, this loop includes
+Unlike the prior 5.9/7.3-ns small-slab-active microbenchmark, this loop includes
 runtime size-to-class mapping, descriptor-address derivation and load, generic
 class/anchor decoding, reciprocal slot reconstruction, and the owner-only
 active/candidate branch. It still excludes TLS access, slow refill, remote free, public ABI, and
@@ -225,8 +225,8 @@ helper changes its object by -16/0 bytes relative to the density checkpoint.
 The complete core archive grows from 62,188/69,105 to 65,580/73,389 text bytes,
 a 3,392/4,284-byte increase. At that checkpoint the persistent per-thread
 footprint was 416 bytes and remained independent of live object count; the
-later biased-reference plus prepared-medium checkpoint was 432 bytes. The
-current composed thread is 456 bytes after adding the 20-byte variable-run
+later biased-reference plus active-medium checkpoint was 432 bytes. The
+current composed thread is 456 bytes after adding the 20-byte variable-slot
 large state; the small table and its hot offsets are unchanged.
 
 GCC and Clang AArch64 assembly inline the complete measured allocator portion:
@@ -237,7 +237,7 @@ instruction, lock, VM call, retry loop, or payload load/store in that loop.
 
 The later preload integration demonstrates that repeated descriptor discovery
 was on the batch-1 dependency chain even though this isolated loop was already
-small. Its 24-byte prepared lane and out-of-line dense-page fallback are
+small. Its 24-byte bound lane and out-of-line dense-page fallback are
 measured in [preload.md](preload.md).
 
 Raw environment, commands, variability, sizes, and assembly notes are in
@@ -246,7 +246,7 @@ Raw environment, commands, variability, sizes, and assembly notes are in
 ## Next boundary
 
 Phase 4 remote-free/drain is complete in
-[remote-active-slab.md](remote-active-slab.md), older-full-slab discovery in
+[small-slab-remote.md](small-slab-remote.md), older-full-slab discovery in
 [remote-polling.md](remote-polling.md), and stable-domain empty-only reclamation
 in [abandoned-slab.md](abandoned-slab.md). Normal-signature C allocation,
 process bootstrap, TLS selection, and constrained startup interposition are now

@@ -2,9 +2,9 @@
 
 Date: 2026-08-24
 
-Status: production slab-span mechanism. Exact page-run publication described in
-historical passages below was removed; prepared medium publishes only a
-run-start descriptor, 2026-08-26
+Status: production slab-span mechanism. Exact page-range publication described in
+historical passages below was removed; medium slot slab publishes only a
+slot-range descriptor, 2026-08-26
 
 ## Boundary
 
@@ -99,8 +99,8 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 
 The pure case operates on an already accessible metadata page. The arena case
 includes bitmap reservation/return, descriptor construction, a warm two-level
-metadata readiness check, mask bookkeeping, checked publication, and checked
-retirement. Neither case touches payload. These are slab/run lifecycle costs,
+metadata readiness check, mask bookkeeping, validating publication, and checked
+retirement. Neither case touches payload. These are slab/range lifecycle costs,
 not object `malloc/free` latency.
 
 Descriptor-span executable sections are 1,552 bytes with GCC and 1,620 bytes
@@ -120,5 +120,5 @@ object sizes, and assembly notes are in
 The current owner registry and stable-domain recovery are implemented in
 [owner-registry.md](owner-registry.md) and
 [owner-recovery.md](owner-recovery.md). Prepared medium descriptor publication
-and return are implemented in [unit-slab.md](unit-slab.md). Guarded manifest placement and recovery resolution are implemented in
+and return are implemented in [slab.md](slab.md). Guarded manifest placement and recovery resolution are implemented in
 [manifest-plane.md](manifest-plane.md).

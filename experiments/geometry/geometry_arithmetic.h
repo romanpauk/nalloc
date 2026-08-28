@@ -17,8 +17,8 @@ typedef struct {
 } nalloc_geometry_model;
 
 static inline uintptr_t
-nalloc_geometry_descriptor_unchecked(const nalloc_geometry_model *geometry,
-                                     uintptr_t address) {
+nalloc_geometry_descriptor(const nalloc_geometry_model *geometry,
+                           uintptr_t address) {
   const uintptr_t offset = address - geometry->user_base;
   const uintptr_t page_id = offset >> geometry->page_shift;
   return geometry->metadata_base +
@@ -26,8 +26,8 @@ nalloc_geometry_descriptor_unchecked(const nalloc_geometry_model *geometry,
 }
 
 static inline bool
-nalloc_geometry_descriptor_checked(const nalloc_geometry_model *geometry,
-                                   uintptr_t address, uintptr_t *descriptor) {
+nalloc_geometry_try_descriptor(const nalloc_geometry_model *geometry,
+                               uintptr_t address, uintptr_t *descriptor) {
   if (geometry->page_shift >= sizeof(uintptr_t) * 8U ||
       address < geometry->user_base) {
     return false;
@@ -53,8 +53,8 @@ nalloc_geometry_descriptor_checked(const nalloc_geometry_model *geometry,
 }
 
 static inline bool
-nalloc_geometry_page_address_checked(const nalloc_geometry_model *geometry,
-                                     uint32_t page_id, uintptr_t *address) {
+nalloc_geometry_try_page_address(const nalloc_geometry_model *geometry,
+                                 uint32_t page_id, uintptr_t *address) {
   if (geometry->page_shift >= sizeof(uintptr_t) * 8U) {
     return false;
   }

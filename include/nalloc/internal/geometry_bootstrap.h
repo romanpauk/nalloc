@@ -21,20 +21,20 @@ typedef uint8_t nalloc_geometry_region_kind;
 #define NALLOC_GEOMETRY_REGION_DESCRIPTOR UINT8_C(1)
 #define NALLOC_GEOMETRY_REGION_LOCAL UINT8_C(2)
 #define NALLOC_GEOMETRY_REGION_REMOTE UINT8_C(3)
-#define NALLOC_GEOMETRY_REGION_RUN UINT8_C(4)
+#define NALLOC_GEOMETRY_REGION_PAGE_RANGE UINT8_C(4)
 #define NALLOC_GEOMETRY_REGION_CHUNK UINT8_C(5)
 #define NALLOC_GEOMETRY_REGION_LIFECYCLE UINT8_C(6)
 #define NALLOC_GEOMETRY_REGION_MANIFEST UINT8_C(7)
 #define NALLOC_GEOMETRY_REGION_REGISTRY UINT8_C(8)
 #define NALLOC_GEOMETRY_REGION_COMMIT_STATE UINT8_C(9)
-#define NALLOC_GEOMETRY_REGION_RUN_COMMIT_STATE UINT8_C(10)
+#define NALLOC_GEOMETRY_REGION_PAGE_RANGE_COMMIT_STATE UINT8_C(10)
 #define NALLOC_GEOMETRY_REGION_SLAB_COMMIT_STATE UINT8_C(11)
 #define NALLOC_GEOMETRY_REGION_COMMIT_ROOT UINT8_C(12)
 #define NALLOC_GEOMETRY_REGION_COUNT UINT8_C(13)
 
 #define NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ((size_t)UINT32_C(64))
 #define NALLOC_GEOMETRY_REMOTE_RECORD_BYTES ((size_t)UINT32_C(64))
-#define NALLOC_GEOMETRY_RUN_RECORD_BYTES ((size_t)UINT32_C(32))
+#define NALLOC_GEOMETRY_PAGE_RANGE_RECORD_BYTES ((size_t)UINT32_C(32))
 #define NALLOC_GEOMETRY_MANIFEST_RECORD_BYTES NALLOC_CACHE_LINE_BYTES
 #define NALLOC_GEOMETRY_MANIFEST_RECORD_COUNT UINT16_C(4095)
 #define NALLOC_GEOMETRY_REGISTRY_RECORD_BYTES NALLOC_CACHE_LINE_BYTES
@@ -80,7 +80,7 @@ typedef struct {
 } nalloc_geometry_deep_commit_location;
 
 typedef nalloc_geometry_deep_commit_location
-    nalloc_geometry_run_commit_location;
+    nalloc_geometry_page_range_commit_location;
 typedef nalloc_geometry_deep_commit_location
     nalloc_geometry_slab_commit_location;
 
@@ -89,35 +89,35 @@ nalloc_geometry_region_name(nalloc_geometry_region_kind region_kind);
 bool nalloc_geometry_layout_has_reservations(
     const nalloc_geometry_layout *layout);
 bool nalloc_geometry_chunk_shard_stride(size_t page_size, size_t *stride);
-bool nalloc_geometry_layout_chunk_record_checked(
+bool nalloc_geometry_layout_try_chunk_record(
+    const nalloc_geometry_layout *layout, nalloc_chunk_id chunk,
+    uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_try_lifecycle_record(
     const nalloc_geometry_layout *layout, nalloc_chunk_id chunk,
     uintptr_t *record);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_geometry_layout_lifecycle_record_checked(
-    const nalloc_geometry_layout *layout, nalloc_chunk_id chunk,
-    uintptr_t *record);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_manifest_record_checked(
-    const nalloc_geometry_layout *layout, uint16_t slot, uintptr_t *record);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_registry_record_checked(
-    const nalloc_geometry_layout *layout, uint16_t slot, uintptr_t *record);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_commit_location_checked(
+nalloc_geometry_layout_try_manifest_record(const nalloc_geometry_layout *layout,
+                                           uint16_t slot, uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_geometry_layout_try_registry_record(const nalloc_geometry_layout *layout,
+                                           uint16_t slot, uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_try_commit_location(
     const nalloc_geometry_layout *layout,
     nalloc_geometry_region_kind target_region, uintptr_t target_address,
     nalloc_geometry_commit_location *location);
-NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_geometry_layout_run_record_checked(const nalloc_geometry_layout *layout,
-                                          nalloc_page_id page,
-                                          uintptr_t *record);
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_slab_record_checked(
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_try_page_range_record(
+    const nalloc_geometry_layout *layout, nalloc_page_id page,
+    uintptr_t *record);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_geometry_layout_try_slab_record(
     const nalloc_geometry_layout *layout,
     nalloc_geometry_region_kind record_region, nalloc_page_id page,
     uintptr_t *record);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_geometry_layout_run_commit_location_checked(
+nalloc_geometry_layout_try_page_range_commit_location(
     const nalloc_geometry_layout *layout, nalloc_page_id page,
-    nalloc_geometry_run_commit_location *location);
+    nalloc_geometry_page_range_commit_location *location);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_geometry_layout_slab_commit_location_checked(
+nalloc_geometry_layout_try_slab_commit_location(
     const nalloc_geometry_layout *layout,
     nalloc_geometry_region_kind record_region, nalloc_page_id page,
     nalloc_geometry_slab_commit_location *location);

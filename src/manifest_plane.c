@@ -40,7 +40,7 @@ nalloc_manifest_plane_prepare(const nalloc_geometry_layout *layout,
                               nalloc_owned_chunk_manifest **manifest) {
   uintptr_t address = 0U;
   if (manifest == NULL ||
-      !nalloc_geometry_layout_manifest_record_checked(layout, slot, &address)) {
+      !nalloc_geometry_layout_try_manifest_record(layout, slot, &address)) {
     return nalloc_manifest_plane_invalid_result();
   }
   const nalloc_metadata_transaction_result result = nalloc_metadata_page_ensure(
@@ -60,7 +60,7 @@ bool nalloc_manifest_plane_resolve(const nalloc_geometry_layout *layout,
                                    nalloc_owned_chunk_manifest **manifest) {
   uintptr_t address = 0U;
   if (manifest == NULL ||
-      !nalloc_geometry_layout_manifest_record_checked(layout, slot, &address) ||
+      !nalloc_geometry_layout_try_manifest_record(layout, slot, &address) ||
       !nalloc_metadata_page_is_ready(layout, NALLOC_GEOMETRY_REGION_MANIFEST,
                                      address)) {
     return false;

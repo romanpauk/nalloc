@@ -51,7 +51,7 @@ TEST(PageDescriptor, EncodesEverySlabFieldAtItsBoundaries) {
       for (const std::uint32_t owner : owners) {
         for (const std::uint8_t shape : shapes) {
           for (const std::uint8_t value_flags : flags) {
-            const nalloc_slab_descriptor_fields fields{
+            const nalloc_small_slab_descriptor_fields fields{
                 nalloc_owner_token_make(owner),
                 nalloc_chunk_page_id_make(anchor),
                 nalloc_class_id_make(size_class),
@@ -81,7 +81,7 @@ TEST(PageDescriptor, EncodesEverySlabFieldAtItsBoundaries) {
 }
 
 TEST(PageDescriptor, FreezesTheGeneratedNumericEncoding) {
-  const nalloc_slab_descriptor_fields slab_fields{
+  const nalloc_small_slab_descriptor_fields slab_fields{
       nalloc_owner_token_make(UINT32_C(0x12345678)),
       nalloc_chunk_page_id_make(341U),
       nalloc_class_id_make(39U),
@@ -101,9 +101,9 @@ TEST(PageDescriptor, RejectsOutOfRangeSlabFieldsWithoutChangingOutput) {
   const nalloc_page_descriptor unchanged =
       nalloc_page_descriptor_from_raw(UINT64_C(0x123456789abcdef0));
   nalloc_page_descriptor descriptor = unchanged;
-  nalloc_slab_descriptor_fields fields{nalloc_owner_token_make(7U),
-                                       nalloc_chunk_page_id_make(511U),
-                                       nalloc_class_id_make(63U), 127U, 63U};
+  nalloc_small_slab_descriptor_fields fields{
+      nalloc_owner_token_make(7U), nalloc_chunk_page_id_make(511U),
+      nalloc_class_id_make(63U), 127U, 63U};
 
   fields.size_class = nalloc_class_id_make(64U);
   EXPECT_FALSE(nalloc_page_descriptor_make_slab(fields, &descriptor));
@@ -145,9 +145,9 @@ TEST(PageDescriptor, EncodesExternalLargeRouting) {
   }
 }
 
-TEST(PageDescriptor, EncodesPreparedVariableRunBoundaries) {
+TEST(PageDescriptor, EncodesSlotRangeBoundaries) {
   constexpr std::array<std::uint32_t, 4U> page_counts{
-      1U, 9U, 512U, NALLOC_PREPARED_RUN_PAGE_COUNT_MAX};
+      1U, 9U, 512U, NALLOC_SLAB_CURSOR_SLOT_COUNT_MAX};
   constexpr std::array<std::uint64_t, 3U> requested_sizes{
       1U, UINT32_MAX, UINT64_C(0x100000000)};
   constexpr std::array<std::uint8_t, 2U> flags{
@@ -158,16 +158,15 @@ TEST(PageDescriptor, EncodesPreparedVariableRunBoundaries) {
     for (const std::uint64_t requested_size : requested_sizes) {
       for (const std::uint8_t value_flags : flags) {
         nalloc_page_descriptor descriptor{};
-        ASSERT_TRUE(nalloc_page_descriptor_make_prepared_run(
+        ASSERT_TRUE(nalloc_page_descriptor_try_make_slot_range(
             {requested_size, page_count, value_flags}, &descriptor));
         EXPECT_EQ(nalloc_page_descriptor_kind(descriptor),
-                  NALLOC_PAGE_KIND_PREPARED_RUN);
-        EXPECT_EQ(nalloc_page_descriptor_prepared_run_page_count(descriptor),
+                  NALLOC_PAGE_KIND_SLOT_RANGE);
+        EXPECT_EQ(nalloc_page_descriptor_slot_range_slot_count(descriptor),
                   page_count);
-        EXPECT_EQ(
-            nalloc_page_descriptor_prepared_run_requested_size(descriptor),
-            requested_size);
-        EXPECT_EQ(nalloc_page_descriptor_prepared_run_flags(descriptor),
+        EXPECT_EQ(nalloc_page_descriptor_slot_range_requested_size(descriptor),
+                  requested_size);
+        EXPECT_EQ(nalloc_page_descriptor_slot_range_flags(descriptor),
                   value_flags);
         EXPECT_TRUE(nalloc_page_descriptor_is_canonical(descriptor));
       }
@@ -175,27 +174,27 @@ TEST(PageDescriptor, EncodesPreparedVariableRunBoundaries) {
   }
 }
 
-TEST(PageDescriptor, RejectsInvalidPreparedVariableRunsWithoutChangingOutput) {
+TEST(PageDescriptor, RejectsInvalidSlotRangesWithoutChangingOutput) {
   const nalloc_page_descriptor unchanged =
       nalloc_page_descriptor_from_raw(UINT64_C(0x123456789abcdef0));
   nalloc_page_descriptor descriptor = unchanged;
-  nalloc_prepared_run_descriptor_fields fields{
+  nalloc_slot_range_descriptor_fields fields{
       1U, 0U, NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED};
-  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
-  fields.page_count = NALLOC_PREPARED_RUN_PAGE_COUNT_MAX + 1U;
-  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
-  fields.page_count = 1U;
+  EXPECT_FALSE(nalloc_page_descriptor_try_make_slot_range(fields, &descriptor));
+  fields.slot_count = NALLOC_SLAB_CURSOR_SLOT_COUNT_MAX + 1U;
+  EXPECT_FALSE(nalloc_page_descriptor_try_make_slot_range(fields, &descriptor));
+  fields.slot_count = 1U;
   fields.requested_size = 0U;
-  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  EXPECT_FALSE(nalloc_page_descriptor_try_make_slot_range(fields, &descriptor));
   fields.requested_size = UINT64_C(0x100000001);
-  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  EXPECT_FALSE(nalloc_page_descriptor_try_make_slot_range(fields, &descriptor));
   fields.requested_size = 1U;
   fields.flags = 0U;
-  ASSERT_TRUE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  ASSERT_TRUE(nalloc_page_descriptor_try_make_slot_range(fields, &descriptor));
   EXPECT_FALSE(nalloc_page_descriptor_is_canonical(descriptor));
   fields.flags = UINT8_C(4);
   descriptor = unchanged;
-  EXPECT_FALSE(nalloc_page_descriptor_make_prepared_run(fields, &descriptor));
+  EXPECT_FALSE(nalloc_page_descriptor_try_make_slot_range(fields, &descriptor));
   EXPECT_EQ(descriptor.bits, unchanged.bits);
 }
 
@@ -271,7 +270,7 @@ TEST(PageDescriptor, RoundTripsDeterministicRandomSlabRoutingFields) {
     if (owner == UINT32_MAX) {
       owner = 0U;
     }
-    const nalloc_slab_descriptor_fields fields{
+    const nalloc_small_slab_descriptor_fields fields{
         nalloc_owner_token_make(owner),
         nalloc_chunk_page_id_make(static_cast<std::uint16_t>(
             random & NALLOC_DESCRIPTOR_SLAB_ANCHOR_VALUE_MASK)),

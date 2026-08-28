@@ -44,10 +44,10 @@ nalloc_reciprocal_result nalloc_runtime_divide(uint32_t divisor,
  * The slab must fit the bounded small-slab geometry used by this experiment.
  * Requires a reciprocal produced by nalloc_reciprocal_generate().
  */
-bool nalloc_slot_from_address_checked(nalloc_reciprocal_u32 reciprocal,
-                                      uintptr_t slab_base, uintptr_t address,
-                                      uint32_t slab_bytes, uint16_t slot_count,
-                                      uint16_t *slot);
+bool nalloc_slot_try_from_address(nalloc_reciprocal_u32 reciprocal,
+                                  uintptr_t slab_base, uintptr_t address,
+                                  uint32_t slab_bytes, uint16_t slot_count,
+                                  uint16_t *slot);
 
 #ifdef __cplusplus
 }

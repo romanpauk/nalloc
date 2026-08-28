@@ -56,7 +56,7 @@ static nalloc_owner_domain_result nalloc_owner_domain_abort_activation(
           NALLOC_OWNER_REGISTRY_OK &&
       nalloc_owner_registry_finish_close(record, token) ==
           NALLOC_OWNER_REGISTRY_OK &&
-      nalloc_registry_slot_pool_release_checked(slot_pool, slot)) {
+      nalloc_registry_slot_pool_try_release(slot_pool, slot)) {
     return NALLOC_OWNER_DOMAIN_INVALID;
   }
   return NALLOC_OWNER_DOMAIN_QUARANTINED;
@@ -85,7 +85,7 @@ nalloc_owner_domain_result nalloc_owner_domain_register(
   nalloc_owner_registry_record *const record =
       nalloc_owner_domain_resolve_record(layout, &components, slot.value);
   if (record == NULL) {
-    /* READY promised this record was prepared. Do not recycle a slot whose
+    /* READY promised this record was result. Do not recycle a slot whose
      * guarded target can no longer be resolved. */
     return NALLOC_OWNER_DOMAIN_QUARANTINED;
   }
@@ -171,10 +171,10 @@ nalloc_owner_domain_close(const nalloc_node_pool *pool,
   if (record == NULL) {
     return NALLOC_OWNER_DOMAIN_QUARANTINED;
   }
-  const nalloc_owner_domain_result prepared =
+  const nalloc_owner_domain_result result =
       nalloc_owner_domain_prepare_close(record, domain->arena.owner);
-  if (prepared != NALLOC_OWNER_DOMAIN_OK) {
-    return prepared;
+  if (result != NALLOC_OWNER_DOMAIN_OK) {
+    return result;
   }
 
   const nalloc_owner_registry_result finished =
@@ -183,7 +183,7 @@ nalloc_owner_domain_close(const nalloc_node_pool *pool,
     return NALLOC_OWNER_DOMAIN_QUARANTINED;
   }
 
-  const bool released = nalloc_registry_slot_pool_release_checked(
+  const bool released = nalloc_registry_slot_pool_try_release(
       components.slot_pool, nalloc_slot_id_make(slot));
   /* Once AVAILABLE is published, this token can no longer be used even if a
    * corrupted slot pool reports a duplicate release. */

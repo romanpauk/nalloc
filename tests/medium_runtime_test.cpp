@@ -102,14 +102,15 @@ protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool pool_{};
-  std::array<nalloc_slab_density_policy, NALLOC_SIZE_CLASS_COUNT> density_{};
+  std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
+      density_{};
   nalloc_small_runtime small_runtime_{};
   nalloc_medium_runtime medium_runtime_{};
   nalloc_thread owner_{};
   bool ready_{};
 };
 
-TEST(MediumRuntime, FreezesCompactPreparedContextAndRejectsInvalidBoundaries) {
+TEST(MediumRuntime, FreezesCompactActiveContextAndRejectsInvalidBoundaries) {
   EXPECT_EQ(sizeof(nalloc_medium_result), 4U);
   EXPECT_EQ(sizeof(nalloc_medium_runtime), NALLOC_MEDIUM_RUNTIME_BYTES);
   EXPECT_EQ(sizeof(nalloc_medium_runtime), sizeof(void *) * 3U + 8U);
@@ -117,15 +118,15 @@ TEST(MediumRuntime, FreezesCompactPreparedContextAndRejectsInvalidBoundaries) {
   const nalloc_medium_runtime empty{};
   EXPECT_FALSE(nalloc_medium_runtime_is_canonical(&empty));
 
-  nalloc_unit_slab_active active{};
+  nalloc_slab_cursor active{};
   constexpr std::uintptr_t sentinel = std::uintptr_t{0x7070};
   std::uintptr_t unchanged = sentinel;
-  EXPECT_EQ(nalloc_medium_allocate_prepared_transition(
-                nullptr, nullptr, &active, 0U, 0U, 9U, 32769U, &unchanged)
+  EXPECT_EQ(nalloc_medium_allocate_transition(nullptr, nullptr, &active, 0U, 0U,
+                                              9U, 32769U, &unchanged)
                 .outcome,
             NALLOC_MEDIUM_INVALID);
   EXPECT_EQ(unchanged, sentinel);
-  EXPECT_FALSE(nalloc_medium_prepared_usable_size(nullptr, sentinel, nullptr));
+  EXPECT_FALSE(nalloc_medium_usable_size(nullptr, sentinel, nullptr));
   bool unchanged_live = true;
   EXPECT_EQ(nalloc_medium_reconcile_abandoned(nullptr, nullptr, &unchanged_live)
                 .outcome,
@@ -133,19 +134,18 @@ TEST(MediumRuntime, FreezesCompactPreparedContextAndRejectsInvalidBoundaries) {
   EXPECT_TRUE(unchanged_live);
 }
 
-TEST_F(MediumRuntimePlatform,
-       PreparedPayloadCommitFailurePublishesNoActiveSpan) {
+TEST_F(MediumRuntimePlatform, ActivePayloadCommitFailurePublishesNoActiveSpan) {
   require_runtime();
   const nalloc_page_id expected = acquire_empty_chunk();
-  constexpr std::uint16_t cell_pages = 9U;
+  constexpr std::uint16_t slot_pages = 9U;
   ASSERT_EQ(nalloc_descriptor_span_prepare(&layout_, backend_,
                                            owner_.domain.arena.owner, expected,
                                            NALLOC_CHUNK_PAGES)
                 .outcome,
             NALLOC_METADATA_TRANSACTION_READY);
-  nalloc_unit_slab_plane_records records{};
-  ASSERT_EQ(nalloc_unit_slab_plane_prepare(&layout_, backend_, expected,
-                                           owner_.domain.arena.owner, &records)
+  nalloc_slab_plane_records records{};
+  ASSERT_EQ(nalloc_slab_plane_prepare(&layout_, backend_, expected,
+                                      owner_.domain.arena.owner, &records)
                 .outcome,
             NALLOC_METADATA_TRANSACTION_READY);
 
@@ -154,17 +154,16 @@ TEST_F(MediumRuntimePlatform,
   nalloc_medium_runtime failing = failing_runtime(&failure, &wrapper);
   constexpr std::uintptr_t sentinel = std::uintptr_t{0x6565};
   std::uintptr_t unchanged = sentinel;
-  const nalloc_medium_result result =
-      nalloc_medium_allocate_prepared_transition(
-          &failing, &owner_.domain, &owner_.medium_active, 0U, 0U, cell_pages,
-          layout_.page_size * cell_pages - 1U, &unchanged);
+  const nalloc_medium_result result = nalloc_medium_allocate_transition(
+      &failing, &owner_.domain, &owner_.medium_active, 0U, 0U, slot_pages,
+      layout_.page_size * slot_pages - 1U, &unchanged);
   EXPECT_EQ(result.outcome, NALLOC_MEDIUM_FAILED);
   EXPECT_EQ(result.operation_status, NALLOC_VM_SYSTEM_ERROR);
   EXPECT_EQ(unchanged, sentinel);
-  EXPECT_EQ(owner_.medium_active.remaining_pages, 0U);
+  EXPECT_EQ(owner_.medium_active.available_slots, 0U);
 
   const std::uintptr_t descriptor_address =
-      nalloc_geometry_descriptor_unchecked(&layout_.geometry, expected);
+      nalloc_geometry_descriptor(&layout_.geometry, expected);
   // Test deliberately inspects separately mapped descriptor metadata.
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
   EXPECT_EQ(nalloc_page_descriptor_kind(
@@ -174,10 +173,10 @@ TEST_F(MediumRuntimePlatform,
 }
 
 TEST_F(MediumRuntimePlatform,
-       PreparedPlaneCommitFailureQuarantinesUnpublishedEnvelope) {
+       ActivePlaneCommitFailureQuarantinesUnpublishedEnvelope) {
   require_runtime();
   const nalloc_page_id expected = acquire_empty_chunk();
-  constexpr std::uint16_t cell_pages = 9U;
+  constexpr std::uint16_t slot_pages = 9U;
   ASSERT_EQ(nalloc_descriptor_span_prepare(&layout_, backend_,
                                            owner_.domain.arena.owner, expected,
                                            NALLOC_CHUNK_PAGES)
@@ -189,17 +188,16 @@ TEST_F(MediumRuntimePlatform,
   nalloc_medium_runtime failing = failing_runtime(&failure, &wrapper);
   constexpr std::uintptr_t sentinel = std::uintptr_t{0x6666};
   std::uintptr_t unchanged = sentinel;
-  const nalloc_medium_result result =
-      nalloc_medium_allocate_prepared_transition(
-          &failing, &owner_.domain, &owner_.medium_active, 0U, 0U, cell_pages,
-          layout_.page_size * cell_pages - 1U, &unchanged);
+  const nalloc_medium_result result = nalloc_medium_allocate_transition(
+      &failing, &owner_.domain, &owner_.medium_active, 0U, 0U, slot_pages,
+      layout_.page_size * slot_pages - 1U, &unchanged);
   EXPECT_EQ(result.outcome, NALLOC_MEDIUM_QUARANTINED);
   EXPECT_EQ(result.operation_status, NALLOC_VM_SYSTEM_ERROR);
   EXPECT_EQ(unchanged, sentinel);
-  EXPECT_EQ(owner_.medium_active.remaining_pages, 0U);
+  EXPECT_EQ(owner_.medium_active.available_slots, 0U);
 
   const std::uintptr_t descriptor_address =
-      nalloc_geometry_descriptor_unchecked(&layout_.geometry, expected);
+      nalloc_geometry_descriptor(&layout_.geometry, expected);
   // Test deliberately inspects separately mapped descriptor metadata.
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
   EXPECT_EQ(nalloc_page_descriptor_kind(

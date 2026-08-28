@@ -23,7 +23,7 @@ The supported production dimensions are fixed for the current large profile:
   payload page;
 - no stored pointer or metadata in payload.
 
-The unit-slab head-plane adapter rejects pages at or beyond the ordinary-prefix
+The slab head-plane adapter rejects pages at or beyond the ordinary-prefix
 boundary. The large-plane adapter rejects ordinary pages, non-anchor pages, and
 non-4-KiB layouts. This makes it impossible for the two public adapters to
 initialize the same native allocation-head page as different C record types.

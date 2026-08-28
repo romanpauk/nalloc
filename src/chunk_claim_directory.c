@@ -257,7 +257,7 @@ nalloc_chunk_claim_directory_result nalloc_chunk_claim_directory_try_claim(
   return NALLOC_CHUNK_CLAIM_DIRECTORY_UNAVAILABLE;
 }
 
-bool nalloc_chunk_claim_directory_release_checked(
+bool nalloc_chunk_claim_directory_try_release(
     nalloc_chunk_claim_directory *directory, nalloc_chunk_claim_group *groups,
     uint32_t group_count, nalloc_chunk_id chunk) {
   if (!nalloc_claim_directory_context_is_valid(directory, group_count) ||
@@ -273,7 +273,7 @@ bool nalloc_chunk_claim_directory_release_checked(
     return false;
   }
   const bool released =
-      nalloc_chunk_claim_group_release_checked(&groups[group], chunk);
+      nalloc_chunk_claim_group_try_release(&groups[group], chunk);
   if (released || nalloc_chunk_claim_group_has_available(&groups[group])) {
     nalloc_claim_directory_mark_group(directory, group);
   }

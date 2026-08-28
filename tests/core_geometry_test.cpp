@@ -54,14 +54,13 @@ TEST(ShadowMapper, MapsEveryGranuleWithArithmetic) {
     const std::uintptr_t expected = shadow_base + index * 8U;
     std::uintptr_t shadow = 0U;
     std::uintptr_t recovered_index = 0U;
-    ASSERT_TRUE(nalloc_shadow_for_address_checked(&mapper, address, &shadow));
+    ASSERT_TRUE(nalloc_shadow_try_for_address(&mapper, address, &shadow));
     EXPECT_EQ(shadow, expected);
-    EXPECT_EQ(nalloc_shadow_for_address_unchecked(&mapper, address + 4095U),
-              expected);
-    EXPECT_TRUE(nalloc_shadow_for_index_checked(&mapper, index, &shadow));
+    EXPECT_EQ(nalloc_shadow_for_address(&mapper, address + 4095U), expected);
+    EXPECT_TRUE(nalloc_shadow_try_for_index(&mapper, index, &shadow));
     EXPECT_EQ(shadow, expected);
-    EXPECT_TRUE(nalloc_shadow_index_for_address_checked(
-        &mapper, address + 4095U, &recovered_index));
+    EXPECT_TRUE(nalloc_shadow_try_index_for_address(&mapper, address + 4095U,
+                                                    &recovered_index));
     EXPECT_EQ(recovered_index, index);
   }
 }
@@ -76,11 +75,11 @@ TEST(ShadowMapper, RejectsBoundsOverflowAlignmentAndOverlap) {
   ASSERT_TRUE(nalloc_shadow_configure(config, &mapper));
   std::uintptr_t result = 0U;
   EXPECT_FALSE(
-      nalloc_shadow_for_address_checked(&mapper, payload_base - 1U, &result));
-  EXPECT_FALSE(nalloc_shadow_for_address_checked(
+      nalloc_shadow_try_for_address(&mapper, payload_base - 1U, &result));
+  EXPECT_FALSE(nalloc_shadow_try_for_address(
       &mapper, payload_base + mapper.payload_bytes, &result));
   EXPECT_FALSE(
-      nalloc_shadow_for_index_checked(&mapper, mapper.entry_count, &result));
+      nalloc_shadow_try_for_index(&mapper, mapper.entry_count, &result));
 
   config.payload_base += 1U;
   EXPECT_FALSE(nalloc_shadow_configure(config, &mapper));
@@ -146,13 +145,13 @@ TEST(CoreGeometry, ReservesAllOnesAsInvalidInTheLargestProfile) {
   const nalloc_page_id last = nalloc_page_id_make(geometry.page_count - 1U);
   std::uintptr_t address = 0U;
   std::uintptr_t descriptor = 0U;
-  ASSERT_TRUE(nalloc_geometry_page_address_checked(&geometry, last, &address));
+  ASSERT_TRUE(nalloc_geometry_try_page_address(&geometry, last, &address));
   EXPECT_EQ(address + kibibytes(4U),
             geometry.user_base + geometry.window_bytes);
-  ASSERT_TRUE(nalloc_geometry_descriptor_checked(&geometry, last, &descriptor));
+  ASSERT_TRUE(nalloc_geometry_try_descriptor(&geometry, last, &descriptor));
   EXPECT_EQ(descriptor + NALLOC_DESCRIPTOR_BYTES,
             geometry.descriptor_base + geometry.descriptor_bytes);
-  EXPECT_FALSE(nalloc_geometry_page_address_checked(
+  EXPECT_FALSE(nalloc_geometry_try_page_address(
       &geometry, nalloc_page_id_invalid(), &address));
 }
 
@@ -168,26 +167,25 @@ TEST(CoreGeometry, ConvertsAddressPageDescriptorAndChunkBoundaries) {
     std::uintptr_t address = 0U;
     std::uintptr_t descriptor = 0U;
     nalloc_page_id recovered = nalloc_page_id_invalid();
-    ASSERT_TRUE(
-        nalloc_geometry_page_address_checked(&geometry, page_id, &address));
-    EXPECT_TRUE(nalloc_geometry_page_id_checked(
+    ASSERT_TRUE(nalloc_geometry_try_page_address(&geometry, page_id, &address));
+    EXPECT_TRUE(nalloc_geometry_try_page_id(
         &geometry, address + kibibytes(4U) - 1U, &recovered));
     EXPECT_TRUE(nalloc_page_id_equal(recovered, page_id));
-    EXPECT_TRUE(nalloc_geometry_descriptor_for_address_checked(
+    EXPECT_TRUE(nalloc_geometry_try_descriptor_for_address(
         &geometry, address + 31U, &descriptor));
     EXPECT_EQ(descriptor,
               geometry.descriptor_base +
                   static_cast<std::uintptr_t>(value) * NALLOC_DESCRIPTOR_BYTES);
-    const nalloc_chunk_id chunk = nalloc_geometry_chunk_id_unchecked(page_id);
+    const nalloc_chunk_id chunk = nalloc_geometry_chunk_id(page_id);
     EXPECT_EQ(chunk.value, value / NALLOC_CHUNK_PAGES);
-    EXPECT_EQ(nalloc_geometry_page_in_chunk_unchecked(page_id).value,
+    EXPECT_EQ(nalloc_geometry_page_in_chunk(page_id).value,
               value % NALLOC_CHUNK_PAGES);
   }
 
   nalloc_page_id page_id = nalloc_page_id_invalid();
-  EXPECT_FALSE(nalloc_geometry_page_id_checked(
-      &geometry, geometry.user_base - 1U, &page_id));
-  EXPECT_FALSE(nalloc_geometry_page_id_checked(
+  EXPECT_FALSE(nalloc_geometry_try_page_id(&geometry, geometry.user_base - 1U,
+                                           &page_id));
+  EXPECT_FALSE(nalloc_geometry_try_page_id(
       &geometry, geometry.user_base + geometry.window_bytes, &page_id));
 }
 
@@ -197,11 +195,11 @@ TEST(CoreGeometry, FindsChunkStartsIncludingTheFinalPartialChunk) {
   const nalloc_chunk_id last_chunk =
       nalloc_chunk_id_make(geometry.chunk_count - 1U);
   nalloc_page_id first_page = nalloc_page_id_invalid();
-  ASSERT_TRUE(nalloc_geometry_chunk_first_page_checked(&geometry, last_chunk,
-                                                       &first_page));
+  ASSERT_TRUE(
+      nalloc_geometry_try_chunk_first_page(&geometry, last_chunk, &first_page));
   EXPECT_EQ(first_page.value, last_chunk.value * NALLOC_CHUNK_PAGES);
   EXPECT_LT(first_page.value, geometry.page_count);
-  EXPECT_FALSE(nalloc_geometry_chunk_first_page_checked(
+  EXPECT_FALSE(nalloc_geometry_try_chunk_first_page(
       &geometry, nalloc_chunk_id_make(geometry.chunk_count), &first_page));
 }
 
@@ -213,7 +211,7 @@ TEST(CoreGeometry, ReconstructsChunkLocalPageIdsIncludingFinalChunkBounds) {
   for (const std::uint32_t reference_value : references) {
     for (const std::uint16_t local_value : local_pages) {
       nalloc_page_id page_id = nalloc_page_id_invalid();
-      ASSERT_TRUE(nalloc_geometry_page_id_in_same_chunk_checked(
+      ASSERT_TRUE(nalloc_geometry_try_page_id_in_same_chunk(
           &geometry, nalloc_page_id_make(reference_value),
           nalloc_chunk_page_id_make(local_value), &page_id));
       EXPECT_EQ(page_id.value,
@@ -224,13 +222,13 @@ TEST(CoreGeometry, ReconstructsChunkLocalPageIdsIncludingFinalChunkBounds) {
   const nalloc_page_id final_reference =
       nalloc_page_id_make(geometry.page_count - 1U);
   nalloc_page_id page_id = nalloc_page_id_invalid();
-  EXPECT_TRUE(nalloc_geometry_page_id_in_same_chunk_checked(
+  EXPECT_TRUE(nalloc_geometry_try_page_id_in_same_chunk(
       &geometry, final_reference, nalloc_chunk_page_id_make(510U), &page_id));
-  EXPECT_FALSE(nalloc_geometry_page_id_in_same_chunk_checked(
+  EXPECT_FALSE(nalloc_geometry_try_page_id_in_same_chunk(
       &geometry, final_reference, nalloc_chunk_page_id_make(511U), &page_id));
-  EXPECT_FALSE(nalloc_geometry_page_id_in_same_chunk_checked(
+  EXPECT_FALSE(nalloc_geometry_try_page_id_in_same_chunk(
       &geometry, final_reference, nalloc_chunk_page_id_make(512U), &page_id));
-  EXPECT_FALSE(nalloc_geometry_page_id_in_same_chunk_checked(
+  EXPECT_FALSE(nalloc_geometry_try_page_id_in_same_chunk(
       &geometry, nalloc_page_id_invalid(), nalloc_chunk_page_id_make(0U),
       &page_id));
 }

@@ -11,7 +11,7 @@ _Static_assert(sizeof(nalloc_allocation_policy_records) ==
                "generated allocation-policy table size must remain exact");
 
 const nalloc_allocation_policy_record *
-nalloc_allocation_policy_record_checked(nalloc_allocation_policy_id policy) {
+nalloc_allocation_policy_try_record(nalloc_allocation_policy_id policy) {
   return policy < NALLOC_ALLOCATION_POLICY_COUNT
              ? nalloc_allocation_policy_record_for(policy)
              : NULL;
@@ -25,7 +25,7 @@ bool nalloc_allocation_policy_record_is_canonical(
              NALLOC_SIZE_CLASS_SMALL_LIMIT;
 }
 
-nalloc_allocation_route nalloc_allocation_policy_route_checked(
+nalloc_allocation_route nalloc_allocation_policy_try_route(
     const nalloc_allocation_policy_record *policy, size_t page_size,
     size_t size, size_t alignment) {
   if (!nalloc_allocation_policy_record_is_canonical(policy) ||
@@ -36,5 +36,5 @@ nalloc_allocation_route nalloc_allocation_policy_route_checked(
     return (nalloc_allocation_route){0U, nalloc_class_id_invalid(),
                                      NALLOC_ALLOCATION_INVALID, 0U};
   }
-  return nalloc_allocation_policy_route_unchecked(policy, size, alignment);
+  return nalloc_allocation_policy_route(policy, size, alignment);
 }

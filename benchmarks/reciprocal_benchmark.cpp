@@ -51,7 +51,7 @@ void bounded_reciprocal_quotient(benchmark::State &state) {
   }
 }
 
-void checked_exact_slot(benchmark::State &state) {
+void try_exact_slot(benchmark::State &state) {
   const auto divisor = static_cast<std::uint32_t>(state.range(0));
   nalloc_reciprocal_u32 reciprocal{};
   benchmark::DoNotOptimize(nalloc_reciprocal_generate(divisor, &reciprocal));
@@ -64,7 +64,7 @@ void checked_exact_slot(benchmark::State &state) {
     std::uint16_t output_slot = 0U;
     const std::uintptr_t address =
         slab_base + static_cast<std::uintptr_t>(input_slot) * divisor;
-    bool valid = nalloc_slot_from_address_checked(
+    bool valid = nalloc_slot_try_from_address(
         reciprocal, slab_base, address, kSlabBytes, slot_count, &output_slot);
     benchmark::DoNotOptimize(valid);
     benchmark::DoNotOptimize(output_slot);
@@ -72,7 +72,7 @@ void checked_exact_slot(benchmark::State &state) {
   }
 }
 
-void checked_mixed_address(benchmark::State &state) {
+void try_mixed_address(benchmark::State &state) {
   const auto divisor = static_cast<std::uint32_t>(state.range(0));
   nalloc_reciprocal_u32 reciprocal{};
   benchmark::DoNotOptimize(nalloc_reciprocal_generate(divisor, &reciprocal));
@@ -84,7 +84,7 @@ void checked_mixed_address(benchmark::State &state) {
     static_cast<void>(iteration);
     std::uint16_t output_slot = 0U;
     const std::uintptr_t address = slab_base + next_offset(random_state);
-    bool valid = nalloc_slot_from_address_checked(
+    bool valid = nalloc_slot_try_from_address(
         reciprocal, slab_base, address, kSlabBytes, slot_count, &output_slot);
     benchmark::DoNotOptimize(valid);
     benchmark::DoNotOptimize(output_slot);
@@ -110,8 +110,8 @@ const auto representative_divisors = benchmark::CreateRange(16, 32768, 4);
 BENCHMARK(runtime_division)->ArgsProduct({representative_divisors});
 BENCHMARK(reciprocal_division)->ArgsProduct({representative_divisors});
 BENCHMARK(bounded_reciprocal_quotient)->ArgsProduct({representative_divisors});
-BENCHMARK(checked_exact_slot)->ArgsProduct({representative_divisors});
-BENCHMARK(checked_mixed_address)->ArgsProduct({representative_divisors});
+BENCHMARK(try_exact_slot)->ArgsProduct({representative_divisors});
+BENCHMARK(try_mixed_address)->ArgsProduct({representative_divisors});
 BENCHMARK_TEMPLATE(constant_division, 16U);
 BENCHMARK_TEMPLATE(constant_division, 48U);
 BENCHMARK_TEMPLATE(constant_division, 80U);

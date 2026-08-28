@@ -123,8 +123,7 @@ static inline bool nalloc_active_ref_is_exhausted(nalloc_active_ref ref) {
   return ref.value == 0U;
 }
 
-static inline nalloc_page_id
-nalloc_active_ref_page_unchecked(nalloc_active_ref ref) {
+static inline nalloc_page_id nalloc_active_ref_page(nalloc_active_ref ref) {
   return nalloc_page_id_make(ref.value - UINT32_C(1));
 }
 

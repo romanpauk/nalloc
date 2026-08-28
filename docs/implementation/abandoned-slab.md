@@ -35,7 +35,7 @@ For every described slab anchor, the sole reaper:
 4. retires descriptors and logical pages only for exact all-local-free and
    zero-remote state.
 
-It then drains every isolated unit-slab remote bitmap and classifies remaining
+It then drains every isolated slab remote bitmap and classifies remaining
 prepared-run start descriptors against the isolated page bitmap. Live runs
 remain reserved for the pass; a later adoption drains later completed returns.
 If any live slab or medium run remains, the reaper republishes the

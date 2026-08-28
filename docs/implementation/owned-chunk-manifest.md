@@ -119,5 +119,5 @@ Raw commands, coefficients of variation, sizes, and assembly notes are in
 ## Next boundary
 
 Prepared medium isolation and remote-bitmap reconciliation are integrated in
-[unit-slab.md](unit-slab.md), and guarded allocation/mapping of this manifest is
+[slab.md](slab.md), and guarded allocation/mapping of this manifest is
 complete in [manifest-plane.md](manifest-plane.md).
