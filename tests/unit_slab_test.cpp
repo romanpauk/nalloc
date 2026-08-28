@@ -10,6 +10,19 @@
 
 namespace {
 
+std::uint16_t
+returned_count(const std::uint64_t words[NALLOC_UNIT_SLAB_WORDS]) {
+  std::uint16_t count = 0U;
+  for (std::size_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
+    std::uint64_t starts = words[word];
+    while (starts != 0U) {
+      ++count;
+      starts &= starts - UINT64_C(1);
+    }
+  }
+  return count;
+}
+
 TEST(UnitSlab, FreezesBoundedExternalMetadataShapes) {
   EXPECT_EQ(NALLOC_UNIT_SLAB_MAX_CELLS, 512U);
   EXPECT_EQ(NALLOC_UNIT_SLAB_WORDS, 8U);
@@ -17,7 +30,7 @@ TEST(UnitSlab, FreezesBoundedExternalMetadataShapes) {
   EXPECT_EQ(sizeof(nalloc_unit_slab_active), 8U);
   EXPECT_EQ(sizeof(nalloc_unit_slab_local_returns), 64U);
   EXPECT_EQ(alignof(nalloc_unit_slab_local_returns), 64U);
-  EXPECT_EQ(sizeof(nalloc_unit_slab_drain_result), 72U);
+  EXPECT_EQ(sizeof(nalloc_unit_slab_drain_summary), 2U);
 }
 
 TEST(UnitSlab, ZeroActiveTransitionsThenConsumesVariableRuns) {
@@ -89,22 +102,23 @@ TEST(UnitSlab, PrivateVariableReturnsDrainAcrossAllWords) {
   ASSERT_TRUE(nalloc_unit_slab_return_remote_checked(remote, 512U, 511U));
   EXPECT_FALSE(nalloc_unit_slab_return_remote_checked(remote, 512U, 511U));
 
-  nalloc_unit_slab_drain_result drained{};
-  ASSERT_TRUE(nalloc_unit_slab_drain_checked(&local, remote, 512U, &drained));
-  EXPECT_EQ(drained.returned_count, 4U);
+  std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> returned{};
+  nalloc_unit_slab_drain_summary drained{};
+  ASSERT_TRUE(nalloc_unit_slab_drain_checked(&local, remote, 512U,
+                                             returned.data(), &drained));
+  EXPECT_EQ(returned_count(returned.data()), 4U);
   EXPECT_FALSE(drained.overlap);
   EXPECT_FALSE(drained.out_of_shape);
-  EXPECT_EQ(drained.returned_words[0] & UINT64_C(1), UINT64_C(1));
-  EXPECT_EQ(drained.returned_words[1] & UINT64_C(1), UINT64_C(1));
-  EXPECT_EQ(drained.returned_words[3] & (UINT64_C(1) << 63U), UINT64_C(1)
-                                                                  << 63U);
-  EXPECT_EQ(drained.returned_words[7] & (UINT64_C(1) << 63U), UINT64_C(1)
-                                                                  << 63U);
+  EXPECT_EQ(returned[0] & UINT64_C(1), UINT64_C(1));
+  EXPECT_EQ(returned[1] & UINT64_C(1), UINT64_C(1));
+  EXPECT_EQ(returned[3] & (UINT64_C(1) << 63U), UINT64_C(1) << 63U);
+  EXPECT_EQ(returned[7] & (UINT64_C(1) << 63U), UINT64_C(1) << 63U);
 
-  nalloc_unit_slab_drain_result empty{};
-  ASSERT_TRUE(
-      nalloc_unit_slab_returns_snapshot_checked(&local, remote, 512U, &empty));
-  EXPECT_EQ(empty.returned_count, 0U);
+  std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> empty_words{};
+  nalloc_unit_slab_drain_summary empty{};
+  ASSERT_TRUE(nalloc_unit_slab_returns_snapshot_checked(
+      &local, remote, 512U, empty_words.data(), &empty));
+  EXPECT_TRUE(nalloc_unit_slab_returned_words_are_empty(empty_words.data()));
 }
 
 TEST(UnitSlab, DrainReportsOwnerRemoteOverlapAndOutOfShapeBits) {
@@ -116,11 +130,43 @@ TEST(UnitSlab, DrainReportsOwnerRemoteOverlapAndOutOfShapeBits) {
   ASSERT_TRUE(nalloc_unit_slab_return_remote_checked(remote, 130U, 65U));
   nalloc_unit_slab_return_remote_unchecked(remote, 511U);
 
-  nalloc_unit_slab_drain_result drained{};
-  ASSERT_TRUE(nalloc_unit_slab_drain_checked(&local, remote, 130U, &drained));
+  std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> returned{};
+  nalloc_unit_slab_drain_summary drained{};
+  ASSERT_TRUE(nalloc_unit_slab_drain_checked(&local, remote, 130U,
+                                             returned.data(), &drained));
   EXPECT_TRUE(drained.overlap);
   EXPECT_TRUE(drained.out_of_shape);
-  EXPECT_EQ(drained.returned_count, 2U);
+  EXPECT_EQ(returned_count(returned.data()), 2U);
+}
+
+TEST(UnitSlab, RejectsInvalidDrainInputsWithoutChangingOutput) {
+  ASSERT_TRUE(nalloc_test_bitmap_records_reset(3U, 1U, false));
+  nalloc_unit_slab_remote_returns *const remote = nalloc_test_remote_bitmap(3U);
+  ASSERT_NE(remote, nullptr);
+  nalloc_unit_slab_local_returns local{};
+  std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> returned;
+  returned.fill(UINT64_C(0xaaaaaaaaaaaaaaaa));
+  nalloc_unit_slab_drain_summary summary{true, true};
+
+  EXPECT_FALSE(nalloc_unit_slab_drain_checked(nullptr, remote, 512U,
+                                              returned.data(), &summary));
+  EXPECT_FALSE(nalloc_unit_slab_drain_checked(&local, remote, 0U,
+                                              returned.data(), &summary));
+  EXPECT_FALSE(nalloc_unit_slab_drain_checked(&local, remote, 513U,
+                                              returned.data(), &summary));
+  EXPECT_FALSE(
+      nalloc_unit_slab_drain_checked(&local, remote, 512U, nullptr, &summary));
+  EXPECT_FALSE(nalloc_unit_slab_drain_checked(&local, remote, 512U,
+                                              returned.data(), nullptr));
+  EXPECT_EQ(returned[0], UINT64_C(0xaaaaaaaaaaaaaaaa));
+  EXPECT_TRUE(summary.overlap);
+  EXPECT_TRUE(summary.out_of_shape);
+
+  std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> empty{};
+  EXPECT_TRUE(nalloc_unit_slab_returned_words_are_empty(empty.data()));
+  empty[7] = UINT64_C(1);
+  EXPECT_FALSE(nalloc_unit_slab_returned_words_are_empty(empty.data()));
+  EXPECT_FALSE(nalloc_unit_slab_returned_words_are_empty(nullptr));
 }
 
 TEST(UnitSlab, ConcurrentRemoteReturnsAreNotLostDuringOwnerDrain) {
@@ -147,21 +193,25 @@ TEST(UnitSlab, ConcurrentRemoteReturnsAreNotLostDuringOwnerDrain) {
   std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> observed{};
   start.store(true, std::memory_order_release);
   do {
-    nalloc_unit_slab_drain_result drained{};
-    ASSERT_TRUE(nalloc_unit_slab_drain_checked(&local, remote, 512U, &drained));
+    std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> returned{};
+    nalloc_unit_slab_drain_summary drained{};
+    ASSERT_TRUE(nalloc_unit_slab_drain_checked(&local, remote, 512U,
+                                               returned.data(), &drained));
     for (std::size_t word = 0U; word < observed.size(); ++word) {
-      EXPECT_EQ(observed[word] & drained.returned_words[word], 0U);
-      observed[word] |= drained.returned_words[word];
+      EXPECT_EQ(observed[word] & returned[word], 0U);
+      observed[word] |= returned[word];
     }
   } while (finished.load(std::memory_order_acquire) != publishers.size());
   for (std::thread &publisher : publishers) {
     publisher.join();
   }
-  nalloc_unit_slab_drain_result final{};
-  ASSERT_TRUE(nalloc_unit_slab_drain_checked(&local, remote, 512U, &final));
+  std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> returned{};
+  nalloc_unit_slab_drain_summary final{};
+  ASSERT_TRUE(nalloc_unit_slab_drain_checked(&local, remote, 512U,
+                                             returned.data(), &final));
   for (std::size_t word = 0U; word < observed.size(); ++word) {
-    EXPECT_EQ(observed[word] & final.returned_words[word], 0U);
-    observed[word] |= final.returned_words[word];
+    EXPECT_EQ(observed[word] & returned[word], 0U);
+    observed[word] |= returned[word];
     EXPECT_EQ(observed[word], UINT64_MAX);
   }
 }

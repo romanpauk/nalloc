@@ -76,6 +76,14 @@ performs one release `atomic_fetch_or`. It neither reads nor writes the local
 record. The owner drains each shape-valid word with an acquire
 `atomic_exchange(..., 0)` and merges the result using ordinary local writes.
 
+The reusable variable-unit drain has an additional empty-word specialization:
+one relaxed load is an advisory gate before the exchange. If it observes zero,
+the drain skips the cache-line-invalidating RMW. A racing or stale release OR
+remains in the authoritative word for a later drain, so that observation cannot
+authorize reuse. If it observes nonzero, the ordinary acquire exchange owns the
+detached batch. This adds no summary metadata and remote free still performs
+exactly one RMW.
+
 For a drain racing a return, the exchange either consumes the returned bit or
 the OR occurs after the exchange and leaves the bit pending for the next drain.
 The release/acquire pair also publishes user writes before the owner can reuse a

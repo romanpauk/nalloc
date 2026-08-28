@@ -954,6 +954,15 @@ flags, allocator revision, affinity, page size, and THP state.
     exact runs from a prepared range; segmented external bitmaps provide local
     and one-OR remote return. A four-candidate scan drains inactive containers,
     and close/reaping discovers them through prepared large-head markers. The
+    marker acquire now establishes one prepared arithmetic-mapping boundary for
+    rollover, removing repeated per-segment and per-return commitment-tree
+    resolution while retaining semantic corruption checks. The focused
+    batch-16 A/B reduces retired instructions by 60.3% and branches by 68.3%
+    with no metadata or public hot-path growth. The shared variable-unit drain
+    now writes detached words directly, omits redundant popcounts, and uses a
+    relaxed empty-word hint before acquire exchange; the next focused A/B
+    removes another 30.3% of instructions and 28.8% of branches without DSO
+    `.text` or metadata growth. The
     fixed-cell/direct implementation, APIs, dispatch, tests, and benchmark were
     removed. Focused correctness, GCC/Clang Release assembly and `.text`,
     focused ASan/UBSan and TSan, dependency-free GCC, and Windows x64 gates

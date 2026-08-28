@@ -72,6 +72,12 @@ protected:
     return *reinterpret_cast<const nalloc_page_descriptor *>(record);
   }
 
+  nalloc_page_descriptor *descriptor_record(std::uintptr_t address) const {
+    const nalloc_page_id page =
+        nalloc_geometry_page_id_unchecked(&layout_.geometry, address);
+    return nalloc_prepared_run_descriptor_record_unchecked(&layout_, page);
+  }
+
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_large_pool pool_{};
@@ -196,6 +202,23 @@ TEST_F(LargeRunRuntimePlatform,
   EXPECT_EQ(
       nalloc_large_run_deallocate_checked(&runtime_, owner_, address).outcome,
       NALLOC_LARGE_INVALID);
+}
+
+TEST_F(LargeRunRuntimePlatform,
+       RolloverRejectsCorruptReturnedStartAfterPreparedMapping) {
+  require_runtime();
+  const std::uintptr_t address = allocate(257U);
+  ASSERT_EQ(
+      nalloc_large_run_deallocate_checked(&runtime_, owner_, address).outcome,
+      NALLOC_LARGE_OK);
+  *descriptor_record(address) = nalloc_page_descriptor_unused();
+
+  bool has_live = false;
+  EXPECT_EQ(
+      nalloc_large_run_reconcile_owner(&runtime_, owner_, &active_, &has_live)
+          .outcome,
+      NALLOC_LARGE_QUARANTINED);
+  ready_ = false;
 }
 
 TEST_F(LargeRunRuntimePlatform, PreparedCursorHonorsOverAlignment) {

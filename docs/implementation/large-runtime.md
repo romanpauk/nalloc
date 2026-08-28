@@ -122,12 +122,26 @@ On exhaustion, the noinline transition:
 
 1. deactivates the current container into its owner-only policy record;
 2. inspects at most four inactive candidates;
-3. acquire-drains each candidate's segmented remote-return state;
-4. retires returned start descriptors and updates the cold live estimate;
-5. resets a container to its full range only when its live count reaches zero;
-6. selects a candidate whose remaining tail fits, or prepares another backing
+3. validates and acquire-reads each candidate's `PREPARED` marker once;
+4. derives segment records by fixed arithmetic, validates their immutable
+   owner/generation/shape, and acquire-drains remote-return state;
+5. derives returned start descriptors by fixed arithmetic, validates their
+   canonical run shape, retires them, and updates the cold live estimate;
+6. resets a container to its full range only when its live count reaches zero;
+7. selects a candidate whose remaining tail fits, or prepares another backing
    container; and
-7. consumes the triggering request before publishing the new active epoch.
+8. consumes the triggering request before publishing the new active epoch.
+
+The marker acquire is the prepared mapping boundary. Marker publication occurs
+only after every governed segment and descriptor metadata page is committed and
+initialized, and retirement removes selectable references before those records
+can be restored or decommitted. Consequently rollover does not repeat
+commitment-tree validation for every segment or returned start. This is not a
+second mapping implementation: checked external callers prove the same geometry
+locations through the checked metadata boundary, while the marker-prepared
+traversal uses the sole unchecked arithmetic primitive directly. Corrupt owner,
+generation, cell count, bitmap shape, or descriptor state still quarantines the
+container.
 
 A nonempty sparse container is drain-only. It does not allocate into holes.
 This is deliberate prospective density policy: new allocations go to dense
@@ -178,11 +192,16 @@ line. It modifies neither the owner's TLS state nor the owner-local return line.
 It performs no payload access, lock, OS operation, candidate-list mutation, or
 large-pool mutation.
 
-The owner drains each remote word with `exchange(0, acquire)`. Atomic
-modification order places a racing release OR either in the detached word or in
-the next drain, so a valid return cannot be lost. The acquire observes
-descriptor publication and pointer-handoff effects sequenced before the
-release. No sequentially consistent operation is used.
+The owner inspects each remote word with a relaxed atomic load. Zero is only an
+advisory skip: a racing or not-yet-observed release OR remains authoritative for
+the next drain, while the unchanged live estimate prevents false retirement. A
+nonzero word is detached with `exchange(0, acquire)`. Atomic modification order
+places a racing release OR either in the detached word or in the next drain, so
+a valid return cannot be lost. The acquire observes descriptor publication and
+pointer-handoff effects sequenced before the release. The container marker's
+acquire read separately synchronizes with its release publication and
+establishes accessibility of the immutable segment and descriptor records used
+by rollover. No sequentially consistent operation is used.
 
 Checked free additionally proves fixed-geometry bounds, exact page base,
 canonical run-start descriptor, large-partition membership, segment generation,
@@ -273,3 +292,21 @@ median is 10.58 ns/pair and its 2-MiB median is 10.50 ns/pair, versus
 results establish the mechanism cost, not allocator-wide performance. Raw
 commands, repetitions, and limitations are in
 [`2026-08-28-large-lifo-rewind-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt).
+The prepared-mapping rollover checkpoint then replaces per-segment and
+per-return commitment-tree traversal with one marker acquire plus arithmetic
+mapping. An exact same-build A/B for a batch-16 rollover workload reduces
+retired instructions by 60.3% and branches by 68.3%; elapsed time improved by
+roughly 40% in the paired samples but remained host-frequency-sensitive.
+It adds no metadata, leaves GCC/Clang `malloc`, `free`, and TLS sizes unchanged,
+and changes DSO `.text` by +96/+128 bytes. Raw counters, commands, environment,
+and limitations are in
+[`2026-08-28-large-rollover-mapping-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-large-rollover-mapping-wsl2-aarch64.txt).
+The next unit-slab drain checkpoint writes detached words directly into caller
+storage, removes redundant drain popcounts, performs shape validation once, and
+skips acquire exchange for an advisory-zero remote word. Relative to the
+prepared-mapping checkpoint, the exact workload retires 30.3% fewer instructions
+and 28.8% fewer branches; the integrated batch-16 median falls from 1,060 to 635
+ns. It adds no metadata or DSO `.text` and leaves public hot bodies unchanged.
+Raw intermediate/final counters, remote-heavy measurements, assembly, and
+limitations are in
+[`2026-08-28-unit-slab-drain-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-unit-slab-drain-wsl2-aarch64.txt).

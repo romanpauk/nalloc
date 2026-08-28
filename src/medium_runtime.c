@@ -353,16 +353,18 @@ nalloc_medium_drain_unit_slab_entry(const nalloc_medium_runtime *runtime,
   }
   (void)payload_bytes;
 
-  nalloc_unit_slab_drain_result drained;
+  uint64_t returned_words[NALLOC_UNIT_SLAB_WORDS];
+  nalloc_unit_slab_drain_summary summary;
   if (!nalloc_unit_slab_drain_checked(records.local, records.remote, cell_count,
-                                      &drained) ||
-      drained.overlap || drained.out_of_shape) {
+                                      returned_words, &summary) ||
+      summary.overlap || summary.out_of_shape) {
     return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED, NALLOC_VM_OK,
                                      0U);
   }
   uint64_t coverage[NALLOC_UNIT_SLAB_WORDS] = {0};
+  uint16_t returned_count = 0U;
   for (uint8_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
-    uint64_t starts = drained.returned_words[word];
+    uint64_t starts = returned_words[word];
     while (starts != 0U) {
       const uint16_t cell =
           (uint16_t)((uint16_t)word * UINT16_C(64) +
@@ -382,12 +384,13 @@ nalloc_medium_drain_unit_slab_entry(const nalloc_medium_runtime *runtime,
         return nalloc_medium_result_make(NALLOC_MEDIUM_QUARANTINED,
                                          NALLOC_VM_OK, 0U);
       }
+      ++returned_count;
       starts &= starts - UINT64_C(1);
     }
   }
 
   for (uint8_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
-    uint64_t starts = drained.returned_words[word];
+    uint64_t starts = returned_words[word];
     while (starts != 0U) {
       const uint16_t cell =
           (uint16_t)((uint16_t)word * UINT16_C(64) +
@@ -412,7 +415,7 @@ nalloc_medium_drain_unit_slab_entry(const nalloc_medium_runtime *runtime,
     }
   }
   return nalloc_medium_result_make(NALLOC_MEDIUM_OK, NALLOC_VM_OK,
-                                   drained.returned_count);
+                                   returned_count);
 }
 
 static nalloc_medium_result
@@ -515,10 +518,12 @@ nalloc_medium_reconcile_unit_slab_entry(const nalloc_medium_runtime *runtime,
     *has_live = true;
     return drained;
   }
-  nalloc_unit_slab_drain_result pending;
-  if (!nalloc_unit_slab_returns_snapshot_checked(records.local, records.remote,
-                                                 cell_count, &pending) ||
-      pending.returned_count != 0U || pending.overlap || pending.out_of_shape ||
+  uint64_t pending_words[NALLOC_UNIT_SLAB_WORDS];
+  nalloc_unit_slab_drain_summary pending;
+  if (!nalloc_unit_slab_returns_snapshot_checked(
+          records.local, records.remote, cell_count, pending_words, &pending) ||
+      pending.overlap || pending.out_of_shape ||
+      !nalloc_unit_slab_returned_words_are_empty(pending_words) ||
       nalloc_chunk_page_bitmap_available(bitmap) != cell_count ||
       !nalloc_unit_slab_plane_restore(records) ||
       !nalloc_page_arena_restore_isolated_chunk(&owner->arena, runtime->layout,

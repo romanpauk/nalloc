@@ -61,11 +61,12 @@ void production_unit_slab_remote_return_and_drain_batch(
     for (std::uint16_t cell = 0U; cell < NALLOC_UNIT_SLAB_MAX_CELLS; ++cell) {
       nalloc_unit_slab_return_remote_unchecked(remote, cell);
     }
-    nalloc_unit_slab_drain_result drained{};
+    std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> returned{};
+    nalloc_unit_slab_drain_summary drained{};
     bool ok = nalloc_unit_slab_drain_checked(
-        &local, remote, NALLOC_UNIT_SLAB_MAX_CELLS, &drained);
+        &local, remote, NALLOC_UNIT_SLAB_MAX_CELLS, returned.data(), &drained);
     benchmark::DoNotOptimize(ok);
-    benchmark::DoNotOptimize(drained.returned_count);
+    benchmark::DoNotOptimize(returned.data());
   }
   state.SetItemsProcessed(state.iterations() * NALLOC_UNIT_SLAB_MAX_CELLS);
 }

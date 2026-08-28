@@ -212,6 +212,17 @@ nalloc_remote_bitmap_take_word_unchecked(nalloc_remote_bitmap *bitmap,
   return atomic_exchange_explicit(&bitmap->returned_words[word_index],
                                   UINT64_C(0), memory_order_acquire);
 }
+/* The relaxed load is advisory. A zero observation leaves a racing or stale
+ * release OR in the authoritative word for the next drain. A nonzero
+ * observation still uses acquire exchange to detach and synchronize returns. */
+static inline uint64_t nalloc_remote_bitmap_take_word_if_pending_unchecked(
+    nalloc_remote_bitmap *bitmap, uint8_t word_index) {
+  if (atomic_load_explicit(&bitmap->returned_words[word_index],
+                           memory_order_relaxed) == 0U) {
+    return UINT64_C(0);
+  }
+  return nalloc_remote_bitmap_take_word_unchecked(bitmap, word_index);
+}
 static inline uint64_t
 nalloc_remote_bitmap_load_word_unchecked(const nalloc_remote_bitmap *bitmap,
                                          uint8_t word_index) {

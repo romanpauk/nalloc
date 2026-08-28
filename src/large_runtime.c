@@ -531,43 +531,42 @@ nalloc_large_drain_container(const nalloc_large_runtime *runtime,
         container.value + ((uint32_t)segment << NALLOC_CHUNK_PAGE_SHIFT));
     const uint16_t segment_pages =
         nalloc_large_container_segment_pages(container_pages, segment);
-    nalloc_unit_slab_plane_records records;
-    nalloc_unit_slab_drain_result drained;
-    if (!nalloc_unit_slab_plane_resolve(
+    const nalloc_unit_slab_plane_records records =
+        nalloc_unit_slab_plane_records_unchecked(
             runtime->layout,
-            nalloc_large_segment_control_unchecked(container, segment),
-            &records) ||
-        !nalloc_owner_token_equal(records.head->owner, owner) ||
+            nalloc_large_segment_control_unchecked(container, segment));
+    uint64_t returned_words[NALLOC_UNIT_SLAB_WORDS];
+    nalloc_unit_slab_drain_summary summary;
+    if (!nalloc_owner_token_equal(records.head->owner, owner) ||
         records.head->generation != marker_snapshot->generation ||
         records.head->cell_count != segment_pages ||
         !nalloc_unit_slab_drain_checked(records.local, records.remote,
-                                        segment_pages, &drained) ||
-        drained.overlap || drained.out_of_shape) {
+                                        segment_pages, returned_words,
+                                        &summary) ||
+        summary.overlap || summary.out_of_shape) {
       return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED, NALLOC_VM_OK);
     }
     for (uint8_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
-      uint64_t starts = drained.returned_words[word];
+      uint64_t starts = returned_words[word];
       while (starts != 0U) {
         const uint16_t cell =
             (uint16_t)((uint16_t)word * UINT16_C(64) +
                        (uint16_t)nalloc_u64_trailing_zeroes(starts));
         const nalloc_page_id first =
             nalloc_page_id_make(segment_first.value + cell);
-        nalloc_page_descriptor descriptor;
-        if (!nalloc_prepared_run_descriptor_resolve(runtime->layout, first,
-                                                    &descriptor)) {
-          return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED,
-                                          NALLOC_VM_OK);
-        }
+        const nalloc_page_descriptor descriptor =
+            *nalloc_prepared_run_descriptor_record_unchecked(runtime->layout,
+                                                             first);
         const uint32_t count =
             nalloc_page_descriptor_prepared_run_page_count(descriptor);
-        if (first.value < container.value ||
-            count > container_pages - (first.value - container.value) ||
-            !nalloc_prepared_run_descriptor_retire_checked(runtime->layout,
-                                                           first, descriptor)) {
+        if (!nalloc_prepared_run_descriptor_is_valid(runtime->layout, first,
+                                                     descriptor) ||
+            first.value < container.value ||
+            count > container_pages - (first.value - container.value)) {
           return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED,
                                           NALLOC_VM_OK);
         }
+        nalloc_prepared_run_descriptor_retire_unchecked(runtime->layout, first);
         ++returned_count;
         starts &= starts - UINT64_C(1);
       }

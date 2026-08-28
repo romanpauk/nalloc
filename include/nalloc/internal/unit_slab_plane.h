@@ -16,8 +16,9 @@ typedef struct {
   nalloc_unit_slab_remote_returns *remote;
 } nalloc_unit_slab_plane_records;
 
-static inline nalloc_unit_slab_head *nalloc_unit_slab_head_record_unchecked(
-    const nalloc_geometry_layout *layout, nalloc_page_id anchor) {
+static inline nalloc_unit_slab_head *
+nalloc_unit_slab_head_record_unchecked(const nalloc_geometry_layout *layout,
+                                       nalloc_page_id anchor) {
   const uintptr_t address =
       layout->bases[NALLOC_GEOMETRY_REGION_RUN] +
       (uintptr_t)anchor.value * (uintptr_t)NALLOC_GEOMETRY_RUN_RECORD_BYTES;
@@ -27,7 +28,7 @@ static inline nalloc_unit_slab_head *nalloc_unit_slab_head_record_unchecked(
 
 static inline nalloc_unit_slab_local_returns *
 nalloc_unit_slab_local_record_unchecked(const nalloc_geometry_layout *layout,
-                                       nalloc_page_id anchor) {
+                                        nalloc_page_id anchor) {
   const uintptr_t address =
       layout->bases[NALLOC_GEOMETRY_REGION_LOCAL] +
       (uintptr_t)anchor.value * (uintptr_t)NALLOC_GEOMETRY_LOCAL_RECORD_BYTES;
@@ -37,12 +38,27 @@ nalloc_unit_slab_local_record_unchecked(const nalloc_geometry_layout *layout,
 
 static inline nalloc_unit_slab_remote_returns *
 nalloc_unit_slab_remote_record_unchecked(const nalloc_geometry_layout *layout,
-                                        nalloc_page_id anchor) {
+                                         nalloc_page_id anchor) {
   const uintptr_t address =
       layout->bases[NALLOC_GEOMETRY_REGION_REMOTE] +
       (uintptr_t)anchor.value * (uintptr_t)NALLOC_GEOMETRY_REMOTE_RECORD_BYTES;
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
   return (nalloc_unit_slab_remote_returns *)address;
+}
+
+/* Preparation or a checked publication boundary proves all three record pages
+ * accessible. This is the sole unchecked unit-slab anchor-to-record mapping;
+ * checked resolution additionally proves bounds, commitment, and canonical
+ * state. */
+static inline nalloc_unit_slab_plane_records
+nalloc_unit_slab_plane_records_unchecked(const nalloc_geometry_layout *layout,
+                                         nalloc_page_id anchor) {
+  const nalloc_unit_slab_plane_records records = {
+      nalloc_unit_slab_head_record_unchecked(layout, anchor),
+      nalloc_unit_slab_local_record_unchecked(layout, anchor),
+      nalloc_unit_slab_remote_record_unchecked(layout, anchor),
+  };
+  return records;
 }
 
 #if UINTPTR_MAX == UINT64_MAX
@@ -60,9 +76,9 @@ _Static_assert(sizeof(nalloc_unit_slab_plane_records) == 24U,
  * The owning transaction completes payload work before publish. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_metadata_transaction_result
 nalloc_unit_slab_plane_prepare(const nalloc_geometry_layout *layout,
-                              const nalloc_vm_backend *backend,
-                              nalloc_page_id anchor, nalloc_owner_token owner,
-                              nalloc_unit_slab_plane_records *records);
+                               const nalloc_vm_backend *backend,
+                               nalloc_page_id anchor, nalloc_owner_token owner,
+                               nalloc_unit_slab_plane_records *records);
 
 /* Initializes local/remote state and writes the immutable head last. */
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_unit_slab_plane_publish(
@@ -70,13 +86,15 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_unit_slab_plane_publish(
     nalloc_owner_token owner, uint32_t generation, uint16_t cell_count,
     uint8_t flags, nalloc_unit_slab_plane_records records);
 
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_unit_slab_plane_resolve(
-    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
-    nalloc_unit_slab_plane_records *records);
+/* Checked resolution for untrusted/cold boundaries. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_unit_slab_plane_resolve(const nalloc_geometry_layout *layout,
+                               nalloc_page_id anchor,
+                               nalloc_unit_slab_plane_records *records);
 
 /* Caller removed every route and proved both return lanes empty. */
-NALLOC_NOINLINE NALLOC_COLD bool nalloc_unit_slab_plane_restore(
-    nalloc_unit_slab_plane_records records);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_unit_slab_plane_restore(nalloc_unit_slab_plane_records records);
 
 #ifdef __cplusplus
 } // extern "C"

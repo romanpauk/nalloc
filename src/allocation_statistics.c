@@ -108,7 +108,8 @@ static bool nalloc_statistics_add_unit_slab_medium(
   nalloc_page_id anchor = nalloc_page_id_invalid();
   uintptr_t descriptor_address = 0U;
   nalloc_unit_slab_plane_records records;
-  nalloc_unit_slab_drain_result returned;
+  uint64_t returned_words[NALLOC_UNIT_SLAB_WORDS];
+  nalloc_unit_slab_drain_summary returned;
   if (!nalloc_geometry_chunk_first_page_checked(
           &runtime->small->layout->geometry, chunk, &anchor) ||
       !nalloc_geometry_descriptor_checked(&runtime->small->layout->geometry,
@@ -118,8 +119,9 @@ static bool nalloc_statistics_add_unit_slab_medium(
       !nalloc_owner_token_equal(records.head->owner, owner->arena.owner) ||
       records.head->generation != owner->arena.entries[entry].generation ||
       records.head->cell_count != bitmap->valid_page_count ||
-      !nalloc_unit_slab_returns_snapshot_checked(
-          records.local, records.remote, records.head->cell_count, &returned) ||
+      !nalloc_unit_slab_returns_snapshot_checked(records.local, records.remote,
+                                                 records.head->cell_count,
+                                                 returned_words, &returned) ||
       returned.overlap || returned.out_of_shape) {
     return false;
   }
@@ -151,7 +153,7 @@ static bool nalloc_statistics_add_unit_slab_medium(
     }
     const uint16_t page_count =
         (uint16_t)nalloc_page_descriptor_prepared_run_page_count(descriptor);
-    const bool pending = (returned.returned_words[local / UINT16_C(64)] &
+    const bool pending = (returned_words[local / UINT16_C(64)] &
                           (UINT64_C(1) << (local % UINT16_C(64)))) != 0U;
     const uint64_t requested =
         nalloc_page_descriptor_prepared_run_requested_size(descriptor);

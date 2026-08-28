@@ -1183,10 +1183,12 @@ protocol and keeping arithmetic routing stable.
 
 Same-owner small, medium, and prepared-large returns modify only owner-local
 external metadata. Remote frees in all three forms perform one release OR in
-the target allocation unit's isolated remote bitmap cache line. The owner drains
-with acquire exchange only when prepared capacity is insufficient, during
-reconciliation, or during close. A racing OR is therefore observed in the
-current or next drain, and `free` performs no payload access.
+the target allocation unit's isolated remote bitmap cache line. The owner
+drains only when prepared capacity is insufficient, during reconciliation, or
+during close. Variable-unit drain uses a relaxed load only to skip an
+advisory-empty word and acquire-exchanges a word observed nonzero. A missed
+racing OR remains authoritative for the next drain and cannot authorize
+retirement; `free` performs no payload access.
 
 Medium uses one isolated 512-page chunk as a variable-unit slab. Its immutable
 32-byte head records owner, chunk generation, cell count, and commitment flags;
@@ -1230,7 +1232,12 @@ immutable owner/generation head plus isolated local and remote returned-start
 records. Preparation commits only a missing retained prefix, marks the complete
 container descriptor range retained, publishes all segment heads, and then
 release-publishes one `PREPARED(owner, control, zone)` container marker before
-the TLS range. The default batch target is 16 MiB while a request through the
+the TLS range. Rollover acquire-reads this marker once per candidate; that
+prepared boundary proves the segment and descriptor metadata accessible, so
+the bounded traversal derives their records arithmetically rather than
+repeating commitment-tree resolution. It still checks immutable
+owner/generation/shape and canonical returned descriptors before mutation. The
+default batch target is 16 MiB while a request through the
 1-GiB ceiling remains valid; one container governs at most 262,144 pages.
 Commitment does not touch user pages. Close or abandoned-owner reaping uses the
 markers to discover containers, drain exact returned runs, retire external

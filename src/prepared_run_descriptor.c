@@ -2,15 +2,6 @@
 
 #include "nalloc/internal/metadata_plane.h"
 
-static nalloc_page_descriptor *
-nalloc_prepared_run_descriptor_record(const nalloc_geometry_layout *layout,
-                                      nalloc_page_id page) {
-  const uintptr_t address =
-      nalloc_geometry_descriptor_unchecked(&layout->geometry, page);
-  // NOLINTNEXTLINE(performance-no-int-to-ptr)
-  return (nalloc_page_descriptor *)address;
-}
-
 static bool
 nalloc_prepared_run_range_is_bounded(const nalloc_geometry_layout *layout,
                                      nalloc_page_id first_page,
@@ -42,12 +33,28 @@ bool nalloc_prepared_run_range_is_retained(const nalloc_geometry_layout *layout,
                                             &current_address) ||
         !nalloc_metadata_page_is_ready(
             layout, NALLOC_GEOMETRY_REGION_DESCRIPTOR, current_address) ||
-        nalloc_page_descriptor_raw(*nalloc_prepared_run_descriptor_record(
-            layout, current)) != NALLOC_PAGE_KIND_RETAINED) {
+        nalloc_page_descriptor_raw(
+            *nalloc_prepared_run_descriptor_record_unchecked(
+                layout, current)) != NALLOC_PAGE_KIND_RETAINED) {
       return false;
     }
   }
   return true;
+}
+
+bool nalloc_prepared_run_descriptor_is_valid(
+    const nalloc_geometry_layout *layout, nalloc_page_id first_page,
+    nalloc_page_descriptor descriptor) {
+  const uint32_t count =
+      nalloc_page_descriptor_prepared_run_page_count(descriptor);
+  return nalloc_page_descriptor_is_canonical(descriptor) &&
+         nalloc_page_descriptor_kind(descriptor) ==
+             NALLOC_PAGE_KIND_PREPARED_RUN &&
+         nalloc_prepared_run_range_is_bounded(layout, first_page, count) &&
+         nalloc_page_descriptor_prepared_run_requested_size(descriptor) <=
+             (uint64_t)count * layout->page_size &&
+         (nalloc_page_descriptor_prepared_run_flags(descriptor) &
+          NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) != 0U;
 }
 
 bool nalloc_prepared_run_descriptor_resolve(
@@ -61,17 +68,9 @@ bool nalloc_prepared_run_descriptor_resolve(
                                      address)) {
     return false;
   }
-  // NOLINTNEXTLINE(performance-no-int-to-ptr)
-  const nalloc_page_descriptor observed = *(nalloc_page_descriptor *)address;
-  const uint32_t count =
-      nalloc_page_descriptor_prepared_run_page_count(observed);
-  if (!nalloc_page_descriptor_is_canonical(observed) ||
-      nalloc_page_descriptor_kind(observed) != NALLOC_PAGE_KIND_PREPARED_RUN ||
-      !nalloc_prepared_run_range_is_bounded(layout, first_page, count) ||
-      nalloc_page_descriptor_prepared_run_requested_size(observed) >
-          (uint64_t)count * layout->page_size ||
-      (nalloc_page_descriptor_prepared_run_flags(observed) &
-       NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) == 0U) {
+  const nalloc_page_descriptor observed =
+      *nalloc_prepared_run_descriptor_record_unchecked(layout, first_page);
+  if (!nalloc_prepared_run_descriptor_is_valid(layout, first_page, observed)) {
     return false;
   }
   *descriptor = observed;
@@ -87,7 +86,6 @@ bool nalloc_prepared_run_descriptor_retire_checked(
           nalloc_page_descriptor_raw(expected)) {
     return false;
   }
-  *nalloc_prepared_run_descriptor_record(layout, first_page) =
-      nalloc_page_descriptor_retained();
+  nalloc_prepared_run_descriptor_retire_unchecked(layout, first_page);
   return true;
 }

@@ -2,16 +2,25 @@
 
 #include "nalloc/internal/bits.h"
 
-// Word and shape retain their compact production widths.
-// NOLINTBEGIN(bugprone-easily-swappable-parameters)
-static uint64_t nalloc_unit_slab_valid_word(uint16_t cell_count, uint8_t word) {
-  const uint16_t first = (uint16_t)((uint16_t)word * UINT16_C(64));
-  if (first >= cell_count) {
-    return UINT64_C(0);
+static bool
+nalloc_unit_slab_words_are_out_of_shape(const uint64_t *returned_words,
+                                        uint16_t cell_count) {
+  if (cell_count == NALLOC_UNIT_SLAB_MAX_CELLS) {
+    return false;
   }
-  return nalloc_u64_low_bits((unsigned int)(cell_count - first));
+  const uint8_t last_word =
+      (uint8_t)((cell_count - UINT16_C(1)) / NALLOC_BITMAP_WORD_BITS);
+  const uint16_t first_cell =
+      (uint16_t)((uint16_t)last_word * NALLOC_BITMAP_WORD_BITS);
+  const uint64_t valid =
+      nalloc_u64_low_bits((unsigned int)(cell_count - first_cell));
+  uint64_t invalid = returned_words[last_word] & ~valid;
+  for (uint8_t word = (uint8_t)(last_word + UINT8_C(1));
+       word < NALLOC_UNIT_SLAB_WORDS; ++word) {
+    invalid |= returned_words[word];
+  }
+  return invalid != 0U;
 }
-// NOLINTEND(bugprone-easily-swappable-parameters)
 
 bool nalloc_unit_slab_initialize_private(
     nalloc_page_id anchor, nalloc_owner_token owner, uint32_t generation,
@@ -91,60 +100,71 @@ bool nalloc_unit_slab_return_remote_checked(
 static bool
 nalloc_unit_slab_snapshot_words(const nalloc_unit_slab_local_returns *local,
                                 const nalloc_unit_slab_remote_returns *remote,
-                                uint16_t cell_count,
-                                nalloc_unit_slab_drain_result *result) {
-  if (local == NULL || remote == NULL || result == NULL || cell_count == 0U ||
+                                uint16_t cell_count, uint64_t *returned_words,
+                                nalloc_unit_slab_drain_summary *summary) {
+  if (local == NULL || remote == NULL || returned_words == NULL ||
+      summary == NULL || cell_count == 0U ||
       cell_count > NALLOC_UNIT_SLAB_MAX_CELLS) {
     return false;
   }
-  nalloc_unit_slab_drain_result candidate = {0};
+  uint64_t overlap = 0U;
   for (uint8_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
     const uint64_t local_word = local->returned_words[word];
     const uint64_t remote_word =
         nalloc_remote_bitmap_load_word_unchecked(remote, word);
-    const uint64_t valid = nalloc_unit_slab_valid_word(cell_count, word);
-    candidate.returned_words[word] = local_word | remote_word;
-    candidate.returned_count =
-        (uint16_t)(candidate.returned_count +
-                   nalloc_u64_population_count(local_word | remote_word));
-    candidate.overlap = candidate.overlap || (local_word & remote_word) != 0U;
-    candidate.out_of_shape =
-        candidate.out_of_shape || ((local_word | remote_word) & ~valid) != 0U;
+    returned_words[word] = local_word | remote_word;
+    overlap |= local_word & remote_word;
   }
-  *result = candidate;
+  *summary = (nalloc_unit_slab_drain_summary){
+      .overlap = overlap != 0U,
+      .out_of_shape =
+          nalloc_unit_slab_words_are_out_of_shape(returned_words, cell_count),
+  };
   return true;
 }
 
 bool nalloc_unit_slab_drain_checked(nalloc_unit_slab_local_returns *local,
                                     nalloc_unit_slab_remote_returns *remote,
                                     uint16_t cell_count,
-                                    nalloc_unit_slab_drain_result *result) {
-  if (local == NULL || remote == NULL || result == NULL || cell_count == 0U ||
+                                    uint64_t *returned_words,
+                                    nalloc_unit_slab_drain_summary *summary) {
+  if (local == NULL || remote == NULL || returned_words == NULL ||
+      summary == NULL || cell_count == 0U ||
       cell_count > NALLOC_UNIT_SLAB_MAX_CELLS) {
     return false;
   }
-  nalloc_unit_slab_drain_result candidate = {0};
+  uint64_t overlap = 0U;
   for (uint8_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
     const uint64_t local_word = local->returned_words[word];
     const uint64_t remote_word =
-        nalloc_remote_bitmap_take_word_unchecked(remote, word);
-    const uint64_t valid = nalloc_unit_slab_valid_word(cell_count, word);
-    candidate.returned_words[word] = local_word | remote_word;
-    candidate.returned_count =
-        (uint16_t)(candidate.returned_count +
-                   nalloc_u64_population_count(local_word | remote_word));
-    candidate.overlap = candidate.overlap || (local_word & remote_word) != 0U;
-    candidate.out_of_shape =
-        candidate.out_of_shape || ((local_word | remote_word) & ~valid) != 0U;
+        nalloc_remote_bitmap_take_word_if_pending_unchecked(remote, word);
+    returned_words[word] = local_word | remote_word;
+    overlap |= local_word & remote_word;
   }
   *local = (nalloc_unit_slab_local_returns){0};
-  *result = candidate;
+  *summary = (nalloc_unit_slab_drain_summary){
+      .overlap = overlap != 0U,
+      .out_of_shape =
+          nalloc_unit_slab_words_are_out_of_shape(returned_words, cell_count),
+  };
   return true;
 }
 
 bool nalloc_unit_slab_returns_snapshot_checked(
     const nalloc_unit_slab_local_returns *local,
     const nalloc_unit_slab_remote_returns *remote, uint16_t cell_count,
-    nalloc_unit_slab_drain_result *result) {
-  return nalloc_unit_slab_snapshot_words(local, remote, cell_count, result);
+    uint64_t *returned_words, nalloc_unit_slab_drain_summary *summary) {
+  return nalloc_unit_slab_snapshot_words(local, remote, cell_count,
+                                         returned_words, summary);
+}
+
+bool nalloc_unit_slab_returned_words_are_empty(const uint64_t *returned_words) {
+  if (returned_words == NULL) {
+    return false;
+  }
+  uint64_t combined = 0U;
+  for (uint8_t word = 0U; word < NALLOC_UNIT_SLAB_WORDS; ++word) {
+    combined |= returned_words[word];
+  }
+  return combined == 0U;
 }

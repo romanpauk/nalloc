@@ -1,3 +1,4 @@
+#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -57,6 +58,11 @@ TEST(UnitSlabPlane, PreparesPublishesResolvesAndRestoresExternalRecords) {
   ASSERT_TRUE(nalloc_unit_slab_plane_publish(
       &owner.layout.geometry, anchor, owner_token, UINT32_C(19), 512U,
       NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED, records));
+  const nalloc_unit_slab_plane_records arithmetic =
+      nalloc_unit_slab_plane_records_unchecked(&owner.layout, anchor);
+  EXPECT_EQ(arithmetic.head, records.head);
+  EXPECT_EQ(arithmetic.local, records.local);
+  EXPECT_EQ(arithmetic.remote, records.remote);
   nalloc_unit_slab_plane_records resolved{};
   ASSERT_TRUE(nalloc_unit_slab_plane_resolve(&owner.layout, anchor, &resolved));
   EXPECT_EQ(resolved.head, records.head);
@@ -71,10 +77,12 @@ TEST(UnitSlabPlane, PreparesPublishesResolvesAndRestoresExternalRecords) {
   ASSERT_TRUE(
       nalloc_unit_slab_return_remote_checked(records.remote, 512U, 511U));
   EXPECT_FALSE(nalloc_unit_slab_plane_restore(records));
-  nalloc_unit_slab_drain_result drained{};
+  std::array<std::uint64_t, NALLOC_UNIT_SLAB_WORDS> returned{};
+  nalloc_unit_slab_drain_summary drained{};
   ASSERT_TRUE(nalloc_unit_slab_drain_checked(records.local, records.remote,
-                                             512U, &drained));
-  EXPECT_EQ(drained.returned_count, 2U);
+                                             512U, returned.data(), &drained));
+  EXPECT_EQ(returned[0], UINT64_C(1));
+  EXPECT_EQ(returned[7], UINT64_C(1) << 63U);
   EXPECT_TRUE(nalloc_unit_slab_plane_restore(records));
   EXPECT_FALSE(
       nalloc_unit_slab_plane_resolve(&owner.layout, anchor, &resolved));

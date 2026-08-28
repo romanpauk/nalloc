@@ -42,22 +42,19 @@ typedef nalloc_atomic_bitmap_word nalloc_unit_slab_atomic_word;
 #endif
 
 typedef struct {
-  uint64_t returned_words[NALLOC_UNIT_SLAB_WORDS];
-  uint16_t returned_count;
   bool overlap;
   bool out_of_shape;
-  uint8_t reserved[4];
-} nalloc_unit_slab_drain_result;
+} nalloc_unit_slab_drain_summary;
 
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_unit_slab_head) == 32U);
 static_assert(alignof(nalloc_unit_slab_head) == 8U);
-  static_assert(sizeof(nalloc_unit_slab_active) == 8U);
+static_assert(sizeof(nalloc_unit_slab_active) == 8U);
 static_assert(sizeof(nalloc_unit_slab_local_returns) ==
               NALLOC_CACHE_LINE_BYTES);
 static_assert(alignof(nalloc_unit_slab_local_returns) ==
               NALLOC_CACHE_LINE_BYTES);
-static_assert(sizeof(nalloc_unit_slab_drain_result) == 72U);
+static_assert(sizeof(nalloc_unit_slab_drain_summary) == 2U);
 #else
 _Static_assert(sizeof(nalloc_unit_slab_head) == 32U,
                "unit-slab heads fit the allocation-head plane");
@@ -79,8 +76,8 @@ _Static_assert(_Alignof(nalloc_unit_slab_remote_returns) ==
                "remote returned starts remain cache-line aligned");
 _Static_assert(sizeof(nalloc_unit_slab_atomic_word) == sizeof(uint64_t),
                "remote returned-start atomics remain compact");
-_Static_assert(sizeof(nalloc_unit_slab_drain_result) == 72U,
-               "complete drain evidence remains bounded");
+_Static_assert(sizeof(nalloc_unit_slab_drain_summary) == 2U,
+               "drain validation evidence remains compact");
 #endif
 
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_unit_slab_initialize_private(
@@ -158,8 +155,8 @@ static inline bool nalloc_unit_slab_claim_shared_fixed_exact_unchecked(
     nalloc_atomic_slot_claim_word
         available_words[NALLOC_ATOMIC_SLOT_CLAIM_WORDS],
     nalloc_atomic_slot_claim_summary *nonempty_word_mask, uint16_t cell) {
-  return nalloc_atomic_slot_claim_try_exact_unchecked(
-      available_words, nonempty_word_mask, cell);
+  return nalloc_atomic_slot_claim_try_exact_unchecked(available_words,
+                                                      nonempty_word_mask, cell);
 }
 #endif
 
@@ -173,19 +170,22 @@ nalloc_unit_slab_return_remote_checked(nalloc_unit_slab_remote_returns *remote,
                                        uint16_t cell_count,
                                        uint16_t start_cell);
 
-/* Release remote ORs synchronize with these acquire exchanges. Atomic
- * modification order places a racing return in this result or in the next
+/* A relaxed zero observation only defers remote work. Release remote ORs taken
+ * by a nonzero acquire exchange synchronize with that detach. Atomic
+ * modification order leaves a racing return in this result or in the next
  * remote word. The owner alone clears local words. */
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_unit_slab_drain_checked(nalloc_unit_slab_local_returns *local,
                                nalloc_unit_slab_remote_returns *remote,
-                               uint16_t cell_count,
-                               nalloc_unit_slab_drain_result *result);
+                               uint16_t cell_count, uint64_t *returned_words,
+                               nalloc_unit_slab_drain_summary *summary);
 
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_unit_slab_returns_snapshot_checked(
     const nalloc_unit_slab_local_returns *local,
     const nalloc_unit_slab_remote_returns *remote, uint16_t cell_count,
-    nalloc_unit_slab_drain_result *result);
+    uint64_t *returned_words, nalloc_unit_slab_drain_summary *summary);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_unit_slab_returned_words_are_empty(const uint64_t *returned_words);
 
 #ifdef __cplusplus
 } // extern "C"

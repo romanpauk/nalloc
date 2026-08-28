@@ -36,6 +36,16 @@ The owner then consumes exact variable page runs without another atomic,
 descriptor transaction, VM call, or payload access beyond one run-start store.
 The former direct and fixed-cell allocation lifecycles are removed together.
 
+Unit-slab shadow lookup has one arithmetic anchor-to-record mapping primitive.
+Untrusted and independent cold callers use a checked resolver that first proves
+geometry bounds, metadata commitment, and a canonical head. Large rollover has
+a stronger prepared boundary: one acquire-read of the container `PREPARED`
+marker proves that every segment and descriptor metadata page was initialized
+before publication and remains accessible while the marker is selectable. It
+therefore reuses the same arithmetic mapping for all segments instead of
+walking the metadata commitment hierarchy for every record. It still validates
+the immutable segment owner, generation, and shape before draining it.
+
 ## Change contract
 
 Mechanism and policy owner:
@@ -94,11 +104,16 @@ Common-path atomics, locks, OS calls, and payload accesses:
 
 Worst-case time and metadata/code-size budget:
 
-- Every consume/return entry point is constant time. Medium drain is eight
-  exchanges plus work proportional to the bounded returned starts. Prepared
-  large allocation performs bounded cursor arithmetic and one descriptor
-  store. A large transition drains at most 512 segment records per ceiling-size
-  container and inspects at most four inactive containers before preparation.
+- Every consume/return entry point is constant time. Variable-unit drain
+  inspects exactly eight authoritative remote words and performs an acquire
+  exchange only for a word observed nonzero, plus work proportional to bounded
+  returned starts. Prepared large allocation performs bounded cursor arithmetic
+  and one descriptor store. A large transition drains at most 512 segment
+  records per ceiling-size container and inspects at most four inactive
+  containers before preparation.
+- Large rollover performs one checked/acquire marker resolution per candidate,
+  then `O(segment count + returned starts)` arithmetic shadow lookups. It does
+  not repeat commitment-tree traversal per segment or returned descriptor.
 - A medium group adds one 32-byte immutable head, one 64-byte owner line, and
   one 64-byte remote line per governed chunk: 160 bytes per 2 MiB at 4 KiB
   pages, or about 0.0076%. It reuses the existing 128-byte page bitmap and
@@ -135,6 +150,9 @@ Publication, failure atomicity, and rollback owner:
   known safe; uncertain containers are quarantined. Owner close or an exclusive
   reaper drains exact returned starts, proves the container empty, removes the
   segment heads, returns the extent claim, and preserves physical-prefix facts.
+- The published marker is also the accessibility lifetime boundary for direct
+  rollover mapping. Segment and descriptor metadata cannot be decommitted or
+  repurposed until every selectable marker/reference has been removed.
 
 Focused correctness, scaling, assembly, and footprint evidence:
 
@@ -142,7 +160,8 @@ Focused correctness, scaling, assembly, and footprint evidence:
   consume, all eight return words, duplicate/overlap/out-of-shape reporting,
   and concurrent remote-return/drain races.
 - `unit_slab_plane_test.cpp` covers external mapping, head-last publication,
-  resolution, busy restore, and invalid inputs.
+  checked resolution, equality with the arithmetic prepared mapping, busy
+  restore, and invalid inputs.
 - Page-arena tests prove isolated chunks are invisible to ordinary selection,
   require empty restore, and receive huge-page advice only after full commit.
 - Integrated medium tests cover mixed run sizes in one group, local/remote
@@ -163,6 +182,12 @@ Focused correctness, scaling, assembly, and footprint evidence:
   [`benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).
   The owner-LIFO free comparison and footprint delta are in
   [`benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt).
+  The subsequent prepared-mapping rollover A/B, instruction/branch counts,
+  corruption test, and footprint delta are in
+  [`benchmark-results/2026-08-28-large-rollover-mapping-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-large-rollover-mapping-wsl2-aarch64.txt).
+  The compact direct-output drain, advisory empty-word gate, exact counter A/B,
+  assembly, and footprint evidence are in
+  [`benchmark-results/2026-08-28-unit-slab-drain-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-unit-slab-drain-wsl2-aarch64.txt).
   Allocator-wide comparison, faults, RSS, remote contention, and metadata
   working-set evidence remain acceptance work. Until those are recorded,
   allocator-wide performance remains a hypothesis.
@@ -170,11 +195,16 @@ Focused correctness, scaling, assembly, and footprint evidence:
 ## Memory-order argument
 
 A remote small, medium, or large return performs `fetch_or(release)` on one
-isolated word. The owner drains with `exchange(0, acquire)`. Atomic modification order
-places a racing OR either before the exchange, in the detached result, or after
-it, in the next drain. The acquire observes descriptor publication and user
-handoff ordered before the release. Relaxed diagnostic loads do not govern
-reuse. Large backing-extent claim uses acquire on successful compare-exchange
+isolated word. Variable-unit drain first performs an advisory relaxed load. A
+zero observation leaves a racing or not-yet-observed OR in the authoritative
+word and conservatively defers reclamation. A nonzero observation is detached
+with `exchange(0, acquire)`. Atomic modification order places a racing OR in the
+detached result or in the next drain. The acquire observes descriptor
+publication and user handoff ordered before the release. No relaxed observation
+authorizes reuse or retirement. The large marker is release-published after
+segment/descriptor initialization and acquire-read before direct rollover
+mapping; no record can be removed while that marker remains selectable. Large
+backing-extent claim uses acquire on successful compare-exchange
 so prior release of an extent is visible before preparation; removal of all
 run descriptors and segment heads precedes the extent release OR. Summary bits are
 advisory and relaxed, while authoritative words prevent duplicate claims.

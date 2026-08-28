@@ -108,11 +108,13 @@ bool nalloc_unit_slab_plane_restore(nalloc_unit_slab_plane_records records) {
   if (records.head == NULL || records.local == NULL || records.remote == NULL) {
     return false;
   }
-  nalloc_unit_slab_drain_result snapshot;
-  if (!nalloc_unit_slab_returns_snapshot_checked(
-          records.local, records.remote, records.head->cell_count, &snapshot) ||
-      snapshot.returned_count != 0U || snapshot.overlap ||
-      snapshot.out_of_shape) {
+  uint64_t returned_words[NALLOC_UNIT_SLAB_WORDS];
+  nalloc_unit_slab_drain_summary snapshot;
+  if (!nalloc_unit_slab_returns_snapshot_checked(records.local, records.remote,
+                                                 records.head->cell_count,
+                                                 returned_words, &snapshot) ||
+      snapshot.overlap || snapshot.out_of_shape ||
+      !nalloc_unit_slab_returned_words_are_empty(returned_words)) {
     return false;
   }
   *records.head = (nalloc_unit_slab_head){0};
