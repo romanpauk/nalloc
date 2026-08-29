@@ -8,22 +8,21 @@ free outside the isolated throwing `operator new` adapter.
 
 The current Linux checkpoint builds `libnalloc.so` and interposes the ordinary
 malloc family for controlled preload measurements. Small allocation consumes a
-bounded slot cache from an owner-local small slab. Medium allocation treats
-native pages as slots in the shared slab contract: one active isolated slab
-serves mixed medium sizes until its remaining capacity is insufficient.
-Same-owner operations are non-atomic; a remote small or medium free performs
-one release bitmap OR in a separate metadata cache line and never touches the
-payload page. Large allocation uses the same variable-slot consumer over a
-larger active slab. Repeated allocation advances one compact TLS slab cursor
-and publishes one exact external slot-range descriptor; remote free
-is one isolated bitmap OR. Fallible extent claim, VM commitment, container
-publication, and reclamation remain out-of-line transitions. The former
-fixed-cell and direct exact-extent allocation lifecycles have been removed.
+bounded slot cache from an owner-local small slab. Every larger request treats
+native pages as variable slots in one shared owner-local active container;
+medium and large remain policy routes only, selecting 1 MiB and 16 MiB default
+targets when the shared cursor exhausts. Repeated allocation advances one
+compact TLS cursor and publishes one exact external slot-range descriptor.
+Same-owner operations are non-atomic; a remote free performs one release bitmap
+OR in a separate metadata cache line and never touches the payload page.
+Fallible extent claim, VM commitment, container publication, and reclamation
+remain out-of-line transitions. The former ordinary-chunk medium, fixed-cell,
+and direct exact-extent allocation lifecycles have been removed.
 
-The earlier exact-page-range medium allocator, run-head records, registry return
-queue, and fixed-stride span prototype have been removed from all
-production, test, and benchmark targets. Their documents and raw benchmark
-files remain historical design evidence only. Current mechanism contracts live
+The earlier exact-page-range and isolated-chunk medium allocators, run-head
+records, registry return queue, and fixed-stride span prototype have been
+removed from all production, test, and benchmark targets. Their documents and
+raw benchmark files remain historical design evidence only. Current mechanism contracts live
 in [slab.md](docs/implementation/slab.md) and
 [medium-slots.md](docs/implementation/medium-slots.md).
 
@@ -54,15 +53,23 @@ cmake --preset benchmark
 cmake --build --preset benchmark --target nalloc nalloc_preload_workload
 build/benchmark/benchmarks/nalloc_preload_workload
 LD_PRELOAD="$PWD/build/benchmark/libnalloc.so" \
-  build/benchmark/benchmarks/nalloc_preload_workload
-LD_PRELOAD="$PWD/build/benchmark/libnalloc.so" \
-  build/benchmark/benchmarks/nalloc_preload_workload 64 4883 1024
+  build/benchmark/benchmarks/nalloc_preload_workload \
+  local-lifo 64 10000000 1 1
+tools/run-preload-comparison.sh \
+  --quick --case small-lifo-batch1 \
+  --output "/tmp/nalloc-preload-smoke-$$.txt"
 ```
 
-The optional workload arguments are request size, measured rounds, and live
-batch size (1..1,024). Performance numbers are accepted only from optimized,
-unsanitized builds with the environment and raw output recorded under
-`benchmark-results/`.
+The workload supports FIFO/LIFO local allocation, page-touching, mixed
+lifetimes, producer/consumer remote frees, and 1..64 independent threads over
+prepared single or mixed sizes. The driver runs identical fresh child processes
+against the system allocator, nalloc, and discovered jemalloc, mimalloc, and
+TCMalloc installations. `--quick` is an orchestration smoke test, never a
+latency result; `--pair-budget` bounds diagnostic runs while preserving case
+shape. The complete command, output schema, ceilings, and measurement rules are
+in [preload-comparison.md](docs/implementation/preload-comparison.md).
+Performance numbers are accepted only from optimized, unsanitized builds with
+the environment and raw output recorded under `benchmark-results/`.
 
 Architecture probes use the `experiment` preset. Recorded reports live under
 [docs/experiments](docs/experiments/), and focused production decisions live

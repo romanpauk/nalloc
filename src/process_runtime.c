@@ -65,13 +65,6 @@ static void nalloc_process_bind_contexts(nalloc_process_runtime *runtime) {
       NALLOC_PROCESS_CLAIM_ATTEMPT_BUDGET,
       0U,
   };
-  runtime->medium = (nalloc_medium_runtime){
-      &runtime->layout,
-      &runtime->node_pool,
-      runtime->backend,
-      NALLOC_PROCESS_CLAIM_ATTEMPT_BUDGET,
-      0U,
-  };
   runtime->large = (nalloc_large_runtime){
       &runtime->layout,
       &runtime->large_pool,
@@ -79,7 +72,6 @@ static void nalloc_process_bind_contexts(nalloc_process_runtime *runtime) {
   };
   runtime->allocation = (nalloc_allocation_runtime){
       &runtime->small,
-      &runtime->medium,
       &runtime->large,
       nalloc_allocation_policy_default(),
   };
@@ -136,7 +128,7 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
         .dense_min_live =
             (uint16_t)(((uint32_t)slot_count * UINT32_C(3) + UINT32_C(3)) /
                        UINT32_C(4)),
-        .allow_sparse_fallback = false,
+        .allow_sparse_fallback = true,
         .reserved = 0U,
     };
   }
@@ -152,12 +144,9 @@ bool nalloc_process_runtime_is_ready(const nalloc_process_runtime *runtime) {
   if (runtime == NULL || runtime->backend == NULL ||
       runtime->small.layout != &runtime->layout ||
       runtime->small.pool != &runtime->node_pool ||
-      runtime->medium.layout != &runtime->layout ||
-      runtime->medium.pool != &runtime->node_pool ||
       runtime->large.layout != &runtime->layout ||
       runtime->large.pool != &runtime->large_pool ||
       runtime->allocation.small != &runtime->small ||
-      runtime->allocation.medium != &runtime->medium ||
       runtime->allocation.large != &runtime->large ||
       runtime->node_pool.first_group != 0U ||
       runtime->node_pool.first_slot != 0U ||

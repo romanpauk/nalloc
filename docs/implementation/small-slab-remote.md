@@ -1,9 +1,10 @@
 # Active-slab remote return and drain
 
-Date: 2026-08-25
+Date: 2026-08-29
 
 Status: implemented first Phase 4 checkpoint; bounded non-active discovery and
-abandoned-owner reclamation are implemented separately
+abandoned-owner reclamation are implemented separately; Phase 7 directly
+consumes active-slab returns at cached-slot exhaustion
 
 ## Boundary and ownership
 
@@ -30,6 +31,16 @@ bitmap empty. The cold path performs one acquire exchange per valid bitmap word
 (one through four), merges returned bits into the owner-local bitmap, diagnoses
 overlap, and immediately reuses a returned slot before considering hints or a
 new slab. Normal allocation never reads shared remote state.
+
+The Phase 7 cached-slot transition uses a narrower version of that established
+contract. Once the active slab's cached IDs and local bitmap are both empty, it
+derives the already-published active records directly, acquire-detaches at most
+four remote words, merges them, and consumes one returned slot before entering
+generic candidate/refill policy. The public cached hit remains unchanged. The
+focused upper-small cycle measures 23.3 ns versus 93.9 ns through the generic
+transition, with no metadata, TLS, payload access, or remote-writer change. The
+bounded discovery and end-to-end result are recorded in
+[remote-polling.md](remote-polling.md).
 
 ## Conservation and memory ordering
 
@@ -120,13 +131,13 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 | local allocate + original local return | 8.23–8.27 ns | 9.76–9.97 ns |
 | local allocate + owner-routed return | 8.20–8.30 ns | 9.86–10.00 ns |
 | descriptor-routed remote release OR | 3.96–3.97 ns | 3.97–3.99 ns |
-| remote OR + normal drain/refill, one-slot class | 116 ns | 121 ns |
+| remote OR + normal drain/refill, then-one-slot class | 116 ns | 121 ns |
 
 The routed-local comparison has no consistent regression above run variation.
 The remote-only benchmark repeatedly ORs one already-set bit to isolate routing
 plus contended RMW cost; it is a mechanism-cost benchmark, not a sequence of
-legal frees. The one-slot cycle is a legal remote free, acquire drain, and exact
-reuse through the normal direct transition boundary.
+legal frees. The then-one-slot cycle is a legal remote free, acquire drain, and
+exact reuse through the normal direct transition boundary.
 
 The core archive grows from 65,580/73,389 to 67,048/75,329 text bytes with
 GCC/Clang, a 1,468/1,940-byte increase. `bitmap.c` remains 1,668/1,572 bytes;

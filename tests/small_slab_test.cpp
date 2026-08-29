@@ -178,6 +178,59 @@ TEST_F(SmallSlabPlatform, BoundReturnLaneConsumesOnlyItsOwnerSlabRange) {
       nalloc_small_slab_retire_empty(&arena_, &layout_, size_class, anchor));
 }
 
+TEST_F(SmallSlabPlatform,
+       ActiveExhaustionConsumesRemoteReturnsWithoutPayloadAccess) {
+  require_arena();
+  for (const std::uint8_t class_value :
+       {std::uint8_t{0U},
+        static_cast<std::uint8_t>(NALLOC_SIZE_CLASS_COUNT - 1U)}) {
+    const nalloc_class_id size_class = nalloc_class_id_make(class_value);
+    const nalloc_size_class_record *const record =
+        nalloc_size_class_record_for(size_class);
+    nalloc_page_id anchor = nalloc_page_id_invalid();
+    ASSERT_EQ(nalloc_small_slab_create(&arena_, &layout_, backend_, size_class,
+                                       0U, &anchor)
+                  .outcome,
+              NALLOC_SMALL_SLAB_OK);
+    std::vector<std::uintptr_t> objects;
+    objects.reserve(nalloc_size_class_slot_count(record));
+    for (std::uint16_t slot = 0U; slot < nalloc_size_class_slot_count(record);
+         ++slot) {
+      std::uintptr_t address = 0U;
+      ASSERT_TRUE(nalloc_small_slab_allocate_local(&layout_, size_class, anchor,
+                                                   &address));
+      objects.push_back(address);
+    }
+    std::uintptr_t unavailable = 0U;
+    EXPECT_FALSE(nalloc_small_slab_allocate_remote_returned(
+        &layout_, size_class, anchor, &unavailable));
+
+    const std::uintptr_t returned =
+        *std::max_element(objects.begin(), objects.end());
+    ASSERT_TRUE(nalloc_small_slab_try_return_remote(
+        &layout_, nalloc_owner_token_make(owner_value + 1U), returned));
+    const std::uintptr_t payload =
+        nalloc_geometry_page_address(&layout_.geometry, anchor);
+    const std::size_t payload_bytes = nalloc_size_class_slab_bytes(record);
+    ASSERT_EQ(nalloc_vm_protect(backend_, payload, payload_bytes,
+                                NALLOC_VM_ACCESS_NONE),
+              NALLOC_VM_OK);
+    std::uintptr_t reused = 0U;
+    EXPECT_TRUE(nalloc_small_slab_allocate_remote_returned(&layout_, size_class,
+                                                           anchor, &reused));
+    EXPECT_EQ(reused, returned);
+    ASSERT_EQ(nalloc_vm_protect(backend_, payload, payload_bytes,
+                                NALLOC_VM_ACCESS_READ_WRITE),
+              NALLOC_VM_OK);
+
+    for (const std::uintptr_t object : objects) {
+      nalloc_small_slab_return_local(&layout_, size_class, anchor, object);
+    }
+    EXPECT_TRUE(
+        nalloc_small_slab_retire_empty(&arena_, &layout_, size_class, anchor));
+  }
+}
+
 TEST_F(SmallSlabPlatform, GuardedPlanePreparesAndResolvesExternalRecords) {
   require_arena();
   const nalloc_page_id anchor = nalloc_page_id_make(7U);

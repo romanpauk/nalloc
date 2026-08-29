@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define NALLOC_PROCESS_RUNTIME_BYTES ((size_t)UINT16_C(1024))
+#define NALLOC_PROCESS_RUNTIME_BYTES ((size_t)UINT16_C(960))
 #define NALLOC_PROCESS_CLAIM_ATTEMPT_BUDGET UINT32_C(2)
 
 typedef uint8_t nalloc_process_outcome;
@@ -32,7 +32,6 @@ typedef struct {
   nalloc_geometry_layout layout;
   nalloc_small_slab_density_policy density[NALLOC_SIZE_CLASS_COUNT];
   nalloc_small_runtime small;
-  nalloc_medium_runtime medium;
   nalloc_large_runtime large;
   nalloc_allocation_runtime allocation;
   const nalloc_vm_backend *backend;
@@ -47,7 +46,7 @@ static_assert(alignof(nalloc_process_runtime) == NALLOC_CACHE_LINE_BYTES);
 _Static_assert(sizeof(nalloc_process_result) == 2U,
                "process results remain compact");
 _Static_assert(sizeof(nalloc_process_runtime) == NALLOC_PROCESS_RUNTIME_BYTES,
-               "64-bit process composition remains exactly one KiB");
+               "64-bit process composition remains exactly 960 bytes");
 _Static_assert(_Alignof(nalloc_process_runtime) == NALLOC_CACHE_LINE_BYTES,
                "process composition begins on a cache-line boundary");
 #endif

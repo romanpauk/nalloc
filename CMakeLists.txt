@@ -134,7 +134,6 @@ add_library(
     include/nalloc/internal/large_runtime.h
     include/nalloc/internal/large_zone.h
     include/nalloc/internal/manifest_plane.h
-    include/nalloc/internal/medium_runtime.h
     include/nalloc/internal/metadata_commit.h
     include/nalloc/internal/metadata_plane.h
     include/nalloc/internal/metadata_transaction.h
@@ -187,7 +186,6 @@ add_library(
     src/large_runtime.c
     src/large_zone.c
     src/manifest_plane.c
-    src/medium_runtime.c
     src/metadata_commit.c
     src/metadata_plane.c
     src/metadata_transaction.c

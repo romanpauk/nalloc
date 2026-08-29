@@ -43,7 +43,7 @@ _Static_assert(_Alignof(nalloc_preload_atomic_line) == NALLOC_CACHE_LINE_BYTES,
                "shared preload words remain cache-line aligned");
 _Static_assert(offsetof(nalloc_preload_thread_context, thread) == 0U,
                "preload state preserves the small-thread base");
-_Static_assert(sizeof(nalloc_preload_thread_context) == 480U,
+_Static_assert(sizeof(nalloc_preload_thread_context) == 472U,
                "preload adds one 24-byte return lane to compact thread state");
 
 static nalloc_process_runtime nalloc_preload_runtime;
@@ -231,6 +231,12 @@ nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
       // NOLINTNEXTLINE(performance-no-int-to-ptr)
       return (void *)address;
     }
+    if (nalloc_small_slab_allocate_remote_returned(
+            &nalloc_preload_runtime.layout, size_class, anchor, &address)) {
+      // Remote acquire made an exact active-slab slot owner-local again.
+      // NOLINTNEXTLINE(performance-no-int-to-ptr)
+      return (void *)address;
+    }
   }
   if (!nalloc_active_ref_is_exhausted(active) ||
       (size_class.value < NALLOC_SIZE_CLASS_COUNT &&
@@ -300,27 +306,17 @@ NALLOC_API void *nalloc_malloc(size_t size) {
     return (void *)address;
     // NOLINTEND(performance-no-int-to-ptr)
   }
-  if (size_class.value == NALLOC_SIZE_CLASS_COUNT) {
-    if (effective_size <= NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES) {
-      const size_t page_count =
-          ((effective_size - 1U) >> NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) + 1U;
-      if (nalloc_medium_allocate_active(
-              &nalloc_preload_runtime.medium, &thread->medium_active,
-              (uint16_t)page_count, effective_size, &address)) {
-        // NOLINTNEXTLINE(performance-no-int-to-ptr)
-        return (void *)address;
-      }
-    } else if (effective_size <= NALLOC_LARGE_ZONE_MAX_BYTES) {
-      const uint32_t page_count =
-          (uint32_t)(((effective_size - 1U) >>
-                      NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) +
-                     1U);
-      if (nalloc_large_allocate_active(
-              &nalloc_preload_runtime.large, &thread->large_active, page_count,
-              effective_size, NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address)) {
-        // NOLINTNEXTLINE(performance-no-int-to-ptr)
-        return (void *)address;
-      }
+  if (size_class.value == NALLOC_SIZE_CLASS_COUNT &&
+      effective_size <= NALLOC_LARGE_ZONE_MAX_BYTES) {
+    const uint32_t page_count =
+        (uint32_t)(((effective_size - 1U) >>
+                    NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) +
+                   1U);
+    if (nalloc_large_allocate_active(
+            &nalloc_preload_runtime.large, &thread->large_active, page_count,
+            effective_size, NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address)) {
+      // NOLINTNEXTLINE(performance-no-int-to-ptr)
+      return (void *)address;
     }
   }
   return nalloc_preload_allocate_transition(size, size_class);

@@ -35,9 +35,8 @@ public:
     }
     small_ = {&layout_, &node_pool_, backend_, density_.data(),
               &large_,  1U,          0U};
-    medium_ = {&layout_, &node_pool_, backend_, 1U, 0U};
     large_ = {&layout_, &large_pool_, backend_};
-    runtime_ = {&small_, &medium_, &large_, nalloc_allocation_policy_default()};
+    runtime_ = {&small_, &large_, nalloc_allocation_policy_default()};
     std::uintptr_t warm = 0U;
     ready_ =
         nalloc_thread_initialize(&thread_) &&
@@ -78,7 +77,6 @@ protected:
   std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
       density_{};
   nalloc_small_runtime small_{};
-  nalloc_medium_runtime medium_{};
   nalloc_large_runtime large_{};
   nalloc_allocation_runtime runtime_{};
   nalloc_thread thread_{};

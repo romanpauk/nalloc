@@ -88,7 +88,7 @@ bytes per live slab. No state or pointer resides in payload.
 `nalloc_small_slab_create` is cold and out of line. One invocation owns this order:
 
 1. validate the generated class and owner-local arena;
-2. reserve the class's one-to-eight-page shape within one owned chunk;
+2. reserve the class's one-to-32-page shape within one owned chunk;
 3. construct the immutable owner/class/shape/chunk-local-anchor descriptor;
 4. prepare the local and remote guarded record pages;
 5. initialize the local bitmap with every valid slot free and the remote

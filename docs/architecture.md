@@ -1,8 +1,8 @@
 # nalloc architecture
 
-Status: Linux preload integration with cached-slot small and variable-slot medium
-and large slabs; allocator-wide comparison, node-budget policy,
-and process scheduling remain, 2026-08-28
+Status: Linux preload integration with cached-slot small and one shared
+variable-page-slot runtime for medium/large policy routes; allocator-wide
+comparison, node-budget policy, and process scheduling remain, 2026-08-29
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -292,8 +292,7 @@ Applied to the allocator regimes:
 | Same-owner small return | bound active-small-slab route when it matches | slot arithmetic and cached push, or one backing-bitmap set when full | non-active pointer or slab transition |
 | General/remote small return | published dense descriptor and remote record | arithmetic route or one release OR | owner drain/ownership lifecycle |
 | Owner page arena | owned chunk entries and complete local bitmaps | local page-range bit operations | no suitable local range |
-| Medium allocation | next page-slot ID plus available slots in an isolated slab | one capacity branch, cursor advance, one slot-range descriptor store, address arithmetic | requested slots do not fit the active slab |
-| Large allocation | next page-slot ID, available slots, slab ID, and live-allocation count | alignment/capacity check, cursor advance, one slot-range descriptor store, address arithmetic | requested slots do not fit the active slab |
+| Variable page-slot allocation | next page-slot ID, available slots, container ID, candidate ID, and live-allocation count | alignment/capacity check, cursor advance, one slot-range descriptor store, address arithmetic | requested slots do not fit the shared active container |
 | Remote drain | acquire-detached bitmap/list snapshot | owner-only merge/reconcile | detached batch consumed |
 | Reclamation | quiescent exact retained selection | one bounded VM transaction | transaction completion or failure |
 
@@ -307,31 +306,33 @@ to bitmap extraction, while slab exhaustion transitions to the existing
 candidate/refill policy. `free` retains the bound same-slab route and
 the general descriptor fallback for non-active and cross-owner pointers.
 
-Small, medium, and large share the slab mechanism contract: prepare a
-bounded collection of addressable payload units, consume them until one exact
-capacity signal fails, and transition out of line. The representation is
-specialized to avoid a universal hot record. Small uses fixed object slots and
-a 23-byte slot cache. Medium treats native pages as slots and consumes
-variable-length slot ranges from one eight-byte active cursor; one isolated 512-page
-chunk can therefore serve every medium page count without a size-key branch.
-Large uses the same variable-page-slot consumer with a wider active slab.
-Its out-of-line transition claims one generated-zone extent as a backing
-container, normally sized to amortize up to 16 MiB of requests, prepares one
-returned-start segment per governed 2-MiB geometry chunk, and publishes an exact
-slot-range descriptor for each allocation. VM commitment does not touch payload
-pages, so committed virtual accessibility does not imply payload residency.
-Generated zones are a cold backing-source policy during the migration, not
-fixed allocation slots, and there is no second direct allocation lifecycle.
+Small and variable-page allocation share the slab mechanism contract: prepare a
+bounded collection of addressable payload units, consume until one exact
+capacity signal fails, and transition out of line. Small uses fixed object
+slots and a 23-byte slot cache. Every request above the small ceiling uses one
+20-byte owner-local variable-page-slot record regardless of whether policy
+classifies it as medium or large. The common transition claims a generated-zone
+extent, prepares one returned-start segment per governed 2-MiB geometry chunk,
+and publishes an exact slot-range descriptor for each allocation. Medium policy
+uses its configured ceiling as the next-container target (1 MiB by default);
+large policy uses a 16 MiB target. An already active container may serve either
+route. VM commitment does not touch payload pages, and generated zones remain a
+cold backing-source policy rather than fixed allocation slots.
 
-All three forms use external metadata and deterministic address arithmetic.
-Medium and large segment heads are immutable, and their local/remote maps occupy
+Both forms use external metadata and deterministic address arithmetic.
+Variable-slot segment heads are immutable, and their local/remote maps occupy
 separate cache lines. Remote free is one release OR. An acquire exchange
 places a racing return in the current or next drain. The owner reconstructs
 the returned slot count from its immutable slot-range descriptor without
-touching payload. The
+touching payload. Exhaustion coalesces returned ranges into a bounded
+owner-local cache in the existing container-policy line, chooses a best-fit
+range, and publishes it as the next active cursor. Allocation then consumes
+that cursor without consulting return state again. Capacity overflow omits a
+hole from immediate selection rather than growing metadata; the full range is
+recovered when the live count reaches zero. The
 mechanism, specializations, lifecycle, and byte budgets are specified in
 [implementation/slab.md](implementation/slab.md); the completed
-medium adapter is in
+variable-page integration is in
 [implementation/medium-slots.md](implementation/medium-slots.md).
 
 ## 4. Virtual-address geometry
@@ -713,16 +714,19 @@ A slab is a payload-page range containing only user objects. It never crosses a
 512-page chunk, has at most 256 slots, is page-aligned, jointly limits tail waste
 and stranded pages, and initially caps at 128 KiB. Offline search chooses
 `slab_pages`/`slot_count` per class. Its current score includes slab tail,
-projected 128-byte control state, dense descriptors, and a page-count penalty.
-Every selected C40 shape happens to have zero slab tail. Whether objects may
+projected 128-byte control state, and dense descriptors. Its independent page-
+count penalty is zero after focused upper-small refill measurements; hard 32-
+page, 128-KiB, and 256-slot ceilings remain. Every selected C40 shape happens
+to have zero slab tail. Whether objects may
 cross pages remains a future search input because it trades tail waste against
 fault/TLB behavior.
 
 Normal malloc alignment is at least `alignof(max_align_t)`. Over-alignment up to
 a page uses the alignment-rounded compatible C40 class while the request stays
 within 32 KiB. Larger alignment routes to the variable-slot large mechanism,
-whose active slab can skip whole pages to satisfy it; neither an
-arbitrary slab anchor nor the native-page-aligned medium run guarantees it.
+whose active cursor hits when already aligned and otherwise transitions to an
+aligned suffix while retaining skipped whole pages externally; neither an
+arbitrary slab anchor nor native-page alignment alone guarantees it.
 External descriptors/run records retain free information, never a prefix.
 
 ### 7.4 Slot arithmetic
@@ -794,11 +798,10 @@ generic local-free routing, and complete close is implemented in
 
 ### 8.2 Local allocation
 
-The implemented `nalloc_thread` state is exactly 456 bytes and contains no
-pointer: a 336-byte small active/candidate policy table, one eight-byte active
-medium record, one 20-byte large variable-slot active/candidate record, an
-80-byte owner domain, eight bytes of bounded claim cursor/lifecycle state, and
-four bytes of tail alignment. The future TLS
+The implemented `nalloc_thread` state is exactly 448 bytes and contains no
+pointer: a 336-byte small active/candidate policy table, one 20-byte shared
+variable-slot active/candidate record, an 80-byte owner domain, eight bytes of
+bounded claim cursor/lifecycle state, and four bytes of tail alignment. The future TLS
 wrapper can embed this representation without changing active-reference offset zero;
 the current engine accepts it explicitly so no global singleton or TLS model is
 prematurely fixed. Geometry, node pool, VM backend, and 40 density records live
@@ -1205,33 +1208,15 @@ advisory-empty word and acquire-exchanges a word observed nonzero. A missed
 racing OR remains authoritative for the next drain and cannot authorize
 retirement; `free` performs no payload access.
 
-Medium uses one isolated 512-page chunk as a variable-slab. Its immutable
-32-byte head records owner, chunk generation, slot count, and commitment flags;
-one 64-byte local line and one 64-byte remote line hold returned-start maps.
-The eight-byte TLS active cursor holds only the next page-slot ID and available
-slots. Allocation checks requested pages against remaining slots, advances the
-cursor, publishes one dense `SLOT_RANGE` descriptor at the first slot, and
-returns the arithmetically derived address. Insufficient capacity transfers to
-the out-of-line drain/refill transition.
-
-The owner reconstructs a returned allocation's slot count from its descriptor,
-validates nonoverlap, retires that descriptor to `RETAINED`, and releases the
-exact page range to the isolated bitmap. Abandonment manifests preserve the
-isolated bit; after stable-domain adoption the exclusive reaper drains and
-classifies the same external state. Empty groups restore ordinary page
-selection only after the head and all return state are removed.
-
-This is the sole production medium allocation/return mechanism. Current code,
-memory ordering, ceilings, and evidence are specified in
-[implementation/slab.md](implementation/slab.md) and
-[implementation/medium-slots.md](implementation/medium-slots.md).
-
-Large uses the variable form of the same slab contract. One compact TLS
-record names the active backing container and holds its next page, remaining
-pages, and live-allocation count. Allocation aligns and advances that cursor, publishes
-one exact `SLOT_RANGE` start descriptor, and reconstructs the payload address.
-The request consumes only its page-rounded length; a generated zone determines
-the cold backing-container capacity, not the allocation's usable size.
+Medium and large are policy routes into one variable form of the slab contract.
+One compact TLS record names the shared active backing container and holds its
+next page, remaining pages, candidate head, and live-allocation count.
+Allocation aligns and advances that cursor, publishes one exact `SLOT_RANGE`
+start descriptor, and reconstructs the payload address. The request consumes
+only its page-rounded length; policy supplies the next-container target, and a
+generated zone determines the rounded cold backing capacity. The default
+targets are 1 MiB for medium-route exhaustion and 16 MiB for large-route
+exhaustion. An active container crosses that policy boundary without a branch.
 
 A same-owner free of the most recently consumed allocation rewinds the active cursor,
 decrements its owner-local live estimate, and retires only the external start
@@ -1240,9 +1225,21 @@ without a return-bitmap repair or transition. An older same-owner allocation set
 ordinary returned-start bit, and a remote free performs one release OR. Neither
 fallback is inspected while validated tail capacity can still satisfy requests.
 
-Exhaustion transfers out of line. The transition drains the current remote
+Exhaustion transfers out of line. The transition drains candidate remote
 segments, inspects at most four owner-only inactive containers, or claims and
-prepares another backing extent. Every governed 2-MiB segment has a 32-byte
+prepares another backing extent. An unsuccessful bounded search rotates its
+inspected prefix behind one uninspected candidate; repeated transitions
+therefore advance through the set instead of starving reusable containers.
+Each container-policy cache line holds at most six coalesced free ranges. The
+transition selects the fitting range with least residual waste and installs the
+aligned suffix as the next active cursor; any alignment prefix remains in the
+owner-only range cache. A full cache retains the six largest tracked ranges,
+records bounded overflow, and recovers omitted holes when the container becomes
+empty. Range insertion first preflights all six entries and mutates only after
+bounds and non-overlap are established. These scans are bounded by six and
+occur only at transition; the
+allocation and free paths do not grow.
+Every governed 2-MiB segment has a 32-byte
 immutable owner/generation head plus isolated local and remote returned-start
 records. Preparation commits only a missing retained prefix, marks the complete
 container descriptor range retained, publishes all segment heads, and then
@@ -1252,12 +1249,14 @@ acquired ownership boundary proves the segment and descriptor metadata accessibl
 the bounded traversal derives their records arithmetically rather than
 repeating commitment-tree resolution. It still checks immutable
 owner/generation/shape and canonical returned descriptors before mutation. The
-default batch target is 16 MiB while a request through the
-1-GiB ceiling remains valid; one container governs at most 262,144 pages.
+request through the 1-GiB ceiling remains valid; one container governs at most
+262,144 pages.
 Commitment does not touch user pages. Close or abandoned-owner reaping uses the
 markers to discover containers, drain exact returned slot ranges, retire external
 metadata, and release backing claims only after the live-allocation count reaches
-zero. There is no direct exact-extent fallback. See
+zero. There is no ordinary-chunk medium engine or direct exact-extent fallback.
+The lifecycle, memory ordering, target sweep, and fairness evidence are in
+[implementation/medium-slots.md](implementation/medium-slots.md) and
 [implementation/large-runtime.md](implementation/large-runtime.md).
 
 #### Historical exact-page-range checkpoint (removed)
@@ -1864,13 +1863,13 @@ nalloc_process_runtime_is_ready(process);
 nalloc_process_runtime_release(process);
 ```
 
-On the 64-bit target, the nonmovable 1,024-byte process root composes one
+On the 64-bit target, the nonmovable 960-byte process root composes one
 geometry, ordinary node pool, large pool, forty compact density values, and the
-small/medium/large/allocation contexts. It lives in allocator-private data;
+small/variable-slot/allocation contexts. It lives in allocator-private data;
 mutable node and allocation metadata remains in separately guarded mappings.
 The DSO CAS-elects one bootstrap owner and release-publishes only a canonical
-root. Registered threads use the 456-byte state in initial-exec TLS. The
-preload adapter appends one 24-byte recent-slab return lane, for 480 TLS
+root. Registered threads use the 448-byte state in initial-exec TLS. The
+preload adapter appends one 24-byte recent-slab return lane, for 472 TLS
 bytes total; the reusable explicit-context state remains pointer-free. The
 relaxed global slot-hint RMW occurs once per thread, while ordinary local
 malloc/free after registration does not read the singleton publication word.
@@ -1933,7 +1932,7 @@ nalloc_allocation_try_large_statistics_snapshot(runtime,
                                                      &large_statistics);
 ```
 
-The 32-byte context contains four immutable pointers and adds no allocator
+The 24-byte context contains three immutable pointers and adds no allocator
 state. Trusted allocation maps policy once and inlines the small-slab-active hit;
 slow refill and non-small regimes share out-of-line code. The registered symbol
 owns one generic C copy of that machinery, while the header inline remains
@@ -1952,13 +1951,13 @@ without changing allocation bookkeeping. It may skip a medium/large clear only
 immediately after complete publication, while an external descriptor proves
 that allocation's complete physical lifetime fresh and zeroed. Slab slot reuse
 always clears, and retirement conservatively removes a live span's zero proof.
-Realloc reuses existing class/page capacity without payload access. A
-same-owner medium allocation also grows or shrinks in place when adjacent
-owner-local pages permit it; same-page-count reuse keeps the original compact
-capacity check. Other changes allocate, copy metadata-derived capacity, and
-retire the old object only after allocation succeeds. Busy adjacency falls back
-to that move, while replacement-allocation failure preserves the old object and
-output address.
+Realloc reuses existing class/page capacity without payload access. A variable
+page-slot allocation remains in place when the new request fits its published
+page-rounded capacity. Physical page-count changes allocate, copy the
+metadata-derived capacity, and retire the old object only after allocation
+succeeds; the removed ordinary-chunk medium engine is no longer retained solely
+for adjacent in-place reshaping. Replacement-allocation failure preserves the
+old object and output address.
 
 Aligned allocation reuses that one registered allocation symbol after applying
 the distinct C or POSIX validity rule. C fundamental power-of-two alignments

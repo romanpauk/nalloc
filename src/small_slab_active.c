@@ -351,29 +351,32 @@ bool nalloc_small_slab_active_poll_remote(nalloc_small_slab_active_table *table,
   if (cursor >= span) {
     cursor = 0U;
   }
-  for (uint16_t visited = 0U; visited < page_budget; ++visited) {
+  for (uint16_t advanced = 0U; advanced < page_budget;) {
     const uint8_t entry = (uint8_t)(cursor >> NALLOC_CHUNK_PAGE_SHIFT);
     const uint16_t local = (uint16_t)(cursor & (NALLOC_CHUNK_PAGES - 1U));
-    ++cursor;
-    if (cursor == span) {
-      cursor = 0U;
-    }
-    if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U) {
-      continue;
-    }
-    const uint32_t first = arena->entries[entry].chunk.value
-                           << NALLOC_CHUNK_PAGE_SHIFT;
-    if (first + local >= layout->geometry.page_count) {
-      continue;
-    }
+    uint16_t page_advance = 1U;
+    nalloc_small_slab_probe_outcome outcome =
+        NALLOC_SMALL_SLAB_PROBE_NOT_TARGET;
     nalloc_small_slab_snapshot snapshot;
-    const nalloc_small_slab_probe_outcome outcome =
-        nalloc_small_slab_try_snapshot(layout, arena->owner,
-                                       nalloc_page_id_make(first + local),
-                                       &snapshot);
+    if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U) {
+      outcome = NALLOC_SMALL_SLAB_PROBE_NOT_TARGET;
+    } else {
+      const uint32_t first = arena->entries[entry].chunk.value
+                             << NALLOC_CHUNK_PAGE_SHIFT;
+      if (first + local < layout->geometry.page_count) {
+        outcome = nalloc_small_slab_poll_snapshot(
+            layout, arena->owner, nalloc_page_id_make(first + local), &snapshot,
+            &page_advance);
+      }
+    }
     if (outcome == NALLOC_SMALL_SLAB_PROBE_INVALID) {
       return false;
     }
+    cursor = (uint16_t)(cursor + page_advance);
+    if (cursor >= span) {
+      cursor = (uint16_t)(cursor - span);
+    }
+    advanced = (uint16_t)(advanced + page_advance);
     if (outcome != NALLOC_SMALL_SLAB_PROBE_READY ||
         snapshot.remote_pending == 0U) {
       continue;

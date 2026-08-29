@@ -1,16 +1,17 @@
 # Large page-slot runtime
 
-Date: 2026-08-28
+Date: 2026-08-29
 
-Status: production variable-slot container path implemented; former fixed-slot
-large and direct one-allocation extent paths removed; same-owner LIFO
-return rewinds the active cursor
+Status: production variable-slot container path shared by medium and large
+policy routes; former ordinary-chunk medium, fixed-slot large, and direct
+one-allocation extent paths removed; bounded candidate search and returned-
+range reuse are active
 
 ## Boundary and owner
 
 `nalloc_large_runtime` is a 24-byte read-only composer over fixed geometry, the
 lock-free large backing pool, and the VM backend. It does not own request policy
-or thread state. `nalloc_large_active` is the sole hot large-allocation
+or thread state. `nalloc_large_active` is the sole hot non-small allocation
 state and is exactly 20 bytes:
 
 ```text
@@ -25,10 +26,10 @@ valid exhausted epoch, so first use and ordinary exhaustion fail the same
 active attempt and enter the same out-of-line transition.
 
 Generated large zones are not allocation size classes. They are a cold,
-lock-free source of aligned backing containers. A normal refill asks for
-`max(request, 16 MiB)`; a larger request receives one correspondingly larger
-container through the 1-GiB production ceiling. The request itself consumes
-only its exact page-rounded slot range.
+lock-free source of aligned backing containers. The transition receives a
+policy target and asks for `max(request, target)`: 1 MiB by default for a
+medium-route exhaustion and 16 MiB for a large-route exhaustion. The request
+itself consumes only its exact page-rounded slot range.
 
 The former fixed-slot per-zone TLS table, kind-2 fixed large descriptor
 route, and direct `LARGE` lifecycle are not production fallbacks. Their
@@ -67,9 +68,11 @@ shared remote returns     64 bytes  512 atomic returned-start bits
 
 Only allocation start pages are returned. An allocation may cross segment boundaries;
 its start segment owns its return bit and its start descriptor supplies the
-complete length. One owner-only 64-byte container-policy record holds the
-inactive cursor, live estimate, generation, and candidate link. It lives at a
-separate local-shadow record that remote writers cannot select.
+complete length. One owner-only 64-byte container-policy record holds the live
+estimate, generation, candidate link, six eight-byte coalesced free ranges,
+and a bounded-overflow flag. It lives at a separate local-shadow record that
+remote writers cannot select. The cache repurposes existing padding, so the
+record and allocator-wide metadata commitment do not grow.
 
 At 4-KiB pages, the segment state is 160 bytes per 2 MiB, about 0.0076%, in
 addition to the geometry-wide eight-byte page descriptor cost of about 0.195%.
@@ -90,7 +93,8 @@ The normal large allocation path is:
 load biased active-container ref
 derive current page address
 if over-aligned, compute skipped whole pages
-compare skipped + requested pages with remaining
+if any pages would be skipped, transition
+compare requested pages with remaining
 advance next page and remaining
 increment owner-local live estimate
 store one SLOT_RANGE start descriptor
@@ -98,11 +102,13 @@ reconstruct payload address
 return
 ```
 
-For ordinary page alignment the adjustment is zero. A hit performs no atomic
-operation, lock, global mutation, search, VM operation, structural validation,
-or payload access. Per-request size classification and the one descriptor store
-remain necessary allocation work; already active geometry and ownership are
-not revalidated.
+For ordinary page alignment the adjustment is zero. An over-aligned request
+hits only when the cursor is already aligned; otherwise the transition caches
+the complete old cursor, retains the prefix, and publishes an aligned cursor.
+No page is silently skipped. A hit performs no atomic operation, lock, global
+mutation, search, VM operation, structural validation, or payload access.
+Per-request size classification and the one descriptor store remain necessary
+allocation work; already active geometry and ownership are not revalidated.
 
 A same-owner free compares the exact described allocation end with the already
 active cursor. If it is the most recent allocation, the owner rewinds the
@@ -114,8 +120,9 @@ payload access to free.
 
 Older local and all remote returns deliberately do not refill holes in the
 active cursor. The owner continues consuming already validated tail space until
-it no longer fits the next request. This preserves the repository-wide rule
-that active data is consumed without checking repair state after every
+it no longer fits the next request. The transition then turns returned exact
+ranges into another bounded cursor epoch. This preserves the repository-wide
+rule that active data is consumed without checking repair state after every
 operation.
 
 On exhaustion, the noinline transition:
@@ -126,11 +133,16 @@ On exhaustion, the noinline transition:
 4. derives segment records by fixed arithmetic, validates their immutable
    owner/generation/shape, and acquire-drains remote-return state;
 5. derives returned start descriptors by fixed arithmetic, validates their
-   canonical slot-range shape, retires them, and updates the cold live estimate;
-6. resets a container to its full range only when its live count reaches zero;
-7. selects a candidate whose remaining tail fits, or prepares another backing
-   container; and
-8. consumes the triggering request before publishing the new active epoch.
+   canonical slot-range shape, preflights each exact range against the complete
+   bounded cache, then coalesces it and retires its descriptor; an invalid
+   overlap cannot partially mutate the range cache;
+6. resets a container to one full free range when its live count reaches zero;
+7. best-fit selects one of at most six fitting free ranges, preserves any
+   alignment prefix, and installs the aligned suffix as the next active cursor,
+   or prepares another backing container; and
+8. rotates inspected misses behind one uninspected candidate so repeated
+   bounded searches advance; and
+9. consumes the triggering request before publishing the new active epoch.
 
 The marker acquire is the active mapping boundary. Marker publication occurs
 only after every governed segment and descriptor metadata page is committed and
@@ -143,11 +155,20 @@ traversal uses the sole direct arithmetic primitive directly. Corrupt owner,
 generation, slot count, bitmap shape, or descriptor state still quarantines the
 container.
 
-A nonempty sparse container is drain-only. It does not allocate into holes.
-This is deliberate prospective density policy: new allocations go to dense
-active tails, while sparse old containers receive no new allocations and can
-naturally become empty. The candidate scan ceiling is four; skipped live
-containers are relinked without a global scan.
+Returned holes never interrupt active tail consumption. At transition, however,
+reusing a best-fit hole is preferable to opening another physical container:
+it reduces committed/metadata working-set spread while leaving the subsequent
+consume epoch just as simple. The cache coalesces adjacency and retains at most
+six ranges. If a seventh disjoint range arrives, it records overflow and keeps
+the six largest ranges; an omitted range remains logically retained and is
+recovered when the container becomes empty. This is bounded prospective page
+density, not complete best-fit extent management.
+
+The candidate scan ceiling remains four. A miss moves the inspected prefix
+behind the first uninspected record without finding the list tail, so each
+transition remains bounded while a reusable candidate cannot starve behind an
+eternally repeated prefix. A sparse container with no fitting cached range is
+still drain-only for that request.
 
 ## Container preparation transaction
 
@@ -240,6 +261,7 @@ Stable mechanisms:
 - generated-zone extent claim/release;
 - retained-prefix VM preparation;
 - slot-range cursor and exact slot-range descriptor;
+- bounded owner-local free-range coalescing and cursor publication;
 - fixed-geometry segment routing;
 - slab local/remote returned-start bitmaps;
 - large-head marker publication;
@@ -247,9 +269,9 @@ Stable mechanisms:
 
 Replaceable policy:
 
-- 16-MiB default container target;
+- per-policy container target (1 MiB medium, 16 MiB large by default);
 - candidate scan budget of four;
-- whether nonempty sparse containers remain drain-only;
+- free-range selection score and bounded-overflow retention preference;
 - empty-container retention versus immediate claim release;
 - decommit/discard thresholds;
 - huge-page preference threshold;
@@ -264,7 +286,11 @@ to the active consume epoch.
 Focused GoogleTests cover compact layout, mixed exact slot counts in one
 container, cross-segment allocations, over-alignment, exact-base and duplicate-return
 rejection, protected-payload remote return, exhaustion-triggered drain/reuse,
-owner reconciliation, thread abandonment/reaping, and cold statistics.
+non-LIFO hole reuse, adjacent coalescing, best-fit selection, bounded overflow,
+corrupt-cache rejection, failure-atomic overlap preflight, owner reconciliation,
+thread abandonment/reaping, and cold statistics. Sixty-four deterministic
+randomized 256-page scenarios compare selection with an independent
+bounded-range model.
 
 The production large-runtime source was reduced from 1,800 to 928 lines when
 the fixed-slot/direct implementation was removed. This is structural evidence,
@@ -277,7 +303,8 @@ retired fixed-head/descriptor/router slice had no production caller after this
 consolidation; deleting it removed another 992 DSO `.text` bytes while
 preserving the small allocator's fixed bitmap consume/return adapter. Focused
 ASan/UBSan and TSan, dependency-free GCC, MinGW x64, clang-format, and
-dependency-aware clang-tidy gates pass; complete sanitizer suites remain. The
+dependency-aware clang-tidy gates pass, including the complete sanitizer
+suites. The
 Release benchmark target contains an active variable-slot batch benchmark;
 allocator-wide
 system/jemalloc/mimalloc/TCMalloc comparisons and RSS/fault/TLB measurements
@@ -310,3 +337,18 @@ ns. It adds no metadata or DSO `.text` and leaves public hot bodies unchanged.
 Raw intermediate/final counters, remote-heavy measurements, assembly, and
 limitations are in
 [`2026-08-28-unit-slab-drain-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-unit-slab-drain-wsl2-aarch64.txt).
+
+The bounded returned-range checkpoint repurposes the existing 64-byte policy
+record for six compact ranges and therefore adds zero TLS, `.bss`, `.tbss`, or
+metadata bytes. Relative to the immediately preceding 91,676-byte artifact,
+GCC Release `.text` is 92,636 bytes (+960); public `malloc` and `free` remain
+468 and 164 bytes. In the exact final five-repetition mixed-lifetime run
+diagnostic, the nalloc median is 241.766 ns/pair versus jemalloc's 375.845. Its
+median pre-timed RSS delta falls from the earlier 9,484 KiB to 5,468 KiB for
+3,968 KiB live (-42.3%); jemalloc records 4,500 KiB in the new session. These
+battery-powered WSL2 AArch64 measurements establish that returned ranges reduce
+the identified spread, not a general allocator ranking. Raw commands,
+environment, samples, and allocator discovery are in
+[`2026-08-29-returned-range-failure-atomic-final-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-returned-range-failure-atomic-final-wsl2-aarch64.txt).
+The focused transition benchmark, compiler, footprint, and limitations are in
+[`2026-08-29-returned-range-transition-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-returned-range-transition-wsl2-aarch64.txt).

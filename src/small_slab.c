@@ -51,6 +51,28 @@ static bool nalloc_small_slab_page_geometry_is_supported(
          layout->geometry.page_shift == NALLOC_SIZE_CLASS_PAGE_SHIFT;
 }
 
+bool nalloc_small_slab_allocate_remote_returned(
+    const nalloc_geometry_layout *layout, nalloc_class_id size_class,
+    nalloc_page_id anchor, uintptr_t *address) {
+  nalloc_local_bitmap *const local =
+      nalloc_small_slab_local_record(layout, anchor);
+  nalloc_remote_bitmap *const remote =
+      nalloc_small_slab_remote_record(layout, anchor);
+  bool returned = false;
+  for (uint8_t word = 0U; word < local->word_count; ++word) {
+    const uint64_t detached =
+        nalloc_remote_bitmap_take_word_if_pending(remote, word);
+    if (detached == 0U) {
+      continue;
+    }
+    local->free_words[word] |= detached;
+    local->nonempty_word_mask |= (uint8_t)(UINT8_C(1) << word);
+    returned = true;
+  }
+  return returned && nalloc_small_slab_allocate_transition(layout, size_class,
+                                                           anchor, address);
+}
+
 static nalloc_small_slab_result
 nalloc_small_slab_abort_reserved(nalloc_page_arena *arena,
                                  const nalloc_geometry_layout *layout,
@@ -234,10 +256,11 @@ static nalloc_small_slab_probe_outcome nalloc_small_slab_probe_invalid(void) {
   return NALLOC_SMALL_SLAB_PROBE_INVALID;
 }
 
-nalloc_small_slab_probe_outcome
-nalloc_small_slab_try_snapshot(const nalloc_geometry_layout *layout,
-                               nalloc_owner_token owner, nalloc_page_id page,
-                               nalloc_small_slab_snapshot *snapshot) {
+static nalloc_small_slab_probe_outcome
+nalloc_small_slab_snapshot_impl(const nalloc_geometry_layout *layout,
+                                nalloc_owner_token owner, nalloc_page_id page,
+                                nalloc_small_slab_snapshot *snapshot,
+                                uint16_t *page_advance) {
   nalloc_page_descriptor descriptor;
   if (snapshot == NULL ||
       !nalloc_small_slab_page_geometry_is_supported(layout) ||
@@ -246,9 +269,15 @@ nalloc_small_slab_try_snapshot(const nalloc_geometry_layout *layout,
   }
   const nalloc_page_kind kind = nalloc_page_descriptor_kind(descriptor);
   if (nalloc_page_descriptor_is_free(descriptor)) {
+    if (page_advance != NULL) {
+      *page_advance = 1U;
+    }
     return NALLOC_SMALL_SLAB_PROBE_NOT_TARGET;
   }
   if (kind != NALLOC_PAGE_KIND_SLAB) {
+    if (page_advance != NULL) {
+      *page_advance = 1U;
+    }
     return NALLOC_SMALL_SLAB_PROBE_OTHER_ALLOCATION;
   }
   if (!nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
@@ -265,10 +294,18 @@ nalloc_small_slab_try_snapshot(const nalloc_geometry_layout *layout,
           &layout->geometry, page,
           nalloc_page_descriptor_slab_anchor(descriptor), &anchor) ||
       !nalloc_small_slab_descriptor_matches(descriptor, owner, size_class,
-                                            anchor)) {
+                                            anchor) ||
+      anchor.value > page.value ||
+      size_record->slab_pages >
+          NALLOC_CHUNK_PAGES - nalloc_geometry_page_in_chunk(anchor).value ||
+      page.value - anchor.value >= size_record->slab_pages) {
     return nalloc_small_slab_probe_invalid();
   }
   if (!nalloc_page_id_equal(page, anchor)) {
+    if (page_advance != NULL) {
+      *page_advance =
+          (uint16_t)(size_record->slab_pages - (page.value - anchor.value));
+    }
     return NALLOC_SMALL_SLAB_PROBE_NOT_TARGET;
   }
   nalloc_bitmap_plane_records records;
@@ -290,7 +327,29 @@ nalloc_small_slab_try_snapshot(const nalloc_geometry_layout *layout,
       .live = bitmap.live,
   };
   *snapshot = candidate;
+  if (page_advance != NULL) {
+    *page_advance = size_record->slab_pages;
+  }
   return NALLOC_SMALL_SLAB_PROBE_READY;
+}
+
+nalloc_small_slab_probe_outcome
+nalloc_small_slab_try_snapshot(const nalloc_geometry_layout *layout,
+                               nalloc_owner_token owner, nalloc_page_id page,
+                               nalloc_small_slab_snapshot *snapshot) {
+  return nalloc_small_slab_snapshot_impl(layout, owner, page, snapshot, NULL);
+}
+
+nalloc_small_slab_probe_outcome
+nalloc_small_slab_poll_snapshot(const nalloc_geometry_layout *layout,
+                                nalloc_owner_token owner, nalloc_page_id page,
+                                nalloc_small_slab_snapshot *snapshot,
+                                uint16_t *page_advance) {
+  if (page_advance == NULL) {
+    return nalloc_small_slab_probe_invalid();
+  }
+  return nalloc_small_slab_snapshot_impl(layout, owner, page, snapshot,
+                                         page_advance);
 }
 
 nalloc_small_slab_probe_outcome nalloc_small_slab_try_local_probe(

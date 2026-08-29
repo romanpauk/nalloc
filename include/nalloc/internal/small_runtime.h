@@ -10,7 +10,7 @@
 extern "C" {
 #endif
 
-#define NALLOC_THREAD_BYTES ((size_t)UINT16_C(456))
+#define NALLOC_THREAD_BYTES ((size_t)UINT16_C(448))
 #define NALLOC_SMALL_REAPER_BYTES ((size_t)UINT8_C(88))
 #define NALLOC_SMALL_RUNTIME_BYTES                                             \
   (sizeof(void *) * (size_t)UINT8_C(5) + (size_t)UINT8_C(8))
@@ -59,7 +59,6 @@ typedef struct {
  * offset zero for the eventual TLS wrapper. */
 typedef struct {
   nalloc_small_slab_active_table active;
-  nalloc_slab_cursor medium_active;
   nalloc_large_active large_active;
   nalloc_owner_domain domain;
   uint32_t next_group;

@@ -1,3 +1,4 @@
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -241,6 +242,81 @@ BENCHMARK_REGISTER_F(DensityScanFixture, remote_poll_no_pending)
     ->Args({1, 32})
     ->Args({8, static_cast<std::int64_t>(
                    NALLOC_SMALL_SLAB_ACTIVE_REMOTE_CURSOR_CAPACITY)});
+
+class UpperSmallPollFixture : public benchmark::Fixture {
+public:
+  void SetUp(const benchmark::State &) override {
+    backend_ = nalloc_vm_platform_backend();
+    size_class_ = nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - 1U);
+    if (backend_ == nullptr || !reset_claim_plane() ||
+        !nalloc_small_slab_active_table_initialize(&table_) ||
+        nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
+                                         &layout_) != NALLOC_VM_OK ||
+        !nalloc_page_arena_initialize(
+            &arena_, nalloc_owner_token_make(benchmark_owner_value))) {
+      return;
+    }
+    nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+    if (nalloc_page_arena_acquire_chunk(
+            &arena_, nalloc_test_chunk_claim_directory(),
+            nalloc_test_chunk_claim_groups(), benchmark_group_count, &layout_,
+            backend_, 0U, 0U, benchmark_group_count, &chunk)
+            .outcome != NALLOC_PAGE_ARENA_OK) {
+      return;
+    }
+    for (std::size_t index = 0U; index < anchors_.size(); ++index) {
+      if (nalloc_small_slab_create(&arena_, &layout_, backend_, size_class_, 0U,
+                                   &anchors_[index])
+              .outcome != NALLOC_SMALL_SLAB_OK) {
+        return;
+      }
+    }
+    ready_ = true;
+  }
+
+  void TearDown(const benchmark::State &) override {
+    if (ready_) {
+      for (const nalloc_page_id anchor : anchors_) {
+        benchmark::DoNotOptimize(nalloc_small_slab_retire_empty(
+            &arena_, &layout_, size_class_, anchor));
+      }
+    }
+    if (nalloc_geometry_layout_has_reservations(&layout_)) {
+      benchmark::DoNotOptimize(
+          nalloc_geometry_layout_release(backend_, &layout_));
+    }
+  }
+
+protected:
+  const nalloc_vm_backend *backend_{};
+  nalloc_geometry_layout layout_{};
+  nalloc_page_arena arena_{};
+  nalloc_small_slab_active_table table_{};
+  std::array<nalloc_page_id, NALLOC_CHUNK_PAGES / 32U> anchors_{};
+  nalloc_class_id size_class_{nalloc_class_id_invalid()};
+  bool ready_{};
+};
+
+BENCHMARK_DEFINE_F(UpperSmallPollFixture, remote_poll_dense_slab_span)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("upper-small remote poll setup failed");
+    return;
+  }
+  constexpr std::uint16_t page_budget = 32U;
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    if (!nalloc_small_slab_active_poll_remote(&table_, &arena_, &layout_,
+                                              page_budget)) {
+      state.SkipWithError("upper-small remote poll failed");
+      break;
+    }
+    benchmark::DoNotOptimize(table_.policy_word);
+  }
+  state.SetItemsProcessed(state.iterations() * page_budget);
+}
+
+BENCHMARK_REGISTER_F(UpperSmallPollFixture, remote_poll_dense_slab_span);
 
 class HintSelectionFixture : public benchmark::Fixture {
 public:

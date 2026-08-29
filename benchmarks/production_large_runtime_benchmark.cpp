@@ -25,9 +25,9 @@ public:
     runtime_ = {&layout_, &pool_, backend_};
     size_ = static_cast<std::size_t>(pages_) * layout_.page_size - 1U;
     ready_ = nalloc_large_runtime_is_canonical(&runtime_) &&
-             nalloc_large_allocate_transition(&runtime_, owner_, &active_,
-                                              pages_, size_, layout_.page_size,
-                                              &setup_address_)
+             nalloc_large_allocate_transition(
+                 &runtime_, owner_, &active_, NALLOC_LARGE_SLAB_TARGET_BYTES,
+                 pages_, size_, layout_.page_size, &setup_address_)
                      .outcome == NALLOC_LARGE_OK;
     seed_ = active_;
     batch_ = static_cast<std::size_t>(active_.cursor.available_slots / pages_);
@@ -105,5 +105,93 @@ BENCHMARK_REGISTER_F(LargeRuntimeFixture, active_slot_batch)
     ->Arg(257)
     ->Arg(512)
     ->Arg(1024);
+
+static void BM_LargeRuntimeReturnedRangeTransition(benchmark::State &state) {
+  const nalloc_vm_backend *const backend = nalloc_vm_platform_backend();
+  nalloc_geometry_layout layout{};
+  nalloc_large_pool pool{};
+  nalloc_large_active active{};
+  constexpr nalloc_owner_token owner{1U};
+  if (backend == nullptr ||
+      nalloc_geometry_layout_bootstrap(backend, NALLOC_GEOMETRY_G1, &layout) !=
+          NALLOC_VM_OK ||
+      nalloc_large_pool_bootstrap(backend, &layout, &pool).outcome !=
+          NALLOC_LARGE_POOL_BOOTSTRAP_READY ||
+      !nalloc_large_active_initialize(&active)) {
+    state.SkipWithError("returned-range runtime setup failed");
+    return;
+  }
+  const nalloc_large_runtime runtime{&layout, &pool, backend};
+  constexpr std::uint32_t pages = 64U;
+  constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
+  const std::size_t size =
+      static_cast<std::size_t>(pages) * layout.page_size - 1U;
+  std::array<std::uintptr_t, 4U> addresses{};
+
+  auto allocate = [&](std::uint32_t request_pages,
+                      std::uintptr_t *address) -> bool {
+    const std::size_t request_size =
+        static_cast<std::size_t>(request_pages) * layout.page_size - 1U;
+    return nalloc_large_allocate_active(&runtime, &active, request_pages,
+                                        request_size, layout.page_size,
+                                        address) ||
+           nalloc_large_allocate_transition(
+               &runtime, owner, &active, target_bytes, request_pages,
+               request_size, layout.page_size, address)
+                   .outcome == NALLOC_LARGE_OK;
+  };
+
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    state.PauseTiming();
+    bool setup = true;
+    for (std::uintptr_t &address : addresses) {
+      setup = allocate(pages, &address) && setup;
+    }
+    setup =
+        setup &&
+        nalloc_large_try_deallocate(&runtime, owner, addresses[1]).outcome ==
+            NALLOC_LARGE_OK;
+    state.ResumeTiming();
+
+    std::uintptr_t reused = 0U;
+    const bool allocated = allocate(pages, &reused);
+    benchmark::DoNotOptimize(reused);
+    benchmark::ClobberMemory();
+
+    state.PauseTiming();
+    bool cleaned = allocated && reused == addresses[1];
+    for (std::size_t index : {0U, 2U, 3U}) {
+      cleaned = nalloc_large_try_deallocate(&runtime, owner, addresses[index])
+                        .outcome == NALLOC_LARGE_OK &&
+                cleaned;
+    }
+    cleaned = nalloc_large_try_deallocate(&runtime, owner, reused).outcome ==
+                  NALLOC_LARGE_OK &&
+              cleaned;
+    bool has_live = true;
+    cleaned = nalloc_large_reconcile_owner(&runtime, owner, &active, &has_live)
+                      .outcome == NALLOC_LARGE_OK &&
+              !has_live && cleaned;
+    if (!setup || !cleaned) {
+      state.SkipWithError("returned-range transition lifecycle failed");
+    }
+    state.ResumeTiming();
+    if (!setup || !cleaned) {
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+  state.SetBytesProcessed(state.iterations() * static_cast<std::int64_t>(size));
+
+  if (nalloc_large_pool_has_reservation(&pool)) {
+    benchmark::DoNotOptimize(nalloc_large_pool_release(backend, &pool));
+  }
+  if (nalloc_geometry_layout_has_reservations(&layout)) {
+    benchmark::DoNotOptimize(nalloc_geometry_layout_release(backend, &layout));
+  }
+}
+
+BENCHMARK(BM_LargeRuntimeReturnedRangeTransition);
 
 } // namespace

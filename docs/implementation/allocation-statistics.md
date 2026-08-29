@@ -2,8 +2,8 @@
 
 Date: 2026-08-27
 
-Status: exact quiescent owner and global-large snapshots implemented; Phase 6
-resident/pressure telemetry remains deferred
+Status: exact quiescent ordinary-owner and global variable-slot snapshots
+implemented; Phase 6 resident/pressure telemetry remains deferred
 
 ## Boundary
 
@@ -18,16 +18,16 @@ nalloc_allocation_try_owner_statistics_snapshot(runtime, owner, &output);
 nalloc_allocation_try_large_statistics_snapshot(runtime, &output);
 ```
 
-The scopes are intentionally separate. Ordinary small and medium state is
-owned by a supplied registered domain and has no global pointer registry. The
-first call therefore reports exactly one quiescent owner's at-most-eight chunk
-arena. The fixed large backing partition is already global and pointer-free, so
-the second call reports the complete large pool under global large-operation
-quiescence. A later process API can aggregate owner results while scanning the
-large pool once; this checkpoint does not add a global owner list merely for
-statistics.
+The scopes are intentionally separate. Ordinary small state is owned by a
+supplied registered domain and has no global pointer registry. The first call
+therefore reports exactly one quiescent owner's at-most-eight chunk arena. The
+shared variable-slot backing partition is already global and pointer-free, so
+the second call reports medium- and large-policy allocations together under
+global slot-operation quiescence. A later process API can aggregate owner
+results while scanning that pool once; this checkpoint does not add a global
+owner list merely for statistics.
 
-The 128-byte owner output and 96-byte large output are caller storage, not
+The 96-byte owner output and 96-byte variable-slot output are caller storage, not
 allocator metadata. They use 64-bit totals and contain no pointers.
 
 ## Consistency and derivation

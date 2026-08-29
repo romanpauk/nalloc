@@ -1,6 +1,6 @@
 # Explicit small-runtime engine
 
-Date: 2026-08-25
+Date: 2026-08-29
 
 Status: implemented integration for every generated C40 class, remote returns,
 and the zero-default/cached-slot Phase 7 entry contract
@@ -26,17 +26,16 @@ biased active references         164 bytes  offset   0
 candidate-chain heads            160 bytes  offset 164
 reserved alignment word           4 bytes  offset 324
 density reorder + remote cursor    8 bytes  offset 328
-active medium group                8 bytes  offset 336
-active large variable range       20 bytes  offset 344
-owner domain                      80 bytes  offset 364
-claim group/local cursor           6 bytes  offset 444
-lifecycle + reserved               2 bytes  offset 450
-tail alignment                     4 bytes  offset 452
-total                            456 bytes
+active variable-page range        20 bytes  offset 336
+owner domain                      80 bytes  offset 356
+claim group/local cursor           6 bytes  offset 436
+lifecycle + reserved               2 bytes  offset 442
+tail alignment                     4 bytes  offset 444
+total                            448 bytes
 ```
 
 The active array remains at offset zero for a later TLS wrapper. A runtime must
-place different threads' 456-byte states so they do not share writable cache
+place different threads' 448-byte states so they do not share writable cache
 lines; the type itself does not impose universal padding. The state contains
 compact IDs and bitmap/owner state only. No payload or metadata pointer, object
 cache, lock, or atomic object is added to it.
@@ -63,7 +62,7 @@ range can use the lane's established class, anchor, owner, and local-record
 preconditions directly. A non-active or cross-owner pointer uses deterministic
 page-to-descriptor routing and may transition candidate or remote state. The
 explicit-context engine implements direct descriptor routing; the preload
-adapter composes the short active active-return tier tracked in
+adapter composes the short active-return tier tracked in
 [preload.md](preload.md).
 
 Fresh storage is initialized once, registered against a node-pool slot, used by
@@ -131,7 +130,7 @@ otherwise
 ```
 
 The first tier is an optional caller-owned slab mechanism used by the preload
-adapter; the explicit 456-byte `nalloc_thread` engine remains pointer-free. The
+adapter; the explicit 448-byte `nalloc_thread` engine remains pointer-free. The
 second tier is the complete regime-independent route and is not a repair or
 revalidation pass: slab creation active the immutable descriptor before
 publishing the payload allocation. Both tiers leave payload bytes untouched.
@@ -158,8 +157,9 @@ through eight groups, advances its owner-only cursor, and makes at most one
 slab-allocation retry in the newly acquired chunk. A busy metadata commit unit
 or another unavailable shared state is skipped, never polled. VM calls remain
 allowed only inside this cold transaction. At the hard eight-chunk owner
-ceiling, policy may permit sparse fallback; otherwise the engine reports no
-capacity.
+ceiling, production policy permits the existing sparse fallback so published
+free slots are consumed before the engine reports no capacity. Mechanism tests
+retain a disabled-policy case to prove that the choice remains explicit.
 
 The context owns policy values: dense-live thresholds, sparse fallback, and
 claim-attempt budget. Geometry, compact-ID routing, bitmap mutation, slab
@@ -197,9 +197,9 @@ exercise registration and
 automatic first refill, preserve payload bytes across return, reject invalid
 contexts/foreign descriptors/unsupported sizes, allocate every C40 class,
 preflight live close without mutation, quarantine a wrong-owner slab descriptor,
-prove nonblocking close against a paused publisher, grow the one-slot class into
-a second chunk, and compare 5,000 mixed random operations with an independent
-live-address set. The complete 289-test
+prove nonblocking close against a paused publisher, grow the then-one-slot
+largest class into a second chunk, and compare 5,000 mixed random operations
+with an independent live-address set. The complete 289-test
 development, ASan+UBSan, and TSan suites pass. clang-format, dependency-aware
 clang-tidy, dependency-free Release, and MinGW Windows x64 cross-compilation
 also pass.

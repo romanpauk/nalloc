@@ -10,8 +10,9 @@ extern "C" {
 #endif
 
 #define NALLOC_LARGE_RUNTIME_BYTES (sizeof(void *) * (size_t)UINT8_C(3))
-#define NALLOC_LARGE_SLAB_BYTES_MAX ((size_t)UINT32_C(16777216))
+#define NALLOC_LARGE_SLAB_TARGET_BYTES ((size_t)UINT32_C(16777216))
 #define NALLOC_LARGE_CANDIDATE_SCAN_BUDGET UINT8_C(4)
+#define NALLOC_LARGE_FREE_RANGE_CAPACITY UINT8_C(6)
 #define NALLOC_LARGE_ACTIVE_BYTES ((size_t)UINT8_C(20))
 #define NALLOC_LARGE_CONTAINER_POLICY_BYTES NALLOC_CACHE_LINE_BYTES
 
@@ -50,12 +51,14 @@ typedef struct {
 /* Cold owner-only state stored in one otherwise unused external local record.
  * Remote writers never select or modify this cache line. */
 typedef struct {
-  NALLOC_ALIGNAS(64) nalloc_slab_cursor cursor;
-  nalloc_active_ref next_candidate;
+  NALLOC_ALIGNAS(64) nalloc_active_ref next_candidate;
   uint32_t live_count;
   uint32_t generation;
   uint8_t linked;
-  uint8_t reserved[43];
+  uint8_t free_range_count;
+  uint8_t free_range_overflow;
+  uint8_t reserved8;
+  nalloc_slab_cursor free_ranges[NALLOC_LARGE_FREE_RANGE_CAPACITY];
 } nalloc_large_container_policy;
 
 #if defined(__cplusplus)
@@ -66,6 +69,7 @@ static_assert(sizeof(nalloc_large_container_policy) ==
               NALLOC_LARGE_CONTAINER_POLICY_BYTES);
 static_assert(alignof(nalloc_large_container_policy) ==
               NALLOC_CACHE_LINE_BYTES);
+static_assert(offsetof(nalloc_large_container_policy, free_ranges) == 16U);
 #else
 _Static_assert(sizeof(nalloc_large_result) == 2U,
                "large results remain two bytes");
@@ -79,6 +83,8 @@ _Static_assert(sizeof(nalloc_large_container_policy) ==
 _Static_assert(_Alignof(nalloc_large_container_policy) ==
                    NALLOC_CACHE_LINE_BYTES,
                "inactive container policy remains isolated");
+_Static_assert(offsetof(nalloc_large_container_policy, free_ranges) == 16U,
+               "six compact free ranges begin after cold policy state");
 #endif
 
 bool nalloc_large_active_initialize(nalloc_large_active *active);
@@ -107,14 +113,12 @@ static NALLOC_ALWAYS_INLINE bool nalloc_large_allocate_active(
         (uint32_t)(skip_bytes >> runtime->layout->geometry.page_shift);
   }
   const uint32_t remaining = active->cursor.available_slots;
-  if (!NALLOC_LIKELY(skipped_pages <= remaining &&
-                     page_count <= remaining - skipped_pages)) {
+  if (!NALLOC_LIKELY(skipped_pages == 0U && page_count <= remaining)) {
     return false;
   }
-  const nalloc_page_id first =
-      nalloc_page_id_make(active->cursor.next_slot.value + skipped_pages);
+  const nalloc_page_id first = active->cursor.next_slot;
   active->cursor.next_slot.value = first.value + page_count;
-  active->cursor.available_slots = remaining - skipped_pages - page_count;
+  active->cursor.available_slots = remaining - page_count;
   ++active->live_count;
   nalloc_slot_range_descriptor_publish(runtime->layout, first, page_count,
                                        size);
@@ -125,8 +129,8 @@ static NALLOC_ALWAYS_INLINE bool nalloc_large_allocate_active(
 
 NALLOC_NOINLINE nalloc_large_result nalloc_large_allocate_transition(
     const nalloc_large_runtime *runtime, nalloc_owner_token owner,
-    nalloc_large_active *active, uint32_t page_count, size_t size,
-    size_t alignment, uintptr_t *address);
+    nalloc_large_active *active, size_t target_bytes, uint32_t page_count,
+    size_t size, size_t alignment, uintptr_t *address);
 
 #if !defined(__cplusplus)
 static inline void nalloc_large_deallocate_described(

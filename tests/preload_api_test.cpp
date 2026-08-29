@@ -52,7 +52,7 @@ TEST(PreloadApi, ConcurrentFirstUsePublishesOneRuntimeWithoutWaiting) {
   nalloc_free(pointer);
 }
 
-TEST(PreloadApi, LargeSlotBatchBypassesMediumCursor) {
+TEST(PreloadApi, MediumAndLargePolicyRequestsShareSafePageSlots) {
   constexpr std::size_t medium_size = 32769U;
   constexpr std::size_t large_size = 1048577U;
   constexpr std::size_t native_page_alignment = 4096U;

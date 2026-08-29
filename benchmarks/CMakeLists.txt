@@ -65,6 +65,7 @@ target_link_libraries(
 )
 
 if(TARGET nalloc)
+  find_package(Threads REQUIRED)
   add_executable(nalloc_preload_workload preload_workload.c)
   target_compile_definitions(
     nalloc_preload_workload
@@ -72,6 +73,79 @@ if(TARGET nalloc)
   )
   target_link_libraries(
     nalloc_preload_workload
-    PRIVATE nalloc_project_options_c
+    PRIVATE nalloc_project_options_c Threads::Threads
   )
+
+  if(BUILD_TESTING)
+    function(nalloc_add_preload_workload_test name)
+      add_test(
+        NAME ${name}
+        COMMAND
+          ${CMAKE_COMMAND} -E env
+          NALLOC_BENCHMARK_WARMUP_PAIRS=32
+          NALLOC_BENCHMARK_WARMUP_BYTES=1048576
+          $<TARGET_FILE:nalloc_preload_workload> ${ARGN}
+      )
+      set_tests_properties(
+        ${name}
+        PROPERTIES LABELS "preload;benchmark-smoke" TIMEOUT 30
+      )
+    endfunction()
+
+    nalloc_add_preload_workload_test(
+      preload_workload_local_fifo
+      local-fifo 64,256,2048 4 12 1
+    )
+    nalloc_add_preload_workload_test(
+      preload_workload_local_lifo_touch
+      local-lifo-touch 4096,16384 2 8 1
+    )
+    nalloc_add_preload_workload_test(
+      preload_workload_mixed_lifetime
+      mixed-lifetime 64,256,2048,16384 3 16 1
+    )
+    nalloc_add_preload_workload_test(
+      preload_workload_remote_free
+      remote-free 64,256 4 16 2
+    )
+    nalloc_add_preload_workload_test(
+      preload_workload_thread_local
+      thread-local 64,2048 4 16 4
+    )
+    add_test(
+      NAME preload_workload_nalloc_remote_free
+      COMMAND
+        ${CMAKE_COMMAND} -E env
+        NALLOC_BENCHMARK_WARMUP_PAIRS=32
+        NALLOC_BENCHMARK_WARMUP_BYTES=1048576
+        LD_PRELOAD=$<TARGET_FILE:nalloc>
+        $<TARGET_FILE:nalloc_preload_workload> remote-free 64,256 4 16 2
+    )
+    add_test(
+      NAME preload_workload_nalloc_thread_local
+      COMMAND
+        ${CMAKE_COMMAND} -E env
+        NALLOC_BENCHMARK_WARMUP_PAIRS=64
+        NALLOC_BENCHMARK_WARMUP_BYTES=1048576
+        LD_PRELOAD=$<TARGET_FILE:nalloc>
+        $<TARGET_FILE:nalloc_preload_workload> thread-local 64,2048 4 16 8
+    )
+    set_tests_properties(
+      preload_workload_nalloc_remote_free
+      preload_workload_nalloc_thread_local
+      PROPERTIES LABELS "preload;benchmark-smoke" TIMEOUT 30
+    )
+    add_test(
+      NAME preload_workload_rejects_empty_churn
+      COMMAND
+        $<TARGET_FILE:nalloc_preload_workload> mixed-lifetime 64 1 1 1
+    )
+    set_tests_properties(
+      preload_workload_rejects_empty_churn
+      PROPERTIES
+        LABELS "preload;benchmark-smoke"
+        TIMEOUT 30
+        WILL_FAIL TRUE
+    )
+  endif()
 endif()

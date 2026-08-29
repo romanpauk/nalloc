@@ -2,9 +2,10 @@
 
 Date: 2026-08-25
 
-Status: archived exact-page-run Phase 5 checkpoint. Prepared-span abandonment
-is now handled by slab reconciliation as described in
-[medium-slots.md](medium-slots.md), 2026-08-26.
+Status: archived exact-page-run Phase 5 checkpoint. Production medium no longer
+belongs to the ordinary owner arena; its container discovery and reconciliation
+use the shared variable-slot pool described in
+[medium-slots.md](medium-slots.md), 2026-08-29.
 
 ## Boundary
 

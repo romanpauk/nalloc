@@ -2,23 +2,22 @@
 
 Date: 2026-08-26
 
-Status: three-regime allocation/free/calloc/realloc/aligned dispatch with
-cached-slot small and variable-slot medium and large slabs;
+Status: three policy regimes with cached-slot small and one shared variable-slot
+medium/large runtime; retired medium runtime removed;
 metadata-only usable-size lookup, counter-free statistics, and Linux
 normal-signature symbols are integrated
 
 ## Boundary
 
-`nalloc_allocation_runtime` is a 32-byte immutable composition root containing
-only pointers to the existing small, medium, and large runtimes and one
-generated allocation-policy record. Canonical construction proves that all
-three regimes use the same geometry and VM backend and that small and medium
-share the same ordinary-chunk pool. It adds no global, per-thread, per-page, or
-per-allocation state.
+`nalloc_allocation_runtime` is a 24-byte immutable composition root containing
+only pointers to the small runtime, shared variable-page runtime, and generated
+allocation-policy record. Canonical construction proves that both mechanisms
+use the same geometry and VM backend. It adds no global, per-thread, per-page,
+or per-allocation state.
 
-The explicit caller supplies a registered 456-byte `nalloc_thread`: 336 bytes
-of small active/candidate state, an eight-byte medium cursor, a 20-byte large
-variable-slot active/candidate record, the 80-byte stable owner domain, eight
+The explicit caller supplies a registered 448-byte `nalloc_thread`: 336 bytes
+of small active/candidate state, one 20-byte variable-slot active/candidate
+record, the 80-byte stable owner domain, eight
 bytes of bounded claim/lifecycle state, and four bytes of tail alignment. The
 same owner token governs all three slot regimes.
 
@@ -42,8 +41,9 @@ page/class address arithmetic
 
 The class-routed slab helper avoids repeating size-to-class mapping after the
 policy has already selected the aligned class. It is also the mechanism needed
-by a later fixed-class C++ path. Medium and large consume the classified page
-count from active contiguous ranges, regardless of exact request size.
+by a later fixed-class C++ path. Medium and large policy routes consume the
+classified page count from the same active contiguous range, regardless of
+exact request size.
 Insufficient remaining pages, container preparation, and failed small
 allocation use shared out-of-line transitions.
 
@@ -54,10 +54,11 @@ policy/small-slab-active machinery. The validating allocator validates context o
 then calls the same symbol. This is an explicit code-size choice, not an added
 policy layer.
 
-Medium requests reuse the thread's existing ordinary-chunk claim cursor. Large
-requests use generated zones only when a transition needs an aligned backing
-container. Only exhaustion derives and claims a bounded starting extent.
-Shared claim contention is therefore outside the repeated active path.
+All page-slot requests use generated zones only when the shared active cursor
+exhausts. Medium policy supplies its configured ceiling as the next-container
+target; large policy supplies 16 MiB. Only exhaustion derives and claims a
+bounded starting extent. Shared claim contention is therefore outside the
+repeated active path.
 
 The validating boundary validates complete contexts and normalizes size zero to
 one byte. It rejects zero/non-power-of-two alignment and size or alignment

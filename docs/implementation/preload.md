@@ -1,8 +1,7 @@
 # Phase 7 Linux preload bootstrap
 
 Status: constrained `libnalloc.so` with zero-default cached-slot small lanes and
-one slot-range model for medium and variable-slot large allocation,
-2026-08-27
+one shared variable-page-slot model for medium/large policy routes, 2026-08-29
 
 ## Change contract
 
@@ -27,8 +26,8 @@ Mutation and cache-line ownership:
 - The process state and the relaxed thread-slot hint occupy separate cache
   lines. The slot hint pays one RMW per registering thread, never per
   allocation.
-- Each registered thread exclusively mutates 480 bytes of initial-exec TLS:
-  the pointer-free 456-byte `nalloc_thread` state plus one 24-byte active
+- Each registered thread exclusively mutates 472 bytes of initial-exec TLS:
+  the pointer-free 448-byte `nalloc_thread` state plus one 24-byte active
   return lane. Existing isolated remote-return records remain the only shared
   free targets.
 - The process composition root lives in the DSO's private data mapping. Node,
@@ -38,8 +37,8 @@ Mutation and cache-line ownership:
 Input dimensions and production ceilings:
 
 - The first DSO is Linux-only and startup-preload-only.
-- One process runtime is 1,024 bytes on the supported 64-bit ABI. Each thread
-  adds 480 bytes of TLS state.
+- One process runtime is 960 bytes on the supported 64-bit ABI. Each thread
+  adds 472 bytes of TLS state.
 - The 4-KiB G1 bootstrap commits exactly 404 KiB of external allocator
   metadata: the 12-KiB geometry root, 120-KiB node pool, 256-KiB registry
   plane, one 4-KiB registry commit-state page, and 12-KiB large pool. It commits
@@ -57,18 +56,14 @@ Common-path atomics, locks, OS calls, and payload accesses:
   and address arithmetic. It has no lifecycle-state branch, singleton atomic,
   lock, or OS call on a cached hit. Zero-filled unregistered TLS naturally
   fails this attempt and reaches registration out of line.
-- A medium request then compares its page count with one owner-local remaining-
-  range value. On a fit it advances the page-ID cursor, publishes one external
-  slot-range descriptor, and constructs the address. Zero-filled medium state
-  is exhausted without a registration branch; insufficient capacity or first
-  preparation transitions out of line. A medium slot slab consume has no call,
-  atomic, OS operation, or payload access.
-- A large request consumes an exact page-rounded run from one 20-byte
+- Every non-small request consumes an exact page-rounded range from one 20-byte
   owner-local `(next page, remaining pages, container, candidates, live)`
   record. Ordinary alignment needs only the capacity comparison; over-alignment
   adds bounded address rounding. A hit has no zone lookup, atomic, OS call,
-  descriptor validation, or payload access. Exhaustion drains/selects at most
-  four inactive containers before a fallible backing-container/VM transition.
+  descriptor validation, medium/large policy branch, or payload access.
+  Exhaustion drains/selects at most four inactive containers before a fallible
+  backing-container/VM transition. Medium and large policy differ only in the
+  next-container target passed to that transition.
 - Same-owner variable-slot free updates only the start segment's owner bitmap;
   cross-owner free performs one release OR in the separate remote line and
   does not access payload.
@@ -260,7 +255,8 @@ Pinned measurements over five million allocation/free pairs reduced the
 16/32-KiB cases from 567/623 ns to about 20 ns. The 64-byte/batch-1,024 case
 used 165.1 million cycles versus 291.0 million for jemalloc, while the
 4-KiB/batch-16 case used 216.4 million versus 115.2 million for jemalloc.
-Nalloc remains slower for batch 1 and the upper one-slot classes. The result
+At that checkpoint nalloc remained slower for batch 1 and the upper one-slot
+classes. The result
 removes an algorithmic cliff; it does not establish a general lead.
 
 Raw commands, counters, predecessor timings, isolated reorder measurements,
@@ -391,72 +387,104 @@ cheaper; it must not add lifecycle or regime branches to the common hit.
 The complete 320-row counter matrix, commands, scope, and limitations are in
 [`benchmark-results/2026-08-25-preload-size-class-matrix-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-size-class-matrix-wsl2-aarch64.txt).
 
-The final 440-test development, 439-test ASan+UBSan, and 439-test TSan suites
+The subsequent capacity checkpoint removes the generated per-page penalty
+without changing the hot path or structural ceilings. Shapes now hold 64
+objects at 2 KiB and four at 32 KiB. Battery-bounded diagnostics reduce median
+FIFO cost at those endpoints and match jemalloc in a mixed upper-small batch;
+batch-one page-touch runs show no Linux RSS or fault increase from untouched
+prepared pages. Variability is too high for an allocator-wide ranking, and
+Windows commit charge remains an explicit gate. A deterministic sparse-
+lifetime stress exposed owner exhaustion with the wider shapes; production now
+uses its existing transition-only sparse fallback at the hard eight-chunk
+ceiling, so free published slots are consumed before allocation fails. See
+[small-shape-capacity.md](small-shape-capacity.md).
+
+The final 403-test development, 402-test ASan+UBSan, and 402-test TSan suites
 pass. Dependency-aware clang-tidy, clang-format, dependency-free Release,
 MinGW Windows x64, and GCC/Clang Release assembly gates also pass.
 
-## Active medium epoch
+## Upper-small remote transition
 
-The current production checkpoint adds one eight-byte `(next page ID,
-remaining pages)` record after the small active table. The first medium request
-prepares a complete isolated ordinary chunk. Repeated allocations consume any
-classified run length while it fits the contiguous remainder. The hot attempt
-has one capacity branch and no requested-size key, bitmap scan, atomic, OS call,
-or payload access. Same-owner free sets one external returned-start bit; remote
-free performs one isolated release OR. Exhaustion releases an unusable tail,
-drains returned starts, and prepares/selects another range out of line. Zero TLS
-is the naturally exhausted state.
+Cached-slot exhaustion now tries the already published active slab's isolated
+remote-return words before entering general candidate/refill policy. The cold
+helper checks at most four words, acquire-detaches pending returns, merges them
+into owner-local availability, and consumes one slot. This is the same prepared
+epoch principle as the common hit: the active anchor was selected and
+published earlier, so exhaustion should consume data routed to that anchor
+before reconstructing broader policy state.
 
-That checkpoint retained the 432-byte `nalloc_thread` and 456-byte preload TLS
-ceilings. The unified variable-large record adds only 20 bytes, making the
-current ceilings 456 and 480 bytes while keeping the small and medium hot
-offsets unchanged.
-The prior fixed-stride numbers remain historical experiment evidence in
-[span-history.md](span-history.md); they do not measure the variable-slot
-production implementation and must not be used as its result. Equivalent
-Release comparison, hot assembly, `.text`, RSS, fault, and mixed-size evidence
-for the variable-slot implementation remains required. See
-[medium-slots.md](medium-slots.md) and
-[slab.md](slab.md).
+Older-slab discovery remains owner-only and bounded, but advances across known
+immutable slab spans instead of re-probing every interior page descriptor. The
+requested page budget and 4,096-page ceiling are unchanged; physical metadata
+inspections are no greater, while proven cursor coverage may exceed the budget
+by at most 31 pages and can require one inspection for a canonical 32-page
+slab. Remote free remains one release OR and never writes the owner's active or
+local line.
 
-## Variable-run large epoch
+The focused active-return cycle is 23.3 ns versus 93.9 ns through the former
+general transition. An exact Release A/B of the separate-process 32-KiB,
+batch-64 producer/consumer case falls from 252.264 to 129.754 ns/pair. A
+separate current allocator matrix records 112.462 ns/pair for nalloc and
+227.679 ns/pair for jemalloc. These are medians of five short WSL2 AArch64
+samples and establish this workload only.
 
-The current public `malloc` body page-rounds a large request and attempts the
-same slot-range pattern as medium against a distinct 20-byte large record.
-Zero TLS naturally has an exhausted container reference; first use and ordinary
-exhaustion share the out-of-line transition without testing registration state.
-The cached hit consumes exact pages, publishes one external slot-range
-descriptor, and reconstructs the address. Returned holes are not inspected or
-repaired until the active tail cannot satisfy a request.
+The changes add 576 `.text` bytes over the 91,100-byte pre-change DSO. Current
+`.text` is 91,676 bytes; public `malloc`/`free` remain 468/164 bytes, TLS remains
+472 bytes, and `.bss` remains 1,160 bytes. No metadata layout, payload access,
+lock, common-hit atomic, or OS operation changes. A cached remote-free TLS route
+was rejected after measuring slower than arithmetic routing while adding about
+700 `.text` bytes. Full protocol, memory ordering, and raw evidence are in
+[remote-polling.md](remote-polling.md).
 
-The same-owner public free path mirrors medium's exact LIFO case: if the
-described run ends at the active large cursor, it rewinds the cursor and retires
-the external start descriptor immediately. The next identical allocation then
-uses the same active address. Older local returns still publish one ordinary
-returned-start bit, and remote frees still publish one release OR; neither is
-read on an allocation hit.
+## Shared variable-page epoch
 
-The former fixed-slot checkpoint measured a noisy WSL2 batch-one median of
-22.6 ns/pair at 1,048,577 bytes and added 304 TLS bytes. Those results describe
-retired code and are retained only as comparison history. The current record
-adds 20 bytes over the post-medium thread state, and the old fixed-slot/direct
-production APIs, dispatch, tests, and benchmark have been removed. New Release
-assembly, `.text`, latency, RSS, fault, and mixed-size measurements are required
-before accepting the replacement. Historical raw output remains in
-[`2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt).
+The public `malloc` body maps a failed small-class lookup to a page count and
+attempts one 20-byte `(next page, remaining pages, container, candidates,
+live)` record for every request through the 1 GiB ceiling. It does not branch on
+medium versus large before that attempt. Zero TLS naturally has an exhausted
+container reference, so first use and ordinary exhaustion share the out-of-line
+transition without testing registration state.
+
+The active hit consumes exact pages, publishes one external slot-range
+descriptor, and reconstructs the address. If the described range ends at the
+active cursor, same-owner free rewinds it and retires the descriptor. Older
+local returns set one owner-only returned-start bit; remote frees perform one
+release OR. Neither route reads payload, and returned starts are not inspected
+while the validated active tail can satisfy a request.
+
+Policy classification matters only after exhaustion. The default medium route
+passes a 1 MiB target to the common container transition; the large route passes
+16 MiB. The transition raises the target to the request size, selects the
+generated zone, and inspects at most four owner candidates. Inspected misses
+rotate behind one uninspected candidate, so the bounded search advances rather
+than starving reusable containers.
+
+Removing the distinct ordinary-chunk medium state reduces `nalloc_thread` to
+448 bytes and preload TLS to 472 bytes. The former fixed-stride medium,
+fixed-slot large, exact-extent, and isolated-chunk medium results remain
+historical experiment evidence only. Current mechanism, target-sweep, RSS, and
+fairness evidence is in [medium-slots.md](medium-slots.md); reusable primitives
+remain in [slab.md](slab.md).
 
 ## Next performance checkpoints
 
-1. Measure the variable-slot medium epoch against the historical fixed-stride
-   and baseline paths at exact-size, mixed-size, rollover, and returned-hole
-   workloads. Reject it if the extra descriptor store or full-chunk commitment
-   loses the cycles/RSS/fault objective.
-2. Add multithread local scaling and producer/consumer remote-free child
-   workloads, then compare system, jemalloc, mimalloc, and TCMalloc when it is
-   locally available.
-3. Test cached capacity/representation against randomized and realistic size
-   and lifetime distributions; retain a class-specific variant only when both
-   cycles and metadata working set justify it.
+The process-isolated comparison harness now supplies prepared FIFO/LIFO,
+payload-touch, mixed-lifetime, producer/consumer remote-free, and multithread
+local modes plus a fixed system/nalloc/jemalloc/mimalloc/TCMalloc matrix. Its
+contract and metric limitations are in
+[preload-comparison.md](preload-comparison.md). Short smoke runs establish only
+that the matrix executes; the following optimized measurements remain gates.
+
+1. Run the variable-slot medium matrix at exact-size, mixed-size, rollover, and
+   returned-hole boundaries. Reject the policy if descriptor publication or
+   full-chunk commitment loses the combined cycles/RSS/fault objective.
+2. Expand the completed 32-KiB producer/consumer checkpoint to other classes,
+   batch sizes, multithread local scaling, and every locally available
+   allocator, including contention and cache-to-cache counters on capable
+   hardware.
+3. Extend cached capacity/representation evidence with randomized and
+   realistic size and lifetime distributions; retain a class-specific variant
+   only when both cycles and metadata working set justify it.
 4. Measure variable-slot large containers at cached hit, exhaustion, inactive
    reuse, cross-thread return, RSS, and fault boundaries. Compare exact-size
    containers with the current `max(request, 16 MiB)` backing policy and tune

@@ -3,7 +3,6 @@
 
 #include "nalloc/internal/allocation_policy.h"
 #include "nalloc/internal/large_runtime.h"
-#include "nalloc/internal/medium_runtime.h"
 #include "nalloc/internal/retention_policy.h"
 #include "nalloc/internal/small_runtime.h"
 
@@ -11,7 +10,7 @@
 extern "C" {
 #endif
 
-#define NALLOC_ALLOCATION_RUNTIME_BYTES (sizeof(void *) * (size_t)UINT8_C(4))
+#define NALLOC_ALLOCATION_RUNTIME_BYTES (sizeof(void *) * (size_t)UINT8_C(3))
 
 typedef uint8_t nalloc_allocation_outcome;
 
@@ -32,7 +31,6 @@ typedef struct {
  * and backend; small and medium also share one ordinary-chunk pool. */
 typedef struct {
   const nalloc_small_runtime *small;
-  const nalloc_medium_runtime *medium;
   const nalloc_large_runtime *large;
   const nalloc_allocation_policy_record *policy;
 } nalloc_allocation_runtime;
@@ -46,7 +44,7 @@ _Static_assert(sizeof(nalloc_allocation_result) == 2U,
                "allocation results remain compact");
 _Static_assert(sizeof(nalloc_allocation_runtime) ==
                    NALLOC_ALLOCATION_RUNTIME_BYTES,
-               "allocation runtime contains only four immutable pointers");
+               "allocation runtime contains only three immutable pointers");
 #endif
 
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_allocation_runtime_is_canonical(
@@ -81,14 +79,8 @@ nalloc_allocation_allocate_route(const nalloc_allocation_runtime *runtime,
     const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
     return result;
   }
-  if (route.regime == NALLOC_ALLOCATION_MEDIUM &&
-      nalloc_medium_allocate_active(runtime->medium, &thread->medium_active,
-                                    (uint16_t)route.page_count, size,
-                                    address)) {
-    const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
-    return result;
-  }
-  if (route.regime == NALLOC_ALLOCATION_LARGE &&
+  if ((route.regime == NALLOC_ALLOCATION_MEDIUM ||
+       route.regime == NALLOC_ALLOCATION_LARGE) &&
       nalloc_large_allocate_active(runtime->large, &thread->large_active,
                                    route.page_count, size, alignment,
                                    address)) {

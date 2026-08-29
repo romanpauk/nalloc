@@ -27,7 +27,6 @@ add_executable(
   large_runtime_test.cpp
   large_zone_test.cpp
   manifest_plane_test.cpp
-  medium_runtime_test.cpp
   metadata_commit_test.cpp
   metadata_transaction_test.cpp
   node_pool_test.cpp

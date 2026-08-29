@@ -83,108 +83,6 @@ static bool nalloc_statistics_add_slab(
   return true;
 }
 
-static bool nalloc_statistics_mark_coverage(uint64_t coverage[8],
-                                            uint16_t first,
-                                            uint16_t page_count) {
-  if (page_count == 0U || first >= NALLOC_CHUNK_PAGES ||
-      page_count > (uint16_t)(NALLOC_CHUNK_PAGES - first)) {
-    return false;
-  }
-  for (uint16_t page = first; page < (uint16_t)(first + page_count); ++page) {
-    const uint8_t word = (uint8_t)(page / UINT16_C(64));
-    const uint64_t bit = UINT64_C(1) << (page % UINT16_C(64));
-    if ((coverage[word] & bit) != 0U) {
-      return false;
-    }
-    coverage[word] |= bit;
-  }
-  return true;
-}
-
-static bool nalloc_statistics_add_slab_medium(
-    const nalloc_allocation_runtime *runtime, const nalloc_owner_domain *owner,
-    uint8_t entry, const nalloc_chunk_page_bitmap *bitmap,
-    nalloc_chunk_id chunk, nalloc_allocation_owner_statistics *statistics) {
-  nalloc_page_id anchor = nalloc_page_id_invalid();
-  uintptr_t descriptor_address = 0U;
-  nalloc_slab_plane_records records;
-  uint64_t returned_words[NALLOC_SLAB_WORDS];
-  nalloc_slab_drain_summary returned;
-  if (!nalloc_geometry_try_chunk_first_page(&runtime->small->layout->geometry,
-                                            chunk, &anchor) ||
-      !nalloc_geometry_try_descriptor(&runtime->small->layout->geometry, anchor,
-                                      &descriptor_address) ||
-      !nalloc_slab_plane_resolve(runtime->small->layout, anchor, &records) ||
-      !nalloc_owner_token_equal(records.head->owner, owner->arena.owner) ||
-      records.head->generation != owner->arena.entries[entry].generation ||
-      records.head->slot_count != bitmap->valid_page_count ||
-      !nalloc_slab_try_returns_snapshot(records.local, records.remote,
-                                        records.head->slot_count,
-                                        returned_words, &returned) ||
-      returned.overlap || returned.out_of_shape) {
-    return false;
-  }
-  // The isolated entry and canonical group head prove descriptor accessibility.
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  const nalloc_page_descriptor *const descriptors =
-      (const nalloc_page_descriptor *)descriptor_address;
-  // NOLINTEND(performance-no-int-to-ptr)
-  uint64_t coverage[NALLOC_SLAB_WORDS] = {0};
-  for (uint16_t local = 0U; local < bitmap->valid_page_count; ++local) {
-    const nalloc_page_descriptor descriptor = descriptors[local];
-    if (nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_RETAINED) {
-      if (nalloc_statistics_page_is_available(bitmap, local) &&
-          !nalloc_statistics_add(&statistics->ordinary_retained_pages,
-                                 UINT64_C(1))) {
-        return false;
-      }
-      continue;
-    }
-    const nalloc_page_id page = nalloc_page_id_make(anchor.value + local);
-    nalloc_page_descriptor resolved;
-    if (nalloc_page_descriptor_kind(descriptor) !=
-            NALLOC_PAGE_KIND_SLOT_RANGE ||
-        !nalloc_slot_range_descriptor_resolve(runtime->small->layout, page,
-                                              &resolved) ||
-        nalloc_page_descriptor_raw(resolved) !=
-            nalloc_page_descriptor_raw(descriptor)) {
-      return false;
-    }
-    const uint16_t page_count =
-        (uint16_t)nalloc_page_descriptor_slot_range_slot_count(descriptor);
-    const bool pending = (returned_words[local / UINT16_C(64)] &
-                          (UINT64_C(1) << (local % UINT16_C(64)))) != 0U;
-    const uint64_t requested =
-        nalloc_page_descriptor_slot_range_requested_size(descriptor);
-    const uint64_t usable =
-        (uint64_t)page_count * runtime->small->layout->page_size;
-    if (!nalloc_statistics_mark_coverage(coverage, local, page_count) ||
-        !nalloc_chunk_page_bitmap_range_is_allocated(
-            bitmap, nalloc_chunk_page_id_make(local), page_count) ||
-        !nalloc_statistics_add(pending ? &statistics->medium_remote_pending_runs
-                                       : &statistics->medium_live_runs,
-                               UINT64_C(1)) ||
-        (!pending &&
-         (!nalloc_statistics_add(&statistics->medium_live_requested_bytes,
-                                 requested) ||
-          !nalloc_statistics_add(&statistics->medium_live_usable_bytes,
-                                 usable)))) {
-      return false;
-    }
-  }
-  for (uint16_t local = 0U; local < bitmap->valid_page_count; ++local) {
-    const bool covered = (coverage[local / UINT16_C(64)] &
-                          (UINT64_C(1) << (local % UINT16_C(64)))) != 0U;
-    if (covered && nalloc_statistics_page_is_available(bitmap, local)) {
-      return false;
-    }
-  }
-  return nalloc_statistics_add(&statistics->described_payload_pages,
-                               bitmap->valid_page_count) &&
-         nalloc_statistics_add(&statistics->committed_payload_pages,
-                               bitmap->valid_page_count);
-}
-
 static bool nalloc_statistics_add_described_chunk(
     const nalloc_allocation_runtime *runtime, const nalloc_owner_domain *owner,
     const nalloc_chunk_page_bitmap *bitmap, nalloc_chunk_id chunk,
@@ -284,12 +182,9 @@ bool nalloc_allocation_try_owner_statistics_snapshot(
     if (described) {
       const bool isolated = (owner->arena.isolated_chunk_mask &
                              (uint8_t)(UINT8_C(1) << entry)) != 0U;
-      if (!(isolated ? nalloc_statistics_add_slab_medium(
-                           runtime, owner, entry, bitmap,
-                           owner->arena.entries[entry].chunk, &candidate)
-                     : nalloc_statistics_add_described_chunk(
-                           runtime, owner, bitmap,
-                           owner->arena.entries[entry].chunk, &candidate))) {
+      if (isolated || !nalloc_statistics_add_described_chunk(
+                          runtime, owner, bitmap,
+                          owner->arena.entries[entry].chunk, &candidate)) {
         return false;
       }
     } else if (!nalloc_statistics_add(

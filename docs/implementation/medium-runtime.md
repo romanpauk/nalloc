@@ -2,9 +2,10 @@
 
 Date: 2026-08-25
 
-Status: archived exact-page-range Phase 5 checkpoint. Its allocator policy and
-runtime entry points were removed after production medium converged on the shared slab
-variable spans, 2026-08-26.
+Status: archived exact-page-range Phase 5 checkpoint. Its allocator policy,
+ordinary-chunk variable-slot successor, runtime entry points, TLS state, tests,
+and benchmarks are removed; production medium now uses the generated-zone
+variable-slot runtime, 2026-08-29.
 
 The mechanisms below remain historical evidence for the generic page arena,
 run head, descriptor span, and returned-run components. They are not a second

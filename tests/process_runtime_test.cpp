@@ -117,6 +117,11 @@ protected:
 TEST_F(ProcessRuntimePlatform, ComposesAndReleasesEveryAllocationRegime) {
   require_runtime();
   ASSERT_TRUE(nalloc_process_runtime_is_ready(&runtime_));
+  for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
+    const nalloc_small_slab_density_policy policy = runtime_.density[value];
+    EXPECT_TRUE(policy.allow_sparse_fallback);
+    EXPECT_EQ(policy.reserved, 0U);
+  }
   ASSERT_TRUE(nalloc_thread_initialize(&thread_));
   ASSERT_EQ(nalloc_thread_register(&runtime_.small, 0U, &thread_).outcome,
             NALLOC_SMALL_OK);

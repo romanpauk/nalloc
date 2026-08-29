@@ -1,6 +1,5 @@
 #include "nalloc/internal/small_runtime.h"
 
-#include "nalloc/internal/medium_runtime.h"
 #include "nalloc/internal/owner_recovery.h"
 #include "nalloc/internal/registry_plane.h"
 
@@ -111,7 +110,6 @@ bool nalloc_thread_initialize(nalloc_thread *thread) {
       !nalloc_owner_domain_initialize(&thread->domain)) {
     return false;
   }
-  thread->medium_active = (nalloc_slab_cursor){0};
   thread->next_group = 0U;
   thread->next_local = 0U;
   thread->state = NALLOC_THREAD_INACTIVE;
@@ -134,10 +132,6 @@ nalloc_small_active_is_empty(const nalloc_small_slab_active_table *active) {
       active->by_class[NALLOC_SMALL_SLAB_ACTIVE_SENTINEL_CLASS]);
 }
 
-static bool nalloc_medium_active_is_empty(const nalloc_slab_cursor *active) {
-  return active != NULL && active->available_slots == 0U;
-}
-
 static bool nalloc_large_active_is_empty(const nalloc_large_active *active) {
   return active != NULL && nalloc_active_ref_is_exhausted(active->container) &&
          nalloc_active_ref_is_exhausted(active->candidate_head) &&
@@ -155,47 +149,6 @@ nalloc_thread_large_active_is_canonical(const nalloc_small_runtime *runtime,
              runtime->large, thread->domain.arena.owner, &thread->large_active);
 }
 
-static bool
-nalloc_medium_active_is_canonical(const nalloc_small_runtime *runtime,
-                                  const nalloc_thread *thread) {
-  if (nalloc_medium_active_is_empty(&thread->medium_active)) {
-    return true;
-  }
-  if (!nalloc_page_id_is_valid(thread->medium_active.next_slot) ||
-      thread->state != NALLOC_THREAD_REGISTERED) {
-    return false;
-  }
-  const nalloc_chunk_id chunk =
-      nalloc_geometry_chunk_id(thread->medium_active.next_slot);
-  const nalloc_page_id anchor =
-      nalloc_page_id_make(chunk.value << NALLOC_CHUNK_PAGE_SHIFT);
-  uint8_t entry = 0U;
-  nalloc_slab_plane_records records;
-  return nalloc_page_arena_try_isolated_entry(&thread->domain.arena, chunk,
-                                              &entry) &&
-         nalloc_slab_plane_resolve(runtime->layout, anchor, &records) &&
-         nalloc_owner_token_equal(records.head->owner,
-                                  thread->domain.arena.owner) &&
-         records.head->generation ==
-             thread->domain.arena.entries[entry].generation &&
-         records.head->slot_count <= NALLOC_CHUNK_PAGES &&
-         thread->medium_active.next_slot.value >= anchor.value &&
-         thread->medium_active.next_slot.value - anchor.value <=
-             records.head->slot_count &&
-         thread->medium_active.available_slots <=
-             records.head->slot_count -
-                 (thread->medium_active.next_slot.value - anchor.value) &&
-         nalloc_slot_range_is_retained(runtime->layout,
-                                       thread->medium_active.next_slot,
-                                       thread->medium_active.available_slots) &&
-         nalloc_page_arena_reserved_range_is_canonical(
-             &thread->domain.arena, runtime->layout,
-             thread->medium_active.next_slot,
-             (uint16_t)thread->medium_active.available_slots) &&
-         nalloc_geometry_chunk_id(anchor).value <
-             runtime->layout->ordinary_chunk_count;
-}
-
 bool nalloc_thread_is_canonical(const nalloc_small_runtime *runtime,
                                 const nalloc_thread *thread) {
   nalloc_node_pool_components components;
@@ -206,7 +159,6 @@ bool nalloc_thread_is_canonical(const nalloc_small_runtime *runtime,
       thread->next_local >= NALLOC_CHUNK_CLAIM_CAPACITY ||
       !nalloc_small_slab_active_table_is_canonical(&thread->active,
                                                    runtime->layout) ||
-      !nalloc_medium_active_is_canonical(runtime, thread) ||
       !nalloc_thread_large_active_is_canonical(runtime, thread) ||
       !nalloc_owner_domain_is_canonical(&thread->domain, runtime->pool,
                                         runtime->layout)) {
@@ -215,7 +167,6 @@ bool nalloc_thread_is_canonical(const nalloc_small_runtime *runtime,
   if (thread->state == NALLOC_THREAD_INACTIVE) {
     return !nalloc_owner_domain_is_registered(&thread->domain) &&
            nalloc_small_active_is_empty(&thread->active) &&
-           nalloc_medium_active_is_empty(&thread->medium_active) &&
            nalloc_large_active_is_empty(&thread->large_active);
   }
   return thread->state == NALLOC_THREAD_REGISTERED &&
@@ -435,32 +386,6 @@ nalloc_small_preflight_close(const nalloc_small_runtime *runtime,
 }
 
 static nalloc_small_result
-nalloc_small_reconcile_medium_owner(const nalloc_small_runtime *runtime,
-                                    nalloc_thread *thread) {
-  const nalloc_medium_runtime medium = {
-      runtime->layout, runtime->pool, runtime->backend,
-      runtime->claim_attempt_budget, runtime->reserved};
-  bool has_live = false;
-  const nalloc_medium_result reconciled = nalloc_medium_reconcile_owner(
-      &medium, &thread->domain, &thread->medium_active, &has_live);
-  switch (reconciled.outcome) {
-  case NALLOC_MEDIUM_OK:
-    return nalloc_small_result_make(has_live ? NALLOC_SMALL_NOT_EMPTY
-                                             : NALLOC_SMALL_OK,
-                                    reconciled.operation_status);
-  case NALLOC_MEDIUM_RETRYABLE:
-    return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE,
-                                    reconciled.operation_status);
-  case NALLOC_MEDIUM_QUARANTINED:
-    return nalloc_small_result_make(NALLOC_SMALL_QUARANTINED,
-                                    reconciled.operation_status);
-  default:
-    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
-                                    reconciled.operation_status);
-  }
-}
-
-static nalloc_small_result
 nalloc_small_reconcile_large_owner(const nalloc_small_runtime *runtime,
                                    nalloc_thread *thread) {
   if (runtime->large == NULL) {
@@ -539,10 +464,6 @@ nalloc_small_result nalloc_thread_close(const nalloc_small_runtime *runtime,
   }
   nalloc_small_result result =
       nalloc_small_reconcile_large_owner(runtime, thread);
-  if (result.outcome != NALLOC_SMALL_OK) {
-    return result;
-  }
-  result = nalloc_small_reconcile_medium_owner(runtime, thread);
   if (result.outcome != NALLOC_SMALL_OK) {
     return result;
   }
@@ -751,31 +672,6 @@ nalloc_small_reaper_quarantine(const nalloc_geometry_layout *layout,
 }
 
 static nalloc_small_result
-nalloc_small_reaper_reconcile_medium(const nalloc_small_runtime *runtime,
-                                     nalloc_small_reaper *reaper,
-                                     bool *has_live) {
-  const nalloc_medium_runtime medium = {
-      runtime->layout, runtime->pool, runtime->backend,
-      runtime->claim_attempt_budget, runtime->reserved};
-  const nalloc_medium_result reconciled =
-      nalloc_medium_reconcile_abandoned(&medium, &reaper->domain, has_live);
-  switch (reconciled.outcome) {
-  case NALLOC_MEDIUM_OK:
-    return nalloc_small_result_make(NALLOC_SMALL_OK,
-                                    reconciled.operation_status);
-  case NALLOC_MEDIUM_RETRYABLE:
-    return nalloc_small_result_make(NALLOC_SMALL_RETRYABLE,
-                                    reconciled.operation_status);
-  case NALLOC_MEDIUM_QUARANTINED:
-    return nalloc_small_reaper_quarantine(runtime->layout,
-                                          reaper->domain.arena.owner);
-  default:
-    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
-                                    reconciled.operation_status);
-  }
-}
-
-static nalloc_small_result
 nalloc_small_reaper_reconcile_large(const nalloc_small_runtime *runtime,
                                     nalloc_small_reaper *reaper,
                                     bool *has_live) {
@@ -870,13 +766,6 @@ nalloc_small_reaper_try_reclaim(const nalloc_small_runtime *runtime,
                                                 reaper->domain.arena.owner)
                : result;
   }
-  bool has_live_medium = false;
-  result =
-      nalloc_small_reaper_reconcile_medium(runtime, reaper, &has_live_medium);
-  if (result.outcome != NALLOC_SMALL_OK) {
-    return result;
-  }
-  has_live = has_live || has_live_medium;
   bool has_live_large = false;
   result =
       nalloc_small_reaper_reconcile_large(runtime, reaper, &has_live_large);

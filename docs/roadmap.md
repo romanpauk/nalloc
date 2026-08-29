@@ -1,28 +1,35 @@
 # nalloc implementation roadmap
 
 Status: constrained Phase 7 Linux `libnalloc.so` preload checkpoint with
-cached-slot small and the variable-page-range medium/large consolidation implemented;
-allocator-wide comparison, loader/TLS compatibility, and Phase 6 scheduling
-remain, 2026-08-28
+cached-slot small, variable-page-range medium/large consolidation, and the
+process-isolated local/remote/scaling/RSS comparison harness implemented;
+allocator-wide measurements, loader/TLS compatibility, and Phase 6 scheduling
+remain, 2026-08-29
 
-Current boundary: production medium and large consume exact variable slot ranges
-from the shared slot-range mechanism. Generated zones remain only a cold
-lock-free source of bounded backing containers; they
-are not allocation-size slots. The former fixed-slot prepared-large path and
-its direct exact-extent fallback are retired together rather than retained as
-two production lifecycles. The historical exact-page-range allocator,
-per-allocation run head,
-registry return queue/publisher leases, and fixed-stride span prototype
-have been removed from source, tests, and benchmark targets. Generic page-range
-bitmaps remain because the current slab transition uses them. Historical
-phase descriptions and raw results below remain chronological evidence, not an
-inventory of compiled mechanisms.
+Current boundary: production medium and large policy routes consume exact
+variable page-slot ranges from one 20-byte active/candidate state and one
+container transition/reclamation mechanism. Generated zones are the cold
+lock-free source of bounded backing containers, not allocation-size slots.
+Default exhaustion targets are 1 MiB for the medium policy route and 16 MiB for
+the large route; an active container may serve either. The ordinary-chunk
+medium runtime, its separate eight-byte TLS cursor, fixed-slot large path,
+direct exact-extent fallback, per-allocation run head, registry return queue,
+and fixed-stride prototype are absent from production, tests, and benchmarks.
+Historical phase descriptions and raw results below remain chronological
+evidence, not an inventory of compiled mechanisms.
 
-Same-owner LIFO free now rewinds both medium and large active cursors. The large
-case removes the batch-one transition cliff without changing allocation: older
-local runs remain queued in owner-only returned-start bits and remote writers
-still perform one release OR. Non-LIFO rollover, remote/scaling, RSS, and fault
-workloads remain the next performance gate.
+Same-owner LIFO free rewinds the one shared variable-slot active cursor. Older
+local ranges remain queued in owner-only returned-start bits and remote writers
+still perform one release OR. At exhaustion, the owner coalesces at most six
+exact free ranges in the existing container-policy line and publishes one
+best-fit range as the next active cursor. Prepared non-LIFO, remote/scaling,
+mixed-lifetime, RSS, and fault workloads now exist; optimized repeated results
+against the available comparison allocators remain the next performance gate.
+For upper-small slabs, active exhaustion now consumes isolated remote words
+directly and owner polling skips the known remainder of immutable slab spans.
+The focused 32-KiB producer/consumer median is 112.462 ns/pair versus 227.679
+for jemalloc in the same short comparison; broader remote/scaling evidence is
+still required.
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -71,7 +78,7 @@ small-runtime engine now composes that table with the owner domain, bounded
 chunk refill, generic local-free routing, and
 complete close in a then-exact 432-byte owner-thread state. The retired
 fixed-slot large table temporarily grew that historical state to 736
-bytes; the current variable-slot composition is 456 bytes. Normal-signature C
+bytes; the current unified variable-slot composition is 448 bytes. Normal-signature C
 allocation symbols, implicit process bootstrap, and TLS placement were
 deliberately deferred to Phase 7 so validation executables could not interpose
 themselves; the constrained Phase 7 target remains isolated below.
@@ -622,53 +629,60 @@ grow+shrink pairs measure 214--557 ns with GCC and 228--584 ns with Clang over
 9-to-256-page samples. See
 [implementation/medium-runtime.md](implementation/medium-runtime.md).
 
-The preload comparison establishes that correct per-allocation medium and
-large transactions cannot be the repeated public path. The production medium
-redesign now uses the shared slab contract with native pages as variable
-slots: one eight-byte cursor consumes differently sized slot ranges from an
-active isolated chunk until capacity fails. It has no exact-size key, so a
-mixed 9/17/33-page sequence uses the same epoch while aggregate capacity fits.
-Same-owner LIFO free immediately rewinds the active cursor, while non-LIFO free
-sets one returned-start bit; remote free is one release OR. Drain reconstructs
-length from the external slot-range descriptor. Isolation is preserved in owner
-manifests across abandonment/adoption, and fully committed isolated chunks
-have a dedicated huge-page advice hook. See
-[implementation/slab.md](implementation/slab.md) and
-[implementation/medium-slots.md](implementation/medium-slots.md).
+The preload comparison establishes that the ordinary-chunk medium transition
+cannot be the repeated public path: mixed FIFO measured about 1,772 ns/pair
+against about 399 ns/pair for jemalloc. Medium and large policy routes now use
+the same 20-byte variable-page active/candidate state, returned-start segments,
+descriptor resolver, and container reclamation. The most-recent same-owner free
+rewinds the shared cursor; older local ranges set owner-only returned starts;
+remote free is one release OR without payload access. Transition inspects at
+most four inactive containers. A miss rotates the inspected prefix behind one
+uninspected candidate, fixing the prior bounded-prefix starvation without
+increasing the scan budget or metadata.
 
-The same source-level slab contract now backs small cached slots and
-variable-slot medium and large ranges. Representation remains specialized:
-small does not pay for a 512-bit page-return map, and medium does not pay for a
-large-container policy record. Large uses one 20-byte active/candidate state,
-one returned-start segment per 2-MiB chunk, and exact slot-range descriptors. A
-transition drains or inspects at most four inactive containers before another
-fallible preparation. The most-recent same-owner free rewinds the active cursor;
-older local slot ranges remain owner-only returned starts, and remote free is one
-release OR without payload access. The direct exact-extent and fixed-slot
-lifecycles are removed. Batch-one 1-MiB+1 and 2-MiB results now beat the
-same-session system, jemalloc, and mimalloc medians; this is a focused mechanism
-result, not an allocator-wide claim. The next gate is non-LIFO rollover and
-batch-transition assembly, complete `libnalloc.so` comparison, and
-RSS/fault/contention evidence for the 16-MiB default container policy. See
-[`benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt`](../benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt).
+Container target is explicit policy input rather than a second mechanism. The
+default medium route requests a 1 MiB container and the large route retains its
+16 MiB target. Short Release diagnostics measured roughly 73 ns/pair for mixed
+medium FIFO and 387 ns/pair for the mixed-lifetime run shape at the 1 MiB target;
+the latter retained about 10.8 MiB for 4 MiB live. A 16 MiB target was faster
+but retained about 51 MiB, and a 512 KiB target was not robust under the current
+bounded candidate policy. These battery-powered WSL2 results select the current
+architecture but are not stable allocator-wide rankings. See
+[implementation/slab.md](implementation/slab.md),
+[implementation/medium-slots.md](implementation/medium-slots.md), and the raw
+`2026-08-29-variable-slot-*` records.
 
-Production medium no longer retains the exact-page-range allocator as a hidden
-availability fallback. Its allocation, returned-run handoff, in-place resize,
-deallocation policy, run-head/plane storage, registry queue, and their focused
-tests and benchmarks were removed. Generic page-range bitmap allocation remains
-an active slab transition mechanism. The first deletion reduced GCC Release `medium_runtime.c`
-`.text` from 10,188 to 5,528 bytes and `libnalloc.so` `.text` from 102,236 to
-97,564 bytes. Deleting the remaining exact-run head/plane/queue and publisher
-lease code reduced the final DSO to 91,356 `.text` bytes (10,880 bytes below
-the 102,236-byte pre-consolidation artifact). The active slot allocation plus
-generic free median is 3.21--3.29 ns across 32 KiB through 1 MiB on the pinned
-WSL2 AArch64 host. Production medium now has
-one consume/return mechanism and reports unavailable if no bounded active slab
-can be established.
+The retired `medium_runtime.c`, its eight-byte TLS cursor, owner-isolated chunk
+policy, deallocation resolver, reconciliation, focused tests, and benchmark
+entry points are removed. `nalloc_thread` consequently shrinks from 456 to 448
+bytes, preload TLS from 480 to 472 bytes, the immutable allocation composition
+from four pointers to three, and the process composition from 1,024 to 960
+bytes. Exact optimized `.text` deltas and hot assembly are acceptance evidence
+for this slice rather than inferred from the source deletion.
+
+The optimized GCC shared object records 91,100 `.text` bytes, 472 `.tbss`
+bytes, and 1,160 `.bss` bytes, versus 97,244/480/1,224 immediately before the
+consolidation. Public `malloc` shrinks from 660 to 468 bytes and has no
+medium/large branch before its shared active attempt; `free` remains 164 bytes.
+The bounded three-repetition Release diagnostic records medium mixed-FIFO,
+mixed-lifetime, and 2-MiB/batch-4 medians of 72.585, 254.206, and 57.421
+ns/pair, respectively. See
+[`2026-08-29-unified-variable-slot-current-wsl2-aarch64.txt`](../benchmark-results/2026-08-29-unified-variable-slot-current-wsl2-aarch64.txt).
+
+Bounded returned-range reuse is now implemented without growing the 64-byte
+container-policy record or any TLS/global metadata. Six compact ranges are
+coalesced and best-fit selected only at cursor exhaustion; overflow retains the
+largest tracked ranges and complete empty recovery remains exact. A focused
+five-repetition Release comparison reduces the mixed-lifetime nalloc RSS delta
+from 9,484 to 5,468 KiB for 3,968 KiB live (-42.3%) while recording a 241.766
+ns/pair median versus jemalloc's 375.845. The optimized DSO adds 960 `.text`
+bytes and leaves public `malloc`, `free`, `.tbss`, and `.bss` unchanged. See
+[`2026-08-29-returned-range-failure-atomic-final-wsl2-aarch64.txt`](../benchmark-results/2026-08-29-returned-range-failure-atomic-final-wsl2-aarch64.txt).
 
 Counter-free statistics complete the Phase 5 inspection boundary. The
-128-byte owner output scans at most eight chunks and the 96-byte large output
-scans the fixed partition's generated extent capacity. Remote returns are
+96-byte owner output scans at most eight ordinary chunks and the 96-byte
+variable-slot output scans the fixed zone partition's generated extent
+capacity. Remote returns are
 reported separately from live allocations; committed physical state is not
 guessed for quarantined or unresolved units. The current G1 one-chunk owner
 scan measures 1.28--1.34 microseconds and its complete 112-group/24,004-extent
@@ -717,7 +731,9 @@ layout grows. See
 - Pressure/purge/reuse and huge-page hole cases.
 - Report object/page/RSS fragmentation with absolute values.
 - Improve target sparse-survivor RSS/page density within a recorded throughput
-  budget.
+  budget. Bounded variable-slot returned-range reuse completes the first
+  measured step; automatic retention pressure and broader lifetime shapes
+  remain.
 - Avoid pathological discard/refault loops and bound metadata RSS under churn.
 
 The initial immediate-reuse, reuse-delay, phase-change, huge-page-hole,
@@ -746,13 +762,13 @@ malloc/free overhead.
 
 ## 10. Phase 7: interposition and C++
 
-Status: constrained Linux C preload and separate-process local workload are
-implemented; measured C fast-path optimization is active before general
-interposition compatibility and C++.
+Status: constrained Linux C preload and separate-process local, remote-free,
+mixed-lifetime, and scaling workloads are implemented; measured C fast-path
+optimization is active before general interposition compatibility and C++.
 
 The exact `libnalloc.so` target exports prefixed and normal malloc-family names
-from one implementation, bootstraps a 1,024-byte process composition root
-without public allocation, and registers the 456-byte owner state in
+from one implementation, bootstraps a 960-byte process composition root
+without public allocation, and registers the 448-byte owner state in
 initial-exec TLS beside a 24-byte bound return lane. Singleton publication
 is one-writer release/acquire; a
 contender never spins, while a registered thread performs no singleton atomic
@@ -785,10 +801,38 @@ and jemalloc cycle totals. An all-C40 follow-up separates the hit from refill
 policy: nalloc wins all 40 batch-1 class-boundary cases against the best measured
 alternative, but only one of 40 batch-16 cases. The first transition cliff is
 at the 2,048-byte class with 12 slots per slab, and one-slot classes at 16 KiB
-and above also lose to the system allocator and mimalloc. The next performance
-checkpoint is therefore upper-class prepared capacity/refill by slab-shape
-band, with no added common-hit branch, followed by multithread local/remote and
-randomized workloads. Compatibility checkpoints follow the loop.
+and above also lose to the system allocator and mimalloc. The first upper-class
+capacity checkpoint is now implemented: removing the generator's page penalty
+raises the 2-KiB class to 64 slots and the 32-KiB class to four while retaining
+the existing 32-page/128-KiB ceiling and adding no common-hit instruction.
+Focused diagnostics improve both cliffs and a mixed upper-small batch, with no
+Linux RSS/fault or production footprint delta. Production also enables the
+existing hard-capacity sparse fallback: dense allocation remains preferred
+while the arena can grow, but a full eight-chunk owner consumes already-
+published sparse free slots before failing. Quiet-host C40, Windows commit-
+charge, multithread local/remote, and broader randomized workloads remain
+gates. See
+[implementation/small-shape-capacity.md](implementation/small-shape-capacity.md).
+
+The upper-small remote transition now drains and consumes the already
+published active slab before general policy, while non-active polling advances
+over validated immutable slab spans instead of inspecting each interior page.
+An exact 32-KiB producer/consumer A/B falls from 252.264 to 129.754 ns/pair;
+the current same-session allocator matrix records 112.462 ns/pair for nalloc
+and 227.679 for jemalloc. Public `malloc`/`free`, TLS, `.bss`, and remote-writer
+cost are unchanged; the two cold mechanisms add 576 bytes of DSO `.text`. See
+[implementation/remote-polling.md](implementation/remote-polling.md).
+
+The comparison workload now prepares single/mixed sizes and churn indices
+before timing, records timed faults plus initial/pre-timed/post-timed/cleanup
+RSS, and executes local FIFO/LIFO, page-touch, producer/consumer, independent-
+thread, and sparse-lifetime phases. A shell driver keeps the controller on the
+system allocator and launches a fresh child for each allocator/sample, with a
+fixed small/medium/large matrix and explicit competitor discovery. This closes
+the workload-infrastructure item, not the evidence item: quick samples are
+functional checks, and the optimized repeated matrix, counter capture, and
+analysis remain required. See
+[implementation/preload-comparison.md](implementation/preload-comparison.md).
 
 ### Deliverables
 
@@ -933,7 +977,8 @@ flags, allocator revision, affinity, page size, and THP state.
     owner-domain registration/final close now consume it without fixtures.
 14. **Active remote return:** immutable descriptor routing, one release bitmap
     RMW, exhaustion-triggered owner drain, routed small-runtime free, bounded
-    non-active polling, and final close drain are implemented without new
+    non-active polling, direct active drain-and-consume, immutable slab-span
+    cursor advancement, and final close drain are implemented without new
     persistent metadata. Stable-domain abandonment, range-aware one-winner
     reaping, live reabandonment, exact-empty slab/chunk retirement, final remote
     return progress, and resumable close use an 88-byte caller-owned cold
@@ -966,7 +1011,8 @@ flags, allocator revision, affinity, page size, and THP state.
     fixed-slot/direct implementation, APIs, dispatch, tests, and benchmark were
     removed. Focused correctness, GCC/Clang Release assembly and `.text`,
     focused ASan/UBSan and TSan, dependency-free GCC, and Windows x64 gates
-    pass. RSS/fault, mixed-lifetime, scaling, TCMalloc, complete sanitizer, and
+    pass, including the complete 402-test sanitizer suites. Longer powered
+    RSS/fault and mixed-lifetime measurements, scaling, TCMalloc, and
     remote-contention gates remain.
 
 Only the dedicated Phase 7 shared target introduces public malloc

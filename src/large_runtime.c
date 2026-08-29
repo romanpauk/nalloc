@@ -294,6 +294,165 @@ static uint16_t nalloc_large_container_segment_pages(uint32_t container_pages,
                                         : (uint16_t)NALLOC_CHUNK_PAGES;
 }
 
+static bool nalloc_large_free_range_is_bounded(nalloc_page_id container,
+                                               uint32_t container_pages,
+                                               nalloc_slab_cursor range) {
+  if (range.available_slots == 0U || range.next_slot.value < container.value) {
+    return false;
+  }
+  const uint32_t offset = range.next_slot.value - container.value;
+  return offset <= container_pages &&
+         range.available_slots <= container_pages - offset;
+}
+
+static bool nalloc_large_free_ranges_are_canonical(
+    const nalloc_large_container_policy *policy, nalloc_page_id container,
+    uint32_t container_pages) {
+  if (policy->free_range_count > NALLOC_LARGE_FREE_RANGE_CAPACITY ||
+      policy->free_range_overflow > UINT8_C(1)) {
+    return false;
+  }
+  for (uint8_t index = 0U; index < policy->free_range_count; ++index) {
+    if (!nalloc_large_free_range_is_bounded(container, container_pages,
+                                            policy->free_ranges[index])) {
+      return false;
+    }
+  }
+  for (uint8_t index = 0U; index < policy->free_range_count; ++index) {
+    const nalloc_slab_cursor current = policy->free_ranges[index];
+    const uint32_t current_first = current.next_slot.value - container.value;
+    const uint32_t current_end = current_first + current.available_slots;
+    for (uint8_t other = (uint8_t)(index + UINT8_C(1));
+         other < policy->free_range_count; ++other) {
+      const nalloc_slab_cursor candidate = policy->free_ranges[other];
+      const uint32_t candidate_first =
+          candidate.next_slot.value - container.value;
+      const uint32_t candidate_end =
+          candidate_first + candidate.available_slots;
+      if (current_first <= candidate_end && candidate_first <= current_end) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+// Owner-only bounded cache. Capacity overflow retains the largest reusable
+// ranges; omitted logical holes remain recoverable when the container empties.
+// The transition established a canonical cache before this bounded mutation.
+static bool nalloc_large_free_range_add(nalloc_large_container_policy *policy,
+                                        nalloc_page_id container,
+                                        uint32_t container_pages,
+                                        nalloc_slab_cursor range) {
+  if (!nalloc_large_free_range_is_bounded(container, container_pages, range)) {
+    return false;
+  }
+
+  uint32_t first = range.next_slot.value - container.value;
+  uint32_t end = first + range.available_slots;
+  for (uint8_t index = 0U; index < policy->free_range_count; ++index) {
+    const nalloc_slab_cursor current = policy->free_ranges[index];
+    const uint32_t current_first = current.next_slot.value - container.value;
+    const uint32_t current_end = current_first + current.available_slots;
+    if (first < current_end && current_first < end) {
+      return false;
+    }
+    if (end == current_first) {
+      end = current_end;
+    } else if (current_end == first) {
+      first = current_first;
+    }
+  }
+
+  uint8_t index = 0U;
+  while (index < policy->free_range_count) {
+    const nalloc_slab_cursor current = policy->free_ranges[index];
+    const uint32_t current_first = current.next_slot.value - container.value;
+    const uint32_t current_end = current_first + current.available_slots;
+    if (first <= current_first && current_end <= end) {
+      --policy->free_range_count;
+      policy->free_ranges[index] =
+          policy->free_ranges[policy->free_range_count];
+      continue;
+    }
+    ++index;
+  }
+
+  const nalloc_slab_cursor merged = {
+      nalloc_page_id_make(container.value + first), end - first};
+  if (policy->free_range_count < NALLOC_LARGE_FREE_RANGE_CAPACITY) {
+    policy->free_ranges[policy->free_range_count++] = merged;
+    return true;
+  }
+
+  policy->free_range_overflow = UINT8_C(1);
+  uint8_t smallest = 0U;
+  for (index = UINT8_C(1); index < policy->free_range_count; ++index) {
+    if (policy->free_ranges[index].available_slots <
+        policy->free_ranges[smallest].available_slots) {
+      smallest = index;
+    }
+  }
+  if (merged.available_slots > policy->free_ranges[smallest].available_slots) {
+    policy->free_ranges[smallest] = merged;
+  }
+  return true;
+}
+
+static void
+nalloc_large_free_ranges_reset(nalloc_large_container_policy *policy,
+                               nalloc_page_id container,
+                               uint32_t container_pages) {
+  policy->free_range_count = UINT8_C(1);
+  policy->free_range_overflow = 0U;
+  policy->free_ranges[0] = (nalloc_slab_cursor){container, container_pages};
+}
+
+static bool nalloc_large_free_range_take(const nalloc_large_runtime *runtime,
+                                         nalloc_large_container_policy *policy,
+                                         uint32_t page_count, size_t alignment,
+                                         nalloc_slab_cursor *selected) {
+  uint8_t best = UINT8_MAX;
+  uint32_t best_skip = 0U;
+  uint32_t best_waste = UINT32_MAX;
+  for (uint8_t index = 0U; index < policy->free_range_count; ++index) {
+    const nalloc_slab_cursor range = policy->free_ranges[index];
+    const uintptr_t next = nalloc_geometry_page_address(
+        &runtime->layout->geometry, range.next_slot);
+    uint32_t skipped = 0U;
+    if (alignment > NALLOC_LARGE_ZONE_PAGE_BYTES) {
+      const uintptr_t mask = (uintptr_t)alignment - (uintptr_t)1U;
+      const uintptr_t skip_bytes = ((uintptr_t)0U - next) & mask;
+      skipped = (uint32_t)(skip_bytes >> runtime->layout->geometry.page_shift);
+    }
+    if (skipped > range.available_slots ||
+        page_count > range.available_slots - skipped) {
+      continue;
+    }
+    const uint32_t waste = range.available_slots - skipped - page_count;
+    if (best == UINT8_MAX || waste < best_waste) {
+      best = index;
+      best_skip = skipped;
+      best_waste = waste;
+    }
+  }
+  if (best == UINT8_MAX) {
+    return false;
+  }
+
+  const nalloc_slab_cursor range = policy->free_ranges[best];
+  --policy->free_range_count;
+  policy->free_ranges[best] = policy->free_ranges[policy->free_range_count];
+  if (best_skip != 0U) {
+    policy->free_ranges[policy->free_range_count++] =
+        (nalloc_slab_cursor){range.next_slot, best_skip};
+  }
+  *selected = (nalloc_slab_cursor){
+      nalloc_page_id_make(range.next_slot.value + best_skip),
+      range.available_slots - best_skip};
+  return true;
+}
+
 bool nalloc_large_active_initialize(nalloc_large_active *active) {
   if (active == NULL) {
     return false;
@@ -345,13 +504,32 @@ bool nalloc_large_active_is_canonical(const nalloc_large_runtime *runtime,
   const nalloc_large_zone_record *const zone =
       nalloc_large_zone_record_for(fields.zone);
   const uint32_t container_pages = zone->usable_pages;
-  const uint32_t offset = active->cursor.next_slot.value - container.value;
   const nalloc_large_container_policy *const policy =
       nalloc_large_container_policy_record(runtime, container);
+  if (active->cursor.next_slot.value < container.value ||
+      !nalloc_large_free_ranges_are_canonical(policy, container,
+                                              container_pages)) {
+    return false;
+  }
+  const uint32_t offset = active->cursor.next_slot.value - container.value;
+  if (offset > container_pages ||
+      active->cursor.available_slots > container_pages - offset) {
+    return false;
+  }
+  if (active->cursor.available_slots != 0U) {
+    const uint32_t active_end = offset + active->cursor.available_slots;
+    for (uint8_t index = 0U; index < policy->free_range_count; ++index) {
+      const uint32_t free_first =
+          policy->free_ranges[index].next_slot.value - container.value;
+      const uint32_t free_end =
+          free_first + policy->free_ranges[index].available_slots;
+      if (offset < free_end && free_first < active_end) {
+        return false;
+      }
+    }
+  }
   (void)head;
   return policy->generation == snapshot.generation && policy->linked == 0U &&
-         offset <= container_pages &&
-         active->cursor.available_slots <= container_pages - offset &&
          active->live_count <= container_pages;
 }
 
@@ -374,10 +552,9 @@ static bool nalloc_large_restore_segments(const nalloc_large_runtime *runtime,
 
 static nalloc_large_result nalloc_large_activate_slab(
     const nalloc_large_runtime *runtime, nalloc_owner_token owner,
-    nalloc_large_active *active, uint32_t requested_pages, size_t size,
-    size_t alignment) {
-  size_t target =
-      size < NALLOC_LARGE_SLAB_BYTES_MAX ? NALLOC_LARGE_SLAB_BYTES_MAX : size;
+    nalloc_large_active *active, size_t target_bytes, uint32_t requested_pages,
+    size_t size, size_t alignment) {
+  const size_t target = size < target_bytes ? target_bytes : size;
   nalloc_large_zone_id zone = nalloc_large_zone_id_invalid();
   if (!nalloc_large_zone_try_map(target, alignment, &zone)) {
     return nalloc_large_result_make(NALLOC_LARGE_UNSUPPORTED_SIZE,
@@ -485,13 +662,31 @@ static nalloc_large_result nalloc_large_activate_slab(
 }
 
 static bool
-nalloc_large_deactivate_current(nalloc_large_active *active,
+nalloc_large_deactivate_current(const nalloc_large_runtime *runtime,
+                                nalloc_large_active *active,
                                 nalloc_large_container_policy *policy) {
   if (nalloc_active_ref_is_exhausted(active->container) || policy == NULL ||
       policy->linked != 0U) {
     return false;
   }
-  policy->cursor = active->cursor;
+  const nalloc_page_id container = nalloc_active_ref_page(active->container);
+  nalloc_large_partition_route partition;
+  if (nalloc_large_partition_try_classify(runtime->layout->geometry.profile,
+                                          nalloc_geometry_chunk_id(container),
+                                          &partition) !=
+          NALLOC_LARGE_PARTITION_CHUNK_LARGE ||
+      partition.chunk_offset != 0U) {
+    return false;
+  }
+  const uint32_t container_pages =
+      nalloc_large_zone_record_for(partition.zone)->usable_pages;
+  if (!nalloc_large_free_ranges_are_canonical(policy, container,
+                                              container_pages) ||
+      (active->cursor.available_slots != 0U &&
+       !nalloc_large_free_range_add(policy, container, container_pages,
+                                    active->cursor))) {
+    return false;
+  }
   policy->live_count = active->live_count;
   policy->next_candidate = active->candidate_head;
   policy->linked = UINT8_C(1);
@@ -519,6 +714,10 @@ nalloc_large_drain_container(const nalloc_large_runtime *runtime,
   }
   const uint32_t container_pages =
       nalloc_large_zone_record_for(marker_fields->zone)->usable_pages;
+  if (!nalloc_large_free_ranges_are_canonical(policy, container,
+                                              container_pages)) {
+    return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED, NALLOC_VM_OK);
+  }
   const uint16_t segment_count =
       nalloc_large_container_segment_count(container_pages);
   uint32_t returned_count = 0U;
@@ -558,6 +757,11 @@ nalloc_large_drain_container(const nalloc_large_runtime *runtime,
           return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED,
                                           NALLOC_VM_OK);
         }
+        if (!nalloc_large_free_range_add(policy, container, container_pages,
+                                         (nalloc_slab_cursor){first, count})) {
+          return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED,
+                                          NALLOC_VM_OK);
+        }
         nalloc_slot_range_descriptor_retire(runtime->layout, first);
         ++returned_count;
         starts &= starts - UINT64_C(1);
@@ -568,6 +772,9 @@ nalloc_large_drain_container(const nalloc_large_runtime *runtime,
     return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED, NALLOC_VM_OK);
   }
   policy->live_count -= returned_count;
+  if (policy->live_count == 0U) {
+    nalloc_large_free_ranges_reset(policy, container, container_pages);
+  }
   return nalloc_large_result_make(NALLOC_LARGE_OK, NALLOC_VM_OK);
 }
 
@@ -625,24 +832,31 @@ static nalloc_large_result nalloc_large_retire_variable_container(
   return nalloc_large_result_make(NALLOC_LARGE_OK, NALLOC_VM_OK);
 }
 
-static bool
-nalloc_large_candidate_can_fit(const nalloc_large_runtime *runtime,
-                               const nalloc_large_container_policy *policy,
-                               uint32_t page_count, size_t alignment) {
-  if (policy->cursor.available_slots < page_count) {
-    return false;
+static void nalloc_large_rotate_candidates(const nalloc_large_runtime *runtime,
+                                           nalloc_large_active *active,
+                                           const nalloc_active_ref *skipped,
+                                           uint8_t skipped_count) {
+  if (skipped_count == 0U) {
+    return;
   }
-  const uintptr_t next = nalloc_geometry_page_address(
-      &runtime->layout->geometry, policy->cursor.next_slot);
-  if (alignment <= NALLOC_LARGE_ZONE_PAGE_BYTES) {
-    return true;
+  nalloc_active_ref tail = nalloc_active_ref_exhausted();
+  if (!nalloc_active_ref_is_exhausted(active->candidate_head)) {
+    nalloc_large_container_policy *const unscanned =
+        nalloc_large_container_policy_record(
+            runtime, nalloc_active_ref_page(active->candidate_head));
+    tail = unscanned->next_candidate;
+    unscanned->next_candidate = skipped[0];
+  } else {
+    active->candidate_head = skipped[0];
   }
-  const uintptr_t mask = (uintptr_t)alignment - (uintptr_t)1U;
-  const uintptr_t skip_bytes = ((uintptr_t)0U - next) & mask;
-  const uint32_t skipped =
-      (uint32_t)(skip_bytes >> runtime->layout->geometry.page_shift);
-  return skipped <= policy->cursor.available_slots &&
-         page_count <= policy->cursor.available_slots - skipped;
+  for (uint8_t index = 0U; index < skipped_count; ++index) {
+    nalloc_large_container_policy *const policy =
+        nalloc_large_container_policy_record(
+            runtime, nalloc_active_ref_page(skipped[index]));
+    policy->next_candidate =
+        index + UINT8_C(1) < skipped_count ? skipped[index + UINT8_C(1)] : tail;
+    policy->linked = UINT8_C(1);
+  }
 }
 
 static void
@@ -656,12 +870,13 @@ nalloc_large_relink_candidate(nalloc_large_active *active,
 
 nalloc_large_result nalloc_large_allocate_transition(
     const nalloc_large_runtime *runtime, nalloc_owner_token owner,
-    nalloc_large_active *active, uint32_t page_count, size_t size,
-    size_t alignment, uintptr_t *address) {
+    nalloc_large_active *active, size_t target_bytes, uint32_t page_count,
+    size_t size, size_t alignment, uintptr_t *address) {
   uint32_t request_pages = 0U;
   size_t span_bytes = 0U;
   if (!nalloc_large_runtime_is_canonical(runtime) || active == NULL ||
       address == NULL || !nalloc_owner_token_is_valid(owner) ||
+      target_bytes == 0U || target_bytes > NALLOC_LARGE_ZONE_MAX_BYTES ||
       !nalloc_size_is_power_of_two(alignment) ||
       !nalloc_large_request_pages(size, &request_pages, &span_bytes) ||
       request_pages != page_count) {
@@ -674,7 +889,7 @@ nalloc_large_result nalloc_large_allocate_transition(
     const nalloc_page_id container = nalloc_active_ref_page(active->container);
     nalloc_large_container_policy *const policy =
         nalloc_large_container_policy_record(runtime, container);
-    if (!nalloc_large_deactivate_current(active, policy)) {
+    if (!nalloc_large_deactivate_current(runtime, active, policy)) {
       return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED, NALLOC_VM_OK);
     }
   }
@@ -706,23 +921,13 @@ nalloc_large_result nalloc_large_allocate_transition(
     if (drained.outcome != NALLOC_LARGE_OK) {
       return drained;
     }
-    const uint32_t container_pages =
-        nalloc_large_zone_record_for(marker.zone)->usable_pages;
-    if (policy->live_count == 0U) {
-      policy->cursor = (nalloc_slab_cursor){container, container_pages};
-    }
-    if (nalloc_large_candidate_can_fit(runtime, policy, page_count,
-                                       alignment)) {
-      active->cursor = policy->cursor;
+    nalloc_slab_cursor selected = {0};
+    if (nalloc_large_free_range_take(runtime, policy, page_count, alignment,
+                                     &selected)) {
+      active->cursor = selected;
       active->container = reference;
       active->live_count = policy->live_count;
-      for (uint8_t index = 0U; index < skipped_count; ++index) {
-        const nalloc_page_id skipped_container =
-            nalloc_active_ref_page(skipped[index]);
-        nalloc_large_relink_candidate(
-            active, skipped[index],
-            nalloc_large_container_policy_record(runtime, skipped_container));
-      }
+      nalloc_large_rotate_candidates(runtime, active, skipped, skipped_count);
       if (!nalloc_large_allocate_active(runtime, active, page_count, size,
                                         alignment, address)) {
         return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED, NALLOC_VM_OK);
@@ -740,15 +945,10 @@ nalloc_large_result nalloc_large_allocate_transition(
       skipped[skipped_count++] = reference;
     }
   }
-  for (uint8_t index = 0U; index < skipped_count; ++index) {
-    const nalloc_page_id container = nalloc_active_ref_page(skipped[index]);
-    nalloc_large_relink_candidate(
-        active, skipped[index],
-        nalloc_large_container_policy_record(runtime, container));
-  }
+  nalloc_large_rotate_candidates(runtime, active, skipped, skipped_count);
 
   nalloc_large_result activated = nalloc_large_activate_slab(
-      runtime, owner, active, page_count, size, alignment);
+      runtime, owner, active, target_bytes, page_count, size, alignment);
   if (activated.outcome != NALLOC_LARGE_OK) {
     return activated;
   }
@@ -850,7 +1050,8 @@ nalloc_large_reconcile_owner(const nalloc_large_runtime *runtime,
   if (!nalloc_active_ref_is_exhausted(active->container)) {
     const nalloc_page_id container = nalloc_active_ref_page(active->container);
     if (!nalloc_large_deactivate_current(
-            active, nalloc_large_container_policy_record(runtime, container))) {
+            runtime, active,
+            nalloc_large_container_policy_record(runtime, container))) {
       return nalloc_large_result_make(NALLOC_LARGE_QUARANTINED, NALLOC_VM_OK);
     }
   }

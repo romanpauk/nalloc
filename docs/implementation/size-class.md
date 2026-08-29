@@ -15,9 +15,12 @@ remain policy competitors for workload benchmarks.
 CMake owns the exact class list and deterministically searches one through 32
 4-KiB pages for each shape. A candidate has at most 256 slots and 128 KiB. The
 score combines unused slab bytes, a 128-byte projected local/remote control
-record, eight dense-descriptor bytes per page, and a small page-count penalty.
-The selected C40 shapes all have zero tail bytes; they range from one to eight
-pages.
+record, and eight dense-descriptor bytes per page. The formerly independent
+page-count penalty is now zero: focused preload diagnostics found that wider
+upper-class preparation removes repeated transitions without increasing Linux
+RSS or faults for untouched pages. The selected C40 shapes all have zero tail
+bytes and range from one through 32 pages. The decision and its Windows commit-
+charge gate are in [small-shape-capacity.md](small-shape-capacity.md).
 
 The generated immutable record is exactly 16 bytes:
 

@@ -162,32 +162,78 @@ BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_return_routed_contended)
     ->Arg(15)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
-BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_one_slot)
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_active)
 (benchmark::State &state) {
   if (!ready_ || size_class_.value != NALLOC_SIZE_CLASS_COUNT - 1U) {
-    state.SkipWithError("one-slot small-runtime setup failed");
+    state.SkipWithError("upper-small runtime setup failed");
     return;
   }
-  std::uintptr_t address = 0U;
-  if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
-    state.SkipWithError("one-slot active allocation failed");
-    return;
+  const std::uint16_t slot_count =
+      nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class_));
+  std::array<std::uintptr_t, NALLOC_BITMAP_MAX_SLOTS> objects{};
+  for (std::uint16_t slot = 0U; slot < slot_count; ++slot) {
+    if (!nalloc_small_allocate(&thread_, &layout_, size_, &objects[slot])) {
+      state.SkipWithError("active exhaustion setup failed");
+      return;
+    }
   }
+  std::uintptr_t address = objects[0];
   for (auto ignored : state) {
     static_cast<void>(ignored);
     nalloc_small_deallocate_routed(&peer_, &layout_, address);
     if (nalloc_small_allocate_transition(&runtime_, &thread_, size_, &address)
-            .outcome != NALLOC_SMALL_OK) {
-      state.SkipWithError("one-slot remote drain failed");
+                .outcome != NALLOC_SMALL_OK ||
+        address != objects[0]) {
+      state.SkipWithError("remote drain failed");
       break;
     }
     benchmark::DoNotOptimize(address);
   }
-  nalloc_small_deallocate(&thread_, &layout_, address);
+  for (std::uint16_t slot = 0U; slot < slot_count; ++slot) {
+    nalloc_small_deallocate(&thread_, &layout_, objects[slot]);
+  }
   state.SetItemsProcessed(state.iterations());
 }
 
-BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_drain_reuse_one_slot)
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_active)
+    ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
+
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_consume_active)
+(benchmark::State &state) {
+  if (!ready_ || size_class_.value != NALLOC_SIZE_CLASS_COUNT - 1U) {
+    state.SkipWithError("upper-small runtime setup failed");
+    return;
+  }
+  const std::uint16_t slot_count =
+      nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class_));
+  std::array<std::uintptr_t, NALLOC_BITMAP_MAX_SLOTS> objects{};
+  for (std::uint16_t slot = 0U; slot < slot_count; ++slot) {
+    if (!nalloc_small_allocate(&thread_, &layout_, size_, &objects[slot])) {
+      state.SkipWithError("active exhaustion setup failed");
+      return;
+    }
+  }
+  const nalloc_page_id anchor =
+      nalloc_small_slab_active_page(&thread_.active, size_class_);
+  std::uintptr_t address = objects[0];
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    nalloc_small_deallocate_routed(&peer_, &layout_, address);
+    if (!nalloc_small_slab_allocate_remote_returned(&layout_, size_class_,
+                                                    anchor, &address) ||
+        address != objects[0]) {
+      state.SkipWithError("active remote consume failed");
+      break;
+    }
+    benchmark::DoNotOptimize(address);
+  }
+  for (std::uint16_t slot = 0U; slot < slot_count; ++slot) {
+    nalloc_small_deallocate(&thread_, &layout_, objects[slot]);
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_drain_consume_active)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
 BENCHMARK_DEFINE_F(SmallRuntimeFixture, older_remote_poll_reuse_one_slot)

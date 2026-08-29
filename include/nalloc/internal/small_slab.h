@@ -233,6 +233,15 @@ static inline bool nalloc_small_slab_allocate_transition(
   return true;
 }
 
+/* The caller consumed the active slab's complete local availability before
+ * entering this transition. The owner detaches pending remote words, merges
+ * them into its private bitmap, and consumes one returned slot. A false result
+ * leaves a racing remote return authoritative for the normal transition or a
+ * later attempt. */
+NALLOC_NOINLINE bool nalloc_small_slab_allocate_remote_returned(
+    const nalloc_geometry_layout *layout, nalloc_class_id size_class,
+    nalloc_page_id anchor, uintptr_t *address);
+
 static inline void
 nalloc_small_slab_return_local(const nalloc_geometry_layout *layout,
                                nalloc_class_id size_class,
@@ -285,6 +294,15 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_small_slab_probe_outcome
 nalloc_small_slab_try_snapshot(const nalloc_geometry_layout *layout,
                                nalloc_owner_token owner, nalloc_page_id page,
                                nalloc_small_slab_snapshot *snapshot);
+/* Remote polling variant. A canonical slab page reports the number of logical
+ * pages remaining in that immutable slab span, allowing a bounded owner scan
+ * to avoid probing every interior descriptor. Advance changes for every
+ * non-invalid outcome; snapshot changes only for READY. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_slab_probe_outcome
+nalloc_small_slab_poll_snapshot(const nalloc_geometry_layout *layout,
+                                nalloc_owner_token owner, nalloc_page_id page,
+                                nalloc_small_slab_snapshot *snapshot,
+                                uint16_t *page_advance);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_small_slab_try_return_local(const nalloc_geometry_layout *layout,
                                    nalloc_owner_token owner, uintptr_t address);

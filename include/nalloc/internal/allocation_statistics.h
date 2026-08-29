@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define NALLOC_ALLOCATION_OWNER_STATISTICS_BYTES ((size_t)UINT16_C(128))
+#define NALLOC_ALLOCATION_OWNER_STATISTICS_BYTES ((size_t)UINT8_C(96))
 #define NALLOC_ALLOCATION_LARGE_STATISTICS_BYTES ((size_t)UINT8_C(96))
 
 /* Derived from one quiescent registered owner's ordinary chunks. Small
@@ -23,10 +23,6 @@ typedef struct {
   uint64_t small_live_objects;
   uint64_t small_remote_pending_objects;
   uint64_t small_live_usable_bytes;
-  uint64_t medium_live_runs;
-  uint64_t medium_remote_pending_runs;
-  uint64_t medium_live_requested_bytes;
-  uint64_t medium_live_usable_bytes;
   uint64_t described_payload_pages;
   uint64_t committed_payload_pages;
   uint64_t reserved;

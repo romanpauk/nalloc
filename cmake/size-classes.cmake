@@ -14,7 +14,7 @@ function(nalloc_generate_size_classes output_directory)
   set(NALLOC_SIZE_CLASS_MAX_SLOTS 256)
   set(NALLOC_SIZE_CLASS_CONTROL_BYTES 128)
   set(NALLOC_SIZE_CLASS_DESCRIPTOR_BYTES 8)
-  set(NALLOC_SIZE_CLASS_PAGE_PENALTY_PPM 1000)
+  set(NALLOC_SIZE_CLASS_PAGE_PENALTY_PPM 0)
   set(NALLOC_SIZE_CLASS_RECORD_BYTES 16)
   set(
     nalloc_class_sizes
