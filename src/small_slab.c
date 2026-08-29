@@ -3,46 +3,35 @@
 #include "nalloc/internal/metadata_plane.h"
 
 static nalloc_small_slab_result
-nalloc_small_slab_result_make(nalloc_small_slab_outcome outcome,
-                              nalloc_vm_status operation_status) {
-  return (nalloc_small_slab_result){outcome, operation_status};
-}
-
-static nalloc_small_slab_result
 nalloc_small_slab_metadata_result(nalloc_metadata_transaction_result result) {
   switch (result.outcome) {
   case NALLOC_METADATA_TRANSACTION_SKIPPED:
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_SKIPPED,
-                                         result.operation_status);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_SKIPPED,
+                                      result.operation_status};
   case NALLOC_METADATA_TRANSACTION_RETRYABLE:
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_RETRYABLE,
-                                         result.operation_status);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_RETRYABLE,
+                                      result.operation_status};
   case NALLOC_METADATA_TRANSACTION_QUARANTINED:
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_QUARANTINED,
-                                         result.operation_status);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                      result.operation_status};
   default:
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_INVALID,
-                                         result.operation_status);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_INVALID,
+                                      result.operation_status};
   }
 }
 
 static nalloc_small_slab_result
 nalloc_small_slab_arena_result(nalloc_page_arena_result result) {
-  switch (result.outcome) {
-  case NALLOC_PAGE_ARENA_OK:
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_OK,
-                                         result.operation_status);
-  case NALLOC_PAGE_ARENA_SKIPPED:
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_SKIPPED,
-                                         result.operation_status);
-  case NALLOC_PAGE_ARENA_RETRYABLE:
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_RETRYABLE,
-                                         result.operation_status);
-  case NALLOC_PAGE_ARENA_QUARANTINED:
-  default:
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_QUARANTINED,
-                                         result.operation_status);
-  }
+  static const nalloc_small_slab_outcome outcomes[] = {
+      NALLOC_SMALL_SLAB_OK,          NALLOC_SMALL_SLAB_QUARANTINED,
+      NALLOC_SMALL_SLAB_QUARANTINED, NALLOC_SMALL_SLAB_SKIPPED,
+      NALLOC_SMALL_SLAB_RETRYABLE,   NALLOC_SMALL_SLAB_QUARANTINED,
+      NALLOC_SMALL_SLAB_QUARANTINED,
+  };
+  _Static_assert(sizeof(outcomes) == NALLOC_PAGE_ARENA_INVALID + UINT8_C(1),
+                 "slab arena outcome table covers every internal result");
+  return (nalloc_small_slab_result){outcomes[result.outcome],
+                                    result.operation_status};
 }
 
 static bool nalloc_small_slab_page_geometry_is_supported(
@@ -80,8 +69,8 @@ nalloc_small_slab_abort_reserved(nalloc_page_arena *arena,
                                  nalloc_small_slab_result failure) {
   return nalloc_page_arena_try_release_range(arena, layout, anchor, page_count)
              ? failure
-             : nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_QUARANTINED,
-                                             failure.operation_status);
+             : (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                          failure.operation_status};
 }
 
 nalloc_small_slab_result nalloc_small_slab_create(
@@ -95,20 +84,20 @@ nalloc_small_slab_result nalloc_small_slab_create(
       size_record == NULL ||
       !nalloc_page_arena_structure_is_canonical(arena, layout) ||
       (arena->chunk_count != 0U && start_entry >= arena->chunk_count)) {
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_INVALID,
+                                      NALLOC_VM_INVALID_ARGUMENT};
   }
   if (arena->chunk_count == 0U) {
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_NO_CAPACITY,
-                                         NALLOC_VM_OK);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_NO_CAPACITY,
+                                      NALLOC_VM_OK};
   }
 
   const uint16_t page_count = size_record->slab_pages;
   nalloc_page_id reserved = nalloc_page_id_invalid();
   if (!nalloc_page_arena_allocate_range(arena, layout, start_entry, page_count,
                                         &reserved)) {
-    return nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_NO_CAPACITY,
-                                         NALLOC_VM_OK);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_NO_CAPACITY,
+                                      NALLOC_VM_OK};
   }
   nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
   if (!nalloc_page_descriptor_make_slab(
@@ -122,8 +111,8 @@ nalloc_small_slab_result nalloc_small_slab_create(
           &descriptor)) {
     return nalloc_small_slab_abort_reserved(
         arena, layout, reserved, page_count,
-        nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_INVALID,
-                                      NALLOC_VM_INVALID_ARGUMENT));
+        (nalloc_small_slab_result){NALLOC_SMALL_SLAB_INVALID,
+                                   NALLOC_VM_INVALID_ARGUMENT});
   }
 
   nalloc_bitmap_plane_records records;
@@ -139,8 +128,8 @@ nalloc_small_slab_result nalloc_small_slab_create(
           records.local, nalloc_size_class_slot_count(size_record), true)) {
     return nalloc_small_slab_abort_reserved(
         arena, layout, reserved, page_count,
-        nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_QUARANTINED,
-                                      NALLOC_VM_OK));
+        (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                   NALLOC_VM_OK});
   }
   nalloc_remote_bitmap_initialize(records.remote);
 
@@ -168,10 +157,10 @@ nalloc_small_slab_result nalloc_small_slab_create(
     if (committed != NALLOC_VM_OK) {
       return nalloc_page_arena_quarantine_reserved_range(arena, layout,
                                                          reserved, page_count)
-                 ? nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_FAILED,
-                                                 committed)
-                 : nalloc_small_slab_result_make(NALLOC_SMALL_SLAB_QUARANTINED,
-                                                 committed);
+                 ? (nalloc_small_slab_result){NALLOC_SMALL_SLAB_FAILED,
+                                              committed}
+                 : (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                              committed};
     }
   }
 

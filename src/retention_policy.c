@@ -13,19 +13,6 @@ typedef struct {
 _Static_assert(sizeof(nalloc_retention_chunk) == 8U,
                "cold retention scan caches compact chunk IDs, not pointers");
 
-// Compact result construction intentionally takes the two distinct byte-sized
-// status domains together.
-// NOLINTBEGIN(bugprone-easily-swappable-parameters)
-static nalloc_retention_result
-nalloc_retention_result_make(nalloc_retention_outcome outcome,
-                             nalloc_vm_status operation_status) {
-  nalloc_retention_result result = {0};
-  result.outcome = outcome;
-  result.operation_status = operation_status;
-  return result;
-}
-// NOLINTEND(bugprone-easily-swappable-parameters)
-
 bool nalloc_retention_policy_is_canonical(
     const nalloc_retention_policy *policy) {
   return policy != NULL &&
@@ -244,18 +231,24 @@ nalloc_retention_result nalloc_retention_reclaim_owner(
     const nalloc_geometry_layout *layout, const nalloc_vm_backend *backend) {
   if (!nalloc_retention_policy_is_canonical(policy) ||
       !nalloc_vm_backend_is_complete(backend)) {
-    return nalloc_retention_result_make(NALLOC_RETENTION_INVALID,
-                                        NALLOC_VM_INVALID_ARGUMENT);
+    return (nalloc_retention_result){
+        .outcome = NALLOC_RETENTION_INVALID,
+        .operation_status = NALLOC_VM_INVALID_ARGUMENT,
+    };
   }
   nalloc_retention_chunk chunks[NALLOC_PAGE_ARENA_CHUNK_CAPACITY] = {0};
   uint16_t retained_pages = 0U;
   if (!nalloc_retention_capture_chunks(arena, layout, chunks,
                                        &retained_pages)) {
-    return nalloc_retention_result_make(NALLOC_RETENTION_INVALID,
-                                        NALLOC_VM_INVALID_ARGUMENT);
+    return (nalloc_retention_result){
+        .outcome = NALLOC_RETENTION_INVALID,
+        .operation_status = NALLOC_VM_INVALID_ARGUMENT,
+    };
   }
-  nalloc_retention_result result =
-      nalloc_retention_result_make(NALLOC_RETENTION_NO_WORK, NALLOC_VM_OK);
+  nalloc_retention_result result = {
+      .outcome = NALLOC_RETENTION_NO_WORK,
+      .operation_status = NALLOC_VM_OK,
+  };
   result.retained_pages_observed = retained_pages;
   if (retained_pages <= policy->retained_page_limit) {
     return result;

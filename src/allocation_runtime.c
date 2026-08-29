@@ -5,9 +5,10 @@
 #include "nalloc/internal/large_partition.h"
 #include "nalloc/internal/metadata_plane.h"
 
+/* A named packing point lets Clang fold repeated two-byte return sequences. */
 static nalloc_allocation_result
-nalloc_allocation_result_make(nalloc_allocation_outcome outcome,
-                              nalloc_vm_status operation_status) {
+nalloc_allocation_pack(nalloc_allocation_outcome outcome,
+                       nalloc_vm_status operation_status) {
   return (nalloc_allocation_result){outcome, operation_status};
 }
 
@@ -26,14 +27,6 @@ _Static_assert(NALLOC_SMALL_OK == NALLOC_DISPATCH_OK &&
                    NALLOC_SMALL_FAILED == NALLOC_DISPATCH_FAILED &&
                    NALLOC_LARGE_FAILED == NALLOC_DISPATCH_FAILED,
                "allocation mechanisms share the dispatch outcome prefix");
-
-static nalloc_allocation_result
-nalloc_allocation_mechanism_result(uint8_t outcome,
-                                   nalloc_vm_status operation_status) {
-  return nalloc_allocation_result_make(
-      outcome <= NALLOC_DISPATCH_FAILED ? outcome : NALLOC_DISPATCH_INVALID,
-      operation_status);
-}
 
 bool nalloc_allocation_runtime_is_canonical(
     const nalloc_allocation_runtime *runtime) {
@@ -71,8 +64,7 @@ nalloc_allocation_allocate_large(const nalloc_allocation_runtime *runtime,
   const nalloc_large_result result = nalloc_large_allocate_transition(
       runtime->large, thread->domain.arena.owner, &thread->large_active,
       target_bytes, page_count, size, alignment, address);
-  return nalloc_allocation_mechanism_result(result.outcome,
-                                            result.operation_status);
+  return nalloc_allocation_pack(result.outcome, result.operation_status);
 }
 
 nalloc_allocation_result
@@ -83,8 +75,7 @@ nalloc_allocation_allocate_slow(const nalloc_allocation_runtime *runtime,
   if (route.regime == NALLOC_ALLOCATION_SMALL) {
     const nalloc_small_result result = nalloc_small_allocate_class_transition(
         runtime->small, thread, route.size_class, address);
-    return nalloc_allocation_mechanism_result(result.outcome,
-                                              result.operation_status);
+    return nalloc_allocation_pack(result.outcome, result.operation_status);
   }
   const size_t target_bytes =
       route.regime == NALLOC_ALLOCATION_MEDIUM
@@ -115,13 +106,12 @@ nalloc_allocation_try_allocate(const nalloc_allocation_runtime *runtime,
       !nalloc_thread_is_canonical(runtime->small, thread) ||
       thread->state != NALLOC_THREAD_REGISTERED ||
       !nalloc_size_is_power_of_two(alignment)) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES ||
       alignment > NALLOC_LARGE_ZONE_MAX_BYTES) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_UNSUPPORTED, NALLOC_VM_OK);
   }
   return nalloc_allocation_allocate_registered(runtime, thread, effective_size,
                                                alignment, address);
@@ -155,25 +145,24 @@ nalloc_allocation_deallocate_kind(const nalloc_allocation_runtime *runtime,
   case NALLOC_PAGE_KIND_SLAB:
     if (validate &&
         !nalloc_small_try_deallocate(runtime->small, thread, address)) {
-      return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                           NALLOC_VM_INVALID_ARGUMENT);
+      return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                    NALLOC_VM_INVALID_ARGUMENT);
     }
     if (!validate) {
       nalloc_small_deallocate_routed(thread, runtime->small->layout, address);
     }
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   case NALLOC_PAGE_KIND_SLOT_RANGE:
     if (validate) {
       const nalloc_large_result result = nalloc_large_try_deallocate(
           runtime->large, thread->domain.arena.owner, address);
-      return nalloc_allocation_mechanism_result(result.outcome,
-                                                result.operation_status);
+      return nalloc_allocation_pack(result.outcome, result.operation_status);
     }
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   default:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
@@ -192,13 +181,13 @@ nalloc_allocation_deallocate_page(const nalloc_allocation_runtime *runtime,
   if (nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_SLAB) {
     nalloc_small_deallocate_described(thread, runtime->small->layout, address,
                                       page, descriptor);
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   }
   if (nalloc_page_descriptor_kind(descriptor) == NALLOC_PAGE_KIND_SLOT_RANGE) {
     nalloc_large_deallocate_described(runtime->large->layout,
                                       thread->domain.arena.owner,
                                       &thread->large_active, page, descriptor);
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   }
   return nalloc_allocation_deallocate_kind(
       runtime, thread, address, nalloc_page_descriptor_kind(descriptor), false);
@@ -208,7 +197,7 @@ nalloc_allocation_result
 nalloc_allocation_deallocate(const nalloc_allocation_runtime *runtime,
                              nalloc_thread *thread, uintptr_t address) {
   if (address == 0U) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   }
   const nalloc_page_id page =
       nalloc_geometry_page_id(&runtime->small->layout->geometry, address);
@@ -221,17 +210,17 @@ nalloc_allocation_try_deallocate(const nalloc_allocation_runtime *runtime,
   if (!nalloc_allocation_runtime_is_canonical(runtime) ||
       !nalloc_thread_is_canonical(runtime->small, thread) ||
       thread->state != NALLOC_THREAD_REGISTERED) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   if (address == 0U) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   }
   nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
   if (!nalloc_allocation_descriptor_read(runtime->small->layout, address,
                                          &descriptor)) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   return nalloc_allocation_deallocate_kind(
       runtime, thread, address, nalloc_page_descriptor_kind(descriptor), true);
@@ -320,17 +309,16 @@ nalloc_allocation_calloc(const nalloc_allocation_runtime *runtime,
                          uintptr_t *address) {
   size_t bytes = 0U;
   if (address == NULL) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   if (!nalloc_size_try_multiply(count, size, &bytes)) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         NALLOC_VM_OUT_OF_MEMORY);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_UNSUPPORTED,
+                                  NALLOC_VM_OUT_OF_MEMORY);
   }
   const size_t effective_size = bytes == 0U ? 1U : bytes;
   if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_UNSUPPORTED, NALLOC_VM_OK);
   }
   uintptr_t allocated = 0U;
   const nalloc_allocation_result result = nalloc_allocation_allocate_registered(
@@ -345,8 +333,7 @@ nalloc_allocation_calloc(const nalloc_allocation_runtime *runtime,
                                     &fresh_zero_at_publication)) {
     return nalloc_allocation_rollback_unpublished(
         runtime, thread, allocated,
-        nalloc_allocation_result_make(NALLOC_DISPATCH_QUARANTINED,
-                                      NALLOC_VM_OK));
+        nalloc_allocation_pack(NALLOC_DISPATCH_QUARANTINED, NALLOC_VM_OK));
   }
   if (!fresh_zero_at_publication) {
     // This is user-visible calloc behavior, never allocator bookkeeping.
@@ -365,8 +352,8 @@ nalloc_allocation_try_calloc(const nalloc_allocation_runtime *runtime,
   if (address == NULL || !nalloc_allocation_runtime_is_canonical(runtime) ||
       !nalloc_thread_is_canonical(runtime->small, thread) ||
       thread->state != NALLOC_THREAD_REGISTERED) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   return nalloc_allocation_calloc(runtime, thread, count, size, address);
 }
@@ -380,14 +367,13 @@ nalloc_allocation_aligned_alloc(const nalloc_allocation_runtime *runtime,
                                 size_t size, uintptr_t *address) {
   if (address == NULL || !nalloc_size_is_power_of_two(alignment) ||
       (size & (alignment - 1U)) != 0U) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   const size_t effective_size = size == 0U ? 1U : size;
   if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES ||
       alignment > NALLOC_LARGE_ZONE_MAX_BYTES) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_UNSUPPORTED, NALLOC_VM_OK);
   }
   return nalloc_allocation_allocate_registered(runtime, thread, effective_size,
                                                alignment, address);
@@ -399,14 +385,13 @@ nalloc_allocation_posix_memalign(const nalloc_allocation_runtime *runtime,
                                  size_t size, uintptr_t *address) {
   if (address == NULL || !nalloc_size_is_power_of_two(alignment) ||
       alignment % sizeof(void *) != 0U) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   const size_t effective_size = size == 0U ? 1U : size;
   if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES ||
       alignment > NALLOC_LARGE_ZONE_MAX_BYTES) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_UNSUPPORTED, NALLOC_VM_OK);
   }
   return nalloc_allocation_allocate_registered(runtime, thread, effective_size,
                                                alignment, address);
@@ -419,8 +404,8 @@ nalloc_allocation_try_aligned_alloc(const nalloc_allocation_runtime *runtime,
   if (address == NULL || !nalloc_allocation_runtime_is_canonical(runtime) ||
       !nalloc_thread_is_canonical(runtime->small, thread) ||
       thread->state != NALLOC_THREAD_REGISTERED) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   return nalloc_allocation_aligned_alloc(runtime, thread, alignment, size,
                                          address);
@@ -433,8 +418,8 @@ nalloc_allocation_try_posix_memalign(const nalloc_allocation_runtime *runtime,
   if (address == NULL || !nalloc_allocation_runtime_is_canonical(runtime) ||
       !nalloc_thread_is_canonical(runtime->small, thread) ||
       thread->state != NALLOC_THREAD_REGISTERED) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   return nalloc_allocation_posix_memalign(runtime, thread, alignment, size,
                                           address);
@@ -475,8 +460,8 @@ nalloc_allocation_reallocate(const nalloc_allocation_runtime *runtime,
                              nalloc_thread *thread, uintptr_t old_address,
                              size_t size, uintptr_t *address) {
   if (address == NULL) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   if (old_address == 0U) {
     const size_t effective_size = size == 0U ? 1U : size;
@@ -493,18 +478,17 @@ nalloc_allocation_reallocate(const nalloc_allocation_runtime *runtime,
     return freed;
   }
   if (size > NALLOC_LARGE_ZONE_MAX_BYTES) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_UNSUPPORTED, NALLOC_VM_OK);
   }
 
   size_t old_usable_size = 0U;
   if (!nalloc_allocation_usable_size(runtime, old_address, &old_usable_size)) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   if (size <= old_usable_size) {
     *address = old_address;
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   }
 
   uintptr_t allocated = 0U;
@@ -540,8 +524,8 @@ nalloc_allocation_try_reallocate(const nalloc_allocation_runtime *runtime,
   if (address == NULL || !nalloc_allocation_runtime_is_canonical(runtime) ||
       !nalloc_thread_is_canonical(runtime->small, thread) ||
       thread->state != NALLOC_THREAD_REGISTERED) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   if (old_address == 0U) {
     return nalloc_allocation_reallocate(runtime, thread, old_address, size,
@@ -560,8 +544,8 @@ nalloc_allocation_try_reallocate(const nalloc_allocation_runtime *runtime,
   bool fresh_zero_at_publication = false;
   if (!nalloc_allocation_try_inspect(runtime, old_address, &old_usable_size,
                                      &fresh_zero_at_publication)) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_allocation_pack(NALLOC_DISPATCH_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   (void)old_usable_size;
   return nalloc_allocation_reallocate(runtime, thread, old_address, size,

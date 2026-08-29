@@ -2,9 +2,10 @@
 
 #include <string.h>
 
+/* A named packing point lets Clang fold repeated two-byte return sequences. */
 static nalloc_large_pool_result
-nalloc_large_pool_result_make(nalloc_large_pool_outcome outcome,
-                              nalloc_vm_status operation_status) {
+nalloc_large_pool_pack(nalloc_large_pool_outcome outcome,
+                       nalloc_vm_status operation_status) {
   return (nalloc_large_pool_result){outcome, operation_status};
 }
 
@@ -199,8 +200,8 @@ static nalloc_large_pool_result nalloc_large_pool_cleanup_failed_bootstrap(
   }
   candidate->state = NALLOC_LARGE_POOL_CLEANUP;
   *output = *candidate;
-  return nalloc_large_pool_result_make(
-      NALLOC_LARGE_POOL_BOOTSTRAP_CLEANUP_REQUIRED, cleanup);
+  return nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_CLEANUP_REQUIRED,
+                                cleanup);
 }
 
 nalloc_large_pool_result
@@ -210,18 +211,17 @@ nalloc_large_pool_bootstrap(const nalloc_vm_backend *backend,
   if (pool == NULL || nalloc_large_pool_has_reservation(pool) ||
       !nalloc_vm_backend_is_complete(backend) ||
       !nalloc_large_pool_layout_is_supported(layout)) {
-    return nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   nalloc_vm_info info = {0};
   nalloc_vm_status status = nalloc_vm_query(backend, &info);
   if (status != NALLOC_VM_OK) {
-    return nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED,
-                                         status);
+    return nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED, status);
   }
   if (info.page_size != layout->page_size) {
-    return nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
 
   nalloc_large_pool candidate = {0};
@@ -229,8 +229,8 @@ nalloc_large_pool_bootstrap(const nalloc_vm_backend *backend,
           info.page_size, info.allocation_granularity, layout->geometry.profile,
           &candidate.group_count, &candidate.usable_bytes,
           &candidate.reservation.bytes)) {
-    return nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_INVALID,
+                                  NALLOC_VM_INVALID_ARGUMENT);
   }
   const size_t reservation_bytes = candidate.reservation.bytes;
   candidate.reservation = (nalloc_vm_region){0};
@@ -238,8 +238,7 @@ nalloc_large_pool_bootstrap(const nalloc_vm_backend *backend,
       nalloc_vm_reserve(backend, reservation_bytes, info.allocation_granularity,
                         &candidate.reservation);
   if (status != NALLOC_VM_OK) {
-    return nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED,
-                                         status);
+    return nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED, status);
   }
   candidate.page_size = info.page_size;
   candidate.leading_guard_bytes = info.allocation_granularity;
@@ -255,30 +254,29 @@ nalloc_large_pool_bootstrap(const nalloc_vm_backend *backend,
                               &usable_base)) {
     return nalloc_large_pool_cleanup_failed_bootstrap(
         backend, &candidate,
-        nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED,
-                                      NALLOC_VM_SYSTEM_ERROR),
+        nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED,
+                               NALLOC_VM_SYSTEM_ERROR),
         pool);
   }
   status = nalloc_vm_commit(backend, usable_base, candidate.usable_bytes);
   if (status != NALLOC_VM_OK) {
     return nalloc_large_pool_cleanup_failed_bootstrap(
         backend, &candidate,
-        nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED,
-                                      status),
+        nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED, status),
         pool);
   }
   if (!nalloc_large_pool_initialize_metadata(usable_base, candidate.profile,
                                              candidate.group_count)) {
     return nalloc_large_pool_cleanup_failed_bootstrap(
         backend, &candidate,
-        nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED,
-                                      NALLOC_VM_UNSUPPORTED),
+        nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_FAILED,
+                               NALLOC_VM_UNSUPPORTED),
         pool);
   }
   candidate.state = NALLOC_LARGE_POOL_READY;
   *pool = candidate;
-  return nalloc_large_pool_result_make(NALLOC_LARGE_POOL_BOOTSTRAP_READY,
-                                       NALLOC_VM_OK);
+  return nalloc_large_pool_pack(NALLOC_LARGE_POOL_BOOTSTRAP_READY,
+                                NALLOC_VM_OK);
 }
 
 static bool nalloc_large_pool_context_is_valid(const nalloc_large_pool *pool) {

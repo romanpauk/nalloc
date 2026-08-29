@@ -1964,6 +1964,20 @@ registered symbol owns one generic C copy of the machinery, while the header
 inline remains available for later fixed-class C++ specialization. Free derives
 the dense descriptor kind arithmetically. Usable-size lookup returns slab stride
 or the committed page-rounded medium/large span using only external metadata.
+
+Trusted internal result translation follows the same prepared-state rule. A
+mechanism returns one of its complete, closed outcome enum; the consumer does
+not clamp or structurally validate that value again. Identical outcome prefixes
+copy directly, fixed offsets use compile-time-asserted arithmetic, and genuinely
+irregular cold mappings use a complete compact read-only table. Public,
+foreign-pointer, and independently callable validating boundaries retain their
+checks. The current tables total 28 source bytes and live in read-only allocator
+data; they add no TLS, mutable metadata, payload access, synchronization, or
+per-hit malloc/free work. Ordinary returns use compound literals. A local
+two-byte packing function is permitted only when both Release compilers inline
+it and retained symbol/section evidence shows a text reduction; it is not a new
+result abstraction or policy boundary.
+
 Statistics add no state to that context. One call scans a supplied quiescent
 owner's at-most-eight ordinary chunks; the other scans the complete quiescent
 fixed large partition. Splitting the scopes avoids adding a global pointer list

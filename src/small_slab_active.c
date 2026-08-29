@@ -94,12 +94,6 @@ void nalloc_small_slab_active_note_transition(
   }
 }
 
-static nalloc_small_slab_result
-nalloc_small_slab_active_result(nalloc_small_slab_outcome outcome,
-                                nalloc_vm_status operation_status) {
-  return (nalloc_small_slab_result){outcome, operation_status};
-}
-
 bool nalloc_small_slab_active_table_initialize(
     nalloc_small_slab_active_table *table) {
   if (table == NULL) {
@@ -402,11 +396,11 @@ static nalloc_small_slab_result nalloc_small_slab_active_abort_created(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, nalloc_page_id anchor) {
   (void)nalloc_small_slab_retire_empty(arena, layout, size_class, anchor);
-  return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                         NALLOC_VM_OK);
+  return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                    NALLOC_VM_OK};
 }
 
-static nalloc_small_slab_result nalloc_small_slab_active_select(
+static nalloc_small_slab_outcome nalloc_small_slab_active_select(
     nalloc_small_slab_active_table *table, const nalloc_page_arena *arena,
     const nalloc_geometry_layout *layout, nalloc_class_id size_class,
     nalloc_page_id anchor, uintptr_t *address) {
@@ -414,27 +408,20 @@ static nalloc_small_slab_result nalloc_small_slab_active_select(
   uint16_t prior_cursor = 0U;
   if (nalloc_page_id_is_valid(prior) &&
       !nalloc_small_slab_active_cursor_for_page(arena, prior, &prior_cursor)) {
-    return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                           NALLOC_VM_OK);
+    return NALLOC_SMALL_SLAB_QUARANTINED;
   }
   uintptr_t candidate = 0U;
   if (!nalloc_small_slab_allocate_local(layout, size_class, anchor,
                                         &candidate)) {
-    return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                           NALLOC_VM_OK);
+    return NALLOC_SMALL_SLAB_QUARANTINED;
   }
   nalloc_small_slab_active_publish(table, size_class, anchor);
   if (nalloc_page_id_is_valid(prior)) {
     nalloc_small_slab_active_set_remote_cursor(table, prior_cursor);
   }
   *address = candidate;
-  return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_OK, NALLOC_VM_OK);
+  return NALLOC_SMALL_SLAB_OK;
 }
-
-typedef uint8_t nalloc_small_slab_active_head_outcome;
-
-#define NALLOC_SMALL_SLAB_ACTIVE_HEAD_READY UINT8_C(0)
-#define NALLOC_SMALL_SLAB_ACTIVE_HEAD_INVALID UINT8_C(1)
 
 typedef struct {
   nalloc_page_id anchor;
@@ -442,7 +429,7 @@ typedef struct {
   nalloc_small_slab_density_category category;
 } nalloc_small_slab_active_head;
 
-static nalloc_small_slab_active_head_outcome nalloc_small_slab_active_head_read(
+static bool nalloc_small_slab_active_head_read(
     const nalloc_small_slab_active_table *table, const nalloc_page_arena *arena,
     const nalloc_geometry_layout *layout, nalloc_class_id size_class,
     uint16_t slot_count, const nalloc_small_slab_density_policy *policy,
@@ -452,17 +439,17 @@ static nalloc_small_slab_active_head_outcome nalloc_small_slab_active_head_read(
   if (!nalloc_page_id_is_valid(anchor) ||
       !nalloc_small_slab_active_cursor_for_page(arena, anchor,
                                                 &ignored_cursor)) {
-    return NALLOC_SMALL_SLAB_ACTIVE_HEAD_INVALID;
+    return false;
   }
   const nalloc_local_bitmap *const local =
       nalloc_small_slab_local_record(layout, anchor);
   if (local->slot_count != slot_count ||
       local->word_count != nalloc_bitmap_word_count(slot_count)) {
-    return NALLOC_SMALL_SLAB_ACTIVE_HEAD_INVALID;
+    return false;
   }
   const uint16_t available = nalloc_local_bitmap_available(local);
   if (available == 0U || available > slot_count) {
-    return NALLOC_SMALL_SLAB_ACTIVE_HEAD_INVALID;
+    return false;
   }
   const nalloc_small_slab_density_category category =
       nalloc_small_slab_density_classify(policy, slot_count, available);
@@ -470,30 +457,30 @@ static nalloc_small_slab_active_head_outcome nalloc_small_slab_active_head_read(
       nalloc_small_slab_active_link_read(layout, anchor);
   nalloc_page_id next = nalloc_page_id_invalid();
   if (!nalloc_small_slab_active_try_link_decode(link, layout, anchor, &next)) {
-    return NALLOC_SMALL_SLAB_ACTIVE_HEAD_INVALID;
+    return false;
   }
   *head = (nalloc_small_slab_active_head){
       .anchor = anchor,
       .next = next,
       .category = category,
   };
-  return NALLOC_SMALL_SLAB_ACTIVE_HEAD_READY;
+  return true;
 }
 
-static nalloc_small_slab_result nalloc_small_slab_active_select_head(
+static nalloc_small_slab_outcome nalloc_small_slab_active_select_head(
     nalloc_small_slab_active_table *table, const nalloc_page_arena *arena,
     const nalloc_geometry_layout *layout, nalloc_class_id size_class,
     nalloc_small_slab_active_head head, uintptr_t *address) {
-  const nalloc_small_slab_result selected = nalloc_small_slab_active_select(
+  const nalloc_small_slab_outcome selected = nalloc_small_slab_active_select(
       table, arena, layout, size_class, head.anchor, address);
-  if (selected.outcome == NALLOC_SMALL_SLAB_OK) {
+  if (selected == NALLOC_SMALL_SLAB_OK) {
     table->candidate_head[size_class.value] = head.next;
     nalloc_small_slab_active_link_reset(layout, head.anchor);
   }
   return selected;
 }
 
-static nalloc_small_slab_result nalloc_small_slab_active_try_candidate(
+static nalloc_small_slab_outcome nalloc_small_slab_active_try_candidate(
     nalloc_small_slab_active_table *table, nalloc_page_arena *arena,
     const nalloc_geometry_layout *layout, nalloc_class_id size_class,
     const nalloc_size_class_record *size_record,
@@ -504,8 +491,7 @@ static nalloc_small_slab_result nalloc_small_slab_active_try_candidate(
     if (!nalloc_page_id_is_valid(table->candidate_head[size_class.value]) ||
         !nalloc_small_slab_active_candidate_chain_reorder(
             table, arena, layout, size_class, excluded, policy)) {
-      return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                             NALLOC_VM_OK);
+      return NALLOC_SMALL_SLAB_QUARANTINED;
     }
   }
   *head = (nalloc_small_slab_active_head){
@@ -514,13 +500,10 @@ static nalloc_small_slab_result nalloc_small_slab_active_try_candidate(
       .category = NALLOC_SMALL_SLAB_DENSITY_INVALID,
   };
   if (nalloc_page_id_is_valid(table->candidate_head[size_class.value])) {
-    const nalloc_small_slab_active_head_outcome head_outcome =
-        nalloc_small_slab_active_head_read(
+    if (!nalloc_small_slab_active_head_read(
             table, arena, layout, size_class,
-            nalloc_size_class_slot_count(size_record), policy, head);
-    if (head_outcome == NALLOC_SMALL_SLAB_ACTIVE_HEAD_INVALID) {
-      return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                             NALLOC_VM_OK);
+            nalloc_size_class_slot_count(size_record), policy, head)) {
+      return NALLOC_SMALL_SLAB_QUARANTINED;
     }
     if (nalloc_page_id_is_valid(head->anchor) &&
         (head->category == NALLOC_SMALL_SLAB_DENSITY_DENSE ||
@@ -530,12 +513,10 @@ static nalloc_small_slab_result nalloc_small_slab_active_try_candidate(
     }
     if (nalloc_page_id_is_valid(head->anchor) &&
         head->category != NALLOC_SMALL_SLAB_DENSITY_SPARSE) {
-      return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                             NALLOC_VM_OK);
+      return NALLOC_SMALL_SLAB_QUARANTINED;
     }
   }
-  return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_SKIPPED,
-                                         NALLOC_VM_OK);
+  return NALLOC_SMALL_SLAB_SKIPPED;
 }
 
 static nalloc_small_slab_result nalloc_small_slab_active_allocate_refill(
@@ -550,17 +531,16 @@ static nalloc_small_slab_result nalloc_small_slab_active_allocate_refill(
     if (nalloc_small_slab_allocate_local(layout, size_class, prior,
                                          &candidate)) {
       *address = candidate;
-      return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_OK,
-                                             NALLOC_VM_OK);
+      return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_OK, NALLOC_VM_OK};
     }
   }
 
   nalloc_small_slab_active_head head;
-  nalloc_small_slab_result selected = nalloc_small_slab_active_try_candidate(
+  nalloc_small_slab_outcome selected = nalloc_small_slab_active_try_candidate(
       table, arena, layout, size_class, size_record, policy, prior, &head,
       address);
-  if (selected.outcome != NALLOC_SMALL_SLAB_SKIPPED) {
-    return selected;
+  if (selected != NALLOC_SMALL_SLAB_SKIPPED) {
+    return (nalloc_small_slab_result){selected, NALLOC_VM_OK};
   }
 
   if (nalloc_page_id_is_valid(prior)) {
@@ -568,40 +548,38 @@ static nalloc_small_slab_result nalloc_small_slab_active_allocate_refill(
     if (!nalloc_small_slab_try_drain_remote(layout, arena->owner, size_class,
                                             prior, &drained) ||
         drained.overlap_with_local) {
-      return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                             NALLOC_VM_OK);
+      return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                        NALLOC_VM_OK};
     }
     if (drained.returned_count != 0U) {
       uintptr_t candidate = 0U;
       if (!nalloc_small_slab_allocate_local(layout, size_class, prior,
                                             &candidate)) {
-        return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                               NALLOC_VM_OK);
+        return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                          NALLOC_VM_OK};
       }
       *address = candidate;
-      return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_OK,
-                                             NALLOC_VM_OK);
+      return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_OK, NALLOC_VM_OK};
     }
   }
   if (!nalloc_small_slab_active_poll_remote(table, arena, layout,
                                             size_record->slab_pages)) {
-    return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_QUARANTINED,
-                                           NALLOC_VM_OK);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                      NALLOC_VM_OK};
   }
   if (nalloc_page_id_is_valid(prior)) {
     uintptr_t candidate = 0U;
     if (nalloc_small_slab_allocate_local(layout, size_class, prior,
                                          &candidate)) {
       *address = candidate;
-      return nalloc_small_slab_active_result(NALLOC_SMALL_SLAB_OK,
-                                             NALLOC_VM_OK);
+      return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_OK, NALLOC_VM_OK};
     }
   }
   selected = nalloc_small_slab_active_try_candidate(
       table, arena, layout, size_class, size_record, policy, prior, &head,
       address);
-  if (selected.outcome != NALLOC_SMALL_SLAB_SKIPPED) {
-    return selected;
+  if (selected != NALLOC_SMALL_SLAB_SKIPPED) {
+    return (nalloc_small_slab_result){selected, NALLOC_VM_OK};
   }
 
   nalloc_page_id replacement = nalloc_page_id_invalid();
@@ -611,8 +589,10 @@ static nalloc_small_slab_result nalloc_small_slab_active_allocate_refill(
     if (created.outcome == NALLOC_SMALL_SLAB_NO_CAPACITY &&
         policy->allow_sparse_fallback && nalloc_page_id_is_valid(head.anchor) &&
         head.category == NALLOC_SMALL_SLAB_DENSITY_SPARSE) {
-      return nalloc_small_slab_active_select_head(table, arena, layout,
-                                                  size_class, head, address);
+      return (nalloc_small_slab_result){
+          nalloc_small_slab_active_select_head(table, arena, layout, size_class,
+                                               head, address),
+          NALLOC_VM_OK};
     }
     return created;
   }

@@ -4,15 +4,6 @@
 
 #include "nalloc/internal/registry_plane.h"
 
-static nalloc_node_pool_result
-nalloc_node_pool_result_make(nalloc_node_pool_outcome outcome,
-                             nalloc_vm_status operation_status) {
-  return (nalloc_node_pool_result){
-      .outcome = outcome,
-      .operation_status = operation_status,
-  };
-}
-
 bool nalloc_node_pool_has_reservation(const nalloc_node_pool *pool) {
   return pool != NULL && pool->reservation.base != 0U &&
          pool->reservation.bytes != 0U;
@@ -149,8 +140,8 @@ nalloc_node_pool_prepare_registry(const nalloc_vm_backend *backend,
   nalloc_owner_token bootstrap_owner = nalloc_owner_token_invalid();
   if (!nalloc_owner_registry_token_make(config.first_slot, 1U,
                                         &bootstrap_owner)) {
-    return nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
-                                        NALLOC_VM_INVALID_ARGUMENT);
+    return (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
+                                     NALLOC_VM_INVALID_ARGUMENT};
   }
   const uint16_t records_per_page =
       (uint16_t)(layout->page_size / NALLOC_OWNER_REGISTRY_RECORD_BYTES);
@@ -171,16 +162,15 @@ nalloc_node_pool_prepare_registry(const nalloc_vm_backend *backend,
                  NALLOC_METADATA_TRANSACTION_QUARANTINED) {
         outcome = NALLOC_NODE_POOL_BOOTSTRAP_QUARANTINED;
       }
-      return nalloc_node_pool_result_make(outcome,
-                                          transaction.operation_status);
+      return (nalloc_node_pool_result){outcome, transaction.operation_status};
     }
     const uint16_t page = (uint16_t)(slot / records_per_page);
     const uint32_t next =
         ((uint32_t)page + UINT32_C(1)) * (uint32_t)records_per_page;
     slot = next < end_slot ? (uint16_t)next : end_slot;
   }
-  return nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_READY,
-                                      NALLOC_VM_OK);
+  return (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_READY,
+                                   NALLOC_VM_OK};
 }
 
 static nalloc_node_pool_result nalloc_node_pool_cleanup_failed_bootstrap(
@@ -193,8 +183,8 @@ static nalloc_node_pool_result nalloc_node_pool_cleanup_failed_bootstrap(
   }
   candidate->state = NALLOC_NODE_POOL_CLEANUP;
   *output = *candidate;
-  return nalloc_node_pool_result_make(
-      NALLOC_NODE_POOL_BOOTSTRAP_CLEANUP_REQUIRED, cleanup);
+  return (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_CLEANUP_REQUIRED,
+                                   cleanup};
 }
 
 nalloc_node_pool_result nalloc_node_pool_bootstrap(
@@ -203,26 +193,25 @@ nalloc_node_pool_result nalloc_node_pool_bootstrap(
   if (pool == NULL || nalloc_node_pool_has_reservation(pool) ||
       !nalloc_vm_backend_is_complete(backend) ||
       !nalloc_node_pool_config_is_valid(layout, config)) {
-    return nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
-                                        NALLOC_VM_INVALID_ARGUMENT);
+    return (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
+                                     NALLOC_VM_INVALID_ARGUMENT};
   }
   nalloc_vm_info info = {0};
   nalloc_vm_status status = nalloc_vm_query(backend, &info);
   if (status != NALLOC_VM_OK) {
-    return nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_FAILED,
-                                        status);
+    return (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_FAILED, status};
   }
   if (info.page_size != layout->page_size) {
-    return nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
-                                        NALLOC_VM_INVALID_ARGUMENT);
+    return (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
+                                     NALLOC_VM_INVALID_ARGUMENT};
   }
 
   nalloc_node_pool candidate = {0};
   if (!nalloc_node_pool_try_sizes(info.page_size, info.allocation_granularity,
                                   config.group_count, &candidate.usable_bytes,
                                   &candidate.reservation.bytes)) {
-    return nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
-                                        NALLOC_VM_INVALID_ARGUMENT);
+    return (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_INVALID,
+                                     NALLOC_VM_INVALID_ARGUMENT};
   }
   const size_t reservation_bytes = candidate.reservation.bytes;
   candidate.reservation = (nalloc_vm_region){0};
@@ -230,8 +219,7 @@ nalloc_node_pool_result nalloc_node_pool_bootstrap(
       nalloc_vm_reserve(backend, reservation_bytes, info.allocation_granularity,
                         &candidate.reservation);
   if (status != NALLOC_VM_OK) {
-    return nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_FAILED,
-                                        status);
+    return (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_FAILED, status};
   }
   candidate.page_size = info.page_size;
   candidate.leading_guard_bytes = info.allocation_granularity;
@@ -257,8 +245,8 @@ nalloc_node_pool_result nalloc_node_pool_bootstrap(
       candidate.reservation.bytes != expected_reservation) {
     return nalloc_node_pool_cleanup_failed_bootstrap(
         backend, &candidate,
-        nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_FAILED,
-                                     NALLOC_VM_SYSTEM_ERROR),
+        (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_FAILED,
+                                  NALLOC_VM_SYSTEM_ERROR},
         pool);
   }
 
@@ -266,14 +254,14 @@ nalloc_node_pool_result nalloc_node_pool_bootstrap(
   if (status != NALLOC_VM_OK) {
     return nalloc_node_pool_cleanup_failed_bootstrap(
         backend, &candidate,
-        nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_FAILED, status),
+        (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_FAILED, status},
         pool);
   }
   if (!nalloc_node_pool_initialize_metadata(usable_base, config)) {
     return nalloc_node_pool_cleanup_failed_bootstrap(
         backend, &candidate,
-        nalloc_node_pool_result_make(NALLOC_NODE_POOL_BOOTSTRAP_FAILED,
-                                     NALLOC_VM_UNSUPPORTED),
+        (nalloc_node_pool_result){NALLOC_NODE_POOL_BOOTSTRAP_FAILED,
+                                  NALLOC_VM_UNSUPPORTED},
         pool);
   }
 

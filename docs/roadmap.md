@@ -68,6 +68,20 @@ is instruction-neutral. Reusable explicit-context validation remains intact;
 tests and benchmarks now use production-API rather than preload terminology.
 See [implementation/preload.md](implementation/preload.md).
 
+Closed internal result paths now carry only fields that can vary. Candidate
+selection returns one outcome, exact mechanism prefixes copy directly, fixed
+enum offsets use asserted arithmetic, and three irregular cold mappings use 28
+bytes of read-only tables. Relative to `1bb3629`, GCC/Clang Release DSO `.text`
+falls 448/864 bytes; linked read-only data grows 24/32 bytes, for net mapped
+text-plus-table reductions of 424/832 bytes. Generic `*_result_make` helpers
+are gone; selectively retained two-byte packing points have measured Clang text
+benefit and emit no symbol or call. Public malloc/free assembly, TLS,
+BSS, mutable metadata, synchronization, VM, and payload-access behavior are
+unchanged. Focused refill counters improve except for an upper-small remote
+drain trade of one instruction for three fewer branches. Forced outlining and
+global/selective IPO were rejected for measured transition or batch-throughput
+regressions. See [implementation/preload.md](implementation/preload.md).
+
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal

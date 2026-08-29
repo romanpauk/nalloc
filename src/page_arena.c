@@ -612,22 +612,23 @@ static nalloc_vm_status nalloc_page_arena_prepare_chunk_page(void *context,
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
+_Static_assert(NALLOC_METADATA_TRANSACTION_SKIPPED + UINT8_C(2) ==
+                       NALLOC_PAGE_ARENA_SKIPPED &&
+                   NALLOC_METADATA_TRANSACTION_RETRYABLE + UINT8_C(2) ==
+                       NALLOC_PAGE_ARENA_RETRYABLE &&
+                   NALLOC_METADATA_TRANSACTION_QUARANTINED + UINT8_C(2) ==
+                       NALLOC_PAGE_ARENA_QUARANTINED &&
+                   NALLOC_METADATA_TRANSACTION_INVALID + UINT8_C(2) ==
+                       NALLOC_PAGE_ARENA_INVALID,
+               "metadata failures have a fixed arena outcome offset");
+
 static nalloc_page_arena_result
 nalloc_page_arena_metadata_result(nalloc_metadata_transaction_result result) {
-  switch (result.outcome) {
-  case NALLOC_METADATA_TRANSACTION_SKIPPED:
-    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_SKIPPED,
-                                         result.operation_status);
-  case NALLOC_METADATA_TRANSACTION_RETRYABLE:
-    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_RETRYABLE,
-                                         result.operation_status);
-  case NALLOC_METADATA_TRANSACTION_QUARANTINED:
-    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_QUARANTINED,
-                                         result.operation_status);
-  default:
-    return nalloc_page_arena_make_result(NALLOC_PAGE_ARENA_INVALID,
-                                         result.operation_status);
-  }
+  const nalloc_page_arena_outcome outcome =
+      result.outcome == NALLOC_METADATA_TRANSACTION_READY
+          ? NALLOC_PAGE_ARENA_INVALID
+          : (nalloc_page_arena_outcome)(result.outcome + UINT8_C(2));
+  return (nalloc_page_arena_result){outcome, result.operation_status};
 }
 
 static nalloc_page_arena_result nalloc_page_arena_abort_acquire(

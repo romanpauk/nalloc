@@ -1,8 +1,9 @@
 #include "nalloc/internal/process_runtime.h"
 
+/* A named packing point lets Clang fold repeated two-byte return sequences. */
 static nalloc_process_result
-nalloc_process_result_make(nalloc_process_outcome outcome,
-                           nalloc_vm_status operation_status) {
+nalloc_process_pack(nalloc_process_outcome outcome,
+                    nalloc_vm_status operation_status) {
   return (nalloc_process_result){outcome, operation_status};
 }
 
@@ -46,13 +47,12 @@ nalloc_process_bootstrap_failed(nalloc_process_runtime *runtime,
                                 nalloc_vm_status operation_status) {
   const nalloc_vm_status cleanup = nalloc_process_release_resources(runtime);
   if (nalloc_process_runtime_has_resources(runtime)) {
-    return nalloc_process_result_make(NALLOC_PROCESS_BOOTSTRAP_CLEANUP_REQUIRED,
-                                      cleanup == NALLOC_VM_OK ? operation_status
-                                                              : cleanup);
+    return nalloc_process_pack(NALLOC_PROCESS_BOOTSTRAP_CLEANUP_REQUIRED,
+                               cleanup == NALLOC_VM_OK ? operation_status
+                                                       : cleanup);
   }
   *runtime = (nalloc_process_runtime){0};
-  return nalloc_process_result_make(NALLOC_PROCESS_BOOTSTRAP_FAILED,
-                                    operation_status);
+  return nalloc_process_pack(NALLOC_PROCESS_BOOTSTRAP_FAILED, operation_status);
 }
 
 static void nalloc_process_bind_contexts(nalloc_process_runtime *runtime) {
@@ -85,8 +85,8 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
       preferred_profile >= NALLOC_GEOMETRY_PROFILE_COUNT ||
       nalloc_process_runtime_has_resources(runtime) ||
       runtime->backend != NULL || runtime->allocation.small != NULL) {
-    return nalloc_process_result_make(NALLOC_PROCESS_BOOTSTRAP_INVALID,
-                                      NALLOC_VM_INVALID_ARGUMENT);
+    return nalloc_process_pack(NALLOC_PROCESS_BOOTSTRAP_INVALID,
+                               NALLOC_VM_INVALID_ARGUMENT);
   }
 
   *runtime = (nalloc_process_runtime){0};
@@ -136,8 +136,7 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
   if (!nalloc_process_runtime_is_ready(runtime)) {
     return nalloc_process_bootstrap_failed(runtime, NALLOC_VM_UNSUPPORTED);
   }
-  return nalloc_process_result_make(NALLOC_PROCESS_BOOTSTRAP_READY,
-                                    NALLOC_VM_OK);
+  return nalloc_process_pack(NALLOC_PROCESS_BOOTSTRAP_READY, NALLOC_VM_OK);
 }
 
 bool nalloc_process_runtime_is_ready(const nalloc_process_runtime *runtime) {

@@ -583,6 +583,71 @@ current-state benchmark hooks, not comparative latency evidence. Commands,
 symbol sizes, counters, and verification are in
 [`2026-08-29-production-aligned-api-boundary-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-production-aligned-api-boundary-wsl2-aarch64.txt).
 
+## Closed internal result paths
+
+The production refill graph no longer carries two-field result values through
+helpers whose VM status cannot vary. Small candidate read/select helpers return
+only `nalloc_small_slab_outcome`; the refill boundary adds the invariant
+`NALLOC_VM_OK` status once. The candidate-head read is a `bool`, and the former
+file-local result constructor is gone. This changes neither the candidate-chain
+validation pass nor its failure-atomic publication rule.
+
+The dispatch boundary already proves at compile time that the small, large, and
+allocation outcome prefixes are identical. It now copies the two returned
+fields directly instead of clamping the trusted mechanism outcome. Other closed
+translations use their exact generated/declared enum geometry:
+
+- slab-to-small promotes only `NO_CAPACITY` and `INVALID`;
+- metadata-to-arena and metadata-to-large use compile-time-asserted offsets;
+- arena-to-small, owner-domain-to-small, and arena-to-slab use complete 7-,
+  14-, and 7-byte read-only tables.
+
+Those 28 source bytes add 24 bytes of linked GCC read-only data and 32 bytes
+with Clang because of section layout. They add no mutable metadata, TLS, BSS,
+atomics, locks, OS calls, payload accesses, or normal malloc/free hit work.
+Inputs are exact results from the named internal mechanisms; public and
+independently callable validation boundaries are unchanged.
+
+The former `*_result_make` vocabulary is gone. Most result returns are plain C
+compound literals. Five translation units retain a narrowly used `*_pack`
+function only where it reduces Clang's repeated two-byte return sequences; no
+pack symbol or call remains in either Release DSO. Applying compound literals
+indiscriminately left GCC unchanged but grew Clang `.text` to 69,548 bytes.
+Keeping packing points only in allocation dispatch, large-pool bootstrap,
+metadata transactions, process bootstrap, and four small registration/refill
+returns reduces Clang to 69,228 bytes. Direct literals remain in large runtime,
+node-pool bootstrap, retention, and slab creation because a pack point there
+was neutral or larger.
+
+Against commit `1bb3629`, GCC Release DSO `.text` falls from 66,620 to 66,172
+bytes and Clang from 70,092 to 69,228 bytes. Including the read-only tables,
+mapped text-plus-table bytes fall by 424 and 832 respectively. GCC/Clang public
+`malloc` and `free` remain 416/164 and 364/188 bytes respectively; TLS remains
+472 bytes and BSS remains 1,160 bytes. GCC's active-slab refill transition falls
+from 2,728 to 2,632 bytes, the dispatch slow path from 148 to 116 bytes, and
+slab creation from 900 to 872 bytes. Clang's small-class transition falls from
+900 to 604 bytes, thread registration from 232 to 196 bytes, and allocation
+slow dispatch from 136 to 104 bytes.
+
+Fixed 100,000-iteration counters show the ordinary active-slab refill about
+three instructions shorter. Reordering and consuming eight candidates retires
+about 100 fewer instructions per benchmark iteration with unchanged branches.
+The upper-small remote-drain transition trades about one extra instruction for
+three fewer branches. These are focused instruction-shape checks, not elapsed
+allocator rankings.
+
+Rejected alternatives are part of the result. Forced outlining saved more GCC
+text but added about five instructions to an ordinary refill and roughly 32 per
+selected candidate. A shared two-pass source loop enlarged Clang and added
+about 13 instructions per candidate. Whole-program IPO reduced GCC/Clang text
+by about 9.3%/2.5%, but the bounded GCC 64-byte batch-64 median regressed about
+14%; keeping only the public preload translation unit out of IPO still added
+about 0.52 retired instructions per pair and produced a slower noisy median.
+Large-transition validation splits and cold helper outlines also failed the
+cross-compiler text gate. Raw sizes, counters, commands, rejected experiments,
+and verification are in
+[`2026-08-29-closed-result-code-reduction-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-closed-result-code-reduction-wsl2-aarch64.txt).
+
 ## Next performance checkpoints
 
 The process-isolated comparison harness now supplies prepared FIFO/LIFO,
