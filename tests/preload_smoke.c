@@ -54,6 +54,14 @@ int main(void) {
     return 1;
   }
 
+  for (unsigned int attempt = 0U; attempt < 2U; ++attempt) {
+    void *empty = malloc(0U);
+    if (empty == NULL || nalloc_pointer_is_owned(empty) == 0) {
+      return 2;
+    }
+    free(empty);
+  }
+
   unsigned char *bytes = malloc(37U);
   if (bytes == NULL || nalloc_pointer_is_owned(bytes) == 0 ||
       !pointer_is_aligned(bytes, _Alignof(max_align_t))) {

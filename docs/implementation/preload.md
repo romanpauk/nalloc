@@ -471,12 +471,24 @@ remain in [slab.md](slab.md).
 The small cached-slot and variable-page cursor fast paths remain deliberately
 different. On a hit, neither pays a regime branch. After a miss, one preload
 transition consumes any already-published small backing-bitmap or remote-return
-capacity, registers zero-default TLS once if necessary, normalizes and bounds
-the request once, classifies once, and calls `nalloc_allocation_allocate_slow`.
-That shared dispatcher has one regime decision: small calls the canonical-class
-slab transition; medium and large select their 1-MiB or 16-MiB target and then
-join the same variable-slot transition. It never retries either already-failed
-public fast path.
+capacity and registers zero-default TLS once if necessary. Only if that state is
+also exhausted does it normalize zero and form a canonical eight-byte route.
+The class computed by `malloc` directly forms a small route; a sentinel request
+is rounded to pages and compared with the compile-time default medium ceiling.
+Neither case re-enters the general size/alignment classifier. The shared slow
+dispatcher trusts this canonical route, makes one small-versus-page decision,
+and selects the 1-MiB or 16-MiB target before medium and large join the same
+variable-slot transition. It never retries either already-failed public fast
+path or validates route structure a second time.
+
+Zero is now a defined input to the active-table mapper and selects class zero.
+The true transition alone normalizes it to one byte before creating an
+allocation. Therefore ordinary `malloc` hits do not carry a separate effective
+size solely for a possible later miss. The sentinel itself proves that page
+rounding sees a nonzero request above the small ceiling. Process bootstrap
+always installs the generated default policy, and a compile-time assertion plus
+an exhaustive comparison against both policy records proves the direct
+class/page route constructors at the one-GiB production ceiling.
 
 The former second general preload transition and the standalone size-remapping
 small slow/transition entry points are deleted. Small/large mechanism result
@@ -502,6 +514,23 @@ the 2-KiB FIFO case (8.802 versus 9.649 ns/pair). This is not an allocator
 ranking or a stable regression baseline. Raw commands, section/symbol sizes,
 samples, and limitations are in
 [`2026-08-29-shared-slow-code-size-final-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-shared-slow-code-size-final-wsl2-aarch64.txt).
+
+The subsequent canonical-route trim leaves GCC/Clang `free` unchanged and
+reduces the GCC 64-byte `malloc` hit, including `ret`, from 40 to 39 AArch64
+instructions; Clang remains at 36. GCC `malloc` falls from 468 to 416 bytes,
+while Clang remains 364 bytes. The preload transition falls from 812 to 692
+bytes with GCC and from 700 to 580 with Clang. Removing trusted-route
+validation reduces the shared slow dispatcher from 180/164 to 148/136 bytes.
+Total DSO `.text` falls another 224 bytes with GCC and 160 with Clang; TLS, BSS,
+metadata, synchronization, VM, and payload-access behavior are unchanged.
+
+A five-sample 64-byte batch-one run retires 5,004,389 fewer instructions over
+5,000,000 pairs, almost exactly the one-instruction `malloc` reduction. Short
+transition-heavy 2-KiB and 36-KiB FIFO probes also retire fewer instructions
+and branches. Their elapsed-time samples are battery-bounded and unpinned, so
+they are smoke evidence rather than a stable latency claim. Commands, complete
+counters, assembly sizes, and limitations are in
+[`2026-08-29-canonical-route-instruction-trim-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-canonical-route-instruction-trim-wsl2-aarch64.txt).
 
 ## Next performance checkpoints
 

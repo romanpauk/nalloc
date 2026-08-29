@@ -31,6 +31,9 @@ TEST(AllocationPolicy, FreezesCompactGeneratedCandidates) {
   EXPECT_EQ(nalloc_allocation_policy_medium_limit(short_medium), medium_256k);
   EXPECT_EQ(nalloc_allocation_policy_medium_limit(long_medium), medium_1m);
   EXPECT_EQ(NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES, medium_1m);
+  EXPECT_EQ(NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES /
+                NALLOC_ALLOCATION_POLICY_PAGE_BYTES,
+            long_medium->medium_max_pages);
   EXPECT_EQ(NALLOC_ALLOCATION_POLICY_DEFAULT,
             NALLOC_ALLOCATION_POLICY_MEDIUM_1M);
   EXPECT_EQ(nalloc_allocation_policy_default(), long_medium);
@@ -104,6 +107,45 @@ TEST(AllocationPolicy, RoutesEveryRegimeAndCandidateBoundary) {
   route = nalloc_allocation_policy_route(long_medium, 16U, 8192U);
   EXPECT_EQ(route.regime, NALLOC_ALLOCATION_LARGE);
   EXPECT_EQ(route.page_count, 1U);
+}
+
+TEST(AllocationPolicy, ClassAndPageRoutesMatchDynamicRoutingExhaustively) {
+  const auto *default_policy =
+      nalloc_allocation_policy_record_for(NALLOC_ALLOCATION_POLICY_MEDIUM_1M);
+  for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
+    const nalloc_class_id size_class = nalloc_class_id_make(value);
+    const std::size_t size =
+        nalloc_size_class_size(nalloc_size_class_record_for(size_class));
+    const nalloc_allocation_route dynamic =
+        nalloc_allocation_policy_route(default_policy, size, 16U);
+    const nalloc_allocation_route direct =
+        nalloc_allocation_policy_route_small(size_class);
+    EXPECT_EQ(direct.regime, dynamic.regime);
+    EXPECT_EQ(direct.size_class.value, dynamic.size_class.value);
+    EXPECT_EQ(direct.page_count, dynamic.page_count);
+  }
+
+  constexpr std::uint32_t first_non_small_page =
+      NALLOC_SIZE_CLASS_SMALL_LIMIT / NALLOC_ALLOCATION_POLICY_PAGE_BYTES + 1U;
+  constexpr std::uint32_t maximum_page =
+      NALLOC_LARGE_ZONE_MAX_BYTES / NALLOC_ALLOCATION_POLICY_PAGE_BYTES;
+  for (std::uint8_t policy_id = 0U; policy_id < NALLOC_ALLOCATION_POLICY_COUNT;
+       ++policy_id) {
+    const auto *policy = nalloc_allocation_policy_record_for(policy_id);
+    for (std::uint32_t page_count = first_non_small_page;
+         page_count <= maximum_page; ++page_count) {
+      const std::size_t size = static_cast<std::size_t>(page_count) *
+                               NALLOC_ALLOCATION_POLICY_PAGE_BYTES;
+      const nalloc_allocation_route dynamic =
+          nalloc_allocation_policy_route(policy, size, 16U);
+      const nalloc_allocation_route direct =
+          nalloc_allocation_policy_route_pages(page_count,
+                                               policy->medium_max_pages);
+      ASSERT_EQ(direct.regime, dynamic.regime);
+      ASSERT_EQ(direct.size_class.value, dynamic.size_class.value);
+      ASSERT_EQ(direct.page_count, dynamic.page_count);
+    }
+  }
 }
 
 TEST(AllocationPolicy, TryBoundaryRejectsInvalidInputsAndRecords) {

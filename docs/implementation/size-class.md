@@ -43,8 +43,11 @@ table.
 Requests through 128 bytes map with `(size - 1) >> 4`. Larger requests use
 `floor_log2`, an octave, and a two-bit subgroup calculation. The unchecked
 inline helper requires `1 <= size <= 32768`; its checked wrapper returns the
-invalid class sentinel for zero or a larger request. Neither path consults a
-request-indexed table.
+invalid class sentinel for zero or a larger request. The preload-oriented
+active-table mapper instead maps zero to class zero and requests above 32 KiB
+to a permanently exhausted table sentinel. Its zero-safe bias lets `malloc(0)`
+try the same consume epoch as class zero; only a true transition normalizes the
+requested byte count. None of these paths consults a request-indexed table.
 
 Each record contains the generated ceiling Q32 reciprocal from the reciprocal
 experiment. Under the generated 128-KiB bound,

@@ -68,11 +68,14 @@ static inline nalloc_class_id nalloc_size_class_map_small(size_t size) {
              : nalloc_size_class_map_larger_small(size);
 }
 
-/* Maps every nonzero request to a safe active-table slot. Non-small requests
- * select the permanently exhausted sentinel and naturally enter dispatch. */
+/* Maps zero to the first class and every nonzero request to a safe active-table
+ * slot. Non-small requests select the permanently exhausted sentinel and
+ * naturally enter dispatch. */
 static inline nalloc_class_id nalloc_size_class_map_or_sentinel(size_t size) {
   if (NALLOC_LIKELY(size <= NALLOC_SIZE_CLASS_TINY_LIMIT)) {
-    return nalloc_size_class_map_tiny(size);
+    const size_t biased = size == 0U ? 0U : size - 1U;
+    return nalloc_class_id_make(
+        (uint8_t)(biased >> NALLOC_SIZE_CLASS_QUANTUM_SHIFT));
   }
   return size <= NALLOC_SIZE_CLASS_SMALL_LIMIT
              ? nalloc_size_class_map_larger_small(size)

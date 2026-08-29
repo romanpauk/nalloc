@@ -69,6 +69,29 @@ void allocation_policy_fixed_overaligned(benchmark::State &state) {
   }
 }
 
+void allocation_policy_class_route(benchmark::State &state) {
+  const nalloc_class_id size_class =
+      nalloc_class_id_make(static_cast<std::uint8_t>(state.range(0)));
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    nalloc_allocation_route route =
+        nalloc_allocation_policy_route_small(size_class);
+    benchmark::DoNotOptimize(route);
+  }
+}
+
+void allocation_policy_page_route(benchmark::State &state) {
+  const auto *policy =
+      nalloc_allocation_policy_record_for(NALLOC_ALLOCATION_POLICY_MEDIUM_1M);
+  const auto page_count = static_cast<std::uint32_t>(state.range(0));
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    nalloc_allocation_route route = nalloc_allocation_policy_route_pages(
+        page_count, policy->medium_max_pages);
+    benchmark::DoNotOptimize(route);
+  }
+}
+
 void allocation_policy_mixed_regime(benchmark::State &state) {
   const auto *policy = nalloc_allocation_policy_record_for(
       static_cast<nalloc_allocation_policy_id>(state.range(0)));
@@ -89,6 +112,8 @@ BENCHMARK(allocation_policy_random_small);
 BENCHMARK(allocation_policy_random_alignment);
 BENCHMARK(allocation_policy_fixed_small);
 BENCHMARK(allocation_policy_fixed_overaligned);
+BENCHMARK(allocation_policy_class_route)->Arg(3);
+BENCHMARK(allocation_policy_page_route)->Arg(256)->Arg(257);
 BENCHMARK(allocation_policy_mixed_regime)
     ->Arg(NALLOC_ALLOCATION_POLICY_MEDIUM_256K)
     ->Arg(NALLOC_ALLOCATION_POLICY_MEDIUM_1M);

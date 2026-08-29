@@ -1936,10 +1936,14 @@ The 24-byte context contains three immutable pointers and adds no allocator
 state. Trusted allocation maps policy once and inlines the small-slab-active hit;
 the distinct small cached-slot and variable-page fast paths converge on one
 out-of-line exhaustion dispatcher. That dispatcher performs one regime
-dispatch: small calls the already-classified slab transition, while medium and
-large select only a
-container target before entering the same variable-slot transition. There is no
-second general preload transition or size-remapping small refill API. The
+dispatch: small consumes the already-selected class directly, while non-small
+consumes an exact page count and the generated default medium ceiling. Neither
+route repeats the general size/alignment classifier. Canonical routes are
+created only after already-published local capacity is exhausted; the common
+slow consumer does not revalidate them. Medium and large then select only a
+container target before entering the same variable-slot transition. Zero maps
+to class zero on the active-table path and is normalized to one byte only by a
+true transition. There is no second general preload transition or size-remapping small refill API. The
 registered symbol owns one generic C copy of the machinery, while the header
 inline remains available for later fixed-class C++ specialization. Free derives
 the dense descriptor kind arithmetically. Usable-size lookup returns slab stride

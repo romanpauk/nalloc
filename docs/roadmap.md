@@ -43,6 +43,14 @@ synchronization. The static core retains independently used lifecycle,
 reclamation, diagnostic, and reference mechanisms. See
 [implementation/preload.md](implementation/preload.md).
 
+The follow-up instruction trim makes class-or-page route formation a one-time
+transition operation. The public mapper accepts zero as class zero, deferring
+its one-byte normalization until a true refill; GCC's 64-byte allocation hit is
+one instruction shorter and Clang is unchanged. Canonical slow routes are not
+revalidated. Relative to the preceding commit, GCC/Clang DSO `.text` falls a
+further 224/160 bytes with no metadata, TLS, BSS, synchronization, VM, or
+payload-access change. See [implementation/preload.md](implementation/preload.md).
+
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
@@ -843,6 +851,16 @@ wrappers are deleted. Release section granularity leaves the independently
 usable static core intact while omitting its unreachable sections from the
 Linux DSO. GCC/Clang `.text` falls by 27.5%/28.5% from the preceding commit with
 no hot-symbol, TLS, BSS, metadata, or synchronization growth. See
+[implementation/preload.md](implementation/preload.md).
+
+The next trim preserves those fast-path boundaries while removing work inside
+them: zero-to-one normalization moves behind exhaustion, the transition packs
+the existing class or page geometry without general reclassification, and the
+slow dispatcher trusts the canonical route supplied by its production callers.
+GCC shortens the 64-byte allocation hit by one instruction; both compilers
+remove 120 bytes from the preload transition. Focused batch-one and
+transition-heavy probes retire fewer instructions, but the short unpinned time
+samples remain smoke evidence rather than an allocator-wide ranking. See
 [implementation/preload.md](implementation/preload.md).
 
 The comparison workload now prepares single/mixed sizes and churn indices

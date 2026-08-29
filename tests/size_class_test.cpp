@@ -56,13 +56,23 @@ TEST(SizeClass, FreezesCompactGeneratedRecords) {
 }
 
 TEST(SizeClass, MapsEverySmallSizeAgainstIndependentBoundaries) {
+  EXPECT_EQ(nalloc_size_class_map_or_sentinel(0U).value, 0U);
   for (std::size_t size = 1U; size <= NALLOC_SIZE_CLASS_SMALL_LIMIT; ++size) {
     const auto expected = static_cast<std::uint8_t>(
         std::lower_bound(class_sizes.begin(), class_sizes.end(), size) -
         class_sizes.begin());
     EXPECT_EQ(nalloc_size_class_map_small(size).value, expected);
+    EXPECT_EQ(nalloc_size_class_map_or_sentinel(size).value, expected);
     EXPECT_EQ(nalloc_size_class_map(size).value, expected);
   }
+  EXPECT_EQ(
+      nalloc_size_class_map_or_sentinel(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U)
+          .value,
+      NALLOC_SIZE_CLASS_SENTINEL);
+  EXPECT_EQ(
+      nalloc_size_class_map_or_sentinel(std::numeric_limits<std::size_t>::max())
+          .value,
+      NALLOC_SIZE_CLASS_SENTINEL);
   EXPECT_FALSE(nalloc_class_id_is_valid(nalloc_size_class_map(0U)));
   EXPECT_FALSE(nalloc_class_id_is_valid(
       nalloc_size_class_map(NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U)));

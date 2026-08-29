@@ -218,13 +218,22 @@ nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
     }
   }
   const size_t effective_size = size == 0U ? 1U : size;
-  if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES) {
-    errno = ENOMEM;
-    return NULL;
+  nalloc_allocation_route route;
+  if (size_class.value < NALLOC_SIZE_CLASS_COUNT) {
+    route = nalloc_allocation_policy_route_small(size_class);
+  } else {
+    if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES) {
+      errno = ENOMEM;
+      return NULL;
+    }
+    const uint32_t page_count =
+        (uint32_t)(((effective_size - 1U) >>
+                    NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) +
+                   1U);
+    route = nalloc_allocation_policy_route_pages(
+        page_count, NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES /
+                        NALLOC_ALLOCATION_POLICY_PAGE_BYTES);
   }
-  const nalloc_allocation_route route = nalloc_allocation_policy_route(
-      nalloc_preload_runtime.allocation.policy, effective_size,
-      NALLOC_SIZE_CLASS_MIN_ALIGNMENT);
   const nalloc_allocation_result result = nalloc_allocation_allocate_slow(
       &nalloc_preload_runtime.allocation, thread, route, effective_size,
       NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address);
@@ -232,7 +241,7 @@ nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
     errno = ENOMEM;
     return NULL;
   }
-  if (route.regime == NALLOC_ALLOCATION_SMALL) {
+  if (size_class.value < NALLOC_SIZE_CLASS_COUNT) {
     nalloc_preload_prepare_return_lane(thread, &nalloc_preload_runtime.layout,
                                        route.size_class, address);
   }
@@ -282,9 +291,7 @@ static void nalloc_preload_deallocate(void *pointer) {
 
 NALLOC_API void *nalloc_malloc(size_t size) {
   nalloc_thread *const thread = &nalloc_tls.thread;
-  const size_t effective_size = size == 0U ? 1U : size;
-  const nalloc_class_id size_class =
-      nalloc_size_class_map_or_sentinel(effective_size);
+  const nalloc_class_id size_class = nalloc_size_class_map_or_sentinel(size);
   uintptr_t address = 0U;
   if (NALLOC_LIKELY(nalloc_small_allocate_class(
           thread, &nalloc_preload_runtime.layout, size_class, &address))) {
@@ -294,14 +301,12 @@ NALLOC_API void *nalloc_malloc(size_t size) {
     // NOLINTEND(performance-no-int-to-ptr)
   }
   if (size_class.value == NALLOC_SIZE_CLASS_COUNT &&
-      effective_size <= NALLOC_LARGE_ZONE_MAX_BYTES) {
+      size <= NALLOC_LARGE_ZONE_MAX_BYTES) {
     const uint32_t page_count =
-        (uint32_t)(((effective_size - 1U) >>
-                    NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) +
-                   1U);
+        (uint32_t)(((size - 1U) >> NALLOC_ALLOCATION_POLICY_PAGE_SHIFT) + 1U);
     if (nalloc_large_allocate_active(
             &nalloc_preload_runtime.large, &thread->large_active, page_count,
-            effective_size, NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address)) {
+            size, NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address)) {
       // NOLINTNEXTLINE(performance-no-int-to-ptr)
       return (void *)address;
     }

@@ -86,11 +86,6 @@ nalloc_allocation_allocate_slow(const nalloc_allocation_runtime *runtime,
     return nalloc_allocation_mechanism_result(result.outcome,
                                               result.operation_status);
   }
-  if ((uint8_t)(route.regime - NALLOC_ALLOCATION_MEDIUM) >
-      (uint8_t)(NALLOC_ALLOCATION_LARGE - NALLOC_ALLOCATION_MEDIUM)) {
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         NALLOC_VM_INVALID_ARGUMENT);
-  }
   const size_t target_bytes =
       route.regime == NALLOC_ALLOCATION_MEDIUM
           ? nalloc_allocation_policy_medium_limit(runtime->policy)

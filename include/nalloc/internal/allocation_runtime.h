@@ -65,9 +65,9 @@ NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_slow(
     nalloc_allocation_route route, size_t size, size_t alignment,
     uintptr_t *address);
 
-/* The caller classified this request once against runtime->policy. This is the
- * active route consumer shared by dynamic C dispatch and fixed-class C++
- * integration. */
+/* The caller supplied a canonical route classified once against
+ * runtime->policy. This is the active route consumer shared by dynamic C
+ * dispatch and fixed-class C++ integration. */
 static inline nalloc_allocation_result
 nalloc_allocation_allocate_route(const nalloc_allocation_runtime *runtime,
                                  nalloc_thread *thread,
@@ -79,8 +79,7 @@ nalloc_allocation_allocate_route(const nalloc_allocation_runtime *runtime,
     const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
     return result;
   }
-  if ((route.regime == NALLOC_ALLOCATION_MEDIUM ||
-       route.regime == NALLOC_ALLOCATION_LARGE) &&
+  if (route.regime != NALLOC_ALLOCATION_SMALL &&
       nalloc_large_allocate_active(runtime->large, &thread->large_active,
                                    route.page_count, size, alignment,
                                    address)) {

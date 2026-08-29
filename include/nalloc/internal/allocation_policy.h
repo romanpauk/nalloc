@@ -50,6 +50,9 @@ static_assert(NALLOC_ALLOCATION_POLICY_SMALL_ALIGNMENT ==
               NALLOC_SIZE_CLASS_MIN_ALIGNMENT);
 static_assert(NALLOC_ALLOCATION_POLICY_MAX_ALIGNMENT ==
               NALLOC_ALLOCATION_POLICY_PAGE_BYTES);
+static_assert(NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES %
+                  NALLOC_ALLOCATION_POLICY_PAGE_BYTES ==
+              0U);
 #else
 _Static_assert(sizeof(nalloc_allocation_policy_record) ==
                    NALLOC_ALLOCATION_POLICY_RECORD_BYTES,
@@ -68,6 +71,10 @@ _Static_assert(NALLOC_ALLOCATION_POLICY_SMALL_ALIGNMENT ==
 _Static_assert(NALLOC_ALLOCATION_POLICY_MAX_ALIGNMENT ==
                    NALLOC_ALLOCATION_POLICY_PAGE_BYTES,
                "slab and medium alignment ends at one native page");
+_Static_assert(NALLOC_ALLOCATION_POLICY_DEFAULT_MEDIUM_MAX_BYTES %
+                       NALLOC_ALLOCATION_POLICY_PAGE_BYTES ==
+                   0U,
+               "the default medium limit contains complete native pages");
 #endif
 
 #if defined(__cplusplus)
@@ -134,6 +141,28 @@ nalloc_allocation_policy_route(const nalloc_allocation_policy_record *policy,
   const nalloc_allocation_route route = {(uint32_t)page_count,
                                          nalloc_class_id_invalid(),
                                          NALLOC_ALLOCATION_LARGE, 0U};
+  return route;
+}
+
+/* The caller already selected one canonical small class. */
+static inline nalloc_allocation_route
+nalloc_allocation_policy_route_small(nalloc_class_id size_class) {
+  const nalloc_allocation_route route = {0U, size_class,
+                                         NALLOC_ALLOCATION_SMALL, 0U};
+  return route;
+}
+
+/* The caller already rounded a non-small request to native pages and selected
+ * a canonical medium-page ceiling. */
+static inline nalloc_allocation_route
+nalloc_allocation_policy_route_pages(uint32_t page_count,
+                                     uint32_t medium_max_pages) {
+  const nalloc_allocation_regime regime =
+      page_count <= medium_max_pages
+          ? (nalloc_allocation_regime)NALLOC_ALLOCATION_MEDIUM
+          : (nalloc_allocation_regime)NALLOC_ALLOCATION_LARGE;
+  const nalloc_allocation_route route = {page_count, nalloc_class_id_invalid(),
+                                         regime, 0U};
   return route;
 }
 

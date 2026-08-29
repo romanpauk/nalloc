@@ -34,6 +34,19 @@ void production_size_class_map_try(benchmark::State &state) {
   }
 }
 
+void production_size_class_map_or_sentinel(benchmark::State &state) {
+  std::uint32_t random_state = 1U;
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    random_state = random_state * UINT32_C(1664525) + UINT32_C(1013904223);
+    const std::size_t request =
+        static_cast<std::size_t>(random_state) &
+        (static_cast<std::size_t>(NALLOC_SIZE_CLASS_SMALL_LIMIT) * 2U - 1U);
+    nalloc_class_id size_class = nalloc_size_class_map_or_sentinel(request);
+    benchmark::DoNotOptimize(size_class.value);
+  }
+}
+
 void production_size_class_fixed_64(benchmark::State &state) {
   for (auto iteration : state) {
     static_cast<void>(iteration);
@@ -76,6 +89,7 @@ void production_size_class_slot_quotient(benchmark::State &state) {
 
 BENCHMARK(production_size_class_map_fast);
 BENCHMARK(production_size_class_map_try);
+BENCHMARK(production_size_class_map_or_sentinel);
 BENCHMARK(production_size_class_fixed_64);
 BENCHMARK(production_size_class_record_route);
 BENCHMARK(production_size_class_slot_quotient);
