@@ -126,17 +126,10 @@ nalloc_small_allocate_class(nalloc_thread *thread,
                                                   size_class, address);
 }
 
-NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_small_allocate_slow(
-    const nalloc_small_runtime *runtime, nalloc_thread *thread, size_t size,
-    uintptr_t *address);
-
-/* Normal refill after the inline attempt failed. Requires the same registered
- * canonical-thread and supported-small-size contract already established by
- * the runtime dispatcher; unlike the validating boundary it does not rescan the
- * complete owner domain. */
-NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_transition(
-    const nalloc_small_runtime *runtime, nalloc_thread *thread, size_t size,
-    uintptr_t *address);
+/* Normal refill after the inline attempt failed. The shared allocation
+ * dispatcher has already validated the owner epoch and classified the request;
+ * the transition therefore consumes the class directly instead of remapping or
+ * rescanning the complete owner domain. */
 NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_class_transition(
     const nalloc_small_runtime *runtime, nalloc_thread *thread,
     nalloc_class_id size_class, uintptr_t *address);

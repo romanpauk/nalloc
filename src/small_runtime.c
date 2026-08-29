@@ -276,32 +276,6 @@ static nalloc_small_result nalloc_small_allocate_refill_class(
   return nalloc_small_from_slab_result(allocated);
 }
 
-nalloc_small_result
-nalloc_small_allocate_slow(const nalloc_small_runtime *runtime,
-                           nalloc_thread *thread, size_t size,
-                           uintptr_t *address) {
-  const nalloc_class_id size_class = nalloc_size_class_map(size);
-  if (address == NULL || !nalloc_thread_is_canonical(runtime, thread) ||
-      thread->state != NALLOC_THREAD_REGISTERED) {
-    return nalloc_small_result_make(NALLOC_SMALL_INVALID,
-                                    NALLOC_VM_INVALID_ARGUMENT);
-  }
-  if (!nalloc_class_id_is_valid(size_class)) {
-    return nalloc_small_result_make(NALLOC_SMALL_UNSUPPORTED_SIZE,
-                                    NALLOC_VM_OK);
-  }
-  return nalloc_small_allocate_refill_class(runtime, thread, size_class,
-                                            address);
-}
-
-nalloc_small_result
-nalloc_small_allocate_transition(const nalloc_small_runtime *runtime,
-                                 nalloc_thread *thread, size_t size,
-                                 uintptr_t *address) {
-  return nalloc_small_allocate_refill_class(
-      runtime, thread, nalloc_size_class_map_small(size), address);
-}
-
 nalloc_small_result nalloc_small_allocate_class_transition(
     const nalloc_small_runtime *runtime, nalloc_thread *thread,
     nalloc_class_id size_class, uintptr_t *address) {

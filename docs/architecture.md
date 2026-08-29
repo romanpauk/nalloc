@@ -1895,7 +1895,7 @@ tests, mechanisms, and non-interposing benchmark binaries:
 ```c
 nalloc_thread_register(runtime, start_slot, thread);
 nalloc_small_allocate(thread, layout, size, &address);
-nalloc_small_allocate_slow(runtime, thread, size, &address);
+nalloc_small_allocate_class_transition(runtime, thread, size_class, &address);
 nalloc_small_deallocate(thread, layout, address);
 nalloc_thread_close(runtime, thread);
 ```
@@ -1934,17 +1934,30 @@ nalloc_allocation_try_large_statistics_snapshot(runtime,
 
 The 24-byte context contains three immutable pointers and adds no allocator
 state. Trusted allocation maps policy once and inlines the small-slab-active hit;
-slow refill and non-small regimes share out-of-line code. The registered symbol
-owns one generic C copy of that machinery, while the header inline remains
-available for later fixed-class C++ specialization. Free derives the dense
-descriptor kind arithmetically. Usable-size lookup returns slab stride or the
-committed page-rounded medium/large span using only external metadata.
+the distinct small cached-slot and variable-page fast paths converge on one
+out-of-line exhaustion dispatcher. That dispatcher performs one regime
+dispatch: small calls the already-classified slab transition, while medium and
+large select only a
+container target before entering the same variable-slot transition. There is no
+second general preload transition or size-remapping small refill API. The
+registered symbol owns one generic C copy of the machinery, while the header
+inline remains available for later fixed-class C++ specialization. Free derives
+the dense descriptor kind arithmetically. Usable-size lookup returns slab stride
+or the committed page-rounded medium/large span using only external metadata.
 Statistics add no state to that context. One call scans a supplied quiescent
 owner's at-most-eight ordinary chunks; the other scans the complete quiescent
 fixed large partition. Splitting the scopes avoids adding a global pointer list
 for owner-local arenas. Outputs are caller-owned and failures leave them
 unchanged. See
 [implementation/allocation-statistics.md](implementation/allocation-statistics.md).
+
+GNU/Clang Release objects use per-function/data sections and the Linux preload
+DSO discards sections outside its production reachability graph. This is a link
+boundary, not permission to retain obsolete allocation paths: retired wrappers
+are removed from source. The reusable static core remains complete, including
+explicit thread close/reaping, retention, diagnostics, and reference mechanisms
+that have independent callers and tests but are not yet scheduled by the
+constrained preload adapter.
 
 Calloc checks multiplication on both boundaries and zeroes caller-visible bytes
 without changing allocation bookkeeping. It may skip a medium/large clear only

@@ -2,9 +2,10 @@
 
 Status: constrained Phase 7 Linux `libnalloc.so` preload checkpoint with
 cached-slot small, variable-page-range medium/large consolidation, and the
-process-isolated local/remote/scaling/RSS comparison harness implemented;
-allocator-wide measurements, loader/TLS compatibility, and Phase 6 scheduling
-remain, 2026-08-29
+process-isolated local/remote/scaling/RSS comparison harness implemented. One
+out-of-line exhaustion dispatcher now owns all three regimes and the Release DSO
+retains only its production reachability graph; allocator-wide measurements,
+loader/TLS compatibility, and Phase 6 scheduling remain, 2026-08-29
 
 Current boundary: production medium and large policy routes consume exact
 variable page-slot ranges from one 20-byte active/candidate state and one
@@ -30,6 +31,17 @@ directly and owner polling skips the known remainder of immutable slab spans.
 The focused 32-KiB producer/consumer median is 112.462 ns/pair versus 227.679
 for jemalloc in the same short comparison; broader remote/scaling evidence is
 still required.
+
+The distinct small and variable-page fast paths now converge only after
+exhaustion. One dispatcher branches to the canonical-class small transition or
+selects the medium/large target before their shared variable-slot transition.
+The duplicate general preload transition and size-remapping small refill APIs
+are removed. GNU/Clang Release section granularity plus Linux DSO dead-section
+removal reduces GCC `.text` from 92,636 to 67,132 bytes and Clang from 98,860 to
+70,668 without changing hot public symbol sizes, TLS, BSS, metadata, or
+synchronization. The static core retains independently used lifecycle,
+reclamation, diagnostic, and reference mechanisms. See
+[implementation/preload.md](implementation/preload.md).
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -822,6 +834,16 @@ the current same-session allocator matrix records 112.462 ns/pair for nalloc
 and 227.679 for jemalloc. Public `malloc`/`free`, TLS, `.bss`, and remote-writer
 cost are unchanged; the two cold mechanisms add 576 bytes of DSO `.text`. See
 [implementation/remote-polling.md](implementation/remote-polling.md).
+
+The current code-size checkpoint preserves the distinct small and variable-page
+hit bodies but funnels exhaustion through one regime dispatcher. Medium and
+large differ only while selecting the target passed to their common transition;
+small consumes its already-classified class. Duplicate preload and small refill
+wrappers are deleted. Release section granularity leaves the independently
+usable static core intact while omitting its unreachable sections from the
+Linux DSO. GCC/Clang `.text` falls by 27.5%/28.5% from the preceding commit with
+no hot-symbol, TLS, BSS, metadata, or synchronization growth. See
+[implementation/preload.md](implementation/preload.md).
 
 The comparison workload now prepares single/mixed sizes and churn indices
 before timing, records timed faults plus initial/pre-timed/post-timed/cleanup

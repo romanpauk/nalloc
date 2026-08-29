@@ -11,58 +11,28 @@ nalloc_allocation_result_make(nalloc_allocation_outcome outcome,
   return (nalloc_allocation_result){outcome, operation_status};
 }
 
-static nalloc_allocation_result
-nalloc_allocation_small_result(nalloc_small_result result) {
-  switch (result.outcome) {
-  case NALLOC_SMALL_OK:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK,
-                                         result.operation_status);
-  case NALLOC_SMALL_UNSUPPORTED_SIZE:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         result.operation_status);
-  case NALLOC_SMALL_UNAVAILABLE:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNAVAILABLE,
-                                         result.operation_status);
-  case NALLOC_SMALL_RETRYABLE:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_RETRYABLE,
-                                         result.operation_status);
-  case NALLOC_SMALL_QUARANTINED:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_QUARANTINED,
-                                         result.operation_status);
-  case NALLOC_SMALL_FAILED:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_FAILED,
-                                         result.operation_status);
-  default:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         result.operation_status);
-  }
-}
+_Static_assert(NALLOC_SMALL_OK == NALLOC_DISPATCH_OK &&
+                   NALLOC_LARGE_OK == NALLOC_DISPATCH_OK &&
+                   NALLOC_SMALL_UNSUPPORTED_SIZE ==
+                       NALLOC_DISPATCH_UNSUPPORTED &&
+                   NALLOC_LARGE_UNSUPPORTED_SIZE ==
+                       NALLOC_DISPATCH_UNSUPPORTED &&
+                   NALLOC_SMALL_UNAVAILABLE == NALLOC_DISPATCH_UNAVAILABLE &&
+                   NALLOC_LARGE_UNAVAILABLE == NALLOC_DISPATCH_UNAVAILABLE &&
+                   NALLOC_SMALL_RETRYABLE == NALLOC_DISPATCH_RETRYABLE &&
+                   NALLOC_LARGE_RETRYABLE == NALLOC_DISPATCH_RETRYABLE &&
+                   NALLOC_SMALL_QUARANTINED == NALLOC_DISPATCH_QUARANTINED &&
+                   NALLOC_LARGE_QUARANTINED == NALLOC_DISPATCH_QUARANTINED &&
+                   NALLOC_SMALL_FAILED == NALLOC_DISPATCH_FAILED &&
+                   NALLOC_LARGE_FAILED == NALLOC_DISPATCH_FAILED,
+               "allocation mechanisms share the dispatch outcome prefix");
 
 static nalloc_allocation_result
-nalloc_allocation_large_result(nalloc_large_result result) {
-  switch (result.outcome) {
-  case NALLOC_LARGE_OK:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_OK,
-                                         result.operation_status);
-  case NALLOC_LARGE_UNSUPPORTED_SIZE:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNSUPPORTED,
-                                         result.operation_status);
-  case NALLOC_LARGE_UNAVAILABLE:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_UNAVAILABLE,
-                                         result.operation_status);
-  case NALLOC_LARGE_RETRYABLE:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_RETRYABLE,
-                                         result.operation_status);
-  case NALLOC_LARGE_QUARANTINED:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_QUARANTINED,
-                                         result.operation_status);
-  case NALLOC_LARGE_FAILED:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_FAILED,
-                                         result.operation_status);
-  default:
-    return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
-                                         result.operation_status);
-  }
+nalloc_allocation_mechanism_result(uint8_t outcome,
+                                   nalloc_vm_status operation_status) {
+  return nalloc_allocation_result_make(
+      outcome <= NALLOC_DISPATCH_FAILED ? outcome : NALLOC_DISPATCH_INVALID,
+      operation_status);
 }
 
 bool nalloc_allocation_runtime_is_canonical(
@@ -98,9 +68,11 @@ nalloc_allocation_allocate_large(const nalloc_allocation_runtime *runtime,
                                  nalloc_thread *thread, size_t target_bytes,
                                  uint32_t page_count, size_t size,
                                  size_t alignment, uintptr_t *address) {
-  return nalloc_allocation_large_result(nalloc_large_allocate_transition(
+  const nalloc_large_result result = nalloc_large_allocate_transition(
       runtime->large, thread->domain.arena.owner, &thread->large_active,
-      target_bytes, page_count, size, alignment, address));
+      target_bytes, page_count, size, alignment, address);
+  return nalloc_allocation_mechanism_result(result.outcome,
+                                            result.operation_status);
 }
 
 nalloc_allocation_result
@@ -108,23 +80,24 @@ nalloc_allocation_allocate_slow(const nalloc_allocation_runtime *runtime,
                                 nalloc_thread *thread,
                                 nalloc_allocation_route route, size_t size,
                                 size_t alignment, uintptr_t *address) {
-  switch (route.regime) {
-  case NALLOC_ALLOCATION_SMALL:
-    return nalloc_allocation_small_result(
-        nalloc_small_allocate_class_transition(runtime->small, thread,
-                                               route.size_class, address));
-  case NALLOC_ALLOCATION_MEDIUM:
-    return nalloc_allocation_allocate_large(
-        runtime, thread, nalloc_allocation_policy_medium_limit(runtime->policy),
-        route.page_count, size, alignment, address);
-  case NALLOC_ALLOCATION_LARGE:
-    return nalloc_allocation_allocate_large(
-        runtime, thread, NALLOC_LARGE_SLAB_TARGET_BYTES, route.page_count, size,
-        alignment, address);
-  default:
+  if (route.regime == NALLOC_ALLOCATION_SMALL) {
+    const nalloc_small_result result = nalloc_small_allocate_class_transition(
+        runtime->small, thread, route.size_class, address);
+    return nalloc_allocation_mechanism_result(result.outcome,
+                                              result.operation_status);
+  }
+  if ((uint8_t)(route.regime - NALLOC_ALLOCATION_MEDIUM) >
+      (uint8_t)(NALLOC_ALLOCATION_LARGE - NALLOC_ALLOCATION_MEDIUM)) {
     return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
                                          NALLOC_VM_INVALID_ARGUMENT);
   }
+  const size_t target_bytes =
+      route.regime == NALLOC_ALLOCATION_MEDIUM
+          ? nalloc_allocation_policy_medium_limit(runtime->policy)
+          : NALLOC_LARGE_SLAB_TARGET_BYTES;
+  return nalloc_allocation_allocate_large(runtime, thread, target_bytes,
+                                          route.page_count, size, alignment,
+                                          address);
 }
 
 /* Runtime allocation parameters deliberately retain the public size/alignment
@@ -196,8 +169,10 @@ nalloc_allocation_deallocate_kind(const nalloc_allocation_runtime *runtime,
     return nalloc_allocation_result_make(NALLOC_DISPATCH_OK, NALLOC_VM_OK);
   case NALLOC_PAGE_KIND_SLOT_RANGE:
     if (validate) {
-      return nalloc_allocation_large_result(nalloc_large_try_deallocate(
-          runtime->large, thread->domain.arena.owner, address));
+      const nalloc_large_result result = nalloc_large_try_deallocate(
+          runtime->large, thread->domain.arena.owner, address);
+      return nalloc_allocation_mechanism_result(result.outcome,
+                                                result.operation_status);
     }
     return nalloc_allocation_result_make(NALLOC_DISPATCH_INVALID,
                                          NALLOC_VM_INVALID_ARGUMENT);

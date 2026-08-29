@@ -185,18 +185,47 @@ nalloc_preload_deallocate_page(nalloc_thread *thread, uintptr_t address,
 }
 
 NALLOC_NOINLINE static void *
-nalloc_preload_allocate_general_transition(size_t size) {
-  nalloc_thread *thread = nalloc_current_thread();
-  if (thread == NULL) {
+nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
+  nalloc_thread *thread = &nalloc_tls.thread;
+  uintptr_t address = 0U;
+  const nalloc_active_ref active = thread->active.by_class[size_class.value];
+  if (!nalloc_active_ref_is_exhausted(active)) {
+    const nalloc_page_id anchor = nalloc_active_ref_page(active);
+    nalloc_local_bitmap *const local =
+        nalloc_small_slab_local_record(&nalloc_preload_runtime.layout, anchor);
+    if (local->nonempty_word_mask != 0U) {
+      if (nalloc_small_slab_allocate_transition(&nalloc_preload_runtime.layout,
+                                                size_class, anchor, &address)) {
+        // The active slab and return lane remain published for this owner
+        // epoch.
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
+        return (void *)address;
+      }
+    }
+    if (nalloc_small_slab_allocate_remote_returned(
+            &nalloc_preload_runtime.layout, size_class, anchor, &address)) {
+      // Remote acquire made an exact active-slab slot owner-local again.
+      // NOLINTNEXTLINE(performance-no-int-to-ptr)
+      return (void *)address;
+    }
+  }
+
+  if (thread->state != NALLOC_THREAD_REGISTERED) {
+    thread = nalloc_current_thread_slow();
+    if (thread == NULL) {
+      errno = ENOMEM;
+      return NULL;
+    }
+  }
+  const size_t effective_size = size == 0U ? 1U : size;
+  if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES) {
     errno = ENOMEM;
     return NULL;
   }
-  const size_t effective_size = size == 0U ? 1U : size;
   const nalloc_allocation_route route = nalloc_allocation_policy_route(
       nalloc_preload_runtime.allocation.policy, effective_size,
       NALLOC_SIZE_CLASS_MIN_ALIGNMENT);
-  uintptr_t address = 0U;
-  const nalloc_allocation_result result = nalloc_allocation_allocate_route(
+  const nalloc_allocation_result result = nalloc_allocation_allocate_slow(
       &nalloc_preload_runtime.allocation, thread, route, effective_size,
       NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address);
   if (result.outcome != NALLOC_DISPATCH_OK) {
@@ -211,48 +240,6 @@ nalloc_preload_allocate_general_transition(size_t size) {
   // NOLINTBEGIN(performance-no-int-to-ptr)
   return (void *)address;
   // NOLINTEND(performance-no-int-to-ptr)
-}
-
-NALLOC_NOINLINE static void *
-nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
-  nalloc_thread *const thread = &nalloc_tls.thread;
-  uintptr_t address = 0U;
-  const nalloc_active_ref active = thread->active.by_class[size_class.value];
-  if (!nalloc_active_ref_is_exhausted(active)) {
-    const nalloc_page_id anchor = nalloc_active_ref_page(active);
-    nalloc_local_bitmap *const local =
-        nalloc_small_slab_local_record(&nalloc_preload_runtime.layout, anchor);
-    if (local->nonempty_word_mask != 0U) {
-      if (!nalloc_small_slab_allocate_transition(
-              &nalloc_preload_runtime.layout, size_class, anchor, &address)) {
-        return nalloc_preload_allocate_general_transition(size);
-      }
-      // The active slab and return lane remain published for this owner epoch.
-      // NOLINTNEXTLINE(performance-no-int-to-ptr)
-      return (void *)address;
-    }
-    if (nalloc_small_slab_allocate_remote_returned(
-            &nalloc_preload_runtime.layout, size_class, anchor, &address)) {
-      // Remote acquire made an exact active-slab slot owner-local again.
-      // NOLINTNEXTLINE(performance-no-int-to-ptr)
-      return (void *)address;
-    }
-  }
-  if (!nalloc_active_ref_is_exhausted(active) ||
-      (size_class.value < NALLOC_SIZE_CLASS_COUNT &&
-       thread->state == NALLOC_THREAD_REGISTERED)) {
-    const nalloc_small_result result = nalloc_small_allocate_class_transition(
-        &nalloc_preload_runtime.small, thread, size_class, &address);
-    if (result.outcome != NALLOC_SMALL_OK) {
-      errno = ENOMEM;
-      return NULL;
-    }
-    nalloc_preload_prepare_return_lane(thread, &nalloc_preload_runtime.layout,
-                                       size_class, address);
-    // NOLINTNEXTLINE(performance-no-int-to-ptr)
-    return (void *)address;
-  }
-  return nalloc_preload_allocate_general_transition(size);
 }
 
 NALLOC_NOINLINE static void

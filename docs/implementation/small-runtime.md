@@ -72,8 +72,9 @@ its sole owner thread, and closed only after all allocations have been returned:
 nalloc_thread_initialize(thread);
 nalloc_thread_register(runtime, start_slot, thread);
 
-if (!nalloc_small_allocate(thread, layout, size, &address))
-  result = nalloc_small_allocate_transition(runtime, thread, size,
+const nalloc_class_id size_class = nalloc_size_class_map_small(size);
+if (!nalloc_small_allocate_class(thread, layout, size_class, &address))
+  result = nalloc_small_allocate_class_transition(runtime, thread, size_class,
                                                    &address);
 
 nalloc_small_deallocate(thread, layout, address);
@@ -81,9 +82,11 @@ nalloc_small_deallocate_routed(thread, layout, address);
 nalloc_thread_close(runtime, thread);
 ```
 
-The direct allocation helper requires a canonical registered state, a
-nonzero size no larger than 32,768, and writable output. The direct return
-requires a valid live exact object start in a slab owned by that same thread.
+The size boundary maps a nonzero request no larger than 32,768 once. The direct
+class helper and transition then require that canonical class, a registered
+owner epoch, and writable output; they do not offer a second validating or
+size-remapping entry point. The direct return requires a valid live exact object
+start in a slab owned by that same thread.
 Those preconditions let the hot path omit repeated bounds, ownership, shape,
 and duplicate-free checks. The cold validating return proves the descriptor page
 accessible, validates owner/class/anchor and exact reciprocal slot arithmetic,

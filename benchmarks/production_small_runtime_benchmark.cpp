@@ -39,7 +39,8 @@ public:
                  NALLOC_SMALL_OK &&
              nalloc_thread_register(&runtime_, 1U, &peer_).outcome ==
                  NALLOC_SMALL_OK &&
-             nalloc_small_allocate_slow(&runtime_, &thread_, size_, &address)
+             nalloc_small_allocate_class_transition(&runtime_, &thread_,
+                                                    size_class_, &address)
                      .outcome == NALLOC_SMALL_OK;
     if (ready_) {
       nalloc_small_deallocate(&thread_, &layout_, address);
@@ -181,7 +182,8 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_active)
   for (auto ignored : state) {
     static_cast<void>(ignored);
     nalloc_small_deallocate_routed(&peer_, &layout_, address);
-    if (nalloc_small_allocate_transition(&runtime_, &thread_, size_, &address)
+    if (nalloc_small_allocate_class_transition(&runtime_, &thread_, size_class_,
+                                               &address)
                 .outcome != NALLOC_SMALL_OK ||
         address != objects[0]) {
       state.SkipWithError("remote drain failed");
@@ -244,7 +246,8 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, older_remote_poll_reuse_one_slot)
   }
   std::uintptr_t objects[2] = {0U, 0U};
   if (!nalloc_small_allocate(&thread_, &layout_, size_, &objects[0]) ||
-      nalloc_small_allocate_transition(&runtime_, &thread_, size_, &objects[1])
+      nalloc_small_allocate_class_transition(&runtime_, &thread_, size_class_,
+                                             &objects[1])
               .outcome != NALLOC_SMALL_OK) {
     state.SkipWithError("two-slab polling setup failed");
     return;
@@ -254,7 +257,8 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, older_remote_poll_reuse_one_slot)
     static_cast<void>(ignored);
     nalloc_small_deallocate_routed(&peer_, &layout_, objects[target]);
     std::uintptr_t reused = 0U;
-    if (nalloc_small_allocate_transition(&runtime_, &thread_, size_, &reused)
+    if (nalloc_small_allocate_class_transition(&runtime_, &thread_, size_class_,
+                                               &reused)
                 .outcome != NALLOC_SMALL_OK ||
         reused != objects[target]) {
       state.SkipWithError("older remote slab was not reused");
@@ -288,7 +292,8 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, abandon_reclaim_empty_slab)
       break;
     }
     std::uintptr_t address = 0U;
-    if (nalloc_small_allocate_slow(&runtime_, &thread_, size_, &address)
+    if (nalloc_small_allocate_class_transition(&runtime_, &thread_, size_class_,
+                                               &address)
             .outcome != NALLOC_SMALL_OK) {
       state.SkipWithError("replacement slab creation failed");
       break;
@@ -327,7 +332,8 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture,
             NALLOC_SMALL_OK ||
         nalloc_thread_register(&runtime_, 0U, &thread_).outcome !=
             NALLOC_SMALL_OK ||
-        nalloc_small_allocate_slow(&runtime_, &thread_, size_, &address)
+        nalloc_small_allocate_class_transition(&runtime_, &thread_, size_class_,
+                                               &address)
                 .outcome != NALLOC_SMALL_OK) {
       state.SkipWithError("final remote return reclamation failed");
       break;

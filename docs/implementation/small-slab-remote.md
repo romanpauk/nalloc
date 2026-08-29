@@ -91,14 +91,13 @@ starts and lock-free atomics. It detects a duplicate remote bit before owner
 drain. The direct contract requires a valid live slab object and a canonical
 registered freeing thread.
 
-The first integrated benchmark exposed that `nalloc_small_allocate_slow`
-revalidated the complete owner domain before every drain. That is appropriate
-for an untrusted diagnostic boundary but cost about 1.03 us for a one-slot
-remote-return/reuse cycle. The normal dispatcher now calls
-`nalloc_small_allocate_transition` after its inline attempt fails. This
-out-of-line path relies on the already-established registered-thread and small-
-size contract, avoids whole-domain validation, and leaves the validating wrapper
-available. The measured one-slot cycle fell to 116/121 ns with GCC/Clang.
+The first integrated benchmark exposed that the then-existing size-based slow
+entry revalidated the complete owner domain before every drain. That cost about
+1.03 us for a one-slot remote-return/reuse cycle. Its first replacement relied
+on the already-established registered-thread and small-size contract; the
+current shared dispatcher goes further and calls only the canonical-class
+transition. Both obsolete size-remapping entries are now removed. The original
+transition checkpoint measured a 116/121 ns one-slot cycle with GCC/Clang.
 
 ## Deliberate limitation
 

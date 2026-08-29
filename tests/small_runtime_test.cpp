@@ -117,7 +117,8 @@ protected:
     std::uintptr_t address = 0U;
     if (!nalloc_small_allocate(&thread_, &layout_, size, &address)) {
       EXPECT_EQ(
-          nalloc_small_allocate_transition(&runtime_, &thread_, size, &address)
+          nalloc_small_allocate_class_transition(
+              &runtime_, &thread_, nalloc_size_class_map_small(size), &address)
               .outcome,
           NALLOC_SMALL_OK);
     }
@@ -186,28 +187,11 @@ TEST_F(SmallRuntimePlatform,
   EXPECT_TRUE(nalloc_thread_is_canonical(&runtime_, &thread_));
 }
 
-TEST_F(SmallRuntimePlatform, RejectsUnsupportedSizesAndInvalidContexts) {
+TEST_F(SmallRuntimePlatform, RejectsInvalidValidatedReturnContext) {
   require_runtime();
-  constexpr std::uintptr_t sentinel = std::uintptr_t{0x7272};
-  std::uintptr_t unchanged = sentinel;
-  EXPECT_EQ(
-      nalloc_small_allocate_slow(&runtime_, &thread_, 0U, &unchanged).outcome,
-      NALLOC_SMALL_UNSUPPORTED_SIZE);
-  EXPECT_EQ(unchanged, sentinel);
-  EXPECT_EQ(nalloc_small_allocate_slow(&runtime_, &thread_,
-                                       NALLOC_SIZE_CLASS_SMALL_LIMIT + 1U,
-                                       &unchanged)
-                .outcome,
-            NALLOC_SMALL_UNSUPPORTED_SIZE);
-  EXPECT_EQ(unchanged, sentinel);
-
   nalloc_small_runtime invalid = runtime_;
   invalid.claim_attempt_budget = 0U;
   EXPECT_FALSE(nalloc_small_runtime_is_canonical(&invalid));
-  EXPECT_EQ(
-      nalloc_small_allocate_slow(&invalid, &thread_, 64U, &unchanged).outcome,
-      NALLOC_SMALL_INVALID);
-  EXPECT_EQ(unchanged, sentinel);
   EXPECT_FALSE(nalloc_small_try_deallocate(&runtime_, &thread_,
                                            layout_.geometry.user_base));
 }
@@ -256,8 +240,10 @@ TEST_F(SmallRuntimePlatform, CrossOwnerReturnDrainsOnActiveExhaustion) {
   EXPECT_FALSE(nalloc_small_allocate(
       &thread_, &layout_, NALLOC_SIZE_CLASS_SMALL_LIMIT, &exhausted));
   std::uintptr_t reused = 0U;
-  ASSERT_EQ(nalloc_small_allocate_transition(
-                &runtime_, &thread_, NALLOC_SIZE_CLASS_SMALL_LIMIT, &reused)
+  ASSERT_EQ(nalloc_small_allocate_class_transition(
+                &runtime_, &thread_,
+                nalloc_size_class_map_small(NALLOC_SIZE_CLASS_SMALL_LIMIT),
+                &reused)
                 .outcome,
             NALLOC_SMALL_OK);
   EXPECT_EQ(reused, object);
@@ -316,8 +302,9 @@ TEST_F(SmallRuntimePlatform,
 
   nalloc_small_deallocate_routed(&peer, &layout_, object);
   std::uintptr_t reused = 0U;
-  const nalloc_small_result refill = nalloc_small_allocate_transition(
-      &runtime_, &thread_, NALLOC_SIZE_CLASS_SMALL_LIMIT, &reused);
+  const nalloc_small_result refill = nalloc_small_allocate_class_transition(
+      &runtime_, &thread_,
+      nalloc_size_class_map_small(NALLOC_SIZE_CLASS_SMALL_LIMIT), &reused);
 
   ASSERT_EQ(nalloc_vm_protect(backend_, slab_base, slab_bytes,
                               NALLOC_VM_ACCESS_READ_WRITE),

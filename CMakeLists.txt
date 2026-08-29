@@ -226,6 +226,17 @@ target_include_directories(
     ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(nalloc_core PUBLIC nalloc_project_options_c)
+# Keep the reusable static core complete, but give the constrained preload DSO
+# function/data granularity so its Release link retains only the production
+# reachability graph. Static tests and mechanism consumers remain unaffected.
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(
+    nalloc_core
+    PRIVATE
+      $<$<CONFIG:Release>:-ffunction-sections>
+      $<$<CONFIG:Release>:-fdata-sections>
+  )
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_compile_definitions(nalloc_core PRIVATE _DEFAULT_SOURCE)
 
@@ -248,6 +259,18 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
       nalloc_project_options_c
       nalloc_core
   )
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(
+      nalloc
+      PRIVATE
+        $<$<CONFIG:Release>:-ffunction-sections>
+        $<$<CONFIG:Release>:-fdata-sections>
+    )
+    target_link_options(
+      nalloc
+      PRIVATE $<$<CONFIG:Release>:-Wl,--gc-sections>
+    )
+  endif()
   set_target_properties(
     nalloc
     PROPERTIES

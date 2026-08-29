@@ -466,6 +466,43 @@ historical experiment evidence only. Current mechanism, target-sweep, RSS, and
 fairness evidence is in [medium-slots.md](medium-slots.md); reusable primitives
 remain in [slab.md](slab.md).
 
+## Single exhaustion dispatcher and Release reachability
+
+The small cached-slot and variable-page cursor fast paths remain deliberately
+different. On a hit, neither pays a regime branch. After a miss, one preload
+transition consumes any already-published small backing-bitmap or remote-return
+capacity, registers zero-default TLS once if necessary, normalizes and bounds
+the request once, classifies once, and calls `nalloc_allocation_allocate_slow`.
+That shared dispatcher has one regime decision: small calls the canonical-class
+slab transition; medium and large select their 1-MiB or 16-MiB target and then
+join the same variable-slot transition. It never retries either already-failed
+public fast path.
+
+The former second general preload transition and the standalone size-remapping
+small slow/transition entry points are deleted. Small/large mechanism result
+codes retain a compile-time-proved common prefix and use one compact conversion
+instead of two outcome switch trees. No metadata layout, TLS byte, atomic,
+lock, OS call, payload access, ownership rule, or memory order changes.
+
+Release builds with GNU or Clang give the reusable static core function/data
+section granularity; only the Linux shared adapter applies section garbage
+collection. This removes internal validation, lifecycle, reclamation, and
+reference-mechanism sections that the constrained DSO cannot call, without
+removing those independently tested components from `nalloc_core`. Link-time
+discard is a final footprint guard, while obsolete allocation wrappers remain a
+source-deletion requirement.
+
+Against commit `c5c8fd8`, GCC Release `.text` falls from 92,636 to 67,132 bytes
+(-25,504, -27.5%) and Clang falls from 98,860 to 70,668 (-28,192, -28.5%). GCC
+public `malloc`/`free` remain 468/164 bytes; `.tbss` remains 472 bytes and `.bss`
+remains 1,160 bytes. The shared GCC exhaustion dispatcher is 180 bytes. The
+three-sample, unpinned, battery-bounded comparison is smoke evidence only. Nalloc
+records the lowest median in three of four selected cases; jemalloc is lower at
+the 2-KiB FIFO case (8.802 versus 9.649 ns/pair). This is not an allocator
+ranking or a stable regression baseline. Raw commands, section/symbol sizes,
+samples, and limitations are in
+[`2026-08-29-shared-slow-code-size-final-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-shared-slow-code-size-final-wsl2-aarch64.txt).
+
 ## Next performance checkpoints
 
 The process-isolated comparison harness now supplies prepared FIFO/LIFO,

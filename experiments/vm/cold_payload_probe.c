@@ -77,8 +77,9 @@ int main(void) {
   if (!nalloc_thread_initialize(&owner) || !nalloc_thread_initialize(&peer) ||
       nalloc_thread_register(&runtime, 0U, &owner).outcome != NALLOC_SMALL_OK ||
       nalloc_thread_register(&runtime, 1U, &peer).outcome != NALLOC_SMALL_OK ||
-      nalloc_small_allocate_slow(&runtime, &owner,
-                                 NALLOC_SIZE_CLASS_SMALL_LIMIT, &object)
+      nalloc_small_allocate_class_transition(
+          &runtime, &owner,
+          nalloc_size_class_map_small(NALLOC_SIZE_CLASS_SMALL_LIMIT), &object)
               .outcome != NALLOC_SMALL_OK) {
     fprintf(stderr, "cold-payload runtime initialization failed\n");
     goto cleanup;
@@ -88,8 +89,9 @@ int main(void) {
   /* Warm the exact metadata-only route/drain and observation paths. */
   nalloc_small_deallocate_routed(&peer, &layout, object);
   object_live = false;
-  if (nalloc_small_allocate_transition(&runtime, &owner,
-                                       NALLOC_SIZE_CLASS_SMALL_LIMIT, &object)
+  if (nalloc_small_allocate_class_transition(
+          &runtime, &owner,
+          nalloc_size_class_map_small(NALLOC_SIZE_CLASS_SMALL_LIMIT), &object)
           .outcome != NALLOC_SMALL_OK) {
     fprintf(stderr, "cold-payload warmup drain failed\n");
     goto cleanup;
@@ -136,8 +138,9 @@ int main(void) {
   if (!nalloc_fault_count_read(&before)) {
     goto cleanup;
   }
-  if (nalloc_small_allocate_transition(&runtime, &owner,
-                                       NALLOC_SIZE_CLASS_SMALL_LIMIT, &reused)
+  if (nalloc_small_allocate_class_transition(
+          &runtime, &owner,
+          nalloc_size_class_map_small(NALLOC_SIZE_CLASS_SMALL_LIMIT), &reused)
           .outcome != NALLOC_SMALL_OK) {
     fprintf(stderr, "cold-payload owner-drain observation failed\n");
     goto cleanup;

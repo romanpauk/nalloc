@@ -108,9 +108,13 @@ int main(void) {
   if (calloc(oversized_count, 2U) != NULL || errno != ENOMEM) {
     return 9;
   }
+  errno = 0;
+  if (malloc(oversized_count) != NULL || errno != ENOMEM) {
+    return 10;
+  }
   void *zero_realloc = realloc(NULL, 0U);
   if (zero_realloc == NULL) {
-    return 10;
+    return 11;
   }
   free(zero_realloc);
 
@@ -120,20 +124,20 @@ int main(void) {
     batch.pointers[index] = malloc(64U);
     if (batch.pointers[index] == NULL ||
         nalloc_pointer_is_owned(batch.pointers[index]) == 0) {
-      return 11;
+      return 12;
     }
     original[index] = batch.pointers[index];
   }
   pthread_t consumer;
   if (pthread_create(&consumer, NULL, free_remote_batch, &batch) != 0 ||
       pthread_join(consumer, NULL) != 0) {
-    return 12;
+    return 13;
   }
   unsigned char reused[REMOTE_POINTER_COUNT] = {0U};
   for (size_t index = 0U; index < REMOTE_POINTER_COUNT; ++index) {
     batch.pointers[index] = malloc(64U);
     if (batch.pointers[index] == NULL) {
-      return 13;
+      return 14;
     }
     size_t original_index = 0U;
     while (original_index < REMOTE_POINTER_COUNT &&
@@ -142,7 +146,7 @@ int main(void) {
     }
     if (original_index == REMOTE_POINTER_COUNT ||
         reused[original_index] != 0U) {
-      return 14;
+      return 15;
     }
     reused[original_index] = 1U;
   }
