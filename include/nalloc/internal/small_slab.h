@@ -216,8 +216,9 @@ nalloc_small_slab_allocate_local(const nalloc_geometry_layout *layout,
   return true;
 }
 
-/* Cached-slot exhaustion with known backing-bitmap availability. This skips the
- * already-failed cached probe and publishes the next bounded slot batch. */
+/* Cached-slot exhaustion. This skips the already-failed cached probe; the
+ * bitmap transition either publishes the next bounded slot batch or reports
+ * backing exhaustion. */
 static inline bool nalloc_small_slab_allocate_transition(
     const nalloc_geometry_layout *layout, nalloc_class_id size_class,
     nalloc_page_id anchor, uintptr_t *address) {

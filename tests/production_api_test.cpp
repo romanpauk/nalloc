@@ -1,7 +1,9 @@
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -10,7 +12,7 @@
 
 namespace {
 
-TEST(PreloadApi, ConcurrentFirstUsePublishesOneRuntimeWithoutWaiting) {
+TEST(ProductionApi, ConcurrentFirstUsePublishesOneRuntimeWithoutWaiting) {
   constexpr std::size_t thread_count = 16U;
   std::array<void *, thread_count> pointers{};
   std::atomic<std::size_t> arrivals{0U};
@@ -46,19 +48,19 @@ TEST(PreloadApi, ConcurrentFirstUsePublishesOneRuntimeWithoutWaiting) {
 
   void *pointer = nalloc_malloc(64U);
   if (pointer == nullptr) {
-    GTEST_SKIP() << "platform could not bootstrap preload runtime";
+    GTEST_SKIP() << "platform could not bootstrap production runtime";
   }
   EXPECT_EQ(nalloc_pointer_is_owned(pointer), 1);
   nalloc_free(pointer);
 }
 
-TEST(PreloadApi, MediumAndLargePolicyRequestsShareSafePageSlots) {
+TEST(ProductionApi, MediumAndLargePolicyRequestsShareSafePageSlots) {
   constexpr std::size_t medium_size = 32769U;
   constexpr std::size_t large_size = 1048577U;
   constexpr std::size_t native_page_alignment = 4096U;
   void *const medium = nalloc_malloc(medium_size);
   if (medium == nullptr) {
-    GTEST_SKIP() << "platform could not bootstrap preload runtime";
+    GTEST_SKIP() << "platform could not bootstrap production runtime";
   }
   std::array<void *, 16> large{};
   for (void *&pointer : large) {
@@ -76,6 +78,34 @@ TEST(PreloadApi, MediumAndLargePolicyRequestsShareSafePageSlots) {
     nalloc_free(pointer);
   }
   nalloc_free(medium);
+}
+
+TEST(ProductionApi, AlignedApisRejectMalformedRequestsAndPreservePosixOutput) {
+  errno = 0;
+  EXPECT_EQ(nalloc_aligned_alloc(0U, 0U), nullptr);
+  EXPECT_EQ(errno, EINVAL);
+  errno = 0;
+  EXPECT_EQ(nalloc_aligned_alloc(3U, 6U), nullptr);
+  EXPECT_EQ(errno, EINVAL);
+  errno = 0;
+  EXPECT_EQ(nalloc_aligned_alloc(64U, 65U), nullptr);
+  EXPECT_EQ(errno, EINVAL);
+
+  std::byte sentinel{};
+  void *const expected = &sentinel;
+  void *unchanged = expected;
+  EXPECT_EQ(nalloc_posix_memalign(nullptr, 64U, 64U), EINVAL);
+  EXPECT_EQ(nalloc_posix_memalign(&unchanged, sizeof(void *) / 2U, 64U),
+            EINVAL);
+  EXPECT_EQ(unchanged, expected);
+
+  constexpr std::size_t unsupported =
+      std::size_t{1U} << (std::numeric_limits<std::size_t>::digits - 1U);
+  errno = 0;
+  EXPECT_EQ(nalloc_aligned_alloc(64U, unsupported), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  EXPECT_EQ(nalloc_posix_memalign(&unchanged, 64U, unsupported), ENOMEM);
+  EXPECT_EQ(unchanged, expected);
 }
 
 } // namespace

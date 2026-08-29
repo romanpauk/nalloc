@@ -301,10 +301,12 @@ TLS contains zero active references, and zero means exhausted rather than a
 valid page ID. Therefore an unregistered thread executes the same class lookup,
 active-reference load, and failed consume attempt as an exhausted registered
 thread; registration is owned by the out-of-line transition. A live lane
-consumes one cached byte-sized slot ID. An empty slot cache transitions
-to bitmap extraction, while slab exhaustion transitions to the existing
-candidate/refill policy. `free` retains the bound same-slab route and
-the general descriptor fallback for non-active and cross-owner pointers.
+consumes one cached byte-sized slot ID. An empty slot cache calls one bitmap
+extraction transition, and that transition owns the sole backing-availability
+test. A false result is the exact signal to drain remote returns or enter the
+candidate/refill policy; the caller does not preview and then recheck the same
+summary byte. `free` retains the bound same-slab route and the general
+descriptor fallback for non-active and cross-owner pointers.
 
 Small and variable-page allocation share the slab mechanism contract: prepare a
 bounded collection of addressable payload units, consume until one exact
@@ -845,8 +847,10 @@ return slab_base + slot * class_size;
 Same-owner return pushes one slot ID while prepared capacity remains. If the
 23-byte stack is full, it sets only that returned slot in the backing bitmap;
 it does not scan, flush, repair, or reprocess the slot cache. An empty cache
-capacity calls an out-of-line extraction transition. Empty total availability
-continues to the existing drain/select/acquire slab transition.
+calls an out-of-line extraction transition whose single summary test either
+prepares the next bounded batch or reports total local exhaustion. The latter
+continues to the existing drain/select/acquire slab transition without a
+caller-side preview of the same summary.
 
 ### 8.3 Local free
 
@@ -1888,6 +1892,18 @@ clearing. `realloc` uses descriptor-derived usable size, never a header.
 `posix_memalign` instead accepts any size and requires a power-of-two multiple
 of pointer size. The latter returns `EINVAL` for a malformed alignment and
 `ENOMEM` for allocation failure without changing its output pointer.
+
+Each production API validates its distinct public contract exactly once before
+thread registration or allocator mutation. The two aligned APIs then enter one
+out-of-line trusted boundary that normalizes zero size, enforces the one-GiB
+production ceiling, obtains registered thread state, allocates, and prepares
+return routing. It returns a nonzero payload address or zero; after ABI
+validation every remaining public failure is `ENOMEM`, and the guarded payload
+geometry can never return address zero. The reusable explicit-context APIs
+retain their independent defensive contracts for untrusted mechanism callers;
+Release DSO section collection excludes those wrappers because the production
+API does not call them. This is a deployment reachability distinction, not an
+excuse to omit validation at an untrusted reusable boundary.
 
 The internal engine continues to expose explicit ownership and lifetime for
 tests, mechanisms, and non-interposing benchmark binaries:

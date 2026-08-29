@@ -66,6 +66,15 @@ target_link_libraries(
 
 if(TARGET nalloc)
   find_package(Threads REQUIRED)
+  add_executable(
+    nalloc_api_benchmarks
+    production_api_benchmark.cpp
+  )
+  target_link_libraries(
+    nalloc_api_benchmarks
+    PRIVATE nalloc_project_options_cxx nalloc benchmark::benchmark_main
+  )
+
   add_executable(nalloc_preload_workload preload_workload.c)
   target_compile_definitions(
     nalloc_preload_workload

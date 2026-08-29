@@ -191,16 +191,11 @@ nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
   const nalloc_active_ref active = thread->active.by_class[size_class.value];
   if (!nalloc_active_ref_is_exhausted(active)) {
     const nalloc_page_id anchor = nalloc_active_ref_page(active);
-    nalloc_local_bitmap *const local =
-        nalloc_small_slab_local_record(&nalloc_preload_runtime.layout, anchor);
-    if (local->nonempty_word_mask != 0U) {
-      if (nalloc_small_slab_allocate_transition(&nalloc_preload_runtime.layout,
-                                                size_class, anchor, &address)) {
-        // The active slab and return lane remain published for this owner
-        // epoch.
-        // NOLINTNEXTLINE(performance-no-int-to-ptr)
-        return (void *)address;
-      }
+    if (nalloc_small_slab_allocate_transition(&nalloc_preload_runtime.layout,
+                                              size_class, anchor, &address)) {
+      // The active slab and return lane remain published for this owner epoch.
+      // NOLINTNEXTLINE(performance-no-int-to-ptr)
+      return (void *)address;
     }
     if (nalloc_small_slab_allocate_remote_returned(
             &nalloc_preload_runtime.layout, size_class, anchor, &address)) {
@@ -372,25 +367,44 @@ NALLOC_API void nalloc_free(void *pointer) {
   nalloc_preload_deallocate(pointer);
 }
 
+/* The public ABI established its alignment rules. This shared boundary owns
+ * zero normalization, production bounds, registration, allocation, and return
+ * routing without repeating those API checks. Zero reports the only remaining
+ * public failure, ENOMEM; allocator payload addresses are always nonzero. */
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+NALLOC_NOINLINE static uintptr_t nalloc_api_allocate_aligned(size_t alignment,
+                                                             size_t size) {
+  const size_t effective_size = size == 0U ? 1U : size;
+  if (effective_size > NALLOC_LARGE_ZONE_MAX_BYTES ||
+      alignment > NALLOC_LARGE_ZONE_MAX_BYTES) {
+    return 0U;
+  }
+  nalloc_thread *const thread = nalloc_current_thread();
+  if (thread == NULL) {
+    return 0U;
+  }
+  uintptr_t address = 0U;
+  const nalloc_allocation_result result = nalloc_allocation_allocate_registered(
+      &nalloc_preload_runtime.allocation, thread, effective_size, alignment,
+      &address);
+  if (result.outcome != NALLOC_DISPATCH_OK) {
+    return 0U;
+  }
+  nalloc_preload_prepare_return_address(thread, address);
+  return address;
+}
+
 NALLOC_API void *nalloc_aligned_alloc(size_t alignment, size_t size) {
   if (!nalloc_size_is_power_of_two(alignment) ||
       (size & (alignment - 1U)) != 0U) {
     errno = EINVAL;
     return NULL;
   }
-  nalloc_thread *thread = nalloc_current_thread();
-  if (thread == NULL) {
+  const uintptr_t address = nalloc_api_allocate_aligned(alignment, size);
+  if (address == 0U) {
     errno = ENOMEM;
     return NULL;
   }
-  uintptr_t address = 0U;
-  const nalloc_allocation_result result = nalloc_allocation_aligned_alloc(
-      &nalloc_preload_runtime.allocation, thread, alignment, size, &address);
-  if (result.outcome != NALLOC_DISPATCH_OK) {
-    errno = ENOMEM;
-    return NULL;
-  }
-  nalloc_preload_prepare_return_address(thread, address);
   // NOLINTBEGIN(performance-no-int-to-ptr)
   return (void *)address;
   // NOLINTEND(performance-no-int-to-ptr)
@@ -402,17 +416,10 @@ NALLOC_API int nalloc_posix_memalign(void **output, size_t alignment,
       alignment % sizeof(void *) != 0U) {
     return EINVAL;
   }
-  nalloc_thread *thread = nalloc_current_thread();
-  if (thread == NULL) {
+  const uintptr_t address = nalloc_api_allocate_aligned(alignment, size);
+  if (address == 0U) {
     return ENOMEM;
   }
-  uintptr_t address = 0U;
-  const nalloc_allocation_result result = nalloc_allocation_posix_memalign(
-      &nalloc_preload_runtime.allocation, thread, alignment, size, &address);
-  if (result.outcome != NALLOC_DISPATCH_OK) {
-    return ENOMEM;
-  }
-  nalloc_preload_prepare_return_address(thread, address);
   // NOLINTBEGIN(performance-no-int-to-ptr)
   *output = (void *)address;
   // NOLINTEND(performance-no-int-to-ptr)

@@ -55,14 +55,16 @@ slot = cached_slots[--count];
 cached_count = count;
 ```
 
-The noinline transition extracts up to 23 IDs from the backing bitmap using
-`ctz` and clear-lowest-bit arithmetic, publishes the complete batch, and
-consumes one. Local return pushes the ID while the cached stack has room. If
-it is full, return sets only the new slot in the backing bitmap and repairs that
-word's summary transition if needed. It never flushes or revisits the already
-cached IDs. Thus the repeated allocation/return consume pair is a byte load,
-two byte stores, and address-independent owner-local work with no bitmap RMW,
-atomic, runtime call, or payload access.
+The noinline transition owns the sole backing-summary test. A nonempty summary
+extracts up to 23 IDs using `ctz` and clear-lowest-bit arithmetic, publishes the
+complete batch, and consumes one; an empty summary reports the next lifecycle
+transition. Callers do not preview and then repeat this test. Local return
+pushes the ID while the cached stack has room. If it is full, return sets only
+the new slot in the backing bitmap and repairs that word's summary transition
+if needed. It never flushes or revisits the already cached IDs. Thus the
+repeated allocation/return consume pair is a byte load, two byte stores, and
+address-independent owner-local work with no bitmap RMW, atomic, runtime call,
+or payload access.
 
 Validating return, canonical validation, and population counting are cold/noinline.
 Canonical state rejects an out-of-range count or slot, duplicate cached IDs,

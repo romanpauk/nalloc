@@ -127,6 +127,7 @@
       "targets": [
         "nalloc",
         "nalloc_benchmarks",
+        "nalloc_api_benchmarks",
         "nalloc_preload_workload",
         "environment-report"
       ]

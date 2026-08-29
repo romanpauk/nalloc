@@ -279,17 +279,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
 
   if(BUILD_TESTING)
-    add_library(nalloc_preload_test_adapter STATIC src/preload.c)
+    add_library(nalloc_api_test_adapter STATIC src/preload.c)
     target_compile_definitions(
-      nalloc_preload_test_adapter
+      nalloc_api_test_adapter
       PRIVATE NALLOC_BUILD_SHARED NALLOC_NO_INTERPOSE
     )
     target_include_directories(
-      nalloc_preload_test_adapter
+      nalloc_api_test_adapter
       PUBLIC ${PROJECT_SOURCE_DIR}/include
     )
     target_link_libraries(
-      nalloc_preload_test_adapter
+      nalloc_api_test_adapter
       PRIVATE nalloc_project_options_c nalloc_core
     )
   endif()
@@ -443,8 +443,8 @@ set(nalloc_quality_targets nalloc_core nalloc_environment_report)
 if(TARGET nalloc)
   list(APPEND nalloc_quality_targets nalloc)
 endif()
-if(TARGET nalloc_preload_test_adapter)
-  list(APPEND nalloc_quality_targets nalloc_preload_test_adapter)
+if(TARGET nalloc_api_test_adapter)
+  list(APPEND nalloc_quality_targets nalloc_api_test_adapter)
 endif()
 
 if(TARGET nalloc_bitmap_record_fixture)
@@ -508,6 +508,10 @@ if(NALLOC_BUILD_BENCHMARKS)
   nalloc_provide_benchmark()
   add_subdirectory(benchmarks)
   list(APPEND nalloc_quality_targets nalloc_benchmarks)
+  if(TARGET nalloc_api_benchmarks)
+    list(APPEND nalloc_quality_targets nalloc_api_benchmarks)
+    nalloc_binary_analysis_enable(TARGET nalloc_api_benchmarks)
+  endif()
   if(TARGET nalloc_preload_workload)
     list(APPEND nalloc_quality_targets nalloc_preload_workload)
     nalloc_binary_analysis_enable(TARGET nalloc_preload_workload)

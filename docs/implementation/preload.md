@@ -532,6 +532,57 @@ they are smoke evidence rather than a stable latency claim. Commands, complete
 counters, assembly sizes, and limitations are in
 [`2026-08-29-canonical-route-instruction-trim-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-canonical-route-instruction-trim-wsl2-aarch64.txt).
 
+The next exhaustion trim removes the preload transition's preview of
+`nonempty_word_mask`. Cached exhaustion now enters the bitmap batch transition,
+which performs the only backing-availability test. A nonempty refill therefore
+does not repeat a load/branch; true local exhaustion pays one noinline call
+before remote drain or slab selection. The common cached-slot hit and its
+public `malloc` body are unchanged. GCC reduces the transition from 692 to 660
+bytes and total DSO `.text` from 66,908 to 66,876 bytes. Clang reduces the
+transition from 580 to 572 bytes while total `.text` remains 70,508 bytes.
+
+Over three one-million-pair 2-KiB FIFO counter runs, the new shape consistently
+retires about 17,667 fewer instructions and 8,831 fewer branches, so the saved
+nonempty-refill check exceeds the extra true-exhaustion call in that workload.
+Five short elapsed samples at 2 KiB and 64 bytes also have lower medians, but
+remain battery-bounded smoke evidence. Deleting transition-only zero
+normalization was also tested: it is semantically unnecessary for small routes,
+but enlarged the Clang transition through less favorable generated control
+flow, so the smaller cross-compiler representation retains it. Raw commands,
+samples, assembly sizes, and limitations are in
+[`2026-08-29-single-bitmap-exhaustion-check-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-single-bitmap-exhaustion-check-wsl2-aarch64.txt).
+
+## Single production aligned-allocation boundary
+
+The production `aligned_alloc` and `posix_memalign` entry points now validate
+only their distinct ABI rules. Both then call one trusted, out-of-line helper
+that owns zero-size normalization, the production size/alignment ceilings,
+thread registration, allocation, and prepared return routing. It returns a
+payload address directly, with zero denoting the only remaining public error,
+`ENOMEM`. This avoids an output-pointer/status pair and its stack traffic.
+Malformed calls return before registration or allocator mutation, and
+`posix_memalign` still leaves its output unchanged on every failure.
+
+The reusable explicit-context aligned APIs remain defensive and independently
+tested. The production DSO no longer reaches their two near-identical wrappers,
+so section collection removes them. The API tests and focused Google Benchmark
+are named for the production API rather than preload deployment; only the ELF
+interposition workload retains `preload` terminology.
+
+Relative to the preceding single-bitmap-exhaustion state, GCC Release `.text`
+falls from 66,876 to 66,620 bytes and Clang from 70,508 to 70,092 bytes. TLS,
+BSS, read-only data, metadata, synchronization, VM, and payload-access behavior
+are unchanged. Across one million fixed iterations, all three `aligned_alloc`
+allocation/free cases retire about six fewer instructions per iteration. All
+three `posix_memalign` cases are instruction-neutral within roughly 0.001
+instruction per iteration; branch-count differences are likewise process
+startup noise. An initially shared status-plus-output helper was rejected
+because it added about two instructions to aligned allocation and five to
+POSIX allocation per iteration. Short elapsed samples are recorded only as
+current-state benchmark hooks, not comparative latency evidence. Commands,
+symbol sizes, counters, and verification are in
+[`2026-08-29-production-aligned-api-boundary-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-production-aligned-api-boundary-wsl2-aarch64.txt).
+
 ## Next performance checkpoints
 
 The process-isolated comparison harness now supplies prepared FIFO/LIFO,

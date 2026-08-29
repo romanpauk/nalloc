@@ -72,9 +72,9 @@ target_link_libraries(
     nalloc_size_class_experiment_model
     GTest::gtest_main
 )
-if(TARGET nalloc_preload_test_adapter)
-  target_sources(nalloc_tests PRIVATE preload_api_test.cpp)
-  target_link_libraries(nalloc_tests PRIVATE nalloc_preload_test_adapter)
+if(TARGET nalloc_api_test_adapter)
+  target_sources(nalloc_tests PRIVATE production_api_test.cpp)
+  target_link_libraries(nalloc_tests PRIVATE nalloc_api_test_adapter)
 endif()
 gtest_discover_tests(nalloc_tests)
 

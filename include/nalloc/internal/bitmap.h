@@ -105,7 +105,8 @@ bool nalloc_local_bitmap_initialize(nalloc_local_bitmap *bitmap,
                                     uint16_t slot_count,
                                     bool initially_available);
 
-/* Replenishes a bounded owner-only slot batch after cached exhaustion. */
+/* Replenishes a bounded owner-only slot batch after cached exhaustion. A false
+ * result is the backing-bitmap exhaustion signal. */
 NALLOC_NOINLINE bool
 nalloc_local_bitmap_allocate_transition(nalloc_local_bitmap *bitmap,
                                         nalloc_slot_id *slot);

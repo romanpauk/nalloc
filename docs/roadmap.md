@@ -51,6 +51,23 @@ revalidated. Relative to the preceding commit, GCC/Clang DSO `.text` falls a
 further 224/160 bytes with no metadata, TLS, BSS, synchronization, VM, or
 payload-access change. See [implementation/preload.md](implementation/preload.md).
 
+Cached-slot exhaustion now enters one out-of-line bitmap transition without a
+caller-side preview of the same backing summary. The sole transition check
+either prepares up to 23 slot IDs or transfers to remote drain/slab selection.
+The public hit is unchanged; GCC/Clang shrink the transition by 32/8 bytes, and
+a focused 2-KiB FIFO counter A/B retires fewer instructions and branches despite
+the additional call at true local exhaustion. See
+[implementation/preload.md](implementation/preload.md).
+
+The production aligned-allocation APIs now validate their distinct ABI rules
+once and share one trusted allocation/return boundary. A direct address-or-zero
+result avoids status/output stack traffic; the discarded form was measurably
+worse. GCC/Clang Release DSO `.text` falls another 256/416 bytes, aligned
+allocation/free retires about six fewer instructions, and POSIX allocation/free
+is instruction-neutral. Reusable explicit-context validation remains intact;
+tests and benchmarks now use production-API rather than preload terminology.
+See [implementation/preload.md](implementation/preload.md).
+
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
 fixed-geometry, size-class/slab-shape, bitmap/remote-return, reciprocal
