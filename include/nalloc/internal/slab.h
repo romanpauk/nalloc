@@ -99,10 +99,10 @@ nalloc_slab_restore_last(nalloc_slab_cursor *cursor, nalloc_page_id slab_anchor,
 }
 
 /* Fixed-slot specialization used by small slabs. It preserves the compact
- * slot cache instead of imposing a range cursor per size class. */
+ * ID/contiguous-slot state instead of imposing a range cursor per class. */
 static NALLOC_ALWAYS_INLINE bool
 nalloc_slab_take_slot(nalloc_local_bitmap *local, nalloc_slot_id *slot) {
-  return nalloc_local_bitmap_take_cached(local, slot);
+  return nalloc_local_bitmap_take_slot(local, slot);
 }
 
 static inline void nalloc_slab_return_slot_local(nalloc_local_bitmap *local,

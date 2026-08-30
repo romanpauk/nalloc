@@ -284,9 +284,10 @@ printf 'repetitions=%s quick=%s pair_budget=%s single_cpu=%s cpu_list=%s timeout
   "$repetitions" "$quick" "${pair_budget:-0}" \
   "${single_cpu:-unbound}" "${cpu_list:-unbound}" "$timeout_seconds" \
   "$warmup_pairs" "$warmup_bytes"
-if [[ -x ${repository_root}/build/benchmark/environment-report ]]; then
+environment_report=${repository_root}/build/benchmark/nalloc_environment_report
+if [[ -x $environment_report ]]; then
   printf 'environment_report_begin\n'
-  "${repository_root}/build/benchmark/environment-report"
+  "$environment_report"
   printf 'environment_report_end\n'
 fi
 for index in "${!allocator_names[@]}"; do

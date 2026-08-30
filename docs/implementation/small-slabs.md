@@ -31,8 +31,9 @@ reuse links, and `slab[class]` local bitmap. Remote writers modify only the
 separate atomic return record. Local allocation and free use no atomic, lock,
 global mutation, OS call, tree/hash lookup, or payload access.
 
-Each 64-byte external local bitmap record contains a 23-byte cached slot-ID
-batch plus four policy bytes. Those final four bytes have one owner-only meaning
+Each 64-byte external local bitmap record contains a 21-byte cached slot-ID
+batch, one two-byte contiguous slot sequence, and four policy bytes. Those final
+four bytes have one owner-only meaning
 according to whether the slab is in `slab[class]` or the reuse queue:
 
 ```text
@@ -69,16 +70,22 @@ slab = slab[class]
 if slab is zero: transition
 anchor = slab - 1
 local = local_base + anchor * 64
-if local.cached_count is zero: transition
-slot = local.cached_slots[--local.cached_count]
+if local.cached_count is not zero:
+    slot = local.cached_slots[--local.cached_count]
+else if local.contiguous_slot_count is not zero:
+    slot = local.first_contiguous_slot++
+    --local.contiguous_slot_count
+else:
+    transition
 return user_base + anchor * page_size + slot * class_size
 ```
 
-Slot-cache exhaustion first transitions out of line to extract up to 23
-backing-bitmap slots. Total local exhaustion then invokes the existing class-
-specific slab refill. Registration, regime selection, remote polling, VM
-allocation, and slab creation stay out of line. A replacement reference is
-published only after the new slab and first allocation succeed.
+Consumable-slot exhaustion first transitions out of line. It publishes a
+contiguous backing-bitmap sequence of at least four slots, or extracts up to 21
+IDs when the first sequence is shorter. Total local exhaustion then invokes the
+existing class-specific slab refill. Registration, regime selection, remote
+polling, VM allocation, and slab creation stay out of line. A replacement
+reference is published only after the new slab and first allocation succeed.
 
 When selection or creation changes `slab[class]`, the owner appends the
 exhausted prior slab to the complete class reuse queue before publishing the
@@ -221,6 +228,7 @@ Current entry-path evidence is in
 
 The exact-queue gate is recorded in
 [`2026-08-30-small-remote-poll-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-remote-poll-wsl2-aarch64.txt).
-Batch-size and realistic-distribution evidence must still determine whether all
-classes keep the 23-slot representation. NUMA placement and retention remain
-separate policies.
+The complete synthetic preload matrix now selects the 21-ID plus contiguous-
+slot representation for all fixed-slot classes. Realistic application
+distributions must still test whether a class-specific policy earns its code
+and metadata cost. NUMA placement and retention remain separate policies.

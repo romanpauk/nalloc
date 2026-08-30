@@ -45,6 +45,29 @@ void production_local_allocate_return_recycle(benchmark::State &state) {
   }
 }
 
+void production_local_fragmented_batch(benchmark::State &state) {
+  constexpr std::uint16_t slot_count = 256U;
+  constexpr std::uint16_t returned_count = slot_count / 2U;
+  nalloc_local_bitmap local{};
+  if (!nalloc_local_bitmap_initialize(&local, slot_count, false)) {
+    state.SkipWithError("local bitmap initialization failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    for (std::uint16_t slot = 0U; slot < slot_count; slot += 2U) {
+      nalloc_local_bitmap_return(&local, nalloc_slot_id_make(slot));
+    }
+    for (std::uint16_t index = 0U; index < returned_count; ++index) {
+      nalloc_slot_id slot = nalloc_slot_id_invalid();
+      bool allocated = nalloc_local_bitmap_allocate(&local, &slot);
+      benchmark::DoNotOptimize(allocated);
+      benchmark::DoNotOptimize(slot.value);
+    }
+  }
+  state.SetItemsProcessed(state.iterations() * returned_count);
+}
+
 void production_remote_return(benchmark::State &state) {
   if (!nalloc_test_bitmap_records_reset(4U, 256U, false)) {
     state.SkipWithError("remote bitmap initialization failed");
@@ -99,6 +122,7 @@ BENCHMARK(production_local_allocate_return_batch)
     ->Arg(192)
     ->Arg(256);
 BENCHMARK(production_local_allocate_return_recycle);
+BENCHMARK(production_local_fragmented_batch);
 BENCHMARK(production_remote_return);
 BENCHMARK(production_remote_drain_empty)->Arg(64)->Arg(128)->Arg(192)->Arg(256);
 BENCHMARK(production_remote_round_trip);

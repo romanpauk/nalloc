@@ -43,7 +43,7 @@ or payload byte was added.
 
 ## Prepare, consume, and transition
 
-Ordinary allocation consumes `slab[class]` and its owner-local slot cache
+Ordinary allocation consumes `slab[class]` and its owner-local slot state
 without reading queue state. Same-owner return to that slab changes only the
 local bitmap. Same-owner return to a queued slab changes its local bitmap and
 sets one owner-only class reorder bit. Remote return is unchanged.

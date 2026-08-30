@@ -24,7 +24,7 @@ same prepare/consume/transition lifecycle:
 
 | Adapter | Slot shape | Active consume | Return protocol |
 |---|---|---|---|
-| Small | fixed-size object slots, at most 256 | pop one byte-sized cached slot ID | owner cached/backing bitmap; remote release OR |
+| Small | fixed-size object slots, at most 256 | pop one byte-sized cached ID or advance one contiguous sequence | owner cached/contiguous/backing bitmap; remote release OR |
 | Medium | 1--512 contiguous page slots | compare requested slots with available slots, advance page-ID cursor | owner LIFO rewind or returned-start OR; remote release OR; descriptor supplies slot count |
 | Large | 1--262144 contiguous page slots | align, compare requested slots with available slots, and advance a 32-bit page cursor | owner LIFO rewind or segmented returned-start OR; remote release OR; descriptor supplies slot count |
 
@@ -72,7 +72,8 @@ Mutation and cache-line ownership:
 
 Input dimensions and production ceilings:
 
-- Small: 1--256 fixed slots, four local words, one 23-slot cache.
+- Small: 1--256 fixed slots, four local words, one 21-ID cache, and one
+  contiguous sequence of at most 64 slots.
 - Medium: 1--512 page slots, eight local and eight remote return words, and one
   isolated ordinary chunk. Production allocation policy currently routes
   9--256-page requests here, while the mechanism admits 1--512.

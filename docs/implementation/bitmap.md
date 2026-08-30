@@ -1,8 +1,8 @@
 # Phase 1 local and remote bitmap primitives
 
-Date: 2026-08-25
+Date: 2026-08-30
 
-Status: implemented production mechanism with bounded cached local slots;
+Status: implemented production mechanism with bounded cached/contiguous local slots;
 slab ownership lifecycle is composed by later packages
 
 ## Scope and records
@@ -20,7 +20,9 @@ owner-local record, 64 bytes/aligned 64
   uint8_t  word_count
   uint8_t  nonempty_word_mask
   uint8_t  cached_count
-  uint8_t  cached_slots[23]
+  uint8_t  cached_slots[21]
+  uint8_t  first_contiguous_slot
+  uint8_t  contiguous_slot_count
   uint8_t  policy_padding[4]
 
 remote-return record, 64 bytes/aligned 64
@@ -29,9 +31,10 @@ remote-return record, 64 bytes/aligned 64
 
 The records are intentionally separate types. Packing two slab records into one
 line is impossible because each type occupies and requires one full line. The
-cached byte-sized IDs and backing bitmap represent one disjoint local free
-set. Later slab policy uses the final four local bytes for one biased candidate-
-chain page ID. Small slabs use only remote words zero through three; cold
+cached byte-sized IDs, one bounded contiguous slot sequence, and the backing
+bitmap represent one disjoint local free set. Later slab policy uses the final
+four local bytes for one biased reuse-queue page ID. Small slabs use only
+remote words zero through three; cold
 validation requires words four through seven to remain zero. The complete
 eight-word line is reused as the variable-slot slab returned-start map, so
 no separate medium remote record is required. The cached representation adds
@@ -50,26 +53,38 @@ mask from the immutable slot count. The normal allocation consume path is:
 
 ```c
 count = cached_count;
-if (count == 0) transition;
-slot = cached_slots[--count];
-cached_count = count;
+if (count != 0) {
+    slot = cached_slots[--count];
+    cached_count = count;
+} else if (contiguous_slot_count != 0) {
+    slot = first_contiguous_slot++;
+    --contiguous_slot_count;
+} else {
+    transition;
+}
 ```
 
 The noinline transition owns the sole backing-summary test. A nonempty summary
-extracts up to 23 IDs using `ctz` and clear-lowest-bit arithmetic, publishes the
-complete batch, and consumes one; an empty summary reports the next lifecycle
-transition. Callers do not preview and then repeat this test. Local return
-pushes the ID while the cached stack has room. If it is full, return sets only
-the new slot in the backing bitmap and repairs that word's summary transition
-if needed. It never flushes or revisits the already cached IDs. Thus the
-repeated allocation/return consume pair is a byte load, two byte stores, and
-address-independent owner-local work with no bitmap RMW, atomic, runtime call,
-or payload access.
+selects the first nonempty word and measures its lowest contiguous slots. Four
+or more slots are published as `{first,count}` and consumed with byte
+arithmetic. A one-to-three-slot sequence enters a bounded fragmented fallback
+that extracts at most 21 arbitrary IDs using `ctz` and clear-lowest-bit
+arithmetic. An empty summary reports the next lifecycle transition. Callers do
+not preview and then repeat this test. Local return pushes the ID while the
+21-entry stack has room. If it is full, return sets only the new slot in the
+backing bitmap and repairs that word's summary transition if needed. It never
+flushes or revisits already consumable state.
+
+The common one-object recycle remains the original byte-ID load/store path.
+Contiguous FIFO/LIFO overflow pays one extra byte branch per allocation but no
+per-slot `ctz` or repeated refill call. Both forms are address-independent
+owner-local work with no atomic, runtime call, OS call, or payload access.
 
 Validating return, canonical validation, and population counting are cold/noinline.
-Canonical state rejects an out-of-range count or slot, duplicate cached IDs,
-and overlap between cached IDs and backing words. There is no `used` count;
-availability is the cached count plus backing `popcount` on slow paths.
+Canonical state rejects an out-of-range count or slot, a sequence that crosses
+a word or shape boundary, duplicate/overlapping local representations, and
+overlap with backing words. There is no `used` count; availability is cached
+IDs plus contiguous slots plus backing `popcount` on slow paths.
 
 ## Remote mechanism and ordering
 
@@ -109,18 +124,20 @@ GoogleTest covers:
 - all slot counts from 1 through 256 and every final-word mask;
 - allocation/exhaustion/return for representative word boundaries;
 - 100,000 deterministic random operations against an independent model;
-- cached-batch consumption and full-stack return into the backing bitmap;
-- corrupt cached count, out-of-range/duplicate IDs, and bitmap overlap;
+- cached-ID and contiguous-sequence consumption;
+- bounded batching of an adversarial alternating-bit backing bitmap;
+- corrupt cached count, out-of-range/duplicate IDs, malformed contiguous
+  sequences, and bitmap overlap;
 - summary transitions and canonical-state rejection;
 - pending duplicate and owner-overlap diagnostics;
 - remote returns in every word and full drain;
 - four concurrent producers racing an owner drain while release/acquire
   publishes side data.
 
-The complete 440-test development, 439-test ASan+UBSan, and 439-test TSan suites
-pass. Dependency-aware clang-tidy, clang-format, dependency-free Release, and
-MinGW Windows x64 gates also pass. The remote record's 64-bit C11 atomics are
-lock-free on the measured AArch64 host.
+The complete 422-test development, 421-test ASan+UBSan, and 421-test TSan
+suites pass. Dependency-aware clang-tidy, clang-format, dependency-free GCC
+Release, and MinGW Windows x64 cross-compilation also pass. The remote record's
+64-bit C11 atomics are lock-free on the measured AArch64 host.
 
 ## Benchmark, assembly, and footprint
 
@@ -130,26 +147,31 @@ host are:
 
 | Primitive | GCC 16.2 median |
 |---|---:|
-| 64-slot batch allocate/return | 332.6 million pairs/s |
-| 128-slot batch allocate/return | 294.7 million pairs/s |
-| 192-slot batch allocate/return | 283.9 million pairs/s |
-| 256-slot batch allocate/return | 282.3 million pairs/s |
+| 64-slot batch allocate/return | 155 ns / 413.1 million pairs/s |
+| 128-slot batch allocate/return | 352 ns / 363.8 million pairs/s |
+| 192-slot batch allocate/return | 547 ns / 350.7 million pairs/s |
+| 256-slot batch allocate/return | 745 ns / 343.5 million pairs/s |
 | recycle one cached local slot | 1.93 ns |
+| alternating 128-slot fragmented batch | 427 ns / 299.7 million pairs/s |
 
 The batch item is one allocation plus one return. These mechanism benchmarks
 exclude pointer lookup, class mapping, TLS, payload address calculation, and
 slab selection, so they are not `malloc`/`free` performance claims.
 
 The local consume path uses ordinary byte loads/stores; `rbit`/`clz` and clear-
-lowest-bit arithmetic occur only in the out-of-line batch transition. No atomic
-or call appears on a cached hit. The out-of-line remote-return wrapper remains
+lowest-bit arithmetic occur only in the out-of-line sequence/fragment
+transition. No atomic or call appears on a cached or contiguous hit. The
+out-of-line remote-return wrapper remains
 one release RMW; the default
 AArch64 toolchain selects its standard outline-atomic helper for CPU runtime
 dispatch. Empty drain cost scales with the shape's word count rather than always
 touching four remote words.
 
-Cold/noinline validating and batch-transition paths avoid hot duplication. The
-current production bitmap object contributes 2,632 executable bytes with GCC.
+Cold/noinline validating and fragmented-transition paths avoid hot duplication.
+The current production bitmap object contributes 2,524 executable bytes with
+GCC and 2,464 with Clang, changes of +324 and +460 bytes from the starting
+objects. Explicitly outlining the cold cached-word validator prevents Clang
+from unrolling the 21-ID ceiling into the production instruction footprint.
 Records contribute no pointer, heap allocation, global context pool, additional
 mapped bytes, or payload access.
 
@@ -157,6 +179,11 @@ Raw commands and results are in
 [`benchmark-results/2026-08-24-production-bitmap-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-production-bitmap-wsl2-aarch64.txt).
 The cached-slot measurements and allocator comparison are recorded in
 [`benchmark-results/2026-08-25-preload-prepared-slots-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-prepared-slots-wsl2-aarch64.txt).
+The current sequence, fragmented fallback, compiler footprint, and complete
+allocator comparison are recorded in
+[`2026-08-30-small-slot-sequence-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-slot-sequence-wsl2-aarch64.txt)
+and
+[`2026-08-30-preload-full-after-small-slots-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-preload-full-after-small-slots-wsl2-aarch64.txt).
 
 ## Next boundary
 

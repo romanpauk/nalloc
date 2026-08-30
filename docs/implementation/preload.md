@@ -1,7 +1,8 @@
 # Phase 7 Linux preload bootstrap
 
-Status: constrained `libnalloc.so` with zero-default cached-slot small lanes and
-one shared variable-page-slot model for medium/large policy routes, 2026-08-29
+Status: constrained `libnalloc.so` with zero-default cached/contiguous small
+slots and one shared variable-page-slot model for medium/large policy routes,
+2026-08-30
 
 ## Change contract
 
@@ -318,7 +319,7 @@ call, descriptor load, or payload access. Full commands, counters, rejected
 layouts, footprint, and limitations are recorded in
 [`benchmark-results/2026-08-25-preload-prepared-return-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-prepared-return-wsl2-aarch64.txt).
 
-## Zero-default cached allocation epoch
+## Zero-default small allocation epoch
 
 This checkpoint removes thread-lifecycle checks and bitmap mutation from
 the repeated small-allocation dependency chain. The C40 class table is followed
@@ -328,14 +329,17 @@ unregistered TLS safely executes the ordinary attempted consume and fails before
 geometry access. Registration, regime routing, and refill remain in the exact
 out-of-line transition.
 
-The existing 64-byte owner-local record now divides its 28 tail bytes into a
-23-byte slot-ID stack, one byte count, and the existing four-byte candidate
-link. A cached hit decrements the count, loads one byte, computes the payload
-address, and returns. Empty cached capacity extracts up to 23 slots from the
-backing bitmap out of line. Local free pushes while the stack has room; on full
-capacity it sets only the returned slot in the backing bitmap. It does not
-flush or repair the slot cache. This preserves the rule that consumers use
-already active data until they actually need new data.
+The existing 64-byte owner-local record divides its 28 tail bytes into a
+21-byte slot-ID stack, one byte cached count, a two-byte contiguous sequence,
+and the existing four-byte reuse link. A cached hit decrements the count and
+loads one byte. When the cache is empty, a contiguous hit advances the first
+slot and decrements its count. Empty consumable capacity enters one out-of-line
+transition. A backing sequence of at least four slots is published directly;
+a shorter first sequence enters a bounded fallback that extracts at most 21
+fragmented IDs. Local free pushes while the stack has room; on full capacity it
+sets only the returned slot in the backing bitmap. It does not flush or revisit
+already consumable state. Consumers therefore use published data until its
+exact exhaustion signal.
 
 The active table grows from 328 to 336 bytes because it holds 41 biased
 references instead of 40 raw IDs. `nalloc_thread` consequently grows from 416
@@ -468,7 +472,7 @@ remain in [slab.md](slab.md).
 
 ## Single exhaustion dispatcher and Release reachability
 
-The small cached-slot and variable-page cursor fast paths remain deliberately
+The small fixed-slot and variable-page cursor fast paths remain deliberately
 different. On a hit, neither pays a regime branch. After a miss, one preload
 transition consumes any already-published small backing-bitmap or remote-return
 capacity and registers zero-default TLS once if necessary. Only if that state is
@@ -648,22 +652,87 @@ cross-compiler text gate. Raw sizes, counters, commands, rejected experiments,
 and verification are in
 [`2026-08-29-closed-result-code-reduction-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-closed-result-code-reduction-wsl2-aarch64.txt).
 
+## Contiguous small slots and registered free routing
+
+The complete comparison matrix exposed four losses with one common cause:
+batched small allocation repeatedly rebuilt byte-sized slot batches even when
+the backing bitmap already described a long sequence. The bitmap mechanism now
+publishes that sequence as `{first_contiguous_slot, contiguous_slot_count}`.
+The owner consumes it with byte arithmetic until count reaches zero. A first
+sequence shorter than four slots uses the 21-ID fallback so fragmented state
+still receives bounded batching instead of one transition per slot. This
+selection rule is internal to the fixed-slot bitmap representation; slab
+density, reuse, remote drain, and size classes remain separate policies.
+
+The change contract is:
+
+- The local-bitmap owner exclusively mutates cached IDs, the contiguous
+  sequence, backing words, and their summary. These disjoint representations
+  contain at most 256 slots in four words. The fallback inspects at most four
+  words and extracts at most 21 IDs; a sequence contains at most one 64-slot
+  word. Local metadata remains one 64-byte, 64-byte-aligned external record.
+- Cached recycle retains its original count/pop path. Contiguous consume adds
+  one exhaustion branch and two byte updates. Local return remains a cached
+  push or one backing-word set. Neither path performs an atomic, lock, OS call,
+  global mutation, payload access, or structural validation.
+- Remote writers and memory ordering are unchanged: one release OR reaches the
+  isolated remote record, and the owner acquire-exchanges it before merging
+  bits into the backing bitmap. Ownership transfer and canonical validation
+  account for cached, contiguous, backing, and remote sets before retirement.
+- Reservation, commitment, descriptor-last publication, remote return, drain,
+  discard, decommit, and release are unchanged. The transition moves already
+  published owner-local bits between disjoint representations and has no
+  fallible operation or rollback state.
+
+A registered `free` that misses the bound return lane now derives the page from
+the established process geometry and enters the existing noinline descriptor
+route directly. The C `free` contract supplies an exact live allocation base;
+registration established the fixed-window geometry; slab creation published
+the dense descriptor before returning the pointer. The unregistered/foreign
+boundary retains the defensive process-ready and ownership checks. No
+descriptor, ownership, or geometry check is repeated within the registered
+epoch, and no payload byte is accessed.
+
+Against the untouched starting DSO, 11-repetition medians improve 64-byte FIFO
+batch-64 by 14.7%, 64-byte LIFO batch-64 by 10.0%, mixed-small FIFO by 5.2%,
+2-KiB FIFO by 13.7%, touched 2-KiB batch-1 by 2.6%, and mixed-lifetime small by
+9.5%. The 64-byte batch-1 median moves from 3.893 to 3.934 ns/pair (+1.1%),
+inside the observed run spread. In the final five-repetition comparison,
+nalloc has the lowest median in all 22 cases; the former four losses become
+7.5%, 11.0%, 4.9%, and 14.8% leads over the best available alternative.
+TCMalloc was not installed.
+
+GCC Release `.text` grows from 65,628 to 66,300 bytes (+672, 1.02%); Clang
+grows from 69,916 to 70,572 bytes (+656, 0.94%). GCC `malloc`/`free` are
+456/212 bytes and Clang are 396/236 bytes. AArch64 inspection shows no call or
+atomic on either cached or contiguous allocation hits. The 64-slot primitive
+median is 155 ns per complete allocate/return batch, one-slot recycle is
+1.93 ns, and an alternating 128-slot fragmented batch is 427 ns. Raw commands,
+DSO hashes, samples, faults, RSS, and the full result matrix are recorded in
+[`2026-08-30-small-slots-final-ab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-slots-final-ab-wsl2-aarch64.txt),
+[`2026-08-30-preload-full-after-small-slots-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-preload-full-after-small-slots-wsl2-aarch64.txt),
+and
+[`2026-08-30-small-slot-sequence-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-slot-sequence-wsl2-aarch64.txt).
+The final 422-test development, 421-test ASan+UBSan, and 421-test TSan suites
+pass, as do dependency-aware clang-tidy, clang-format, the dependency-free GCC
+Release build, the MinGW Windows x64 cross-build, and GCC/Clang Release
+assembly and footprint gates.
+
 ## Next performance checkpoints
 
 The process-isolated comparison harness now supplies prepared FIFO/LIFO,
 payload-touch, mixed-lifetime, producer/consumer remote-free, and multithread
 local modes plus a fixed system/nalloc/jemalloc/mimalloc/TCMalloc matrix. Its
 contract and metric limitations are in
-[preload-comparison.md](preload-comparison.md). Short smoke runs establish only
-that the matrix executes; the following optimized measurements remain gates.
+[preload-comparison.md](preload-comparison.md). The complete synthetic matrix
+has optimized five-repetition results; the following application, counter, and
+working-set measurements remain gates.
 
-1. Run the variable-slot medium matrix at exact-size, mixed-size, rollover, and
-   returned-hole boundaries. Reject the policy if descriptor publication or
-   full-chunk commitment loses the combined cycles/RSS/fault objective.
-2. Expand the completed 32-KiB producer/consumer checkpoint to other classes,
-   batch sizes, multithread local scaling, and every locally available
-   allocator, including contention and cache-to-cache counters on capable
-   hardware.
+1. Stabilize variable-page remote reuse so warmed medium and large workloads do
+   not intermittently materialize retained pages. Reject a policy that improves
+   latency by worsening the combined RSS/fault objective.
+2. Add application traces and contention/cache-to-cache counters on capable
+   hardware; the synthetic remote and 2/4/8-thread rows are complete.
 3. Extend cached capacity/representation evidence with randomized and
    realistic size and lifetime distributions; retain a class-specific variant
    only when both cycles and metadata working set justify it.

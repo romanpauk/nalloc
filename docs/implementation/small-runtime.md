@@ -3,7 +3,7 @@
 Date: 2026-08-29
 
 Status: implemented integration for every generated C40 class, remote returns,
-and the zero-default/cached-slot Phase 7 entry contract
+and the zero-default cached/contiguous-slot Phase 7 entry contract
 
 ## Boundary and state
 
@@ -53,7 +53,7 @@ registration validate the complete geometry, owner domain, policy, and empty
 allocation representation: slab references are biased so zero is not a page,
 and the extra class-sentinel entry is also zero. Local allocation consumes
 `slab[class]` without repeating those proofs or checking lifecycle state.
-An empty slot cache triggers out-of-line bitmap extraction; total local
+Empty cached and contiguous capacity triggers an out-of-line bitmap transition; total local
 exhaustion triggers reuse selection, remote drain, slab creation, or chunk
 acquisition. Successful refill prepares the next lane before returning.
 
@@ -110,12 +110,13 @@ size -> generated class or permanent non-small sentinel
 slab[class] -> biased 32-bit reference
 zero -> out-of-line transition
 anchor -> external owner-local bitmap by arithmetic
-decrement cached count and load one byte-sized slot ID
+pop one byte-sized slot ID or advance one contiguous sequence
 user_base + page_id * page_size + slot * class_size
 ```
 
-Slot-cache exhaustion extracts up to 23 backing-bitmap IDs out of line using
-`ctz`; slab exhaustion enters the existing class-specific refill. An
+Consumable-slot exhaustion publishes at least four contiguous backing slots or
+extracts up to 21 fragmented IDs out of line using `ctz`; slab exhaustion
+enters the existing class-specific refill. An
 unregistered thread reaches registration by the same zero-reference transition,
 so the hot function has no separate uninitialized/inactive/registered branch.
 

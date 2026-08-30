@@ -1,11 +1,12 @@
 # nalloc implementation roadmap
 
 Status: constrained Phase 7 Linux `libnalloc.so` preload checkpoint with
-cached-slot small, variable-page-range medium/large consolidation, and the
-process-isolated local/remote/scaling/RSS comparison harness implemented. One
-out-of-line exhaustion dispatcher now owns all three regimes and the Release DSO
-retains only its production reachability graph; allocator-wide measurements,
-loader/TLS compatibility, and Phase 6 scheduling remain, 2026-08-29
+cached/contiguous-slot small, variable-page-range medium/large consolidation, and the
+process-isolated local/remote/scaling/RSS comparison harness implemented and
+measured across its complete synthetic matrix. One out-of-line exhaustion
+dispatcher owns all three regimes and the Release DSO retains only its
+production reachability graph; application measurements, loader/TLS
+compatibility, and Phase 6 scheduling remain, 2026-08-30
 
 Current boundary: production medium and large policy routes consume exact
 variable page-slot ranges from one 20-byte active/candidate state and one
@@ -23,14 +24,18 @@ Same-owner LIFO free rewinds the one shared variable-slot active cursor. Older
 local ranges remain queued in owner-only returned-start bits and remote writers
 still perform one release OR. At exhaustion, the owner coalesces at most six
 exact free ranges in the existing container-policy line and publishes one
-best-fit range as the next active cursor. Prepared non-LIFO, remote/scaling,
-mixed-lifetime, RSS, and fault workloads now exist; optimized repeated results
-against the available comparison allocators remain the next performance gate.
-For upper-small slabs, active exhaustion now consumes isolated remote words
-directly and owner polling skips the known remainder of immutable slab spans.
-The focused 32-KiB producer/consumer median is 112.462 ns/pair versus 227.679
-for jemalloc in the same short comparison; broader remote/scaling evidence is
-still required.
+best-fit range as the next active cursor. Non-LIFO, remote/scaling,
+mixed-lifetime, RSS, and fault workloads have complete five-repetition Release
+results against the system allocator, jemalloc, and mimalloc; TCMalloc was
+unavailable. The initial matrix exposed four owner-local batched-small losses.
+The selected 21-ID plus contiguous-slot representation and direct registered
+descriptor route remove those losses; nalloc has the lowest median in all 22
+rows in the final same-host matrix. Remote 64-byte allocation/free has an
+8.552-ns median with no timed faults or RSS growth. Remote medium and large
+lead the best comparison allocator by 4.37x and 8.16x, but some samples still
+materialize 60--220 KiB and 128 KiB after warmup. Variable-page remote
+working-set stability and application workloads are the next focused
+performance gates.
 
 The distinct small and variable-page fast paths now converge only after
 exhaustion. One dispatcher branches to the canonical-class small transition or
@@ -51,9 +56,10 @@ revalidated. Relative to the preceding commit, GCC/Clang DSO `.text` falls a
 further 224/160 bytes with no metadata, TLS, BSS, synchronization, VM, or
 payload-access change. See [implementation/preload.md](implementation/preload.md).
 
-Cached-slot exhaustion now enters one out-of-line bitmap transition without a
+Consumable-slot exhaustion now enters one out-of-line bitmap transition without a
 caller-side preview of the same backing summary. The sole transition check
-either prepares up to 23 slot IDs or transfers to remote drain/slab selection.
+either publishes a contiguous sequence, extracts up to 21 fragmented slot IDs,
+or transfers to remote drain/slab selection.
 The public hit is unchanged; GCC/Clang shrink the transition by 32/8 bytes, and
 a focused 2-KiB FIFO counter A/B retires fewer instructions and branches despite
 the additional call at true local exhaustion. See
@@ -847,10 +853,11 @@ arena. The severe 4--32-KiB repeated-refill scan cliff is removed. A subsequent
 24-byte prepared TLS return lane removes repeated descriptor/class/owner
 discovery for recent slabs, while an out-of-line consumer of the already-
 published dense page descriptor handles older slabs without a TLS search. The
-allocation adds 41 biased zero-is-exhausted slab references and
-uses the remaining owner-local record bytes as a 23-slot cache. The
+allocation adds 41 biased zero-is-exhausted slab references and uses the
+remaining owner-local record bytes as a 21-ID cache plus one two-byte
+contiguous sequence. The
 ordinary attempt therefore runs before registration/state testing; zero or
-prepared exhaustion enters the exact out-of-line transition. Current 64-byte
+consumable exhaustion enters the exact out-of-line transition. Current 64-byte
 batch-1 and batch-1,024 measurements beat the same-session system, mimalloc,
 and jemalloc cycle totals. An all-C40 follow-up separates the hit from refill
 policy: nalloc wins all 40 batch-1 class-boundary cases against the best measured

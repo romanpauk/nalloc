@@ -80,6 +80,26 @@ TEST(ProductionApi, MediumAndLargePolicyRequestsShareSafePageSlots) {
   nalloc_free(medium);
 }
 
+TEST(ProductionApi, RegisteredMixedSmallLaneMissesReusePublishedDescriptors) {
+  constexpr std::array<std::size_t, 7> sizes{
+      128U, 256U, 1024U, 2048U, 8192U, 16384U, 32768U,
+  };
+  std::array<void *, sizes.size()> pointers{};
+  for (std::size_t round = 0U; round < 128U; ++round) {
+    for (std::size_t index = 0U; index < sizes.size(); ++index) {
+      pointers[index] = nalloc_malloc(sizes[index]);
+      if (round == 0U && index == 0U && pointers[index] == nullptr) {
+        GTEST_SKIP() << "platform could not bootstrap production runtime";
+      }
+      ASSERT_NE(pointers[index], nullptr);
+      EXPECT_EQ(nalloc_pointer_is_owned(pointers[index]), 1);
+    }
+    for (void *pointer : pointers) {
+      nalloc_free(pointer);
+    }
+  }
+}
+
 TEST(ProductionApi, AlignedApisRejectMalformedRequestsAndPreservePosixOutput) {
   errno = 0;
   EXPECT_EQ(nalloc_aligned_alloc(0U, 0U), nullptr);

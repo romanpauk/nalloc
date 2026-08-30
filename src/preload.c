@@ -247,20 +247,14 @@ nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
 }
 
 NALLOC_NOINLINE static void
-nalloc_preload_deallocate_transition(nalloc_thread *thread, uintptr_t address) {
-  if (thread->state == NALLOC_THREAD_REGISTERED) {
-    const nalloc_page_id page = nalloc_geometry_page_id(
-        &nalloc_preload_runtime.layout.geometry, address);
-    nalloc_preload_deallocate_page(thread, address, page);
-    return;
-  }
+nalloc_preload_deallocate_transition(uintptr_t address) {
   nalloc_process_runtime *const runtime = nalloc_preload_ready_process();
   nalloc_page_id page = nalloc_page_id_invalid();
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
   if (!nalloc_preload_pointer_owned_by(runtime, (void *)address, &page)) {
     return;
   }
-  thread = nalloc_current_thread();
+  nalloc_thread *const thread = nalloc_current_thread();
   if (thread == NULL) {
     return;
   }
@@ -281,7 +275,13 @@ static void nalloc_preload_deallocate(void *pointer) {
                                                       address))) {
     return;
   }
-  nalloc_preload_deallocate_transition(thread, address);
+  if (NALLOC_LIKELY(thread->state == NALLOC_THREAD_REGISTERED)) {
+    const nalloc_page_id page = nalloc_geometry_page_id(
+        &nalloc_preload_runtime.layout.geometry, address);
+    nalloc_preload_deallocate_page(thread, address, page);
+    return;
+  }
+  nalloc_preload_deallocate_transition(address);
 }
 
 NALLOC_API void *nalloc_malloc(size_t size) {

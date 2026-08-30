@@ -4,7 +4,7 @@ Date: 2026-08-29
 
 Status: implemented first Phase 4 checkpoint; bounded queued-slab discovery and
 abandoned-owner reclamation are implemented separately; Phase 7 directly
-consumes `slab[class]` returns at cached-slot exhaustion
+consumes `slab[class]` returns at local-slot exhaustion
 
 ## Boundary and ownership
 
@@ -32,8 +32,9 @@ bitmap empty. The cold path performs one acquire exchange per valid bitmap word
 overlap, and immediately reuses a returned slot before considering hints or a
 new slab. Normal allocation never reads shared remote state.
 
-The Phase 7 cached-slot transition uses a narrower version of that established
-contract. Once `slab[class]` cached IDs and local bitmap are both empty, it
+The Phase 7 local-slot transition uses a narrower version of that established
+contract. Once `slab[class]` cached IDs, contiguous slots, and the local bitmap
+are empty, it
 derives the already-published records directly, acquire-detaches at most
 four remote words, merges them, and consumes one returned slot before entering
 generic reuse/refill policy. The public cached hit remains unchanged. The

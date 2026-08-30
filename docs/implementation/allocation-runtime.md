@@ -2,8 +2,8 @@
 
 Date: 2026-08-26
 
-Status: three policy regimes with cached-slot small and one shared variable-slot
-medium/large runtime; retired medium runtime removed;
+Status: three policy regimes with cached/contiguous-slot small and one shared
+variable-slot medium/large runtime; retired medium runtime removed;
 metadata-only usable-size lookup, counter-free statistics, and Linux
 normal-signature symbols are integrated
 

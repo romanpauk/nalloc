@@ -259,3 +259,99 @@ system allocator, and 216.220 ns for mimalloc. Every nalloc sample reported zero
 timed faults and flat timed RSS. This workload-specific WSL2 result, its broad
 run variation, and raw RSS values are recorded in
 [`2026-08-30-small-remote-poll-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-remote-poll-wsl2-aarch64.txt).
+
+## Baseline complete Release matrix
+
+A subsequent plugged-in run executed the complete 22-case matrix with five
+fresh processes per allocator and case. One-thread cases were pinned to CPU 0;
+threaded cases used CPUs 0--7. The harness used its full workload-specific
+round counts and a warmup ceiling of 1,048,576 pairs or 1 GiB requested bytes.
+The system allocator, nalloc, jemalloc, and mimalloc completed every sample;
+TCMalloc was not installed. Lower median nanoseconds per allocation/free pair
+is better.
+
+| Case | nalloc | Best other | Relative result |
+|---|---:|---:|---:|
+| 64-byte LIFO, batch 1 | 3.696 | mimalloc 5.064 | 1.37x faster |
+| 64-byte LIFO, batch 64 | 3.804 | jemalloc 3.348 | 13.6% slower |
+| 64-byte FIFO, batch 64 | 3.792 | jemalloc 3.337 | 13.6% slower |
+| mixed-small FIFO | 6.224 | jemalloc 5.823 | 6.9% slower |
+| 2-KiB FIFO, batch 64 | 4.150 | jemalloc 3.843 | 8.0% slower |
+| 2-KiB touched LIFO, batch 1 | 3.766 | jemalloc 9.185 | 2.44x faster |
+| 32-KiB FIFO, batch 32 | 8.871 | system 12.168 | 1.37x faster |
+| 32-KiB touched LIFO, batch 1 | 4.523 | system 12.037 | 2.66x faster |
+| mixed medium FIFO | 42.635 | jemalloc 110.890 | 2.60x faster |
+| mixed touched medium FIFO | 181.934 | jemalloc 228.516 | 1.26x faster |
+| just-over-1-MiB LIFO, batch 1 | 5.035 | mimalloc 9.631 | 1.91x faster |
+| just-over-1-MiB FIFO, batch 8 | 26.158 | jemalloc 109.575 | 4.19x faster |
+| 2-MiB FIFO, batch 4 | 34.297 | jemalloc 85.413 | 2.49x faster |
+| touched 2-MiB LIFO, batch 4 | 1,460.841 | jemalloc 1,507.227 | 1.03x faster |
+| mixed-lifetime small | 7.166 | jemalloc 12.389 | 1.73x faster |
+| mixed-lifetime page slots | 121.310 | jemalloc 174.729 | 1.44x faster |
+| remote 64 byte | 8.792 | mimalloc 145.883 | 16.59x faster |
+| remote 32 KiB | 101.004 | jemalloc 452.545 | 4.48x faster |
+| remote just over 1 MiB | 92.894 | jemalloc 753.208 | 8.11x faster |
+| thread-local 64 byte, 2 threads | 2.090 | jemalloc 3.303 | 1.58x faster |
+| thread-local 64 byte, 4 threads | 1.146 | jemalloc 1.847 | 1.61x faster |
+| thread-local 64 byte, 8 threads | 0.756 | jemalloc 1.199 | 1.59x faster |
+
+Nalloc has the lowest median in 18 of 22 rows. Its four losses are one narrow
+family: owner-local batched small allocation, where jemalloc leads by 6.9% to
+13.6%. Batch-one, page-touching, mixed-lifetime, every medium/large row,
+remote return, and 2/4/8-thread scaling favor nalloc in this matrix. This is a
+synthetic WSL2 result, not a general application ranking.
+
+Nalloc reports zero timed minor faults and flat timed RSS in 20 rows. Remote
+medium records a median 42 faults and 192-KiB RSS growth; remote large records
+32 faults and 128-KiB growth. Those two rows still lead the best comparison
+allocator by 4.48x and 8.11x, but the post-warmup state growth is a separate
+working-set defect. The next performance work is therefore split: reduce the
+small owner-local batch refill dependency cost, and give variable-page remote
+reuse the same stable bounded-working-set property already established for
+small slabs.
+
+All commands, allocator hashes, five-sample ranges, RSS snapshots, page-fault
+deltas, and same-session environment details are in
+[`2026-08-30-preload-full-comparison-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-preload-full-comparison-wsl2-aarch64.txt).
+
+## Small-loss resolution
+
+The four losses shared a transition pattern rather than a size-class or VM
+problem: the owner repeatedly extracted bounded byte-ID batches from long
+contiguous backing bits. The selected representation keeps the original
+21-byte local-return cache and uses the remaining two bytes for one contiguous
+slot sequence. Allocation advances the sequence until exhaustion; only a first
+sequence shorter than four enters the bounded fragmented-ID fallback. A
+registered return-lane miss also enters the already-published page-descriptor
+route directly instead of repeating the process-ready and ownership boundary.
+Both changes remain metadata-only and owner-local on their normal paths.
+
+The same complete matrix was rerun with five fresh processes per allocator and
+case. The final nalloc DSO has the lowest median in all 22 rows. The former
+losses are:
+
+| Case | Final nalloc | Best other | Final lead | Baseline nalloc |
+|---|---:|---:|---:|---:|
+| 64-byte LIFO, batch 64 | 3.735 | jemalloc 4.039 | 7.5% | 3.804 |
+| 64-byte FIFO, batch 64 | 3.438 | jemalloc 3.864 | 11.0% | 3.792 |
+| mixed-small FIFO | 6.526 | jemalloc 6.862 | 4.9% | 6.224 |
+| 2-KiB FIFO, batch 64 | 3.897 | jemalloc 4.576 | 14.8% | 4.150 |
+
+The two complete matrices are separate measurement sessions, so the baseline
+column is context rather than a paired speedup. An exact 11-repetition A/B
+against the untouched starting DSO measures improvements of 10.0%, 14.7%,
+5.2%, and 13.7% for those rows. It also measures a 9.5% improvement for
+mixed-lifetime small, 2.6% for touched 2-KiB batch-1, and a 1.1% regression for
+64-byte batch-1 within the observed run spread. TCMalloc remained unavailable.
+
+Every final nalloc local row reports zero timed faults and flat timed RSS.
+Remote small also remains flat. Remote medium has 15--55 timed minor faults and
+60--220 KiB RSS growth; two of five remote-large samples have 32 faults and
+128 KiB growth while three remain flat. Nalloc still leads the best available
+alternative by 4.37x and 8.16x in those rows, but eliminating that intermittent
+post-warmup materialization remains a separate working-set task.
+
+Raw commands, hashes, samples, RSS, and fault deltas are in
+[`2026-08-30-small-slots-final-ab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-slots-final-ab-wsl2-aarch64.txt)
+and
+[`2026-08-30-preload-full-after-small-slots-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-preload-full-after-small-slots-wsl2-aarch64.txt).

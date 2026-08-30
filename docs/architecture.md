@@ -1,8 +1,9 @@
 # nalloc architecture
 
-Status: Linux preload integration with cached-slot small and one shared
-variable-page-slot runtime for medium/large policy routes; allocator-wide
-comparison, node-budget policy, and process scheduling remain, 2026-08-29
+Status: Linux preload integration with cached/contiguous-slot small and one
+shared variable-page-slot runtime for medium/large policy routes; complete
+synthetic allocator comparison measured, while application workloads,
+node-budget policy, and process scheduling remain, 2026-08-30
 
 This document defines the architecture to implement. It makes concrete initial
 choices while treating tuning decisions as hypotheses. Incremental delivery and
@@ -288,7 +289,7 @@ Applied to the allocator regimes:
 | Mechanism | Consumed state | Consume operation | Epoch-ending signal |
 |---|---|---|---|
 | Geometry/shadow mapping | immutable validated layout and fixed bases | direct ID/address arithmetic | runtime release or profile replacement |
-| Small allocation | `slab[class]` biased reference and bounded cached slot IDs | decrement/pop one byte and construct the address | zero slab reference or empty slot cache |
+| Small allocation | `slab[class]` biased reference, cached slot IDs, and one contiguous slot sequence | pop one ID or advance one byte and construct the address | zero slab reference or no consumable slots |
 | Same-owner small return | bound `slab[class]` route when it matches | slot arithmetic and cached push, or one backing-bitmap set when full | queued pointer or slab transition |
 | General/remote small return | published dense descriptor and remote record | arithmetic route or one release OR | owner drain/ownership lifecycle |
 | Owner page arena | owned chunk entries and complete local bitmaps | local page-range bit operations | no suitable local range |
@@ -300,18 +301,20 @@ The preload small-allocation entry now applies this rule directly. Zero-filled
 TLS contains zero slab references, and zero means exhausted rather than a
 valid page ID. Therefore an unregistered thread executes the same class lookup,
 slab-reference load, and failed consume attempt as an exhausted registered
-thread; registration is owned by the out-of-line transition. A live lane
-consumes one cached byte-sized slot ID. An empty slot cache calls one bitmap
-extraction transition, and that transition owns the sole backing-availability
-test. A false result is the exact signal to drain remote returns or enter the
-reuse/refill policy; the caller does not preview and then recheck the same
-summary byte. `free` retains the bound same-slab route and the general
-descriptor fallback for queued and cross-owner pointers.
+thread; registration is owned by the out-of-line transition. A live lane pops
+one cached byte-sized slot ID or advances one contiguous slot sequence. Empty
+consumable state calls one bitmap transition, and that transition owns the sole
+backing-availability test. A false result is the exact signal to drain remote
+returns or enter the reuse/refill policy; the caller does not preview and then
+recheck the same summary byte. `free` retains the bound same-slab route. A
+registered lane miss derives the page and enters descriptor routing directly;
+only an unregistered/foreign boundary enters the defensive process transition.
 
 Small and variable-page allocation share the slab mechanism contract: prepare a
 bounded collection of addressable payload units, consume until one exact
 capacity signal fails, and transition out of line. Small uses fixed object
-slots and a 23-byte slot cache. Every request above the small ceiling uses one
+slots, a 21-byte ID cache, and a two-byte contiguous sequence. Every request
+above the small ceiling uses one
 20-byte owner-local variable-page-slot record regardless of whether policy
 classifies it as medium or large. The common transition claims a generated-zone
 extent, prepares one returned-start segment per governed 2-MiB geometry chunk,
@@ -760,8 +763,10 @@ Each anchor has independently addressed records:
 owner-local record (owner-only line)
   local_free[4]          non-atomic backing availability bits
   nonempty_word_mask     backing-bitmap summary
-  cached_count         immediately consumable slot-ID count
-  cached_slots[23]     owner-only byte-sized slot-ID stack
+  cached_count           immediately consumable slot-ID count
+  cached_slots[21]       owner-only byte-sized slot-ID stack
+  first_contiguous_slot  first slot in an owner-only sequence
+  contiguous_slot_count  remaining slots in that sequence
   slab[class]: remote_poll_page four-byte encoded remote-discovery page ID
   queued slab: reuse_next       four-byte encoded circular-queue next ID
 
@@ -821,10 +826,11 @@ and without coupling discovery order to density order. Its storage in
 
 The inline integrated attempt maps the request to one of C40 classes or the
 permanently exhausted non-small sentinel, loads one biased slab reference,
-then decrements a cached count and pops one byte-sized slot ID. Zero-filled
-state is a valid exhausted representation, so first use and registered
+then pops one byte-sized slot ID or advances one contiguous sequence. Zero-
+filled state is a valid exhausted representation, so first use and registered
 exhaustion share this attempt without a lifecycle branch. The out-of-line
-slot-cache transition extracts at most 23 slots from the backing bitmap;
+slot transition publishes four or more contiguous backing slots directly;
+shorter first sequences use a bounded 21-ID fragmented fallback;
 slab refill validates and reuses the queue head or publishes a new ID only after
 transactional slab creation and the first allocation succeed. If the arena has
 no logical capacity, one call makes at most one bounded claim-directory search
@@ -846,17 +852,24 @@ touch queue state.
 
 ```c
 count = local->cached_count;
-if (count == 0) transition;
-slot = local->cached_slots[--count];
-local->cached_count = count;
+if (count != 0) {
+    slot = local->cached_slots[--count];
+    local->cached_count = count;
+} else if (local->contiguous_slot_count != 0) {
+    slot = local->first_contiguous_slot++;
+    --local->contiguous_slot_count;
+} else {
+    transition;
+}
 return slab_base + slot * class_size;
 ```
 
-Same-owner return pushes one slot ID while prepared capacity remains. If the
-23-byte stack is full, it sets only that returned slot in the backing bitmap;
-it does not scan, flush, repair, or reprocess the slot cache. An empty cache
-calls an out-of-line extraction transition whose single summary test either
-prepares the next bounded batch or reports total local exhaustion. The latter
+Same-owner return pushes one slot ID while cached capacity remains. If the
+21-byte stack is full, it sets only that returned slot in the backing bitmap;
+it does not scan, flush, repair, or reprocess consumable state. Empty cached and
+contiguous capacity calls an out-of-line transition whose single summary test
+either publishes one bounded sequence/batch or reports total local exhaustion.
+The latter
 continues to the existing drain/select/acquire slab transition without a
 caller-side preview of the same summary.
 
@@ -1960,7 +1973,7 @@ nalloc_allocation_try_large_statistics_snapshot(runtime,
 
 The 24-byte context contains three immutable pointers and adds no allocator
 state. Trusted allocation maps policy once and inlines the small-slabs hit;
-the distinct small cached-slot and variable-page fast paths converge on one
+the distinct small fixed-slot and variable-page fast paths converge on one
 out-of-line exhaustion dispatcher. That dispatcher performs one regime
 dispatch: small consumes the already-selected class directly, while non-small
 consumes an exact page count and the generated default medium ceiling. Neither

@@ -22,7 +22,8 @@ extern "C" {
 #define NALLOC_BITMAP_MAX_SLOTS UINT16_C(256)
 #define NALLOC_BITMAP_STORAGE_WORDS UINT8_C(8)
 #define NALLOC_BITMAP_STORAGE_SLOTS UINT16_C(512)
-#define NALLOC_BITMAP_SLOT_CACHE_CAPACITY UINT8_C(23)
+#define NALLOC_BITMAP_SLOT_CACHE_CAPACITY UINT8_C(21)
+#define NALLOC_BITMAP_CONTIGUOUS_MIN_SLOTS UINT8_C(4)
 #define NALLOC_BITMAP_POLICY_PADDING_BYTES UINT8_C(4)
 
 typedef struct {
@@ -32,6 +33,8 @@ typedef struct {
   uint8_t nonempty_word_mask;
   uint8_t cached_count;
   uint8_t cached_slots[NALLOC_BITMAP_SLOT_CACHE_CAPACITY];
+  uint8_t first_contiguous_slot;
+  uint8_t contiguous_slot_count;
   uint8_t padding[NALLOC_BITMAP_POLICY_PADDING_BYTES];
 } nalloc_local_bitmap;
 
@@ -105,49 +108,50 @@ bool nalloc_local_bitmap_initialize(nalloc_local_bitmap *bitmap,
                                     uint16_t slot_count,
                                     bool initially_available);
 
-/* Replenishes a bounded owner-only slot batch after cached exhaustion. A false
- * result is the backing-bitmap exhaustion signal. */
+/* Publishes one bounded owner-only contiguous sequence or fragmented ID batch
+ * after consumable-slot exhaustion. A false result is the backing-bitmap
+ * exhaustion signal. */
 NALLOC_NOINLINE bool
 nalloc_local_bitmap_allocate_transition(nalloc_local_bitmap *bitmap,
                                         nalloc_slot_id *slot);
 
 /* Fast local operations require a canonical bitmap and valid arguments. The
- * owner consumes cached slot IDs without reading the backing bitmap. */
-static inline bool nalloc_local_bitmap_take_cached(nalloc_local_bitmap *bitmap,
-                                                   nalloc_slot_id *slot) {
+ * owner consumes cached IDs or one contiguous sequence without reading the
+ * backing bitmap. */
+static inline bool nalloc_local_bitmap_take_slot(nalloc_local_bitmap *bitmap,
+                                                 nalloc_slot_id *slot) {
   const uint8_t count = bitmap->cached_count;
-  if (!NALLOC_LIKELY(count != 0U)) {
+  if (NALLOC_LIKELY(count != 0U)) {
+    const uint8_t next = (uint8_t)(count - UINT8_C(1));
+    bitmap->cached_count = next;
+    *slot = nalloc_slot_id_make(bitmap->cached_slots[next]);
+    return true;
+  }
+  const uint8_t contiguous = bitmap->contiguous_slot_count;
+  if (!NALLOC_LIKELY(contiguous != 0U)) {
     return false;
   }
-  const uint8_t next = (uint8_t)(count - UINT8_C(1));
-  bitmap->cached_count = next;
-  *slot = nalloc_slot_id_make(bitmap->cached_slots[next]);
+  *slot = nalloc_slot_id_make(bitmap->first_contiguous_slot);
+  bitmap->first_contiguous_slot =
+      (uint8_t)(bitmap->first_contiguous_slot + UINT8_C(1));
+  bitmap->contiguous_slot_count = (uint8_t)(contiguous - UINT8_C(1));
   return true;
 }
 
 static inline bool nalloc_local_bitmap_allocate(nalloc_local_bitmap *bitmap,
                                                 nalloc_slot_id *slot) {
-  if (NALLOC_LIKELY(nalloc_local_bitmap_take_cached(bitmap, slot))) {
+  if (NALLOC_LIKELY(nalloc_local_bitmap_take_slot(bitmap, slot))) {
     return true;
   }
   return nalloc_local_bitmap_allocate_transition(bitmap, slot);
 }
 
-static inline bool
-nalloc_local_bitmap_return_cached(nalloc_local_bitmap *bitmap,
-                                  nalloc_slot_id slot) {
-  const uint8_t count = bitmap->cached_count;
-  if (!NALLOC_LIKELY(count < NALLOC_BITMAP_SLOT_CACHE_CAPACITY)) {
-    return false;
-  }
-  bitmap->cached_slots[count] = (uint8_t)slot.value;
-  bitmap->cached_count = (uint8_t)(count + UINT8_C(1));
-  return true;
-}
-
 static inline void nalloc_local_bitmap_return(nalloc_local_bitmap *bitmap,
                                               nalloc_slot_id slot) {
-  if (NALLOC_LIKELY(nalloc_local_bitmap_return_cached(bitmap, slot))) {
+  const uint8_t count = bitmap->cached_count;
+  if (NALLOC_LIKELY(count < NALLOC_BITMAP_SLOT_CACHE_CAPACITY)) {
+    bitmap->cached_slots[count] = (uint8_t)slot.value;
+    bitmap->cached_count = (uint8_t)(count + UINT8_C(1));
     return;
   }
   const uint8_t word_index = (uint8_t)(slot.value / NALLOC_BITMAP_WORD_BITS);
@@ -163,6 +167,7 @@ static inline void nalloc_local_bitmap_return(nalloc_local_bitmap *bitmap,
 static inline uint16_t
 nalloc_local_bitmap_available(const nalloc_local_bitmap *bitmap) {
   uint16_t available = bitmap->cached_count;
+  available = (uint16_t)(available + bitmap->contiguous_slot_count);
   for (uint8_t word_index = 0U; word_index < bitmap->word_count; ++word_index) {
     available = (uint16_t)(available + nalloc_u64_population_count(
                                            bitmap->free_words[word_index]));
@@ -172,7 +177,8 @@ nalloc_local_bitmap_available(const nalloc_local_bitmap *bitmap) {
 
 static inline bool
 nalloc_local_bitmap_has_available(const nalloc_local_bitmap *bitmap) {
-  return bitmap->cached_count != 0U || bitmap->nonempty_word_mask != 0U;
+  return bitmap->cached_count != 0U || bitmap->contiguous_slot_count != 0U ||
+         bitmap->nonempty_word_mask != 0U;
 }
 
 NALLOC_NOINLINE NALLOC_COLD bool
