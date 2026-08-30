@@ -1,173 +1,192 @@
-# Bounded remote polling for non-active slabs
+# Exact remote-return discovery for queued slabs
 
-Date: 2026-08-29
+Date: 2026-08-30
 
-Status: implemented Phase 4 owner-side discovery; abandoned-owner reclamation
-is implemented separately; active-exhaustion drain and immutable-span polling
-are integrated into the Phase 7 preload transition
+Status: implemented and accepted for owner-side discovery. Abandoned-owner
+reclamation remains the separate mechanism in
+[abandoned-slab.md](abandoned-slab.md).
 
 ## Decision and ownership
 
 Remote free remains the descriptor-routed single release RMW described in
-[small-slab-remote.md](small-slab-remote.md). No owner notification write,
-queue, pointer, or new metadata plane was added. Instead, an owner whose inline
-allocation missed polls external slab metadata on the refill path.
+[small-slab-remote.md](small-slab-remote.md). It writes only the selected
+slab's isolated remote bitmap and never touches payload or owner-local state.
+There is no owner notification word, shared queue, or second remote atomic.
 
-The owner alone advances a 12-bit round-robin cursor, acquire-drains remote
-words, merges its local bitmaps, and updates complete candidate chains. The
-cursor occupies previously unused high bits of the existing 64-bit active
-policy word. A full-to-partial drain links the slab into its complete owner
-candidate chain. The low C40 bits remain density-reorder flags, so the active
-table stayed 328 bytes and complete thread state stayed 416 bytes at this
-checkpoint; the later biased-reference entry layout grows them to 336 and 424
-bytes respectively.
+The owner instead keeps every slab other than `slab[class]` in an exact
+per-class circular `reuse_queue`. The queue has one 32-bit tail ID in
+`nalloc_small_slabs`. The
+same four bytes of existing external local-record padding have a state-dependent
+owner-only meaning: a queued slab stores its encoded next ID, while
+`slab[class]` stores `remote_poll_page`. `reuse_tail.next` is the first slab in
+density order. A singleton points to itself; zero is an empty poll position
+when the reuse queue is empty.
 
-## Bounded policy
+```text
+slab[class]              allocation slab
+reuse_tail[class]        final queued slab
+slab[class].padding      remote_poll_page
 
-A normal refill requests the class's generated logical slab-page budget,
-currently one through 32 pages. Immutable slab descriptors let the cursor skip
-the known remainder of a canonical slab, so physical metadata inspections are
-no greater than the requested budget and may be as low as one for a 32-page
-slab. Cursor coverage is at least the requested budget and can exceed it by at
-most 31 pages when the final inspection proves the remainder of a slab. This
-makes cursor progress advance at least as quickly as heap growth without
-inspecting every interior descriptor of a known span.
+reuse_tail.next -> first -> ... -> reuse_tail
+```
 
-When a replacement or existing partial slab becomes active, the cursor resets
-to the previous active anchor. This deliberately watches the most recently
-full slab first, covering producer/consumer handoff without growing a third
-slab. Other older returns remain pending and safe while the cursor advances.
+The owner alone mutates the tail, links, local bitmap, and density-reorder bit.
+A replacement or reuse selection queues the exhausted prior slab before
+publishing `slab[class]`. Consequently a full slab is discoverable before any
+remote return occurs; a later return only changes its authoritative remote
+bitmap. This removes the timing-dependent full-to-partial insertion used by the
+former chain.
 
-At the eight-chunk owner ceiling, a failed bounded attempt performs one complete
-4,096-page metadata sweep before allocation reports unavailable. A return
-already published anywhere in the owner arena is therefore considered before a
-hard capacity failure. This pressure path is bounded but intentionally cold.
+`nalloc_small_slabs` remains 336 bytes, `nalloc_thread` remains 448 bytes, and the
+preload TLS wrapper remains 472 bytes. No descriptor, local-record, remote-line,
+or payload byte was added.
 
-Polling reads descriptors and external bitmap records only. It never touches
-payload, invokes the OS, waits, or changes another thread's owner-local line.
-Successful drains preceding later corruption remain conservatively merged; the
-domain is quarantined rather than attempting rollback.
+## Prepare, consume, and transition
 
-## Active exhaustion and immutable-span checkpoint
+Ordinary allocation consumes `slab[class]` and its owner-local slot cache
+without reading queue state. Same-owner return to that slab changes only the
+local bitmap. Same-owner return to a queued slab changes its local bitmap and
+sets one owner-only class reorder bit. Remote return is unchanged.
 
-The Phase 7 preload transition now consumes remote returns from its exhausted
-active slab before entering generic candidate/refill policy. The owner derives
-the external local and remote records arithmetically from the already published
-active anchor, checks at most four bitmap words, acquire-detaches pending words,
-merges them into the owner-local bitmap, and consumes one returned slot. This
-path is out of line and runs only after the complete local slot cache and bitmap
-are exhausted. Public `malloc` and its common cached hit are unchanged.
+Only exhaustion of `slab[class]` enters queue policy:
 
-The non-active cursor now asks the descriptor probe how many logical pages are
-covered by the immutable slab whose descriptor it inspected. An interior page
-advances to the end of that same validated slab; a canonical anchor advances by
-the full slab size. Free, other-regime, unavailable, or unrecognised pages still
-advance by one. Invalid metadata aborts before publishing the new owner-only
-cursor. The maximum per-inspection logical advance is 32 pages and total
-coverage is at most budget plus 31, so a 4,096-page arena and a 16-bit
-accumulator remain bounded. Since the cursor starts below the arena span and
-one advance is at most 32, one subtraction suffices to wrap the cursor.
+1. retry `slab[class]` and drain its exact remote bitmap;
+2. select an already available dense or empty queue head;
+3. inspect up to four exact queued slabs from the independent poll position;
+   advance that position after every visit and stop after one complete
+   queue cycle;
+4. mark any local availability for later density ordering and, independently,
+   acquire-drain any pending remote return in the same visit;
+5. create a slab only if no reusable state was found.
 
-Remote publication is unchanged: a writer performs one release OR in the
-isolated remote word. The owner may first issue a relaxed zero hint load. A zero
-seen while a writer races is only a missed opportunity; the remote word remains
-authoritative for the next transition. A nonzero word is detached by acquire
-exchange, which synchronizes with the release OR before the owner merges and
-allocates the slot. A return racing after the exchange remains in the remote
-word. Therefore neither race loses a return, and no owner-local hot line is
-written by a remote thread.
+Replacement enqueue, poll advance, and head removal are each O(1). Normal
+refill supplies four times the generated slab-page count, so it inspects at
+most four exact queued slabs. Four matches the preload workload's fixed maximum
+of four in-flight producer/consumer lanes and remains replaceable policy. At
+the eight-chunk hard-capacity boundary the caller supplies the 4,096-page arena
+ceiling. Because every queued slab governs at least one page and queue
+membership is exact, that bounded pass covers every queued slab without
+scanning unused descriptors or slab interiors.
 
-The focused exhausted-active cycle falls from 93.9 ns through the generic
-transition to 23.3 ns through direct drain-and-consume. The immutable-span
-benchmark advances 32 logical pages across a densely packed chunk of 32-page
-slabs in 140 ns median. More importantly, the exact separate-process 32-KiB,
-batch-64 producer/consumer A/B falls from 252.264 to 129.754 ns/pair (-48.6%).
-In a separate same-session allocator comparison the current nalloc median is
-112.462 ns/pair versus 227.679 for jemalloc; this is one focused workload, not
-an allocator-wide ranking.
+Discovery fairness is independent of density order. Every visit advances the
+poll ID even when the slab already has local availability, so a sparse slab
+cannot hide returned capacity behind it. A later density reorder rewrites reuse
+links but preserves `remote_poll_page`; it therefore cannot restart a four-slab
+window at the density head. Local availability and remote pending
+are separate conditions: a slab which was already sparse and then receives a
+remote return is drained in that same visit. New exhausted slabs append without
+resetting the poll ID. The regression with five sparse slabs ahead of one
+remotely returned full slab proves that repeated density reorder does not starve
+the returned slab. For the four-lane 64-byte workload, deterministic testing
+reaches a fixed five-slab ceiling rather than continuing to materialize
+metadata pages.
 
-The two production changes add 576 bytes to `libnalloc.so` `.text` over the
-91,100-byte pre-change artifact, for 91,676 bytes total. Public `malloc` remains
-468 bytes, public `free` remains 164 bytes, `.tbss` remains 472 bytes, and
-`.bss` remains 1,160 bytes. They add no persistent metadata, TLS, payload
-access, public-path atomic, lock, or OS operation.
+## Density and reclamation
 
-The complete 403-test development suite, 402-test ASan+UBSan suite, and
-402-test TSan suite pass. Dependency-aware clang-tidy, clang-format,
-dependency-free GCC Release, MinGW Windows x64, and GCC/Clang AArch64 Release
-assembly inspection also pass.
+The queue includes full, dense, sparse, and empty slabs. Full nodes
+sort after reusable nodes. Among reusable nodes, the existing policy keeps
+dense slabs by increasing availability, then empty, then sparse by
+increasing availability. Equal-occupancy nodes preserve their queue
+order.
 
-One alternative was measured and rejected: caching the last remote-free route
-in the existing 24-byte TLS return lane. The descriptor-guarded cached route
-measured about 10.7 ns versus about 8.0 ns for existing arithmetic routing and
-grew `.text` by roughly 700 bytes. It was fully reverted; remote writers keep
-the small deterministic descriptor route.
+Local occupancy changes set the class reorder bit. Refill validates the entire
+bounded circular topology before rewriting links, buckets nodes on a fixed
+2,056-byte cold stack object, and republishes a closed ring. This remains an
+O(number of queued slabs) cold policy operation with a production ceiling of
+4,096 one-page slabs. It does not scan independently growing arena space to
+reconstruct membership.
 
-Raw environment, commands, hashes, samples, and the exact A/B are in
-[`benchmark-results/2026-08-29-upper-small-remote-transition-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-upper-small-remote-transition-wsl2-aarch64.txt),
-[`benchmark-results/2026-08-29-upper-small-span-poll-ab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-upper-small-span-poll-ab-wsl2-aarch64.txt)
-and the current allocator matrix in
-[`benchmark-results/2026-08-29-upper-small-span-poll-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-upper-small-span-poll-wsl2-aarch64.txt).
+Empty retirement locates and unlinks an arbitrary node in the bounded queue.
+If `slab[class]` is retired while the queue is nonempty, the first queued slab
+is moved to `slab[class]` and receives the preserved `remote_poll_page` before
+further allocation or retirement. External metadata continues to carry all
+lifecycle information after logical payload release.
 
-## Why no notification atomic
+## Memory ordering
 
-An owner-wide class notification would add a second shared RMW to the first
-remote return in a bitmap word and concentrate unrelated slabs on one owner
-cache line. Exact notification would additionally require a queue or another
-bitmap hierarchy. The measured polling policy covers the recent-old-slab case
-in 349/368 ns with GCC/Clang while keeping remote free at its measured one-RMW
-cost and adding no metadata. A notification mechanism remains an experiment if
-real producer/consumer counters show this owner-side cost dominates.
+A remote writer performs one release OR. The owner snapshot may use relaxed
+loads as hints: observing zero merely defers work while the slab stays in the
+exact queue. A nonzero remote word is detached by acquire exchange. That
+exchange synchronizes with the release OR; a return racing after it remains in
+the remote word for the next poll visit. The owner alone merges detached bits
+into the local bitmap, so no return is lost and no remote writer modifies the
+owner's slab or reuse-queue line.
 
-The tradeoff is explicit: a return to an arbitrary older slab can remain
-pending until the cursor reaches it, and a hard sweep costs about 34–36 us at
-the 4,096-page ceiling. The allocator prefers this bounded owner cost over an
-unconditional second remote-writer operation at this checkpoint.
+The preload lane's release-`EMPTY`/acquire-`EMPTY` handoff additionally proves
+that all prior remote-return RMWs for that lane happen before its producer
+reuses the lane. The allocator does not depend on that application-level edge
+for correctness; it only makes the bounded-working-set regression
+deterministic.
+
+## Rejected cursor policy
+
+The former mechanism scanned arena descriptors with one 12-bit cursor and
+reset that cursor toward the previous `slab[class]`. A bounded retry experiment
+kept the cursor on one full slab for three refills before advancing. Both
+variants were rejected.
+
+With several outstanding full slabs, creation added state at the same rate the
+cursor could discover it. Resetting chased recent unavailable slabs; bounded
+pinning could advance exactly when the oldest lane became ready. A repeated
+four-lane model used 28 distinct slabs in 64 rounds, and optimized preload runs
+continued to fault in `nalloc_small_slab_create` after warmup. Deeper warmup
+only materialized more metadata and raised the pre-timed RSS.
+
+The exact queue solves the information problem at the owner transition where
+membership is already known. It does not add shared publication work to remote
+free and deletes descriptor scanning, cursor packing, retry state, and
+immutable-interior polling from this policy.
+
+The rejected-policy evidence is retained in
+[`2026-08-30-small-remote-investigation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-remote-investigation-wsl2-aarch64.txt)
+and
+[`2026-08-30-small-remote-cursor-fix-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-remote-cursor-fix-wsl2-aarch64.txt).
 
 ## Verification and cost
 
-Tests freeze cursor packing and invalid budgets, reuse a remotely returned
-previous one-slot slab before creating a third, and fill all eight chunks before
-proving that a hard sweep finds the oldest return. Existing concurrent bitmap
-and integrated fan-in tests cover OR/exchange races. The complete 297-test
-development, ASan+UBSan, and TSan suites pass, with clang-format,
-dependency-aware clang-tidy, dependency-free Release, and MinGW Windows x64
-cross-builds.
+Focused tests cover empty/invalid budgets, singleton and multi-node polling,
+direct slab drain, an older remote return behind newer full slabs, repeated
+four-lane reuse, a sparse prefix longer than the polling window, poll-page
+preservation during slab retirement, equal-density order, dense/empty/sparse
+order, arbitrary retirement, corrupt links and premature cycles, randomized
+live-set agreement, and the 4,096-node production ceiling. Existing concurrent bitmap, remote
+fan-in, protected-payload, thread-close, and abandoned-owner tests cover the
+shared return protocol and lifecycle edges.
 
-Seven-repetition optimized WSL2 AArch64 medians are:
+`ReuseQueueFixture/remote_queue_poll` measures the normal four-slab polling
+window for several queue lengths. `ReuseQueueFixture/reorder_and_consume`
+measures the bounded density transition. The preload `remote-free` mode
+supplies the end-to-end latency, page-fault, and RSS evidence.
 
-| Operation | GCC 16.2 | Clang 22.1 |
-|---|---:|---:|
-| no-pending poll, 1 page | 34.6 ns | 40.9 ns |
-| no-pending poll, 8 pages | 95.4 ns | 103 ns |
-| no-pending poll, 32 pages | 295 ns | 313 ns |
-| no-pending hard sweep, 4,096 pages | 34.4 us | 35.8 us |
-| remote return + alternating older-slab poll/reuse | 349 ns | 368 ns |
+On the pinned WSL2 AArch64 host, five interleaved optimized samples of two
+million pairs in the 64-byte, batch-256, two-thread workload had medians of
+13.794 ns/pair for nalloc, 83.752 ns for jemalloc, 191.849 ns for the system
+allocator, and 216.220 ns for mimalloc; TCMalloc was not installed. Nalloc's
+11.969--15.845-ns range exposes host variation, so the result is a
+targeted regression gate rather than an allocator-wide ranking. Every nalloc
+timed sample reported zero minor and major faults and flat timed RSS.
+The exact commands, raw samples, environment, and footprint are in
+[`2026-08-30-small-remote-poll-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-remote-poll-wsl2-aarch64.txt).
 
-These numbers measured the former one-to-eight-page policy. The current wider
-shape policy can pay the already-measured 32-page poll cost, but amortizes it
-over up to four 32-KiB allocations instead of one. The one-page cost remains
-amortized over 256 allocations for class 0. The alternating benchmark includes
-remote routing/RMW, owner polling/drain, density selection, and exact
-reallocation. The current capacity policy and focused end-to-end evidence are
-in [small-shape-capacity.md](small-shape-capacity.md).
-
-The core archive grows from 67,048/75,329 to 68,016/76,245 text bytes with
-GCC/Clang, a 968/916-byte increase. `small_slab_active.c` grows from 3,116/3,248 to
-4,008/4,088 bytes and `small_runtime.c` from 3,572/4,912 to 3,648/4,988 bytes.
-The local and remote fast paths are unchanged; AArch64 inspection still shows
-one release atomic operation only on the remote branch.
-
-Raw commands and variability are in
-[`benchmark-results/2026-08-25-remote-polling-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-remote-polling-wsl2-aarch64.txt).
+The final 419-test development suite passes. Focused ASan+UBSan and TSan suites
+each pass 47/47, including sparse-prefix progress, poll-page preservation,
+fan-in, protected payload, hard capacity, corruption, and the production
+ceiling. Dependency-aware clang-tidy, clang-format, dependency-free GCC
+Release, MinGW Windows x64, GCC/Clang Release, and `git diff --check` pass.
+The exact commands and raw samples are recorded in the result file below.
+Relative to base commit `f3b179d8`, the optimized GCC
+Release DSO changes from 66,172 to 65,628 `.text` bytes (-544, -0.82%) and from
+87,315 to 86,899 total section bytes (-416). The rejected two-16-bit-cursor
+representation measured 69,628 `.text` bytes. There is no TLS, BSS,
+mapped-metadata, or payload-metadata growth; the out-of-line poll is 604 bytes.
+Repeated arena-membership validation is shared in one cold 88-byte helper,
+while ordered reuse uses the topology established by queue
+construction or reorder instead of rescanning arena membership.
 
 ## Next boundary
 
-External drain/empty classification is connected to stable-domain abandonment
-and empty-only reclamation in [abandoned-slab.md](abandoned-slab.md).
-[cold-payload.md](cold-payload.md) completes the available Phase 4 platform
-evidence. The first explicit-context Phase 5 checkpoint is now recorded in
-[medium-runtime.md](medium-runtime.md); external commitment state and
-medium-aware abandoned reaping are complete in
-[payload-state.md](payload-state.md) and
-[abandoned-medium.md](abandoned-medium.md).
+This reuse queue and `remote_poll_page` are owner-private and intentionally
+discarded when a thread abandons
+its domain. The stable manifest and bounded external scan remain the authority
+for adoption, teardown, and abandoned-owner reclamation. NUMA placement and
+retention policy remain independent of queue mechanics.

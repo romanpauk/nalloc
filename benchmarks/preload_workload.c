@@ -388,8 +388,19 @@ static uint64_t nalloc_current_rss_kib(size_t page_size) {
   return ((uint64_t)resident_pages * (uint64_t)page_size) / UINT64_C(1024);
 }
 
-static int nalloc_metric_snapshot_read(size_t page_size,
-                                       nalloc_metric_snapshot *snapshot) {
+static int
+nalloc_metric_snapshot_read_before(size_t page_size,
+                                   nalloc_metric_snapshot *snapshot) {
+  struct timespec clock_warmup = {0};
+  if (clock_gettime(CLOCK_MONOTONIC, &clock_warmup) != 0) {
+    return 0;
+  }
+  snapshot->rss_kib = nalloc_current_rss_kib(page_size);
+  return getrusage(RUSAGE_SELF, &snapshot->usage) == 0;
+}
+
+static int nalloc_metric_snapshot_read_after(size_t page_size,
+                                             nalloc_metric_snapshot *snapshot) {
   if (getrusage(RUSAGE_SELF, &snapshot->usage) != 0) {
     return 0;
   }
@@ -548,11 +559,11 @@ static int nalloc_execute_local(const nalloc_workload_config *config,
   nalloc_metric_snapshot after;
   struct timespec begin = {0};
   struct timespec end = {0};
-  if (!nalloc_metric_snapshot_read(config->page_size, &before) ||
+  if (!nalloc_metric_snapshot_read_before(config->page_size, &before) ||
       clock_gettime(CLOCK_MONOTONIC, &begin) != 0 ||
       !phase(config, config->rounds, &result->checksum) ||
       clock_gettime(CLOCK_MONOTONIC, &end) != 0 ||
-      !nalloc_metric_snapshot_read(config->page_size, &after)) {
+      !nalloc_metric_snapshot_read_after(config->page_size, &after)) {
     return 0;
   }
   result->elapsed_ns = nalloc_elapsed_ns(begin, end);
@@ -615,12 +626,12 @@ static int nalloc_execute_mixed_lifetime(const nalloc_workload_config *config,
   nalloc_metric_snapshot after;
   struct timespec begin = {0};
   struct timespec end = {0};
-  if (!nalloc_metric_snapshot_read(config->page_size, &before) ||
+  if (!nalloc_metric_snapshot_read_before(config->page_size, &before) ||
       clock_gettime(CLOCK_MONOTONIC, &begin) != 0 ||
       !nalloc_mixed_lifetime_phase(config, pointers, config->rounds,
                                    &result->checksum) ||
       clock_gettime(CLOCK_MONOTONIC, &end) != 0 ||
-      !nalloc_metric_snapshot_read(config->page_size, &after)) {
+      !nalloc_metric_snapshot_read_after(config->page_size, &after)) {
     nalloc_free_nonnull(pointers, config->batch);
     return 0;
   }
@@ -748,6 +759,7 @@ static void *nalloc_remote_producer_thread(void *opaque) {
     (void)nalloc_remote_produce(context, context->config->rounds);
   }
   (void)nalloc_barrier_wait(&context->barrier);
+  (void)nalloc_barrier_wait(&context->barrier);
   return NULL;
 }
 
@@ -762,6 +774,7 @@ static void *nalloc_remote_consumer_thread(void *opaque) {
   if (atomic_load_explicit(&context->failed, memory_order_acquire) == 0) {
     (void)nalloc_remote_consume(context, context->config->rounds);
   }
+  (void)nalloc_barrier_wait(&context->barrier);
   (void)nalloc_barrier_wait(&context->barrier);
   return NULL;
 }
@@ -814,15 +827,18 @@ static int nalloc_execute_remote(const nalloc_workload_config *config,
   struct timespec end = {0};
   const int started =
       atomic_load_explicit(&context.failed, memory_order_acquire) == 0 &&
-      nalloc_metric_snapshot_read(config->page_size, &before) &&
+      nalloc_metric_snapshot_read_before(config->page_size, &before) &&
       clock_gettime(CLOCK_MONOTONIC, &begin) == 0;
   if (!nalloc_barrier_wait(&context.barrier) ||
       !nalloc_barrier_wait(&context.barrier)) {
     atomic_store_explicit(&context.failed, 1, memory_order_release);
   }
-  const int finished = started != 0 &&
-                       clock_gettime(CLOCK_MONOTONIC, &end) == 0 &&
-                       nalloc_metric_snapshot_read(config->page_size, &after);
+  const int finished =
+      started != 0 && clock_gettime(CLOCK_MONOTONIC, &end) == 0 &&
+      nalloc_metric_snapshot_read_after(config->page_size, &after);
+  if (!nalloc_barrier_wait(&context.barrier)) {
+    atomic_store_explicit(&context.failed, 1, memory_order_release);
+  }
   (void)pthread_join(producer, NULL);
   (void)pthread_join(consumer, NULL);
   (void)pthread_barrier_destroy(&context.barrier);
@@ -902,6 +918,7 @@ static void *nalloc_thread_local_worker(void *opaque) {
     atomic_store_explicit(&context->failed, 1, memory_order_release);
   }
   (void)nalloc_barrier_wait(&context->barrier);
+  (void)nalloc_barrier_wait(&context->barrier);
   return NULL;
 }
 
@@ -976,15 +993,18 @@ static int nalloc_execute_thread_local(const nalloc_workload_config *config,
   struct timespec end = {0};
   const int started =
       atomic_load_explicit(&context.failed, memory_order_acquire) == 0 &&
-      nalloc_metric_snapshot_read(config->page_size, &before) &&
+      nalloc_metric_snapshot_read_before(config->page_size, &before) &&
       clock_gettime(CLOCK_MONOTONIC, &begin) == 0;
   if (!nalloc_barrier_wait(&context.barrier) ||
       !nalloc_barrier_wait(&context.barrier)) {
     atomic_store_explicit(&context.failed, 1, memory_order_release);
   }
-  const int finished = started != 0 &&
-                       clock_gettime(CLOCK_MONOTONIC, &end) == 0 &&
-                       nalloc_metric_snapshot_read(config->page_size, &after);
+  const int finished =
+      started != 0 && clock_gettime(CLOCK_MONOTONIC, &end) == 0 &&
+      nalloc_metric_snapshot_read_after(config->page_size, &after);
+  if (!nalloc_barrier_wait(&context.barrier)) {
+    atomic_store_explicit(&context.failed, 1, memory_order_release);
+  }
   for (size_t index = 0U; index < config->threads; ++index) {
     (void)pthread_join(threads[index], NULL);
     result->checksum ^= arguments[index].checksum;

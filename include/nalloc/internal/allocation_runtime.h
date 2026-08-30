@@ -91,7 +91,7 @@ nalloc_allocation_allocate_route(const nalloc_allocation_runtime *runtime,
 }
 
 /* Trusted registered-thread boundary. Size is nonzero, alignment is a
- * power-of-two, and output is nonnull. The small-slab-active hit is completely
+ * power-of-two, and output is nonnull. The small-slabs hit is completely
  * inline and has no atomic operation. */
 static inline nalloc_allocation_result
 nalloc_allocation_allocate(const nalloc_allocation_runtime *runtime,

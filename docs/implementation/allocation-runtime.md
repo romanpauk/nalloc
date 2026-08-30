@@ -29,7 +29,7 @@ API. It deliberately does not bootstrap process state, select TLS, interpose
 
 The trusted hot entry requires a canonical runtime, a registered thread,
 nonzero size, power-of-two alignment, and nonnull output. It performs generated
-policy routing inline. A small small-slab-active hit is:
+policy routing inline. A small-slab hit is:
 
 ```text
 size/alignment -> class
@@ -50,7 +50,7 @@ allocation use shared out-of-line transitions.
 The header retains that inline trusted helper for future fixed-class C++ use.
 Generic C-semantic wrappers instead call one noinline registered-thread symbol,
 so `calloc` and both `realloc` allocation edges do not clone the complete
-policy/small-slab-active machinery. The validating allocator validates context once and
+policy/small-slabs machinery. The validating allocator validates context once and
 then calls the same symbol. This is an explicit code-size choice, not an added
 policy layer.
 

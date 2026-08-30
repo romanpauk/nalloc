@@ -32,6 +32,31 @@ commit, initialize, publish, allocate, local return, remote return, drain,
 retire, discard, decommit, and release where applicable. Do not repair one
 stage with an opposing mutation or hidden fallback in another.
 
+## Naming discipline
+
+- Name data and mechanisms by what they are, not by a temporary lifecycle
+  condition, preparation stage, validation status, storage location, or calling
+  path.
+- Do not introduce a synonym for an existing concept. In particular, do not
+  rename the same concept through words such as `active`, `current`, `prepared`,
+  `selected`, or `ready`.
+- A new architectural noun is allowed only when its distinction from every
+  existing noun can be stated in one precise sentence. If it cannot, reuse the
+  existing term.
+- Prefer direct names: `slab[class]`, `reuse_queue`, `remote_poll_page`.
+- Avoid generic generated-code names such as `result`, `candidate`, `unit`,
+  `context`, `state`, `manager`, `handler`, `checked`, and `unchecked` unless
+  that word expresses a necessary domain distinction.
+- Do not expose an implementation detail in a mechanism name. For example, the
+  storage location of `remote_poll_page` does not make it an "active-owned"
+  mechanism.
+- Before adding a public/internal type, file, field, or function-name family,
+  list the proposed vocabulary in the change contract. For a naming change
+  spanning multiple files, obtain user agreement on that vocabulary first.
+- During review, reject any new noun that duplicates an existing concept or
+  requires explaining that two names mean the same thing. If two names mean the
+  same thing, the change is not ready.
+
 ## Payload and metadata invariant
 
 - Never store allocator metadata or allocator pointers in user payload pages.

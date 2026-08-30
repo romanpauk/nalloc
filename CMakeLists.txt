@@ -112,7 +112,7 @@ add_library(
     include/nalloc/internal/allocation_policy.h
     include/nalloc/internal/atomic_slot_claim.h
     include/nalloc/internal/abandoned_set.h
-    include/nalloc/internal/small_slab_active.h
+    include/nalloc/internal/small_slabs.h
     include/nalloc/internal/base.h
     include/nalloc/internal/bitmap.h
     include/nalloc/internal/bits.h
@@ -165,9 +165,9 @@ add_library(
     src/allocation_statistics.c
     src/allocation_policy.c
     src/atomic_slot_claim.c
-    src/small_slab_active.c
-    src/small_slab_active_try.c
-    src/small_slab_active_scan.c
+    src/small_slabs.c
+    src/small_slabs_try.c
+    src/small_slabs_scan.c
     src/bitmap.c
     src/chunk_claim.c
     src/chunk_claim_directory.c

@@ -1,12 +1,11 @@
-#include "nalloc/internal/small_slab_active.h"
+#include "nalloc/internal/small_slabs.h"
 
 /* Exact owner-arena scan retained as a diagnostic, test oracle, and benchmark.
  * Keeping it in a separate archive object prevents production preload users of
- * small-slab-active policy from linking this superseded selection mechanism. */
+ * small-slabs policy from linking this superseded selection mechanism. */
 
-static nalloc_small_slab_active_candidates
-nalloc_small_slab_active_no_candidates(void) {
-  return (nalloc_small_slab_active_candidates){
+static nalloc_small_slabs_density nalloc_small_slabs_no_density(void) {
+  return (nalloc_small_slabs_density){
       .dense = nalloc_page_id_invalid(),
       .empty = nalloc_page_id_invalid(),
       .sparse = nalloc_page_id_invalid(),
@@ -19,46 +18,46 @@ nalloc_small_slab_active_no_candidates(void) {
   };
 }
 
-static void nalloc_small_slab_active_consider(
-    nalloc_small_slab_active_candidates *candidates, nalloc_page_id anchor,
-    uint16_t available, nalloc_small_slab_density_category category) {
+static void
+nalloc_small_slabs_consider(nalloc_small_slabs_density *density,
+                            nalloc_page_id anchor, uint16_t available,
+                            nalloc_small_slab_density_category category) {
   if (category == NALLOC_SMALL_SLAB_DENSITY_DENSE &&
-      available < candidates->dense_available) {
-    candidates->dense = anchor;
-    candidates->dense_available = available;
+      available < density->dense_available) {
+    density->dense = anchor;
+    density->dense_available = available;
   } else if (category == NALLOC_SMALL_SLAB_DENSITY_SPARSE &&
-             available < candidates->sparse_available) {
-    candidates->sparse = anchor;
-    candidates->sparse_available = available;
+             available < density->sparse_available) {
+    density->sparse = anchor;
+    density->sparse_available = available;
   } else if (category == NALLOC_SMALL_SLAB_DENSITY_EMPTY &&
-             !nalloc_page_id_is_valid(candidates->empty)) {
-    candidates->empty = anchor;
+             !nalloc_page_id_is_valid(density->empty)) {
+    density->empty = anchor;
   }
   if (category == NALLOC_SMALL_SLAB_DENSITY_DENSE) {
-    ++candidates->dense_count;
+    ++density->dense_count;
   } else if (category == NALLOC_SMALL_SLAB_DENSITY_SPARSE) {
-    ++candidates->sparse_count;
+    ++density->sparse_count;
   } else if (category == NALLOC_SMALL_SLAB_DENSITY_EMPTY) {
-    ++candidates->empty_count;
+    ++density->empty_count;
   }
 }
 
-bool nalloc_small_slab_active_candidates_scan(
+bool nalloc_small_slabs_density_scan(
     const nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, nalloc_page_id excluded,
     const nalloc_small_slab_density_policy *policy,
-    nalloc_small_slab_active_candidates *candidates) {
+    nalloc_small_slabs_density *density) {
   const nalloc_size_class_record *const size_record =
       nalloc_size_class_try_record(size_class);
-  if (candidates == NULL || size_record == NULL ||
+  if (density == NULL || size_record == NULL ||
       !nalloc_page_arena_structure_is_canonical(arena, layout) ||
       !nalloc_small_slab_density_policy_is_canonical(
           policy, nalloc_size_class_slot_count(size_record))) {
     return false;
   }
 
-  nalloc_small_slab_active_candidates candidate =
-      nalloc_small_slab_active_no_candidates();
+  nalloc_small_slabs_density scanned = nalloc_small_slabs_no_density();
   for (uint8_t entry = 0U; entry < arena->chunk_count; ++entry) {
     if ((arena->described_chunk_mask & (uint8_t)(UINT8_C(1) << entry)) == 0U) {
       continue;
@@ -87,9 +86,9 @@ bool nalloc_small_slab_active_candidates_scan(
       const nalloc_small_slab_density_category category =
           nalloc_small_slab_density_classify(
               policy, nalloc_size_class_slot_count(size_record), available);
-      nalloc_small_slab_active_consider(&candidate, page, available, category);
+      nalloc_small_slabs_consider(&scanned, page, available, category);
     }
   }
-  *candidates = candidate;
+  *density = scanned;
   return true;
 }

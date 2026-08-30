@@ -11,7 +11,7 @@ API remains later work; dense-chunk huge-page preference is integrated
 The Phase 3 mechanism connects generated size classes, owner-local page runs,
 guarded slab shadows, payload commitment, immutable descriptors, and the local
 bitmap primitive. The Phase 4 extension adds validating remote routing and owner
-drain while leaving small-slab-active selection to the layer above.
+drain while leaving small-slabs selection to the layer above.
 
 The current C40 table is generated for 4-KiB native payload pages. Slab
 creation rejects other native page geometries instead of silently multiplying
@@ -38,7 +38,7 @@ prohibited.
 The fast owner-local allocation/return helpers write only the selected local
 cache line. They contain no atomic operation, lock, global mutation, VM call,
 tree, hash lookup, or payload access. The local control line is separate from
-the remote line, descriptors, page bitmap, and future TLS small-slab-active state.
+the remote line, descriptors, page bitmap, and future TLS small-slabs state.
 Creating the final slab that fills a committed chunk invokes the cold
 best-effort huge-page policy only after descriptor publication; this does not
 enter allocation from an existing slab. See [huge-page.md](huge-page.md).
@@ -132,7 +132,7 @@ local bit. Address ordering and subtraction use unsigned `uintptr_t`; signed
 `intptr_t` would add undefined signed-overflow risk.
 
 The reusable 24-byte `nalloc_small_slab_return_lane` is a richer owner-epoch
-representation for a recently selected slab:
+representation for `slab[class]`:
 
 ```text
 payload base          uintptr_t
@@ -180,10 +180,10 @@ This package fixes only these mechanisms:
 - remote bitmap return/drain;
 - exact empty retirement.
 
-The compact active/candidate table, derived density categories, complete
-owner-only candidate chains, density reorder, and direct cold unlink are
-implemented above this mechanism in
-[small-slab-active.md](small-slab-active.md). Older-full-slab discovery and abandonment
+The compact `nalloc_small_slabs` record, derived density categories, complete
+owner-only circular reuse queues, density reorder, and direct cold unlink
+are implemented above this mechanism in
+[small-slabs.md](small-slabs.md). Older-full-slab discovery and abandonment
 remain Phase 4 policy. Keeping policy out of slab mechanics allows density
 experiments without changing mapping, publication, or bitmap correctness.
 
@@ -214,7 +214,7 @@ Seven-repetition optimized WSL2 AArch64 median CPU times are:
 | cold validating class 3 | 67.1 ns | 66.2 ns |
 
 The benchmark keeps class and anchor as runtime fixture state, so these are
-generic slab-mechanism results, not the later TLS small-slab-active or compile-time
+generic slab-mechanism results, not the later TLS small-slabs or compile-time
 C++ path. The GCC coefficient of variation is at most 1.04% on the direct
 cases and Clang at most 0.46%.
 
@@ -231,10 +231,10 @@ Raw environment, commands, variability, footprint, and assembly notes are in
 
 ## Next boundary
 
-The small-slab-active package supplies the compact C40 active/candidate arrays,
-selected-slab reuse, complete candidate chains, density reorder, direct cold
-unlink, randomized single-thread coverage, assembly inspection, and `.text`
-comparison. The
+The small-slabs package supplies compact C40 `slab[class]` and `reuse_tail`
+arrays, slab reuse, complete circular reuse queues, density reorder,
+direct cold unlink, randomized single-thread coverage, assembly inspection,
+and `.text` comparison. The
 [small-runtime integration](small-runtime.md) composes it with the production
 owner domain and bounded node-backed refill. The first Phase 4 remote-return
 checkpoint is implemented in [small-slab-remote.md](small-slab-remote.md).

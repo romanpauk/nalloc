@@ -3,7 +3,7 @@ add_executable(
   production_abandoned_set_benchmark.cpp
   production_allocation_runtime_benchmark.cpp
   production_allocation_policy_benchmark.cpp
-  production_small_slab_active_benchmark.cpp
+  production_small_slabs_benchmark.cpp
   core_geometry_benchmark.cpp
   descriptor_benchmark.cpp
   foundation_benchmark.cpp

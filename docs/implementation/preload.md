@@ -52,7 +52,7 @@ Input dimensions and production ceilings:
 Common-path atomics, locks, OS calls, and payload accesses:
 
 - Local `malloc` first consumes a zero-safe class lane: size mapping, one TLS
-  active-reference load, one cached-count decrement, one byte slot-ID load,
+  slab-reference load, one cached-count decrement, one byte slot-ID load,
   and address arithmetic. It has no lifecycle-state branch, singleton atomic,
   lock, or OS call on a cached hit. Zero-filled unregistered TLS naturally
   fails this attempt and reaches registration out of line.
@@ -193,7 +193,7 @@ DSO `.text` grows from 85,852 to 86,268 bytes (+416, 0.48%); `.tbss` remains
 416 bytes and `.bss` remains 1,224 bytes. In the subsequent same-run allocator
 comparison, nalloc used 9.0% more cycles than jemalloc at batch 1 and 60.0% more
 at batch 1,024. The latter is traced to repeated exact page scans after the one
-per-class partial hint overflows. Direct small-slab-active and allocation-runtime
+per-class partial hint overflows. Direct small-slabs and allocation-runtime
 pairs remain about 8 and 13 ns respectively, so the mechanism is not being
 replaced blindly. A proposed tiny/wide mapper split retired fewer instructions
 but did not reduce cycles and added code, so it was rejected.
@@ -233,12 +233,12 @@ Raw counters, focused Google Benchmark results, footprint, environment, and
 limitations are recorded in
 [`benchmark-results/2026-08-25-preload-partial-index-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-preload-partial-index-wsl2-aarch64.txt).
 
-## Complete owner candidate chain
+## Complete owner reuse queue
 
-The current iteration removes the reconstruction boundary itself. Every
-non-active full-to-partial transition prepends a compact page ID to one
-complete owner-only chain. Later occupancy changes set a reorder bit; refill
-derives occupancy from only those candidates and density-orders them. Cold
+This iteration removes the reconstruction boundary itself. Every queued-slab
+full-to-partial transition prepends a compact page ID to one complete owner-only
+queue. Later occupancy changes set a reorder bit; refill derives occupancy from
+only those slabs and density-orders them. Cold
 retirement finds the target before mutation and unlinks it directly after the
 validating retirement succeeds. Corrupt topology is rejected instead of causing
 an arena-wide reconstruction.
@@ -379,7 +379,7 @@ ahead of the system allocator and mimalloc through 14,336 bytes, but its first
 large cliff appears at 2,048 bytes, where the generated slab shape drops from
 at least 16 slots to 12. At 16,384 bytes and above, a slab holds one slot and
 nalloc also falls behind the system allocator and mimalloc. The counters track
-repeated small-slab-active transitions as slot count falls, not the arithmetic
+repeated small-slabs transitions as slot count falls, not the arithmetic
 allocation hit. The next optimization must therefore prepare enough upper-
 class allocation capacity per transition or make a transition substantially
 cheaper; it must not add lifecycle or regime branches to the common hit.
@@ -405,12 +405,12 @@ MinGW Windows x64, and GCC/Clang Release assembly gates also pass.
 
 ## Upper-small remote transition
 
-Cached-slot exhaustion now tries the already published active slab's isolated
-remote-return words before entering general candidate/refill policy. The cold
+Cached-slot exhaustion now tries `slab[class]` isolated remote-return words
+before entering general reuse/refill policy. The cold
 helper checks at most four words, acquire-detaches pending returns, merges them
-into owner-local availability, and consumes one slot. This is the same prepared
-epoch principle as the common hit: the active anchor was selected and
-published earlier, so exhaustion should consume data routed to that anchor
+into owner-local availability, and consumes one slot. This is the same consume
+principle as the common hit: the slab anchor was published earlier, so
+exhaustion should consume data routed to that anchor
 before reconstructing broader policy state.
 
 Older-slab discovery remains owner-only and bounded, but advances across known
@@ -623,13 +623,13 @@ Against commit `1bb3629`, GCC Release DSO `.text` falls from 66,620 to 66,172
 bytes and Clang from 70,092 to 69,228 bytes. Including the read-only tables,
 mapped text-plus-table bytes fall by 424 and 832 respectively. GCC/Clang public
 `malloc` and `free` remain 416/164 and 364/188 bytes respectively; TLS remains
-472 bytes and BSS remains 1,160 bytes. GCC's active-slab refill transition falls
+472 bytes and BSS remains 1,160 bytes. GCC's slab refill transition falls
 from 2,728 to 2,632 bytes, the dispatch slow path from 148 to 116 bytes, and
 slab creation from 900 to 872 bytes. Clang's small-class transition falls from
 900 to 604 bytes, thread registration from 232 to 196 bytes, and allocation
 slow dispatch from 136 to 104 bytes.
 
-Fixed 100,000-iteration counters show the ordinary active-slab refill about
+Fixed 100,000-iteration counters show the ordinary slab refill about
 three instructions shorter. Reordering and consuming eight candidates retires
 about 100 fewer instructions per benchmark iteration with unchanged branches.
 The upper-small remote-drain transition trades about one extra instruction for

@@ -146,12 +146,12 @@ static void nalloc_preload_prepare_return_lane(
   if (nalloc_small_slab_return_lane_contains(lane, address)) {
     return;
   }
-  const nalloc_page_id active =
-      nalloc_small_slab_active_page(&thread->active, size_class);
-  if (!nalloc_page_id_is_valid(active)) {
+  const nalloc_page_id slab =
+      nalloc_small_slabs_page(&thread->small, size_class);
+  if (!nalloc_page_id_is_valid(slab)) {
     return;
   }
-  nalloc_small_slab_return_lane_bind(lane, layout, size_class, active);
+  nalloc_small_slab_return_lane_bind(lane, layout, size_class, slab);
 }
 
 static void nalloc_preload_prepare_return_address(nalloc_thread *thread,
@@ -188,18 +188,18 @@ NALLOC_NOINLINE static void *
 nalloc_preload_allocate_transition(size_t size, nalloc_class_id size_class) {
   nalloc_thread *thread = &nalloc_tls.thread;
   uintptr_t address = 0U;
-  const nalloc_active_ref active = thread->active.by_class[size_class.value];
-  if (!nalloc_active_ref_is_exhausted(active)) {
-    const nalloc_page_id anchor = nalloc_active_ref_page(active);
+  const nalloc_slab_ref slab = thread->small.slab[size_class.value];
+  if (!nalloc_slab_ref_is_exhausted(slab)) {
+    const nalloc_page_id anchor = nalloc_slab_ref_page(slab);
     if (nalloc_small_slab_allocate_transition(&nalloc_preload_runtime.layout,
                                               size_class, anchor, &address)) {
-      // The active slab and return lane remain published for this owner epoch.
+      // The slab and return lane remain published for this owner epoch.
       // NOLINTNEXTLINE(performance-no-int-to-ptr)
       return (void *)address;
     }
     if (nalloc_small_slab_allocate_remote_returned(
             &nalloc_preload_runtime.layout, size_class, anchor, &address)) {
-      // Remote acquire made an exact active-slab slot owner-local again.
+      // Remote acquire made an exact slab slot owner-local again.
       // NOLINTNEXTLINE(performance-no-int-to-ptr)
       return (void *)address;
     }
@@ -290,7 +290,7 @@ NALLOC_API void *nalloc_malloc(size_t size) {
   uintptr_t address = 0U;
   if (NALLOC_LIKELY(nalloc_small_allocate_class(
           thread, &nalloc_preload_runtime.layout, size_class, &address))) {
-    // Active-slab publication proves this exact payload base.
+    // Slab publication proves this exact payload base.
     // NOLINTBEGIN(performance-no-int-to-ptr)
     return (void *)address;
     // NOLINTEND(performance-no-int-to-ptr)

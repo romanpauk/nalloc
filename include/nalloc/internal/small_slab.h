@@ -234,7 +234,7 @@ static inline bool nalloc_small_slab_allocate_transition(
   return true;
 }
 
-/* The caller consumed the active slab's complete local availability before
+/* The caller consumed `slab[class]`'s complete local availability before
  * entering this transition. The owner detaches pending remote words, merges
  * them into its private bitmap, and consumes one returned slot. A false result
  * leaves a racing remote return authoritative for the normal transition or a

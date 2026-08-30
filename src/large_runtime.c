@@ -482,10 +482,10 @@ bool nalloc_large_active_is_canonical(const nalloc_large_runtime *runtime,
       active->live_count > NALLOC_SLAB_CURSOR_SLOT_COUNT_MAX) {
     return false;
   }
-  if (nalloc_active_ref_is_exhausted(active->container)) {
+  if (nalloc_slab_ref_is_exhausted(active->container)) {
     return active->cursor.available_slots == 0U && active->live_count == 0U;
   }
-  const nalloc_page_id container = nalloc_active_ref_page(active->container);
+  const nalloc_page_id container = nalloc_slab_ref_page(active->container);
   nalloc_large_head_record *head = NULL;
   nalloc_large_head_snapshot snapshot;
   nalloc_large_head_owned_fields fields;
@@ -648,7 +648,7 @@ static nalloc_large_result nalloc_large_activate_slab(
   }
 
   active->cursor = (nalloc_slab_cursor){container, container_pages};
-  active->container = nalloc_active_ref_from_page(container);
+  active->container = nalloc_slab_ref_from_page(container);
   active->live_count = 0U;
   return (nalloc_large_result){NALLOC_LARGE_OK, NALLOC_VM_OK};
 }
@@ -657,11 +657,11 @@ static bool
 nalloc_large_deactivate_current(const nalloc_large_runtime *runtime,
                                 nalloc_large_active *active,
                                 nalloc_large_container_policy *policy) {
-  if (nalloc_active_ref_is_exhausted(active->container) || policy == NULL ||
+  if (nalloc_slab_ref_is_exhausted(active->container) || policy == NULL ||
       policy->linked != 0U) {
     return false;
   }
-  const nalloc_page_id container = nalloc_active_ref_page(active->container);
+  const nalloc_page_id container = nalloc_slab_ref_page(active->container);
   nalloc_large_partition_route partition;
   if (nalloc_large_partition_try_classify(runtime->layout->geometry.profile,
                                           nalloc_geometry_chunk_id(container),
@@ -684,7 +684,7 @@ nalloc_large_deactivate_current(const nalloc_large_runtime *runtime,
   policy->linked = UINT8_C(1);
   active->candidate_head = active->container;
   active->cursor = (nalloc_slab_cursor){0};
-  active->container = nalloc_active_ref_exhausted();
+  active->container = nalloc_slab_ref_exhausted();
   active->live_count = 0U;
   return true;
 }
@@ -824,16 +824,16 @@ static nalloc_large_result nalloc_large_retire_variable_container(
 
 static void nalloc_large_rotate_candidates(const nalloc_large_runtime *runtime,
                                            nalloc_large_active *active,
-                                           const nalloc_active_ref *skipped,
+                                           const nalloc_slab_ref *skipped,
                                            uint8_t skipped_count) {
   if (skipped_count == 0U) {
     return;
   }
-  nalloc_active_ref tail = nalloc_active_ref_exhausted();
-  if (!nalloc_active_ref_is_exhausted(active->candidate_head)) {
+  nalloc_slab_ref tail = nalloc_slab_ref_exhausted();
+  if (!nalloc_slab_ref_is_exhausted(active->candidate_head)) {
     nalloc_large_container_policy *const unscanned =
         nalloc_large_container_policy_record(
-            runtime, nalloc_active_ref_page(active->candidate_head));
+            runtime, nalloc_slab_ref_page(active->candidate_head));
     tail = unscanned->next_candidate;
     unscanned->next_candidate = skipped[0];
   } else {
@@ -842,7 +842,7 @@ static void nalloc_large_rotate_candidates(const nalloc_large_runtime *runtime,
   for (uint8_t index = 0U; index < skipped_count; ++index) {
     nalloc_large_container_policy *const policy =
         nalloc_large_container_policy_record(
-            runtime, nalloc_active_ref_page(skipped[index]));
+            runtime, nalloc_slab_ref_page(skipped[index]));
     policy->next_candidate =
         index + UINT8_C(1) < skipped_count ? skipped[index + UINT8_C(1)] : tail;
     policy->linked = UINT8_C(1);
@@ -851,7 +851,7 @@ static void nalloc_large_rotate_candidates(const nalloc_large_runtime *runtime,
 
 static void
 nalloc_large_relink_candidate(nalloc_large_active *active,
-                              nalloc_active_ref container,
+                              nalloc_slab_ref container,
                               nalloc_large_container_policy *policy) {
   policy->next_candidate = active->candidate_head;
   policy->linked = UINT8_C(1);
@@ -875,8 +875,8 @@ nalloc_large_result nalloc_large_allocate_transition(
   }
   (void)span_bytes;
 
-  if (!nalloc_active_ref_is_exhausted(active->container)) {
-    const nalloc_page_id container = nalloc_active_ref_page(active->container);
+  if (!nalloc_slab_ref_is_exhausted(active->container)) {
+    const nalloc_page_id container = nalloc_slab_ref_page(active->container);
     nalloc_large_container_policy *const policy =
         nalloc_large_container_policy_record(runtime, container);
     if (!nalloc_large_deactivate_current(runtime, active, policy)) {
@@ -884,21 +884,21 @@ nalloc_large_result nalloc_large_allocate_transition(
     }
   }
 
-  nalloc_active_ref skipped[NALLOC_LARGE_CANDIDATE_SCAN_BUDGET] = {{0U}};
+  nalloc_slab_ref skipped[NALLOC_LARGE_CANDIDATE_SCAN_BUDGET] = {{0U}};
   uint8_t skipped_count = 0U;
   for (uint8_t attempt = 0U;
        attempt < NALLOC_LARGE_CANDIDATE_SCAN_BUDGET &&
-       !nalloc_active_ref_is_exhausted(active->candidate_head);
+       !nalloc_slab_ref_is_exhausted(active->candidate_head);
        ++attempt) {
-    const nalloc_active_ref reference = active->candidate_head;
-    const nalloc_page_id container = nalloc_active_ref_page(reference);
+    const nalloc_slab_ref reference = active->candidate_head;
+    const nalloc_page_id container = nalloc_slab_ref_page(reference);
     nalloc_large_container_policy *const policy =
         nalloc_large_container_policy_record(runtime, container);
     if (policy->linked != UINT8_C(1)) {
       return (nalloc_large_result){NALLOC_LARGE_QUARANTINED, NALLOC_VM_OK};
     }
     active->candidate_head = policy->next_candidate;
-    policy->next_candidate = nalloc_active_ref_exhausted();
+    policy->next_candidate = nalloc_slab_ref_exhausted();
     policy->linked = 0U;
 
     nalloc_large_head_record *marker_head = NULL;
@@ -1037,15 +1037,15 @@ nalloc_large_reconcile_owner(const nalloc_large_runtime *runtime,
     return (nalloc_large_result){NALLOC_LARGE_INVALID,
                                  NALLOC_VM_INVALID_ARGUMENT};
   }
-  if (!nalloc_active_ref_is_exhausted(active->container)) {
-    const nalloc_page_id container = nalloc_active_ref_page(active->container);
+  if (!nalloc_slab_ref_is_exhausted(active->container)) {
+    const nalloc_page_id container = nalloc_slab_ref_page(active->container);
     if (!nalloc_large_deactivate_current(
             runtime, active,
             nalloc_large_container_policy_record(runtime, container))) {
       return (nalloc_large_result){NALLOC_LARGE_QUARANTINED, NALLOC_VM_OK};
     }
   }
-  active->candidate_head = nalloc_active_ref_exhausted();
+  active->candidate_head = nalloc_slab_ref_exhausted();
   bool live = false;
   for (uint16_t group_index = 0U; group_index < components.group_count;
        ++group_index) {
@@ -1077,7 +1077,7 @@ nalloc_large_reconcile_owner(const nalloc_large_runtime *runtime,
       nalloc_large_container_policy *const policy =
           nalloc_large_container_policy_record(runtime, container);
       policy->linked = 0U;
-      policy->next_candidate = nalloc_active_ref_exhausted();
+      policy->next_candidate = nalloc_slab_ref_exhausted();
       nalloc_large_result result = nalloc_large_drain_container(
           runtime, owner, container, policy, &marker_head, &marker_snapshot,
           &marker, &partition);
@@ -1094,7 +1094,7 @@ nalloc_large_reconcile_owner(const nalloc_large_runtime *runtime,
       } else {
         live = true;
         nalloc_large_relink_candidate(
-            active, nalloc_active_ref_from_page(container), policy);
+            active, nalloc_slab_ref_from_page(container), policy);
       }
     }
   }

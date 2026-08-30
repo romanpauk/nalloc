@@ -88,7 +88,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return)
     static_cast<void>(ignored);
     std::uintptr_t address = 0U;
     if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
-      state.SkipWithError("small-runtime active allocation failed");
+      state.SkipWithError("small-runtime slab allocation failed");
       break;
     }
     benchmark::DoNotOptimize(address);
@@ -116,7 +116,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, allocate_return_routed)
     static_cast<void>(ignored);
     std::uintptr_t address = 0U;
     if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
-      state.SkipWithError("small-runtime active allocation failed");
+      state.SkipWithError("small-runtime slab allocation failed");
       break;
     }
     benchmark::DoNotOptimize(address);
@@ -142,7 +142,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_return_routed_contended)
   }
   std::uintptr_t address = 0U;
   if (!nalloc_small_allocate(&thread_, &layout_, size_, &address)) {
-    state.SkipWithError("small-runtime active allocation failed");
+    state.SkipWithError("small-runtime slab allocation failed");
     return;
   }
   for (auto ignored : state) {
@@ -153,7 +153,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_return_routed_contended)
   nalloc_bitmap_drain_result drained{};
   benchmark::DoNotOptimize(nalloc_small_slab_try_drain_remote(
       &layout_, thread_.domain.arena.owner, size_class_,
-      nalloc_small_slab_active_page(&thread_.active, size_class_), &drained));
+      nalloc_small_slabs_page(&thread_.small, size_class_), &drained));
   state.SetItemsProcessed(state.iterations());
 }
 
@@ -163,7 +163,7 @@ BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_return_routed_contended)
     ->Arg(15)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
-BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_active)
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_slab)
 (benchmark::State &state) {
   if (!ready_ || size_class_.value != NALLOC_SIZE_CLASS_COUNT - 1U) {
     state.SkipWithError("upper-small runtime setup failed");
@@ -174,7 +174,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_active)
   std::array<std::uintptr_t, NALLOC_BITMAP_MAX_SLOTS> objects{};
   for (std::uint16_t slot = 0U; slot < slot_count; ++slot) {
     if (!nalloc_small_allocate(&thread_, &layout_, size_, &objects[slot])) {
-      state.SkipWithError("active exhaustion setup failed");
+      state.SkipWithError("slab exhaustion setup failed");
       return;
     }
   }
@@ -197,10 +197,10 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_active)
   state.SetItemsProcessed(state.iterations());
 }
 
-BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_active)
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_drain_reuse_exhausted_slab)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
-BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_consume_active)
+BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_consume_slab)
 (benchmark::State &state) {
   if (!ready_ || size_class_.value != NALLOC_SIZE_CLASS_COUNT - 1U) {
     state.SkipWithError("upper-small runtime setup failed");
@@ -211,12 +211,12 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_consume_active)
   std::array<std::uintptr_t, NALLOC_BITMAP_MAX_SLOTS> objects{};
   for (std::uint16_t slot = 0U; slot < slot_count; ++slot) {
     if (!nalloc_small_allocate(&thread_, &layout_, size_, &objects[slot])) {
-      state.SkipWithError("active exhaustion setup failed");
+      state.SkipWithError("slab exhaustion setup failed");
       return;
     }
   }
   const nalloc_page_id anchor =
-      nalloc_small_slab_active_page(&thread_.active, size_class_);
+      nalloc_small_slabs_page(&thread_.small, size_class_);
   std::uintptr_t address = objects[0];
   for (auto ignored : state) {
     static_cast<void>(ignored);
@@ -224,7 +224,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_consume_active)
     if (!nalloc_small_slab_allocate_remote_returned(&layout_, size_class_,
                                                     anchor, &address) ||
         address != objects[0]) {
-      state.SkipWithError("active remote consume failed");
+      state.SkipWithError("slab remote consume failed");
       break;
     }
     benchmark::DoNotOptimize(address);
@@ -235,7 +235,7 @@ BENCHMARK_DEFINE_F(SmallRuntimeFixture, remote_drain_consume_active)
   state.SetItemsProcessed(state.iterations());
 }
 
-BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_drain_consume_active)
+BENCHMARK_REGISTER_F(SmallRuntimeFixture, remote_drain_consume_slab)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
 BENCHMARK_DEFINE_F(SmallRuntimeFixture, older_remote_poll_reuse_one_slot)

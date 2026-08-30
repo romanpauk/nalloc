@@ -4,7 +4,7 @@
 #include "nalloc/internal/large_runtime.h"
 #include "nalloc/internal/owner_domain.h"
 #include "nalloc/internal/slab.h"
-#include "nalloc/internal/small_slab_active.h"
+#include "nalloc/internal/small_slabs.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,10 +55,10 @@ typedef struct {
   uint32_t reserved;
 } nalloc_small_runtime;
 
-/* Exclusively owner-thread mutable. The active array intentionally remains at
- * offset zero for the eventual TLS wrapper. */
+/* Exclusively owner-thread mutable. The small-slab array intentionally remains
+ * at offset zero for the eventual TLS wrapper. */
 typedef struct {
-  nalloc_small_slab_active_table active;
+  nalloc_small_slabs small;
   nalloc_large_active large_active;
   nalloc_owner_domain domain;
   uint32_t next_group;
@@ -81,7 +81,7 @@ static_assert(sizeof(nalloc_small_result) == 2U);
 static_assert(sizeof(nalloc_small_runtime) == NALLOC_SMALL_RUNTIME_BYTES);
 static_assert(sizeof(nalloc_thread) == NALLOC_THREAD_BYTES);
 static_assert(sizeof(nalloc_small_reaper) == NALLOC_SMALL_REAPER_BYTES);
-static_assert(offsetof(nalloc_thread, active) == 0U);
+static_assert(offsetof(nalloc_thread, small) == 0U);
 #else
 _Static_assert(sizeof(nalloc_small_result) == 2U,
                "small-runtime outcomes remain compact");
@@ -91,8 +91,8 @@ _Static_assert(sizeof(nalloc_thread) == NALLOC_THREAD_BYTES,
                "small thread state has a fixed compact footprint");
 _Static_assert(sizeof(nalloc_small_reaper) == NALLOC_SMALL_REAPER_BYTES,
                "small reaper retains one compact owner domain");
-_Static_assert(offsetof(nalloc_thread, active) == 0U,
-               "active references remain first for the hot allocation path");
+_Static_assert(offsetof(nalloc_thread, small) == 0U,
+               "small-slab references remain first for allocation");
 #endif
 
 NALLOC_NOINLINE NALLOC_COLD bool
@@ -112,8 +112,8 @@ nalloc_thread_register(const nalloc_small_runtime *runtime, uint16_t start_slot,
 static inline bool nalloc_small_allocate(nalloc_thread *thread,
                                          const nalloc_geometry_layout *layout,
                                          size_t size, uintptr_t *address) {
-  return nalloc_small_slab_active_allocate(
-      &thread->active, layout, nalloc_size_class_map_small(size), address);
+  return nalloc_small_slabs_allocate(
+      &thread->small, layout, nalloc_size_class_map_small(size), address);
 }
 
 /* Canonical-class variant used by policy dispatch and the future fixed-class
@@ -122,8 +122,8 @@ static inline bool
 nalloc_small_allocate_class(nalloc_thread *thread,
                             const nalloc_geometry_layout *layout,
                             nalloc_class_id size_class, uintptr_t *address) {
-  return nalloc_small_slab_active_allocate_cached(&thread->active, layout,
-                                                  size_class, address);
+  return nalloc_small_slabs_allocate_cached(&thread->small, layout, size_class,
+                                            address);
 }
 
 /* Normal refill after the inline attempt failed. The shared allocation
@@ -152,10 +152,10 @@ static inline void nalloc_small_deallocate(nalloc_thread *thread,
       nalloc_page_descriptor_slab_class(descriptor);
   const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk(
       page, nalloc_page_descriptor_slab_anchor(descriptor));
-  if (!nalloc_small_slab_active_return_active(&thread->active, layout,
-                                              size_class, anchor, address)) {
-    nalloc_small_slab_active_return_nonactive(&thread->active, layout,
-                                              size_class, anchor, address);
+  if (!nalloc_small_slabs_return_slab(&thread->small, layout, size_class,
+                                      anchor, address)) {
+    nalloc_small_slabs_return_queued(&thread->small, layout, size_class, anchor,
+                                     address);
   }
 }
 
@@ -171,14 +171,14 @@ static inline void nalloc_small_deallocate_described(
       nalloc_page_descriptor_slab_class(descriptor);
   const nalloc_page_id anchor = nalloc_geometry_page_id_in_same_chunk(
       page, nalloc_page_descriptor_slab_anchor(descriptor));
-  if (nalloc_small_slab_active_return_active(&thread->active, layout,
-                                             size_class, anchor, address)) {
+  if (nalloc_small_slabs_return_slab(&thread->small, layout, size_class, anchor,
+                                     address)) {
     return;
   }
   if (nalloc_owner_token_equal(nalloc_page_descriptor_slab_owner(descriptor),
                                thread->domain.arena.owner)) {
-    nalloc_small_slab_active_return_nonactive(&thread->active, layout,
-                                              size_class, anchor, address);
+    nalloc_small_slabs_return_queued(&thread->small, layout, size_class, anchor,
+                                     address);
     return;
   }
   nalloc_small_slab_return_remote(layout, size_class, anchor, address);

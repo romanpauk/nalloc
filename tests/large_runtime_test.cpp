@@ -118,8 +118,8 @@ TEST(LargeRuntime, FreezesCompactExternalState) {
 
   nalloc_large_active active{};
   ASSERT_TRUE(nalloc_large_active_initialize(&active));
-  EXPECT_TRUE(nalloc_active_ref_is_exhausted(active.container));
-  EXPECT_TRUE(nalloc_active_ref_is_exhausted(active.candidate_head));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active.container));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active.candidate_head));
   EXPECT_EQ(active.cursor.available_slots, 0U);
   EXPECT_EQ(active.live_count, 0U);
 }
@@ -190,7 +190,7 @@ TEST_F(LargeRuntimePlatform, ActiveCanonicalRejectsCorruptFreeRangeCache) {
   require_runtime();
   constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
   const std::uintptr_t address = allocate_with_target(64U, target_bytes);
-  const nalloc_page_id container = nalloc_active_ref_page(active_.container);
+  const nalloc_page_id container = nalloc_slab_ref_page(active_.container);
   nalloc_large_container_policy *const policy = container_policy(container);
   const nalloc_large_container_policy saved = *policy;
   ASSERT_TRUE(nalloc_large_active_is_canonical(&runtime_, owner_, &active_));
@@ -217,7 +217,7 @@ TEST_F(LargeRuntimePlatform,
   const std::uintptr_t first_live =
       allocate_with_target(container_pages, target_bytes);
   ASSERT_NE(first_live, 0U);
-  const nalloc_page_id container = nalloc_active_ref_page(active_.container);
+  const nalloc_page_id container = nalloc_slab_ref_page(active_.container);
   const std::uintptr_t second_live = allocate_with_target(1U, target_bytes);
   ASSERT_NE(second_live, 0U);
 
@@ -343,7 +343,7 @@ TEST_F(LargeRuntimePlatform,
   for (std::uintptr_t &address : addresses) {
     address = allocate_with_target(pages, target_bytes);
   }
-  const nalloc_page_id container = nalloc_active_ref_page(active_.container);
+  const nalloc_page_id container = nalloc_slab_ref_page(active_.container);
   for (std::size_t index = 0U; index < 14U; index += 2U) {
     ASSERT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, addresses[index])
                   .outcome,
@@ -595,7 +595,7 @@ TEST_F(LargeRuntimePlatform, ActiveCursorHonorsOverAlignment) {
   const std::uintptr_t aligned = allocate(300U, alignment);
   EXPECT_EQ(aligned % alignment, 0U);
   EXPECT_GT(aligned, first);
-  const nalloc_page_id container = nalloc_active_ref_page(active_.container);
+  const nalloc_page_id container = nalloc_slab_ref_page(active_.container);
   const nalloc_large_container_policy *const policy =
       container_policy(container);
   ASSERT_EQ(policy->free_range_count, 1U);

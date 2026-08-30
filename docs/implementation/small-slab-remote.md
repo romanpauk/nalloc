@@ -1,15 +1,15 @@
-# Active-slab remote return and drain
+# Slab remote return and drain
 
 Date: 2026-08-29
 
-Status: implemented first Phase 4 checkpoint; bounded non-active discovery and
+Status: implemented first Phase 4 checkpoint; bounded queued-slab discovery and
 abandoned-owner reclamation are implemented separately; Phase 7 directly
-consumes active-slab returns at cached-slot exhaustion
+consumes `slab[class]` returns at cached-slot exhaustion
 
 ## Boundary and ownership
 
 This checkpoint composes the existing atomic remote bitmap with immutable slab
-descriptor routing, the selected active slab, and the explicit small runtime.
+descriptor routing, `slab[class]`, and the explicit small runtime.
 It adds no persistent metadata. Every slab already has two separately mapped,
 64-byte-aligned records:
 
@@ -18,12 +18,12 @@ local shadow   owner-only ordinary bitmap and summary   64 bytes
 remote shadow  shared atomic returned bitmap            64 bytes
 ```
 
-A same-owner return still modifies only the local shadow and, on a non-active
-full-to-partial transition, the same thread's hint table. A cross-owner return
+A same-owner return still modifies only the local shadow and, on a queued-slab
+full-to-partial transition, the same thread's reuse policy. A cross-owner return
 reads the immutable external descriptor, derives class/anchor/slot using
 unsigned address arithmetic and the generated reciprocal, then performs one
 release `fetch_or` on exactly one word of the isolated remote line. It does not
-read or write the owner's local bitmap, active table, payload, registry record,
+read or write the owner's local bitmap, `nalloc_small_slabs`, payload, registry record,
 or any global policy state.
 
 The owner drains only after an allocation attempt finds the selected local
@@ -33,10 +33,10 @@ overlap, and immediately reuses a returned slot before considering hints or a
 new slab. Normal allocation never reads shared remote state.
 
 The Phase 7 cached-slot transition uses a narrower version of that established
-contract. Once the active slab's cached IDs and local bitmap are both empty, it
-derives the already-published active records directly, acquire-detaches at most
+contract. Once `slab[class]` cached IDs and local bitmap are both empty, it
+derives the already-published records directly, acquire-detaches at most
 four remote words, merges them, and consumes one returned slot before entering
-generic candidate/refill policy. The public cached hit remains unchanged. The
+generic reuse/refill policy. The public cached hit remains unchanged. The
 focused upper-small cycle measures 23.3 ns versus 93.9 ns through the generic
 transition, with no metadata, TLS, payload access, or remote-writer change. The
 bounded discovery and end-to-end result are recorded in
@@ -70,7 +70,7 @@ the validating path diagnoses duplicates until a drain and diagnoses owner/local
 overlap at the next drain.
 
 Thread close makes one bounded pass over at most eight chunks. It acquire-drains
-each described slab before its existing empty proof, including non-active
+each described slab before its existing empty proof, including queued
 slabs, and quarantines overlap or corrupt routing. Thus a quiescent owner can
 close after remote returns without a notification structure. A remote return
 still racing before its release OR leaves its local bit allocated, so close
@@ -101,7 +101,7 @@ transition checkpoint measured a 116/121 ns one-slot cycle with GCC/Clang.
 
 ## Deliberate limitation
 
-Remote returns to the current active slab are discovered on exhaustion, and
+Remote returns to `slab[class]` are discovered on exhaustion, and
 thread close drains every described slab. Continued allocation now discovers
 older returns through the one-RMW-preserving owner cursor in
 [remote-polling.md](remote-polling.md); no owner-wide notification atomic was
@@ -116,8 +116,8 @@ without allocating from live domains; see
 
 Focused tests cover validating cross-owner routing, duplicate detection before
 drain, payload-byte preservation, retirement rejection while a remote bit is
-pending, exact drain/reuse of a one-slot active slab, four-thread fan-in over all
-256 slots, and final close draining a remotely returned non-active slab. The
+pending, exact drain/reuse of a one-slot `slab[class]`, four-thread fan-in over
+all 256 slots, and final close draining a remotely returned queued slab. The
 pre-existing bitmap tests exhaustively cover one/two-bit state and concurrent
 OR/exchange races. The complete 294-test development, ASan+UBSan, and TSan
 suites pass, along with clang-format, dependency-aware clang-tidy, the

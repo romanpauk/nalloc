@@ -66,9 +66,9 @@ nalloc trades some generality and virtual-address space for five properties:
 Target small-allocation paths:
 
 ```text
-malloc, active slab has space
+malloc, slab[class] has space
   size -> class
-  TLS active page ID
+  TLS slab[class] page ID
   owner-local bitmap word
   ctz and clear
   base + slot * stride
@@ -103,7 +103,7 @@ The guarantees are deliberately scoped:
 
 | Operation | Target progress |
 |---|---|
-| owner-local small allocation/free with an active slab | bounded, no atomic |
+| owner-local small allocation/free with `slab[class]` | bounded, no atomic |
 | owner-local page allocation within an owned chunk | bounded, no atomic |
 | remote slab/run return | lock-free |
 | available-chunk claim/return | lock-free |
@@ -194,15 +194,15 @@ a publisher may pause between changing an authoritative leaf and updating its
 summary. A consumer may repair such a summary only after validating the leaf,
 with bounded work and an explicit memory-order argument. The chunk-claim
 directory and abandoned-domain signal fit this exception; the owner-local slab
-candidate chain does not.
+reuse queue does not.
 
 The current mechanisms classify as follows:
 
 | Structure | Writers | Authoritative state | Required treatment |
 |---|---|---|---|
-| Active-slab candidate chain | one live owner | complete compact-ID chain | update on transition, reorder in place, unlink directly |
+| Small-slab reuse queue | one live owner | complete circular compact-ID queue plus `remote_poll_page` | queue every slab except `slab[class]`, preserve discovery across density reorder, unlink directly |
 | Exact slab arena scan | quiescent diagnostic caller | derived external-metadata view | separate archive oracle; absent from `libnalloc.so` |
-| Checked slab allocation adapters | test/untrusted caller | validated active state | separate archive object; trusted preload refill does not link it |
+| Validating slab allocation adapters | test/untrusted caller | validated slab state | separate archive object; trusted preload refill does not link it |
 | Owner page arena | one live owner | chunk list and page bitmaps | mutate directly; never reconstruct for allocation policy |
 | Slab remote-free record | many remote threads, one drainer | atomic return bitmap | release OR plus acquire exchange; no summary or repair |
 | Chunk/large-slot availability | many claimers and releasers | atomic leaf bitmaps | retain advisory-summary repair after leaf validation |
@@ -230,7 +230,7 @@ prepare
   publish last
 
 consume
-  trust the active epoch
+  trust the published epoch
   use bounded arithmetic and direct state mutation
   stop only on an explicit capacity/lifecycle signal
 
@@ -245,7 +245,7 @@ Production names describe the state being consumed, not whether a function is
 established contract. A `try_*` operation validates fallible or untrusted input
 and leaves its output or owned mutation unchanged when it rejects the request.
 `is_canonical` and `validate_*` are diagnostic or lifecycle predicates, while
-`*_transition` establishes the next active epoch. `prepare` remains a lifecycle
+`*_transition` establishes the next epoch. `prepare` remains a lifecycle
 verb, not a persistent type or state-name prefix.
 
 At the allocator layer, a slab contains slots. A small allocation consumes one
@@ -258,7 +258,7 @@ primitives may still use the mathematical term "run" for consecutive bits.
 Preparation may produce a compact ID, immutable base, bitmap mask, reciprocal,
 generation, or direct external-metadata pointer. It does not imply a pointer-
 heavy cache: compact IDs and fixed-base reconstruction remain the default, and
-a richer active lane is accepted only when optimized cycles and dependency
+a richer allocation lane is accepted only when optimized cycles and dependency
 depth justify its TLS, metadata, and `.text` cost. Prepared allocator state
 always remains out of payload pages.
 
@@ -272,7 +272,7 @@ allocation; debug/hardened boundaries may validate that contract out of line.
 An epoch ends at a precise signal such as an empty local bitmap, full range,
 generation mismatch, unavailable atomic claim, ownership transition, detached
 remote-return batch, or reclamation threshold. The consumer never scans or
-repairs broad state merely because its active capacity ended. The transition
+repairs broad state merely because its capacity ended. The transition
 owner establishes the next complete state and publishes it only after all
 fallible prerequisites succeed.
 
@@ -285,11 +285,11 @@ deliberate preparation or transition boundaries rather than hot consumers.
 
 Applied to the allocator regimes:
 
-| Mechanism | Active state | Consume operation | Epoch-ending signal |
+| Mechanism | Consumed state | Consume operation | Epoch-ending signal |
 |---|---|---|---|
 | Geometry/shadow mapping | immutable validated layout and fixed bases | direct ID/address arithmetic | runtime release or profile replacement |
-| Small allocation | class lane with biased active reference and bounded cached slot IDs | decrement/pop one byte and construct the address | zero active reference or empty slot cache |
-| Same-owner small return | bound active-small-slab route when it matches | slot arithmetic and cached push, or one backing-bitmap set when full | non-active pointer or slab transition |
+| Small allocation | `slab[class]` biased reference and bounded cached slot IDs | decrement/pop one byte and construct the address | zero slab reference or empty slot cache |
+| Same-owner small return | bound `slab[class]` route when it matches | slot arithmetic and cached push, or one backing-bitmap set when full | queued pointer or slab transition |
 | General/remote small return | published dense descriptor and remote record | arithmetic route or one release OR | owner drain/ownership lifecycle |
 | Owner page arena | owned chunk entries and complete local bitmaps | local page-range bit operations | no suitable local range |
 | Variable page-slot allocation | next page-slot ID, available slots, container ID, candidate ID, and live-allocation count | alignment/capacity check, cursor advance, one slot-range descriptor store, address arithmetic | requested slots do not fit the shared active container |
@@ -297,16 +297,16 @@ Applied to the allocator regimes:
 | Reclamation | quiescent exact retained selection | one bounded VM transaction | transaction completion or failure |
 
 The preload small-allocation entry now applies this rule directly. Zero-filled
-TLS contains zero active references, and zero means exhausted rather than a
+TLS contains zero slab references, and zero means exhausted rather than a
 valid page ID. Therefore an unregistered thread executes the same class lookup,
-active-reference load, and failed consume attempt as an exhausted registered
+slab-reference load, and failed consume attempt as an exhausted registered
 thread; registration is owned by the out-of-line transition. A live lane
 consumes one cached byte-sized slot ID. An empty slot cache calls one bitmap
 extraction transition, and that transition owns the sole backing-availability
 test. A false result is the exact signal to drain remote returns or enter the
-candidate/refill policy; the caller does not preview and then recheck the same
+reuse/refill policy; the caller does not preview and then recheck the same
 summary byte. `free` retains the bound same-slab route and the general
-descriptor fallback for non-active and cross-owner pointers.
+descriptor fallback for queued and cross-owner pointers.
 
 Small and variable-page allocation share the slab mechanism contract: prepare a
 bounded collection of addressable payload units, consume until one exact
@@ -577,7 +577,7 @@ tables become read-only.
 
 ### 5.2 Thread-owned mutable
 
-TLS active slab references, owner/node token, local bitmap/summary, owner density
+TLS slab references, owner/node token, local bitmap/summary, owner density
 lists, and a bounded local empty-page cache. These lines have one writer;
 unrelated threads' hot state is not packed together.
 
@@ -762,16 +762,17 @@ owner-local record (owner-only line)
   nonempty_word_mask     backing-bitmap summary
   cached_count         immediately consumable slot-ID count
   cached_slots[23]     owner-only byte-sized slot-ID stack
-  candidate_next         four-byte encoded candidate-chain ID
+  slab[class]: remote_poll_page four-byte encoded remote-discovery page ID
+  queued slab: reuse_next       four-byte encoded circular-queue next ID
 
 remote record (isolated shared line)
   atomic remote_free[8]  returned, not drained; small uses words 0--3
 
-owner policy table (thread-owned, separate from slab records)
-  active[41]             biased 32-bit references for C40 plus one sentinel
-  candidate_head[40]     32-bit candidate-chain heads
+owner small-slabs record (thread-owned, separate from slab records)
+  slab[41]               biased 32-bit references for C40 plus one sentinel
+  reuse_tail[40]         32-bit circular reuse-queue tails
   reserved               explicit zero alignment/canonical word
-  policy word            density-reorder mask plus bounded remote cursor
+  policy word            C40 density-reorder mask; high bits zero
 ```
 
 Unused words disappear from specialized operations, though baseline direct
@@ -792,8 +793,8 @@ mapping, creation, owner-local allocation/free, and empty retirement are
 implemented in [implementation/small-slab.md](implementation/small-slab.md). Lifecycle
 remains later work. Density is deliberately not persisted in each slab record:
 owner policy derives it from exact external bitmap occupancy. The 336-byte
-active/candidate table and its cold refill transaction are implemented in
-[implementation/small-slab-active.md](implementation/small-slab-active.md). The
+`nalloc_small_slabs` record and its cold refill transaction are implemented in
+[implementation/small-slabs.md](implementation/small-slabs.md). The
 explicit-context integration of owner registration, automatic chunk refill,
 generic local-free routing, and complete close is implemented in
 [implementation/small-runtime.md](implementation/small-runtime.md).
@@ -801,40 +802,47 @@ generic local-free routing, and complete close is implemented in
 ### 8.2 Local allocation
 
 The implemented `nalloc_thread` state is exactly 448 bytes and contains no
-pointer: a 336-byte small active/candidate policy table, one 20-byte shared
-variable-slot active/candidate record, an 80-byte owner domain, eight bytes of
+pointer: a 336-byte `nalloc_small_slabs` record, one 20-byte shared
+variable-slot slab record, an 80-byte owner domain, eight bytes of
 bounded claim cursor/lifecycle state, and four bytes of tail alignment. The future TLS
-wrapper can embed this representation without changing active-reference offset zero;
+wrapper can embed this representation without changing slab-reference offset zero;
 the current engine accepts it explicitly so no global singleton or TLS model is
 prematurely fixed. Geometry, node pool, VM backend, and 40 density records live
 in a separate read-only context that outlives registered threads. There is no
 object-pointer cache. A complete descriptor/bitmap scan was rejected as the
 ordinary refill path after measuring 3.80 us for one described chunk and 31.4
-us for eight with optimized GCC. Full-to-partial transitions instead maintain
-a complete owner-only compact-ID chain in existing local-record padding.
-Density changes set one owner bit; refill reorders only that chain, and cold
-retirement unlinks its target directly. Bounded remote polling reserves a
-complete descriptor sweep only for hard-capacity remote discovery, not local
-candidate reconstruction.
+us for eight with optimized GCC. Every slab transition instead queues the
+exhausted prior slab in a complete owner-only circular compact-ID queue using
+existing local-record padding. Density changes set one owner bit; refill
+reorders only that queue, and cold retirement unlinks its target directly.
+`remote_poll_page` discovers remote returns without an arena descriptor scan
+and without coupling discovery order to density order. Its storage in
+`slab[class]` external record is not part of the mechanism name.
 
 The inline integrated attempt maps the request to one of C40 classes or the
-permanently exhausted non-small sentinel, loads one biased active reference,
+permanently exhausted non-small sentinel, loads one biased slab reference,
 then decrements a cached count and pops one byte-sized slot ID. Zero-filled
 state is a valid exhausted representation, so first use and registered
 exhaustion share this attempt without a lifecycle branch. The out-of-line
 slot-cache transition extracts at most 23 slots from the backing bitmap;
-slab refill validates and reuses the selected slab or publishes a new ID only after
+slab refill validates and reuses the queue head or publishes a new ID only after
 transactional slab creation and the first allocation succeed. If the arena has
 no logical capacity, one call makes at most one bounded claim-directory search
 and one slab retry; it does not poll another allocator thread. Each owner holds
 at most eight 2-MiB chunks. Sparse fallback is suppressed while the arena can
 still grow so allocation prefers physically denser existing pages before
 accepting sparse reuse at the hard owner-capacity boundary.
-When a non-active full slab first becomes partial, same-owner free prepends its
-anchor to the class candidate chain. Later returns to a linked slab set the
-class density-reorder bit. No candidate is overwritten or rediscovered by an
-arena scan. The active-reference array remains first and common active allocation does
-not touch chain state.
+Before a replacement or queued slab is placed in `slab[class]`, the exhausted
+prior slab is appended to the class reuse queue. Full slabs are therefore
+indexed before a remote return arrives. Same-owner returns to queued slabs
+set the class density-reorder bit; they do not add another link. Normal refill
+inspects up to four queued slabs from `remote_poll_page`, or one complete
+shorter cycle, and advances that ID after every visit. Density reorder preserves
+the poll page. Discovery treats local availability and remote pending independently,
+so sparse policy cannot hide a remote return behind or within an older sparse
+slab. No queue entry is overwritten or rediscovered by an arena scan. The
+slab-reference array remains first and common allocation does not
+touch queue state.
 
 ```c
 count = local->cached_count;
@@ -859,11 +867,11 @@ equals TLS, generated bounded reciprocal/constant arithmetic finds the slot and
 sets the local bit. No atomic or payload access occurs. Debug validates the
 slab bound, exact object start, slot count, and that the bit was clear.
 
-The common return to the active slab changes its owner-local bitmap and reads
-the owner table to distinguish it from linked non-active state. A non-active
-full-to-partial return additionally prepends one compact link; later returns to
-that candidate set an ordinary owner-only reorder bit. No atomic, payload, or
-shared/global policy state is involved.
+The common return to `slab[class]` changes its owner-local bitmap and reads
+`nalloc_small_slabs` to distinguish it from queued state. A queued
+return additionally sets an ordinary owner-only reorder bit. Queue membership
+was established by the slab transition. No atomic, payload, or shared/global
+policy state is involved.
 
 ### 8.4 Remote free and drain
 
@@ -902,13 +910,15 @@ is pending remotely or has been acquire-merged locally. Only all local bits plus
 zero remote bits permit retirement. This does not make delayed duplicate free
 valid; the validating path reports duplicates before drain and overlap at drain.
 
-Remote returns to an older full slab are safe and final close consumes them,
-and continued allocation now discovers them through the bounded owner-only
-cursor described in
+Remote returns to an older full slab are safe and final close consumes them.
+Continued allocation discovers them through the exact owner-only circular queue
+described in
 [implementation/remote-polling.md](implementation/remote-polling.md). Normal
-refill polls one generated slab's page count; hard owner capacity permits one
-complete 4,096-page sweep. The cursor uses spare active-policy bits, so no
-second remote atomic or metadata growth was accepted.
+refill inspects up to four exact queued slabs from an independent advancing poll
+ID, or one complete shorter cycle; hard owner capacity permits one complete
+4,096-page-bounded queue pass. This adds no second remote atomic or metadata.
+New exhausted slabs append without resetting discovery, so allocation growth
+or density reorder cannot permanently hide an older returned slab.
 
 Many writers to one word can contend. Four words distribute atomic modification
 order but, when packed into the baseline remote line, do not distribute
@@ -969,20 +979,20 @@ sparse        below threshold; allocation disabled
 empty         all valid bits local, remote empty
 ```
 
-Refill density-orders the complete owner candidate chain and chooses the
+Refill density-orders the complete owner reuse queue and chooses the
 fullest dense partial. It then reuses an empty slab or creates a slab. Sparse candidates
 receive no new allocations so live objects can die naturally. An explicit
 policy flag may select the fullest known sparse candidate only after creation
 reports logical arena exhaustion:
 
 ```text
-new allocations -> dense active slabs
+new allocations -> dense allocation slabs
 sparse old slabs -> no new allocations -> eventually empty -> reclaim/cache
 ```
 
 The initial policy has no hysteresis field; categories are derived rather than
-stored. Full-to-partial transitions publish links and later candidate returns
-publish only a reorder bit. Per-class thresholds
+stored. Active transitions publish full slabs into the queue and later
+candidate returns publish only a reorder bit. Per-class thresholds
 and future hysteresis may vary by lifetime and memory pressure without changing
 the bitmap mechanism. Nonmoving policy cannot repair one immortal survivor;
 metrics must expose that honestly.
@@ -1949,7 +1959,7 @@ nalloc_allocation_try_large_statistics_snapshot(runtime,
 ```
 
 The 24-byte context contains three immutable pointers and adds no allocator
-state. Trusted allocation maps policy once and inlines the small-slab-active hit;
+state. Trusted allocation maps policy once and inlines the small-slabs hit;
 the distinct small cached-slot and variable-page fast paths converge on one
 out-of-line exhaustion dispatcher. That dispatcher performs one regime
 dispatch: small consumes the already-selected class directly, while non-small
@@ -2108,7 +2118,7 @@ Checked 2026-08-24 against jemalloc `dev`
 | Topic | nalloc | jemalloc | Google TCMalloc |
 |---|---|---|---|
 | Small organization | Stable thread-owned class slab/local bitmap | Arena bins/slabs plus thread caches | Size classes, default per-CPU front end, transfer/central caches and spans |
-| Fast cache | One active slab ID/class; no object-pointer array | Per-thread cache-bin pointer stacks | Per-CPU pointer arrays via rseq; legacy per-thread freelists |
+| Fast cache | One `slab[class]` ID; no object-pointer array | Per-thread cache-bin pointer stacks | Per-CPU pointer arrays via rseq; legacy per-thread freelists |
 | Free state | External local plus isolated atomic remote bitmap | External slab bitmap in `slab_data_t`/`edata_t` | Span bitmap for bounded counts; otherwise compressed indices in free objects |
 | Payload metadata | Forbidden, including freed slots | Slab/extent data and tcache stacks external; normal free need not create payload nodes | Some central Span freelists write free-object storage; front end is external |
 | Pointer lookup | Fixed-window arithmetic to 8-byte descriptor | `emap`/rtree for unsized free | Compile-time pages plus 2/3-level radix pagemap to Span |

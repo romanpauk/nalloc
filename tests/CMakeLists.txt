@@ -5,7 +5,7 @@ add_executable(
   abandoned_set_test.cpp
   allocation_runtime_test.cpp
   allocation_policy_test.cpp
-  small_slab_active_test.cpp
+  small_slabs_test.cpp
   base_test.cpp
   bitmap_test.cpp
   chunk_claim_test.cpp

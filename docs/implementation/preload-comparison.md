@@ -1,7 +1,7 @@
 # Preload allocator comparison harness
 
 Status: implemented workload and process-isolated comparison driver; broad
-Release measurements remain to be recorded, 2026-08-29
+Release measurements remain to be recorded, updated 2026-08-30
 
 ## Change contract
 
@@ -58,6 +58,11 @@ Common-path atomics, locks, OS calls, and payload accesses:
 - Configuration parsing, size-list expansion, churn-index construction,
   `pthread_create`, per-worker registration/preparation, warmup, RSS sampling,
   and fault snapshots are outside the timed interval.
+- The pre-interval RSS read precedes its `getrusage` snapshot, while the
+  post-interval `getrusage` snapshot precedes its RSS read. Clock/vDSO state is
+  touched before the first fault snapshot. Concurrent workers remain parked at
+  a final barrier until both the end timestamp and post-interval fault snapshot
+  are complete, so thread-exit cleanup cannot enter the measured fault delta.
 - Local FIFO/LIFO loops contain only the configured malloc calls, a null check,
   prepared pointer stores/checksum work, and free calls. Touch variants also
   write one byte in every OS page spanned by the requested payload.
@@ -246,3 +251,11 @@ and one-slot slabs and led to the wider generated capacity policy in
 not explained by that local-only result and remains the next focused hot-path
 comparison. Raw commands and all samples are in
 [`2026-08-29-preload-bounded-diagnostic-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-preload-bounded-diagnostic-wsl2-aarch64.txt).
+
+The corrected snapshot/barrier ordering was also used for the accepted focused
+64-byte remote-return result. Five interleaved two-million-pair samples gave
+medians of 13.794 ns for nalloc, 83.752 ns for jemalloc, 191.849 ns for the
+system allocator, and 216.220 ns for mimalloc. Every nalloc sample reported zero
+timed faults and flat timed RSS. This workload-specific WSL2 result, its broad
+run variation, and raw RSS values are recorded in
+[`2026-08-30-small-remote-poll-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-remote-poll-wsl2-aarch64.txt).

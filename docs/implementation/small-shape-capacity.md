@@ -13,7 +13,7 @@ Mechanism and policy owner:
   records. This change removes its per-page score penalty.
 - Process bootstrap owns density policy and now permits the existing sparse-
   candidate fallback only after slab creation reports no capacity. The slab,
-  bitmap, active-reference, refill, VM, and reclamation mechanisms are
+  bitmap, slab-reference, refill, VM, and reclamation mechanisms are
   unchanged.
 - The hard mechanism ceilings remain 32 native pages, 128 KiB, and 256 slots
   per slab. Equal-score candidates continue to select the smaller page count.
@@ -41,7 +41,7 @@ Common-path atomics, locks, OS calls, and payload accesses:
 
 - The repeated malloc and free instructions are unchanged. The policy adds no
   branch, atomic, lock, OS call, lookup, or payload access.
-- A transition prepares more reusable slots before publishing the active slab.
+- A transition prepares more reusable slots before publishing `slab[class]`.
   It still performs one bounded page-range reservation, one payload commit,
   initialization of external bitmap state, and descriptor publication.
 - Local allocation and return remain non-atomic. Remote return remains one
@@ -58,7 +58,7 @@ Worst-case time and metadata/code-size budget:
   configure time. Runtime lookup remains O(1).
 - A refill may reserve and commit at most 32 pages, and bounded remote polling
   may inspect at most 32 descriptors. Both were already structural ceilings.
-- Hard-capacity sparse selection uses the existing bounded candidate-chain
+- Hard-capacity sparse selection uses the existing bounded reuse-queue
   reorder and O(1) head selection. It adds no independently growing dimension
   or scan to the transition.
 - Release `libnalloc.so` remains `.text` 97,244 bytes, `.tbss` 480 bytes, and
@@ -165,7 +165,7 @@ them. Fewer, denser slabs also reduce external control records and descriptor
 transition frequency for the same live batch.
 
 Windows `MEM_COMMIT` charges the complete prepared range even before payload is
-resident. The worst one-active-slab-per-class charge grows by 2,809,856 bytes
+resident. The worst one-slab-per-class charge grows by 2,809,856 bytes
 per thread. This is accepted provisionally because allocation speed is the
 first priority and the 128-KiB per-slab and eight-chunk owner ceilings already
 bound the policy. A native Windows working-set/commit-charge comparison is a

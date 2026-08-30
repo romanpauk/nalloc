@@ -120,12 +120,12 @@ ownership and preparation of accessible registry pages are now connected by a
 guarded production node pool with failure cleanup. Production owner-domain
 registration and nonblocking final slot reuse remove the last fixture boundary
 before Phase 3. Phase 3 now has guarded local/remote slab-record mapping and an
-owner-local slab lifecycle for every generated C40 class. Its 336-byte C40
-active/candidate table, selected-slab reuse, transactional refill,
-active/known-empty retirement, derived full/dense/sparse/empty categories,
-complete transition-maintained candidate chains, density reorder, direct cold
-unlink, and randomized density model are implemented. The explicit-context
-small-runtime engine now composes that table with the owner domain, bounded
+owner-local slab lifecycle for every generated C40 class. Its 336-byte
+`nalloc_small_slabs` record, slab reuse, transactional refill, known-empty
+retirement, derived full/dense/sparse/empty categories, complete
+transition-maintained circular reuse queues, density reorder,
+direct cold unlink, and randomized density model are implemented. The explicit-context
+small-runtime engine now composes those slabs with the owner domain, bounded
 chunk refill, generic local-free routing, and
 complete close in a then-exact 432-byte owner-thread state. The retired
 fixed-slot large table temporarily grew that historical state to 736
@@ -135,7 +135,7 @@ deliberately deferred to Phase 7 so validation executables could not interpose
 themselves; the constrained Phase 7 target remains isolated below.
 The first Phase 4 checkpoint now routes cross-owner slab frees through the
 immutable descriptor to one release RMW in the isolated remote bitmap. The
-owner acquire-drains the active slab only after local exhaustion, and final
+owner acquire-drains `slab[class]` only after local exhaustion, and final
 close drains every described slab. Four-thread integrated fan-in, the existing
 OR/exchange race model, Release assembly, and footprint evidence are recorded.
 Bounded owner-side polling now discovers older full slabs during continued
@@ -172,7 +172,7 @@ growth above an exact retained prefix, publishes descriptors/head last, applies
 complete-subrange huge-page preference once per physical-prefix growth, and
 performs metadata-only free from any thread. A 32-byte immutable allocation
 runtime now composes the generated policy with all three regime contexts. Its
-trusted hot entry maps once and inlines small-slab-active allocation; arithmetic free
+trusted hot entry maps once and inlines small-slabs allocation; arithmetic free
 dispatch and validating usable-size lookup access only external metadata. Validating
 multiplication/zeroing and metadata-derived `realloc` now provide retained-zero,
 in-capacity, moving-content, and failure-preservation semantics without headers.
@@ -464,15 +464,18 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 ### Deliverables
 
 - Generated slab-shape table and direct owner-local shadow.
-- Thread state with owner token, one active page ID/class, one candidate-chain
-  head per class, and a packed reorder/cursor word. The 336-byte policy table is
-  first in the exact 424-byte pointer-free owner-thread state. Forty-one biased
-  active references make zero-filled TLS and the non-small sentinel exhausted
+- Thread state with owner token, one `slab[class]` reference, one circular
+  reuse-queue tail per class, and a C40 reorder word. The 336-byte
+  `nalloc_small_slabs` record is first in the exact 448-byte pointer-free
+  owner-thread state.
+  Forty-one biased
+  slab references make zero-filled TLS and the non-small sentinel exhausted
   without a lifecycle branch on the attempted consume path.
-- Slab create/publish, local allocate/free, selected-slab refill, and active
+- Slab create/publish, local allocate/free, refill, and
   empty reuse are implemented.
-- Owner-local dense/full/sparse/empty categories, complete compact-ID candidate
-  chains, density reorder, and direct retirement unlink are implemented without
+- Owner-local dense/full/sparse/empty categories, complete circular compact-ID
+  reuse queues, density reorder, and direct retirement unlink are
+  implemented without
   per-slab category fields or allocation-policy reconstruction scans.
 - Explicit-context small allocation/free engine; unsupported regimes fail
   clearly. Normal-signature prefixed symbols and TLS bootstrap remain Phase 7.
@@ -489,23 +492,23 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
 
 ### Gates
 
-- Active allocation/local free contain no atomic, lock, global write, or payload
+- Local slab allocation/free contain no atomic, lock, global write, or payload
   bookkeeping access.
-- The future TLS object can use the implemented layout directly: the 160-byte
-  active array remains first, followed by the measured 160-byte candidate-head
-  array, eight-byte reorder/cursor word, 80-byte owner domain, and eight-byte
-  claim/state tail.
+- The TLS object uses the implemented layout directly: the 164-byte biased
+  slab-reference array remains first, followed by the 160-byte reuse-tail array,
+  eight-byte reorder word, 20-byte variable-page state, 80-byte owner domain,
+  and bounded claim/lifecycle tail.
 - No per-object pointer cache.
 - Fast-path code fits the Phase 0A budget.
 
 ## 7. Phase 4: remote free and thread lifecycle
 
 Progress: cache-line-isolated multiword remote records, one-release-RMW routing,
-validating duplicate/overlap diagnostics, active-exhaustion acquire drain, and
+validating duplicate/overlap diagnostics, exhaustion-triggered acquire drain, and
 bounded final-close drain are implemented in
 [implementation/small-slab-remote.md](implementation/small-slab-remote.md).
 The implementation adds no metadata bytes and preserves the local fast path.
-Bounded one-RMW-preserving discovery for older full slabs is implemented in
+Exact one-RMW-preserving discovery for older full slabs is implemented in
 [implementation/remote-polling.md](implementation/remote-polling.md).
 Stable-owner, empty-only abandoned slab reclamation is implemented in
 [implementation/abandoned-slab.md](implementation/abandoned-slab.md). All
@@ -834,16 +837,17 @@ gates before general interposition. The contract and evidence are in
 The first measured fast-path pass is complete: public free reuses its derived
 page and loaded descriptor, while the one public malloc path inlines trusted
 dispatch and retains out-of-line refill/regime work. The subsequent compact
-owner-local candidate chain is also complete. Every full-to-partial transition
-adds its compact ID, later occupancy changes request density reorder of only
-that complete chain, and retirement unlinks directly. It uses four bytes of
+owner-local reuse queue is also complete. Every exhausted allocation slab is
+appended before any remote return can arrive; later occupancy changes request
+density reorder of only that complete circular queue, and retirement unlinks
+directly. It uses four bytes of
 existing external local-record padding and no additional TLS/mapped metadata;
-allocation policy no longer reconstructs candidates by scanning an owner
+allocation policy no longer reconstructs reuse membership by scanning an owner
 arena. The severe 4--32-KiB repeated-refill scan cliff is removed. A subsequent
 24-byte prepared TLS return lane removes repeated descriptor/class/owner
 discovery for recent slabs, while an out-of-line consumer of the already-
 published dense page descriptor handles older slabs without a TLS search. The
-current allocation epoch adds 41 biased zero-is-exhausted active references and
+allocation adds 41 biased zero-is-exhausted slab references and
 uses the remaining owner-local record bytes as a 23-slot cache. The
 ordinary attempt therefore runs before registration/state testing; zero or
 prepared exhaustion enters the exact out-of-line transition. Current 64-byte
@@ -865,13 +869,18 @@ charge, multithread local/remote, and broader randomized workloads remain
 gates. See
 [implementation/small-shape-capacity.md](implementation/small-shape-capacity.md).
 
-The upper-small remote transition now drains and consumes the already
-published active slab before general policy, while non-active polling advances
-over validated immutable slab spans instead of inspecting each interior page.
-An exact 32-KiB producer/consumer A/B falls from 252.264 to 129.754 ns/pair;
-the current same-session allocator matrix records 112.462 ns/pair for nalloc
-and 227.679 for jemalloc. Public `malloc`/`free`, TLS, `.bss`, and remote-writer
-cost are unchanged; the two cold mechanisms add 576 bytes of DSO `.text`. See
+The remote transition drains and consumes `slab[class]` before general policy.
+For queued slabs, the exact reuse queue replaces the arena cursor and
+immutable-span scanning: normal refill advances `remote_poll_page` through at
+most four queued slabs, independently observes local availability
+and remote pending, and
+creates only after no reusable state is found. Five optimized two-million-pair
+64-byte producer/consumer samples have a 13.794-ns/pair median, zero timed page
+faults, and flat timed RSS; the same interleaved workload records 83.752 ns for
+jemalloc. This remains a targeted WSL2 result, not an allocator-wide ranking.
+Public hot paths, TLS, `.bss`, and remote-writer cost are unchanged. The final
+independent poll representation reduces the DSO by 544 `.text` bytes relative
+to the pre-change baseline. See
 [implementation/remote-polling.md](implementation/remote-polling.md).
 
 The current code-size checkpoint preserves the distinct small and variable-page
@@ -1031,7 +1040,7 @@ flags, allocator revision, affinity, page size, and THP state.
     per-allocation run head and guarded resolver were removed.
 12. **Local slab:** guarded C40 slab records, create/publish, owner-local
     allocation/free, payload commitment, empty retirement, compact
-    active/candidate policy state, complete candidate chains, density reorder,
+    `slab[class]`/reuse policy state, complete circular reuse queues, density reorder,
     direct cold unlink, and randomized model stress are complete. The exact
     then-432-byte pointer-free thread state, immutable runtime context, automatic
     bounded chunk refill, arithmetic local-free
@@ -1046,17 +1055,15 @@ flags, allocator revision, affinity, page size, and THP state.
     nonzero-range abandoned discovery are also complete. The guarded node pool
     prepares its complete range before publishing direct scanning, and compact
     owner-domain registration/final close now consume it without fixtures.
-14. **Active remote return:** immutable descriptor routing, one release bitmap
-    RMW, exhaustion-triggered owner drain, routed small-runtime free, bounded
-    non-active polling, direct active drain-and-consume, immutable slab-span
-    cursor advancement, and final close drain are implemented without new
-    persistent metadata. Stable-domain abandonment, range-aware one-winner
+14. **Remote return:** immutable descriptor routing, one release bitmap
+    RMW, exhaustion-triggered owner drain, routed small-runtime free, exact
+    circular-queue discovery, direct slab drain-and-consume, and final close
+    drain are implemented without new persistent metadata. Stable-domain
+    abandonment, range-aware one-winner
     reaping, live reabandonment, exact-empty slab/chunk retirement, final remote
     return progress, and resumable close use an 88-byte caller-owned cold
-    handle without growing the then-416-byte owner state; the later biased
-    active-reference entry contract grows it to 424 bytes, and the medium
-    active cursor grew it to 432 bytes; the current 20-byte large active
-    record grows the composed owner state to 456 bytes.
+    handle without growing owner state. The current unified variable-page
+    composition and biased-reference entry contract use 448 bytes per owner.
 15. **Medium and regime policy:** variable 9..256-page owner-local slot ranges,
     retained payload state, one-OR remote return/drain, abandoned
     reconciliation, and generated size/alignment routing are complete. The measured 32-KiB small
@@ -1103,7 +1110,7 @@ remain non-interposing unless a child is explicitly launched with
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
 | Large threshold | 1 MiB provisional default; 256 KiB retained for variable-slot comparison | Phase 7 remeasurement |
-| Candidate heads | one 32-bit ID/class plus 64-bit reorder/cursor word | Phase 4 polling complete |
+| Candidate queues | one 32-bit tail/class plus 64-bit C40 reorder word | Phase 4 exact discovery complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |
 | Density thresholds | unset per-class policy | Phase 6 |

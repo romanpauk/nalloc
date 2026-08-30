@@ -43,15 +43,15 @@ typedef struct {
  * record naturally exhausted before thread registration. */
 typedef struct {
   nalloc_slab_cursor cursor;
-  nalloc_active_ref container;
-  nalloc_active_ref candidate_head;
+  nalloc_slab_ref container;
+  nalloc_slab_ref candidate_head;
   uint32_t live_count;
 } nalloc_large_active;
 
 /* Cold owner-only state stored in one otherwise unused external local record.
  * Remote writers never select or modify this cache line. */
 typedef struct {
-  NALLOC_ALIGNAS(64) nalloc_active_ref next_candidate;
+  NALLOC_ALIGNAS(64) nalloc_slab_ref next_candidate;
   uint32_t live_count;
   uint32_t generation;
   uint8_t linked;
@@ -100,7 +100,7 @@ nalloc_large_active_is_canonical(const nalloc_large_runtime *runtime,
 static NALLOC_ALWAYS_INLINE bool nalloc_large_allocate_active(
     const nalloc_large_runtime *runtime, nalloc_large_active *active,
     uint32_t page_count, size_t size, size_t alignment, uintptr_t *address) {
-  if (!NALLOC_LIKELY(!nalloc_active_ref_is_exhausted(active->container))) {
+  if (!NALLOC_LIKELY(!nalloc_slab_ref_is_exhausted(active->container))) {
     return false;
   }
   const uintptr_t next_address = nalloc_geometry_page_address(
@@ -143,9 +143,8 @@ static inline void nalloc_large_deallocate_described(
   const nalloc_slab_head *const head = nalloc_slab_head_record(layout, control);
   const uint16_t start_slot = nalloc_geometry_page_in_chunk(page).value;
   if (nalloc_owner_token_equal(head->owner, current_owner)) {
-    if (!nalloc_active_ref_is_exhausted(active->container)) {
-      const nalloc_page_id container =
-          nalloc_active_ref_page(active->container);
+    if (!nalloc_slab_ref_is_exhausted(active->container)) {
+      const nalloc_page_id container = nalloc_slab_ref_page(active->container);
       const uint32_t consumed_pages =
           active->cursor.next_slot.value - container.value;
       const uint32_t container_pages =
