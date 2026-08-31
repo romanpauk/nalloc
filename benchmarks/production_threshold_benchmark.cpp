@@ -61,8 +61,18 @@ public:
       density_[value] = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U),
                          false, 0U};
     }
-    small_runtime_ = {&layout_,        &node_pool_, backend_, density_.data(),
-                      &large_runtime_, 1U,          0U};
+    nalloc_node_pool_components node{};
+    if (!nalloc_node_pool_resolve(&node_pool_, &layout_, &node)) {
+      return;
+    }
+    small_runtime_ = {&layout_,
+                      &node_pool_,
+                      node.maintenance,
+                      backend_,
+                      density_.data(),
+                      &large_runtime_,
+                      1U,
+                      0U};
     large_runtime_ = {&layout_, &large_pool_, backend_};
     allocation_runtime_ = {&small_runtime_, &large_runtime_, policy_};
     ready_ = nalloc_thread_initialize(&owner_) &&

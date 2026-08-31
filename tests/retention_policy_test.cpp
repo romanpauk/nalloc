@@ -190,6 +190,11 @@ TEST(RetentionPolicy, UsesCompactCallerOwnedValuesAndRejectsInvalidLimits) {
   EXPECT_FALSE(nalloc_retention_policy_is_canonical(&inverted_run));
   EXPECT_FALSE(nalloc_retention_policy_is_canonical(&excess_limit));
   EXPECT_FALSE(nalloc_retention_policy_is_canonical(&excess_runs));
+
+  std::uint16_t retained_pages = 17U;
+  EXPECT_FALSE(
+      nalloc_retention_owner_retained_pages(nullptr, nullptr, &retained_pages));
+  EXPECT_EQ(retained_pages, 17U);
 }
 
 TEST_F(RetentionPolicyPlatform, PrefersWholeRetainedChunkBeforeEarlierRun) {
@@ -200,6 +205,10 @@ TEST_F(RetentionPolicyPlatform, PrefersWholeRetainedChunkBeforeEarlierRun) {
   const nalloc_page_id whole = chunk_first(whole_chunk);
   ASSERT_TRUE(retain(partial, 32U));
   ASSERT_TRUE(retain(whole, NALLOC_CHUNK_PAGES));
+  std::uint16_t retained_pages = 0U;
+  ASSERT_TRUE(nalloc_retention_owner_retained_pages(&arena_, &layout_,
+                                                    &retained_pages));
+  EXPECT_EQ(retained_pages, NALLOC_CHUNK_PAGES + 32U);
   const std::uintptr_t whole_payload =
       nalloc_geometry_page_address(&layout_.geometry, whole);
   ASSERT_EQ(nalloc_vm_protect(backend_, whole_payload,

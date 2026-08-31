@@ -221,6 +221,33 @@ TEST(LargePool, ClaimsAcrossGroupsAndReleasesExactAnchors) {
   EXPECT_EQ(nalloc_large_pool_release(&backend, &pool), NALLOC_VM_OK);
 }
 
+TEST(LargePool, ClaimsOneExactGroupExtentWithoutScanning) {
+  LargePoolStorage storage;
+  LargePoolVm vm{&storage};
+  const nalloc_vm_backend backend = large_pool_backend(vm);
+  const nalloc_geometry_layout layout = large_pool_layout(NALLOC_GEOMETRY_G1);
+  nalloc_large_pool pool{};
+  ASSERT_EQ(nalloc_large_pool_bootstrap(&backend, &layout, &pool).outcome,
+            NALLOC_LARGE_POOL_BOOTSTRAP_READY);
+
+  const auto zone = nalloc_large_zone_id_make(0U);
+  const auto group = nalloc_large_group_id_make(1U);
+  const auto extent = nalloc_extent_id_make(0U);
+  nalloc_page_id anchor = nalloc_page_id_invalid();
+  ASSERT_TRUE(
+      nalloc_large_pool_try_claim_extent(&pool, zone, group, extent, &anchor));
+  const auto &span =
+      nalloc_large_partition_zone_spans[NALLOC_GEOMETRY_G1][zone.value];
+  const auto &record = nalloc_large_zone_records[zone.value];
+  EXPECT_EQ(anchor.value, (span.first_chunk + NALLOC_LARGE_ZONE_GROUP_CAPACITY *
+                                                  record.stride_chunks) *
+                              NALLOC_CHUNK_PAGES);
+  EXPECT_FALSE(
+      nalloc_large_pool_try_claim_extent(&pool, zone, group, extent, &anchor));
+  EXPECT_TRUE(nalloc_large_pool_try_release_extent(&pool, zone, group, anchor));
+  EXPECT_EQ(nalloc_large_pool_release(&backend, &pool), NALLOC_VM_OK);
+}
+
 TEST(LargePool, ExhaustsACompleteZoneWithoutDuplicateClaims) {
   LargePoolStorage storage;
   LargePoolVm vm{&storage};

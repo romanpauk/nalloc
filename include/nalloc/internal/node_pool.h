@@ -10,6 +10,7 @@
 #include "nalloc/internal/chunk_claim.h"
 #include "nalloc/internal/chunk_claim_directory.h"
 #include "nalloc/internal/geometry_bootstrap.h"
+#include "nalloc/internal/node_maintenance.h"
 #include "nalloc/internal/owner_registry.h"
 #include "nalloc/internal/registry_slot_pool.h"
 #include "nalloc/internal/vm.h"
@@ -23,8 +24,10 @@ extern "C" {
   (NALLOC_NODE_POOL_DIRECTORY_OFFSET + NALLOC_CHUNK_CLAIM_DIRECTORY_BYTES)
 #define NALLOC_NODE_POOL_SLOT_POOL_OFFSET                                      \
   (NALLOC_NODE_POOL_ABANDONED_OFFSET + NALLOC_ABANDONED_SET_RECORD_BYTES)
-#define NALLOC_NODE_POOL_GROUPS_OFFSET                                         \
+#define NALLOC_NODE_POOL_MAINTENANCE_OFFSET                                    \
   (NALLOC_NODE_POOL_SLOT_POOL_OFFSET + NALLOC_REGISTRY_SLOT_POOL_BYTES)
+#define NALLOC_NODE_POOL_GROUPS_OFFSET                                         \
+  (NALLOC_NODE_POOL_MAINTENANCE_OFFSET + NALLOC_NODE_MAINTENANCE_BYTES)
 #define NALLOC_NODE_POOL_HANDLE_BYTES ((size_t)UINT8_C(64))
 
 typedef uint8_t nalloc_node_pool_state;
@@ -71,6 +74,7 @@ typedef struct {
   nalloc_chunk_claim_directory *claim_directory;
   nalloc_abandoned_set *abandoned;
   nalloc_registry_slot_pool *slot_pool;
+  nalloc_node_maintenance *maintenance;
   nalloc_chunk_claim_group *claim_groups;
   nalloc_owner_registry_record *registry_records;
   uint32_t group_count;

@@ -43,7 +43,8 @@ typedef struct nalloc_large_zone_group {
   nalloc_large_zone_id zone;
   uint8_t word_count;
   uint16_t reserved;
-  uint8_t padding[16];
+  nalloc_atomic_slot_claim_summary searched;
+  uint8_t padding[12];
 } nalloc_large_zone_group;
 
 _Static_assert(sizeof(nalloc_large_zone_record) ==
@@ -64,6 +65,7 @@ typedef struct {
   uint32_t nonempty_word_mask;
   nalloc_large_zone_id zone;
   uint8_t word_count;
+  uint8_t searched;
 } nalloc_large_zone_snapshot;
 
 static inline const nalloc_large_zone_record *
@@ -140,6 +142,12 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_zone_group_initialize(
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_zone_group_try_claim(
     nalloc_large_zone_group *group, nalloc_extent_id start_extent,
     nalloc_extent_id *claimed_extent, nalloc_page_id *anchor_page);
+/* Exact acquire claim used by cold transactions that already chose an extent.
+ * A successful claim returns its deterministic chunk-aligned anchor. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_large_zone_group_try_claim_extent(nalloc_large_zone_group *group,
+                                         nalloc_extent_id extent,
+                                         nalloc_page_id *anchor_page);
 /* first_extent is already claimed by this transaction. Claims only its bounded
  * following prefix and stops at the first unavailable or group-end slot. */
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_zone_group_claim_following(

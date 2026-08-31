@@ -2,8 +2,9 @@
 
 Date: 2026-08-25
 
-Status: Phase 6 compact quiescent owner selection and checked runtime hook
-implemented; aggregate planner and automatic scheduling remain open
+Status: Phase 6 compact quiescent owner selection, checked runtime hook, and
+aggregate planner and bounded coordinator implemented; automatic invocation
+and default scheduling remain open
 
 ## Boundary
 
@@ -135,11 +136,20 @@ delay, eight-cycle churn, and delayed huge-page collapse are now measured in
 ceiling is measured in
 [retention-ceiling.md](../experiments/retention-ceiling.md): every retained
 chunk preserves exactly 2 MiB and saves one refill fault. A process-wide trigger
-must remain nonblocking for allocator threads, and large retained-prefix shrink
-remains a separate shared-head transaction.
+must remain nonblocking for allocator threads. Large retained-prefix shrink now
+has a separate exact shared-head transaction and bounded scan policy; aggregate
+scheduling still remains outside this owner policy. See
+[large-retention.md](large-retention.md).
 
 The safe mapping-scoped reclamation consequences are now measured in
 [targeted-pageout.md](../experiments/targeted-pageout.md). The stateless
 aggregate apportionment and no-wait coordination contract are frozen in
-[node-retention-budget.md](node-retention-budget.md); implement its pure planner
-before adding a shared maintenance signal or OS adapter.
+[node-retention-budget.md](node-retention-budget.md); its pure planner now
+apportions ordinary owners and the shared medium/large pool exactly once. A
+generation-tagged maintenance signal and bounded coordinator are implemented.
+The experiment-only cgroup-v2 input boundary is in
+[cgroup-pressure.md](../experiments/cgroup-pressure.md). Its first bounded
+phase-change run proves that stale retained pages can cross `memory.high` and
+that explicit exact purge removes the event. Complete transition cost,
+hysteresis, reuse/refault protection, and the production OS adapter remain
+separate later slices.

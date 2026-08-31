@@ -201,6 +201,21 @@ TEST_F(LargeDescriptor, PreparesAndTransitionsTheOneGiBCeiling) {
       &layout_, anchor, NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX, live));
   EXPECT_EQ(nalloc_page_descriptor_kind(at(anchor.value)),
             NALLOC_PAGE_KIND_UNUSED);
+  for (std::uint32_t page = 0U; page < NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX;
+       ++page) {
+    at(anchor.value + page) = nalloc_page_descriptor_retained();
+  }
+  ASSERT_TRUE(nalloc_large_descriptor_try_free_prefix(
+      &layout_, anchor, NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX,
+      NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX));
+  ASSERT_TRUE(nalloc_large_descriptor_finish_decommit(
+      &layout_, anchor, NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX,
+      NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX));
+  EXPECT_EQ(nalloc_page_descriptor_kind(at(anchor.value)),
+            NALLOC_PAGE_KIND_UNUSED);
+  EXPECT_EQ(nalloc_page_descriptor_kind(
+                at(anchor.value + NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX - 1U)),
+            NALLOC_PAGE_KIND_UNUSED);
 }
 
 TEST_F(LargeDescriptor, FailedLaterPreparationNeverMutatesDescriptors) {
@@ -282,6 +297,38 @@ TEST_F(LargeDescriptor, ValidatesAnExactRetainedPhysicalPrefix) {
   EXPECT_FALSE(nalloc_large_descriptor_try_free_prefix(
       &layout_, anchor, requested_pages,
       NALLOC_LARGE_DESCRIPTOR_PAGE_COUNT_MAX + 1U));
+}
+
+TEST_F(LargeDescriptor, CompletesOrAbortsOneValidatedDecommitPrefix) {
+  constexpr std::uint32_t extent_pages = NALLOC_CHUNK_PAGES + 7U;
+  constexpr std::uint32_t retained_pages = NALLOC_CHUNK_PAGES - 3U;
+  configure(extent_pages);
+  const nalloc_page_id anchor = nalloc_page_id_make(NALLOC_CHUNK_PAGES);
+  for (std::uint32_t page = 0U; page < retained_pages; ++page) {
+    at(anchor.value + page) = nalloc_page_descriptor_retained();
+  }
+  ASSERT_TRUE(nalloc_large_descriptor_try_free_prefix(
+      &layout_, anchor, extent_pages, retained_pages));
+  ASSERT_TRUE(nalloc_large_descriptor_finish_decommit(
+      &layout_, anchor, extent_pages, retained_pages));
+  for (std::uint32_t page = 0U; page < extent_pages; ++page) {
+    EXPECT_EQ(nalloc_page_descriptor_kind(at(anchor.value + page)),
+              NALLOC_PAGE_KIND_UNUSED);
+  }
+
+  for (std::uint32_t page = 0U; page < retained_pages; ++page) {
+    at(anchor.value + page) = nalloc_page_descriptor_retained();
+  }
+  ASSERT_TRUE(nalloc_large_descriptor_try_free_prefix(
+      &layout_, anchor, extent_pages, retained_pages));
+  ASSERT_TRUE(nalloc_large_descriptor_abort_decommit(
+      &layout_, anchor, extent_pages, retained_pages));
+  for (std::uint32_t page = 0U; page < extent_pages; ++page) {
+    EXPECT_EQ(nalloc_page_descriptor_kind(at(anchor.value + page)),
+              NALLOC_PAGE_KIND_QUARANTINED);
+  }
+  EXPECT_FALSE(nalloc_large_descriptor_finish_decommit(&layout_, anchor,
+                                                       extent_pages, 0U));
 }
 
 TEST_F(LargeDescriptor, RejectsInvalidRangesDescriptorsAndOutputs) {

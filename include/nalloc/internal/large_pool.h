@@ -137,6 +137,12 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_pool_try_claim(
     nalloc_large_group_id *claimed_group, nalloc_extent_id *claimed_extent,
     nalloc_page_id *anchor_page);
 
+/* O(1) exact counterpart to the bounded scan above. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_pool_try_claim_extent(
+    nalloc_large_pool *pool, nalloc_large_zone_id zone,
+    nalloc_large_group_id group, nalloc_extent_id extent,
+    nalloc_page_id *anchor_page);
+
 /* Descriptor/head retirement must happen before this release publication. */
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_pool_try_release_extent(
     nalloc_large_pool *pool, nalloc_large_zone_id zone,

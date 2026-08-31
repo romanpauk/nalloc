@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: initial production mechanism and conservative slab, medium, and large
-policies implemented; immediate and delayed sparse-hole lifecycles measured,
-adaptive policy remains
+Status: production mechanism, strict ordinary-chunk eligibility, and
+exhaustion-conditioned variable-container policy implemented; immediate and
+delayed sparse-hole lifecycles measured
 
 ## Decision
 
@@ -15,7 +15,7 @@ chunk is exactly 2 MiB, matching the huge-page size reported by the measured
 Linux platform. Other page sizes and kernels use the queried sizes rather than
 assuming this equality.
 
-The first policy is deliberately strict:
+The ordinary-chunk policy has two deliberately strict eligibility points:
 
 ```text
 owner publishes the final slab or medium run in a chunk
@@ -24,13 +24,28 @@ owner publishes the final slab or medium run in a chunk
   -> select only complete huge pages inside the payload chunk
   -> issue best-effort PREFER advice
   -> record success once for this chunk ownership lifecycle
+
+small demand exhausts the first owner chunk and claims a later chunk
+  -> all 512 ordinary page bits are still free
+  -> commit the complete payload range without touching it
+  -> publish all 512 external descriptors RETAINED
+  -> issue best-effort PREFER advice before the first slab publication
+  -> record success once for this chunk ownership lifecycle
 ```
 
-This captures the high-confidence case where collapse can reduce TLB pressure
-without promoting holes or inaccessible pages. A partially used chunk, a final
-partial geometry chunk, a retained/free page, or a descriptor in transition is
-not eligible. Large extents separately advise every complete huge-aligned
-subrange after their requested prefix is committed.
+Both capture high-confidence cases where collapse can reduce TLB pressure
+without promoting holes or inaccessible pages. The second case has logical
+holes but no inaccessible virtual-page holes: every page is accessible and
+externally `RETAINED` before advice. A partially assigned chunk, a final
+partial geometry chunk, a mixed live/free chunk, or a descriptor in transition
+is not eligible. The initial owner small chunk remains sparse. Variable
+containers separately advise every complete
+huge-aligned subrange after commitment when their caller's cold policy requests
+it. Large-route containers request advice immediately. Medium-route containers
+use one 2-MiB geometry. The first receives best-effort `AVOID` advice so a
+sparse batch-1 container has an explicit base-page VMA; later medium containers
+receive `PREFER` advice. This keeps protection changes from merging the sparse
+VMA into dense ranges.
 
 Metadata, guard, control, and shadow regions are never promoted by this hook.
 They are intentionally sparse and independently protected; huge backing there
@@ -71,12 +86,19 @@ The 128-byte owner-local chunk bitmap reuses one padding byte for
 region. Only the chunk owner writes this byte. It is reset when a new ownership
 lifecycle initializes the bitmap.
 
-The common small-allocation bitmap path and local/remote free paths are
-unchanged: zero new atomics, locks, VM calls, or payload accesses. Slab creation
-and medium allocation call the cold policy hook only after descriptor
-publication. The ordinary not-full rejection is an O(1) owner-local summary
-check. At the first full candidate, eligibility performs one bounded scan of
-512 dense eight-byte descriptors, then at most one OS advice call. A successful
+The common small-allocation bitmap path, variable-slot consume path, and all
+local/remote free paths are unchanged: zero new atomics, locks, VM calls, or
+payload accesses. Slab creation calls the cold policy hook only after descriptor
+publication. A second-or-later small chunk may instead receive advice after its
+complete retained/free state is published and before slab creation. The caller
+selects that exhaustion-only policy; the page-arena mechanism does not apply it
+to the first chunk. Variable-container preparation receives one compact caller-owned
+backing policy (`DEFAULT`, `PREFER_HUGE`, or `AVOID_HUGE`) and records successful
+preference in the existing large-head flags. Avoid advice is best-effort and
+needs no persistent fact. The ordinary not-full rejection is an O(1)
+owner-local summary check. At the first full candidate, eligibility performs
+one bounded scan of 512 dense eight-byte descriptors, then at most one OS
+advice call. A successful
 advice is not repeated during that ownership lifecycle. A failed advice leaves
 the flag clear and may be retried after a later fill event; it never rolls back
 or fails the allocation that made the chunk eligible.
@@ -92,11 +114,13 @@ descriptor publication has already completed.
 GoogleTests cover checked interior arithmetic near unsigned boundaries,
 backend validation and injected failure, real Linux prefer/avoid calls, a
 fully committed descriptor chunk, protected payload proving metadata-only
-eligibility, once-only success, retry after failure, and integration through
-both final slab creation and a full-chunk medium allocation. The complete
-344-test development, ASan+UBSan, and TSan suites pass. Dependency-aware
+eligibility, once-only success, retry after failure, cold variable backing
+selection, and failed best-effort advice. The current complete development and
+ASan/UBSan suites pass 521/521 and 520/520 tests; a 12-test focused TSan set
+covers the handoff and existing remote-return/drain race. Dependency-aware
 clang-tidy, clang-format, dependency-free Release, and MinGW Windows x64
-cross-compilation also pass.
+cross-compilation also pass. Current commands and footprint are in
+[`2026-08-31-variable-small-handoff-acceptance-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-variable-small-handoff-acceptance-wsl2-aarch64.txt).
 
 Seven-repetition optimized WSL2 AArch64 medians are:
 
@@ -119,6 +143,16 @@ bytes. GCC and Clang assembly inspection confirms the existing small local
 allocate/free functions contain no branch or reference to huge-page advice.
 Raw commands and results are in
 [`benchmark-results/2026-08-25-huge-page-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-huge-page-wsl2-aarch64.txt).
+
+The 2026-08-31 dense-small policy uses the free/retained eligibility point to
+remove per-slab protection changes from the first-touch phase. In five Release
+processes the one-way 16-MiB small phase falls from 4,241 to 664 timed minor
+faults and from 5,909.604 to 2,381.951 ns/pair, while cleanup RSS remains about
+21.3 MiB. The measured host did not reduce this to one fault per 2-MiB chunk;
+successful advice remains a VMA policy request rather than proof of immediate
+THP backing. The first 32-KiB batch-one case remains unadvised and records zero
+timed faults. Raw results are in
+[`2026-08-31-small-dense-chunk-final-comparison-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-small-dense-chunk-final-comparison-wsl2-aarch64.txt).
 
 ## Sparse-hole workload
 
@@ -158,7 +192,8 @@ kernel reclamation.
 
 ## Remaining policy work
 
-The success bit records VMA policy, not current physical backing. Phase 6 still
+The success flags record huge-page preference, not current physical backing.
+Phase 6 still
 needs portable telemetry, collapse/split counters where available, broader
 delayed-collapse profiles, and end-to-end TLB measurements. Before advising
 less-than-full chunks, benchmarks must compare live density, collapse rate,
@@ -168,8 +203,10 @@ Reclamation policy should normally retain the preference for a dense chunk.
 When a chunk becomes persistently sparse and hole reclamation is worthwhile, a
 maintenance path may apply `AVOID` to a huge-aligned range before partial
 discard/decommit. That demotion must remain outside free and must be measured;
-the current allocator does not perform it. Large retained prefixes preserve a
-successful advice fact and do not repeat the syscall until they grow;
+the current allocator uses `AVOID` only when preparing the first sparse medium
+container; it does not yet demote an existing dense range. Large retained
+prefixes preserve a successful preference fact and do not repeat the syscall
+until they grow;
 uncommitted stride tails are never advised. Whole-huge-page discard, adaptive
 promotion thresholds, NUMA interaction, and explicit huge pages remain separate
 roadmap checkpoints.

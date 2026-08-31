@@ -24,12 +24,16 @@ add_executable(
   large_plane_test.cpp
   large_partition_test.cpp
   large_pool_test.cpp
+  large_retention_test.cpp
   large_runtime_test.cpp
   large_zone_test.cpp
   manifest_plane_test.cpp
   metadata_commit_test.cpp
   metadata_transaction_test.cpp
   node_pool_test.cpp
+  node_maintenance_test.cpp
+  node_reclamation_test.cpp
+  node_retention_test.cpp
   owned_chunk_manifest_test.cpp
   owner_domain_test.cpp
   owner_recovery_test.cpp
@@ -47,6 +51,7 @@ add_executable(
   slab_plane_test.cpp
   small_runtime_test.cpp
   bitmap_model_test.cpp
+  cgroup_pressure_model_test.cpp
   discard_model_test.cpp
   reciprocal_model_test.cpp
   size_class_test.cpp
@@ -67,6 +72,7 @@ target_link_libraries(
     nalloc_owner_registry_fixture
     nalloc_core
     nalloc_bitmap_experiment_model
+    nalloc_cgroup_pressure_experiment_model
     nalloc_discard_experiment_model
     nalloc_reciprocal_experiment_model
     nalloc_size_class_experiment_model

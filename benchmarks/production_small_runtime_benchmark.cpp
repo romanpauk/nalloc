@@ -29,7 +29,13 @@ public:
       density_[value] = {static_cast<std::uint16_t>((slots * 3U + 3U) / 4U),
                          false, 0U};
     }
-    runtime_ = {&layout_, &pool_, backend_, density_.data(), nullptr, 1U, 0U};
+    nalloc_node_pool_components node{};
+    if (!nalloc_node_pool_resolve(&pool_, &layout_, &node)) {
+      return;
+    }
+    runtime_ = {
+        &layout_, &pool_, node.maintenance, backend_, density_.data(), nullptr,
+        1U,       0U};
     std::uintptr_t address = 0U;
     size_ = nalloc_size_class_size(nalloc_size_class_record_for(size_class_));
     ready_ = nalloc_thread_initialize(&thread_) &&

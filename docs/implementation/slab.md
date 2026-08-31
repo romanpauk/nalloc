@@ -1,7 +1,7 @@
 # Slab mechanism
 
 Status: production small plus variable-slot medium and large adapters
-implemented; variable large includes owner LIFO rewind, 2026-08-28
+implemented; variable containers use owner-local FIFO reuse, 2026-08-31
 
 ## Decision
 
@@ -79,9 +79,9 @@ Input dimensions and production ceilings:
   9--256-page requests here, while the mechanism admits 1--512.
 - Large: 1--262,144 page slots in one generated-zone backing container. The
   default target is 16 MiB; a request may select a larger container through the
-  1-GiB public ceiling. One 20-byte owner state holds the active cursor,
-  active container, candidate head, and live estimate. A transition inspects at
-  most four inactive containers before preparing another.
+  1-GiB public ceiling. One 24-byte owner state holds the current cursor and
+  container, FIFO reuse-queue head and tail, and live estimate. A transition
+  inspects at most four queued containers before acquiring another.
 - One owner arena contains at most eight ordinary chunks. A medium transition
   scans at most eight groups, eight return words per group, and 512 dense
   descriptors per group. These are bounded phases, not nested independently
@@ -119,7 +119,7 @@ Worst-case time and metadata/code-size budget:
   one 64-byte remote line per governed chunk: 160 bytes per 2 MiB at 4 KiB
   pages, or about 0.0076%. It reuses the existing 128-byte page bitmap and
   dense eight-byte page descriptors.
-- TLS contains one eight-byte medium cursor and one 20-byte active large
+- TLS contains one eight-byte medium cursor and one 24-byte variable-container
   record. Each 512-page large segment adds one 32-byte immutable slab head, one
   64-byte owner line, and one 64-byte remote line; each container adds one
   isolated 64-byte owner-policy record. Large physical heads and dense

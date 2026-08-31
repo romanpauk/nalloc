@@ -2,8 +2,7 @@
 
 #include <stdatomic.h>
 
-static nalloc_large_zone_group
-    groups[NALLOC_TEST_LARGE_ZONE_GROUP_COUNT];
+static nalloc_large_zone_group groups[NALLOC_TEST_LARGE_ZONE_GROUP_COUNT];
 
 bool nalloc_test_large_zone_group_reset(uint32_t group_index,
                                         nalloc_large_zone_id zone,
@@ -14,11 +13,9 @@ bool nalloc_test_large_zone_group_reset(uint32_t group_index,
                                             first_chunk, extent_count);
 }
 
-nalloc_large_zone_group *
-nalloc_test_large_zone_group(uint32_t group_index) {
-  return group_index < NALLOC_TEST_LARGE_ZONE_GROUP_COUNT
-             ? &groups[group_index]
-             : NULL;
+nalloc_large_zone_group *nalloc_test_large_zone_group(uint32_t group_index) {
+  return group_index < NALLOC_TEST_LARGE_ZONE_GROUP_COUNT ? &groups[group_index]
+                                                          : NULL;
 }
 
 size_t nalloc_test_large_zone_group_size(void) {
@@ -55,5 +52,16 @@ bool nalloc_test_large_zone_summary_only_publish(uint32_t group_index,
   }
   (void)atomic_fetch_or_explicit(&group->nonempty_word_mask,
                                  UINT32_C(1) << word, memory_order_relaxed);
+  return true;
+}
+
+bool nalloc_test_large_zone_set_searched(uint32_t group_index,
+                                         uint32_t searched) {
+  nalloc_large_zone_group *const group =
+      nalloc_test_large_zone_group(group_index);
+  if (group == NULL) {
+    return false;
+  }
+  atomic_store_explicit(&group->searched, searched, memory_order_relaxed);
   return true;
 }

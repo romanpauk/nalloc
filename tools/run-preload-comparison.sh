@@ -223,12 +223,21 @@ declare -a cases=(
   'small-2k-touch-batch1|local-lifo-touch|2048|100000|1|1'
   'small-cutover-fifo|local-fifo|32768|50000|32|1'
   'small-cutover-touch-batch1|local-lifo-touch|32768|100000|1|1'
+  'medium-128k-batch1|local-lifo|131072|100000|1|1'
+  'medium-128k-fifo-batch512|local-fifo|131072|2048|512|1'
+  'medium-128k-touch-batch1|local-lifo-touch|131072|100000|1|1'
   'medium-mixed-fifo|local-fifo|36864,69632,135168,266240,528384,1048576|32768|12|1'
   'medium-mixed-touch|local-fifo-touch|36864,135168,528384|1024|12|1'
   'large-over-cutover-batch1|local-lifo|1048577|100000|1|1'
   'large-over-cutover-batch8|local-fifo|1048577|20000|8|1'
   'large-2m-batch4|local-fifo|2097152|20000|4|1'
   'large-2m-touch|local-lifo-touch|2097152|256|4|1'
+  'phase-change-small-to-small|phase-change-touch|32768,64|1|512|1'
+  'phase-change-small-to-medium|phase-change-touch|32768,131072|1|512|1'
+  'phase-change-medium-to-small|phase-change-touch|131072,32768|1|512|1'
+  'phase-change-medium-to-large|phase-change-touch|131072,2097152|1|32|1'
+  'phase-change-large-to-medium|phase-change-touch|2097152,131072|1|32|1'
+  'phase-cycle-medium-small|phase-cycle-touch|131072,32768|8|512|1'
   'mixed-lifetime-small|mixed-lifetime|64,256,2048,16384|50000|128|1'
   'mixed-lifetime-runs|mixed-lifetime|36864,69632,135168,266240|20000|32|1'
   'remote-small|remote-free|64|50000|256|2'
@@ -362,6 +371,8 @@ for row in "${cases[@]}"; do
       pairs_per_round=$((batch * threads))
     elif [[ $mode == mixed-lifetime ]]; then
       pairs_per_round=$((batch - (batch + 3) / 4))
+    elif [[ $mode == phase-cycle-touch ]]; then
+      pairs_per_round=$((batch * 2))
     fi
     rounds=$(((pair_budget + pairs_per_round - 1) / pairs_per_round))
   fi

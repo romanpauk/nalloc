@@ -129,6 +129,9 @@ TEST(LargeZone, UsesOneCacheLinePerIndependentClaimGroup) {
             0U);
   EXPECT_TRUE(nalloc_large_zone_group_atomics_are_lock_free(group));
   EXPECT_TRUE(nalloc_large_zone_group_is_canonical(group));
+  nalloc_large_zone_snapshot snapshot{};
+  ASSERT_TRUE(nalloc_large_zone_group_snapshot_read(group, &snapshot));
+  EXPECT_EQ(snapshot.searched, 0U);
 }
 
 TEST(LargeZone, ClaimsEveryBoundaryCountInCircularExtentOrder) {
@@ -172,8 +175,72 @@ TEST(LargeZone, ClaimsEveryBoundaryCountInCircularExtentOrder) {
     ASSERT_TRUE(nalloc_large_zone_group_snapshot_read(group, &snapshot));
     EXPECT_EQ(snapshot.available_count, count);
     EXPECT_EQ(snapshot.stride_chunks, stride);
+    EXPECT_EQ(snapshot.searched, 1U);
     EXPECT_TRUE(nalloc_large_zone_group_is_canonical(group));
   }
+}
+
+TEST(LargeZone, ExactClaimTouchesOnlyTheRequestedExtent) {
+  constexpr std::uint32_t fixture = 12U;
+  constexpr std::uint32_t first_chunk = 16384U;
+  constexpr std::uint16_t extent_count = 65U;
+  constexpr std::uint16_t selected = 64U;
+  const auto zone = nalloc_large_zone_id_make(8U);
+  const std::uint32_t stride =
+      nalloc_large_zone_record_for(zone)->stride_chunks;
+  ASSERT_TRUE(nalloc_test_large_zone_group_reset(
+      fixture, zone, nalloc_chunk_id_make(first_chunk), extent_count));
+  nalloc_large_zone_group *const group = nalloc_test_large_zone_group(fixture);
+  auto anchor = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_large_zone_group_try_claim_extent(
+      group, nalloc_extent_id_make(selected), &anchor));
+  EXPECT_EQ(anchor.value,
+            (first_chunk + selected * stride) * NALLOC_CHUNK_PAGES);
+  EXPECT_FALSE(nalloc_large_zone_group_try_claim_extent(
+      group, nalloc_extent_id_make(selected), &anchor));
+
+  auto claimed = nalloc_extent_id_invalid();
+  ASSERT_TRUE(nalloc_large_zone_group_try_claim(
+      group, nalloc_extent_id_make(selected), &claimed, &anchor));
+  EXPECT_EQ(claimed.value, 0U);
+  EXPECT_TRUE(nalloc_large_zone_try_group_release(
+      group, nalloc_page_id_make(first_chunk * NALLOC_CHUNK_PAGES)));
+  EXPECT_TRUE(nalloc_large_zone_try_group_release(
+      group, nalloc_page_id_make((first_chunk + selected * stride) *
+                                 NALLOC_CHUNK_PAGES)));
+}
+
+TEST(LargeZone, ExactlyOneConcurrentExactClaimWins) {
+  constexpr std::uint32_t fixture = 13U;
+  constexpr std::size_t thread_count = 16U;
+  constexpr std::uint32_t first_chunk = 18432U;
+  const auto zone = nalloc_large_zone_id_make(0U);
+  ASSERT_TRUE(nalloc_test_large_zone_group_reset(
+      fixture, zone, nalloc_chunk_id_make(first_chunk), 1U));
+  nalloc_large_zone_group *const group = nalloc_test_large_zone_group(fixture);
+  std::array<std::atomic_bool, thread_count> won{};
+  std::array<std::thread, thread_count> threads;
+  for (std::size_t thread = 0U; thread < thread_count; ++thread) {
+    threads[thread] = std::thread([&, thread] {
+      auto anchor = nalloc_page_id_invalid();
+      const bool acquired = nalloc_large_zone_group_try_claim_extent(
+          group, nalloc_extent_id_make(0U), &anchor);
+      won[thread].store(acquired, std::memory_order_relaxed);
+      if (acquired) {
+        EXPECT_EQ(anchor.value, first_chunk * NALLOC_CHUNK_PAGES);
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+  std::size_t winners = 0U;
+  for (const auto &acquired : won) {
+    winners += acquired.load(std::memory_order_relaxed) ? 1U : 0U;
+  }
+  EXPECT_EQ(winners, 1U);
+  EXPECT_TRUE(nalloc_large_zone_try_group_release(
+      group, nalloc_page_id_make(first_chunk * NALLOC_CHUNK_PAGES)));
 }
 
 TEST(LargeZone, ClaimAndAnchorArithmeticMatchIndependentRandomModel) {
@@ -350,6 +417,9 @@ TEST(LargeZone, RejectsInvalidTableGeometryAndClaims) {
       group, nalloc_page_id_make(1024U * NALLOC_CHUNK_PAGES + 1U), &extent));
   EXPECT_FALSE(nalloc_large_zone_try_group_release(
       group, nalloc_page_id_make((1024U + 1U) * NALLOC_CHUNK_PAGES)));
+
+  ASSERT_TRUE(nalloc_test_large_zone_set_searched(fixture, 2U));
+  EXPECT_FALSE(nalloc_large_zone_group_is_canonical(group));
 }
 
 } // namespace

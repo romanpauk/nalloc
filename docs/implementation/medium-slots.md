@@ -26,9 +26,11 @@ same failed consume attempt as any later exhaustion and enters one out-of-line
 transition. There is no registration branch or medium/large branch before the
 active attempt in `nalloc_malloc`.
 
-The default policy asks for a 1 MiB container after a medium-route exhaustion
-and a 16 MiB container after a large-route exhaustion. The mechanism takes this
-target as transition input and raises it to the request size when necessary.
+The default policy asks for a 2 MiB container after a medium-route exhaustion
+and a 16 MiB container after a large-route exhaustion. The separate generated
+1 MiB ceiling classifies requests as medium versus large; it is not the backing
+container target. The mechanism takes the target as transition input and raises
+it to the request size when necessary.
 Generated zones round the target to an available container geometry. An
 already active larger container may serve either policy route without another
 transition.
@@ -39,17 +41,17 @@ Mechanism and policy owner:
 
 - `large_runtime.c` is currently the single variable page-slot mechanism. Its
   name is historical; medium dispatch no longer owns a second runtime.
-- Allocation policy owns the 32 KiB small boundary, medium ceiling, and
-  transition target. The default medium ceiling/target is 1 MiB.
+- Allocation policy owns the 32 KiB small boundary, the 1 MiB medium request
+  ceiling, and the independently tuned 2 MiB medium transition target.
 - Generated zone and large-pool code owns lock-free whole-container claims.
 - Density/reclamation policy owns future target tuning, sparse-container
   retirement, retention, and discard. None changes active consumption.
 
 Mutation and cache-line ownership:
 
-- One owner thread exclusively writes the 20-byte TLS active/candidate record.
-- The active cursor, container reference, candidate reference, and live count
-  are owner-only.
+- One owner thread exclusively writes the 24-byte TLS variable-slot record.
+- The cursor, container reference, reuse head/tail, and live count are
+  owner-only.
 - An inactive container has one 64-byte owner-policy record in the external
   local plane. It contains the candidate link and at most six coalesced free
   ranges. Candidate links and ranges never reside in payload.
@@ -67,8 +69,9 @@ Input dimensions and ceilings:
 - A slot-range descriptor encodes a 20-bit page count and 32-bit requested
   size. Page IDs and active/container references remain 32 bit.
 - Candidate inspection is bounded at four inactive containers per transition.
-  A missed search rotates the inspected prefix behind one uninspected
-  candidate, so repeated bounded searches advance instead of repeating it.
+  Deactivation appends at the reuse tail, inspection removes from the head, and
+  misses append at the tail, so a wide allocation batch cannot hide older
+  reusable containers behind the containers it just consumed.
 - Container sizes come from 25 generated zones spanning 256 KiB through 1 GiB.
 - Returned-range insertion, coalescing, and best-fit selection inspect at most
   six owner-only records. Overflow remains one bounded flag and never allocates
@@ -97,14 +100,14 @@ Worst-case transition and storage cost:
 - Draining an inspected container visits its bounded segment count and only
   set returned-start bits; exact lengths come from immutable external start
   descriptors.
-- Candidate rotation touches at most four owner-policy records plus one
-  uninspected record. It adds no metadata and does not enlarge the scan budget.
+- Miss requeue touches at most four owner-policy records and the queue tail. It
+  does not enlarge the scan budget.
 - Each drained returned start contributes one exact descriptor-derived range.
   The owner cache coalesces adjacency and retains the six largest ranges on
   overflow. Selection is O(6); complete empty recovery is O(1).
-- The shared TLS state is 20 bytes. Removing the retired eight-byte medium
-  cursor reduces `nalloc_thread` from 456 to 448 bytes and preload TLS from 480
-  to 472 bytes.
+- The shared variable-slot state is 24 bytes. Its four-byte tail consumes the
+  former end padding: `nalloc_thread` remains 448 bytes and preload TLS remains
+  472 bytes.
 - Per governed 2 MiB segment, logical slot metadata is 160 bytes plus existing
   dense eight-byte page descriptors. An inactive container adds one 64-byte
   owner-policy record in an otherwise unused local-plane record.
@@ -158,7 +161,10 @@ The 2 MiB pre-fix experiment also exposed candidate starvation: four unsuitable
 containers were removed and immediately prepended, causing every later search
 to inspect the same prefix while reusable containers behind it starved. The
 fair-rotation rule bounds each transition exactly as before while guaranteeing
-that repeated misses advance through the owner candidate set.
+that repeated misses advance through a static owner candidate set. A later
+wide-FIFO workload showed that continuously reintroducing the just-consumed
+container could still keep older empty containers outside the four-entry
+window. The current head/tail FIFO queue supersedes that ordering heuristic.
 
 Raw evidence:
 
@@ -170,6 +176,8 @@ Raw evidence:
 - `benchmark-results/2026-08-29-variable-slot-1m-rotation-experiment-wsl2-aarch64.txt`
 - `benchmark-results/2026-08-29-variable-slot-512k-rotation-experiment-wsl2-aarch64.txt`
 - `benchmark-results/2026-08-29-unified-variable-slot-current-wsl2-aarch64.txt`
+- `benchmark-results/2026-08-31-medium-128k-fifo-queue-comparison-wsl2-aarch64.txt`
+- `benchmark-results/2026-08-31-portable-variable-fifo-queue-wsl2-aarch64.txt`
 
 The final three-repetition bounded run measured medians of 72.585 ns/pair for
 medium mixed FIFO versus jemalloc's 212.290, 254.206 ns/pair for mixed-lifetime
@@ -212,16 +220,20 @@ hit. The common transition remains out of line.
   shared active cursor, same-owner LIFO rewind, remote return with protected
   payload, returned-range reuse/coalescing/best-fit/overflow,
   corrupt-cache rejection, a deterministic randomized bounded-range model,
-  close/abandon/reap, mixed statistics, and candidate-prefix fairness.
-- The candidate fairness test places a reusable empty container behind more
-  unsuitable live containers than one scan may inspect and proves bounded
-  repeated transitions eventually select it.
-- Candidate records are owner-only while remote bitmaps are shared. The full
-  400-test ASan/UBSan and TSan suites pass, as do dependency-aware clang-tidy,
-  clang-format, dependency-free Release, MinGW x64, GCC/Clang assembly, and
-  exact `.text`/TLS gates.
-- Longer powered measurements must compare the 1 MiB target with adjacent
-  targets under multiple live-set/lifetime shapes before treating it as final.
+  close/abandon/reap, mixed statistics, candidate-prefix fairness, wide FIFO
+  reuse, and failure-atomic rejection of a nonterminal recorded tail.
+- The fairness and wide-FIFO tests place reusable empty containers behind more
+  unsuitable live containers than one scan may inspect and prove bounded
+  repeated transitions select old returned capacity without current-round
+  growth.
+- Queue records are owner-only while remote bitmaps are shared. The current
+  complete dev, ASan/UBSan, and TSan suites pass, as do dependency-aware
+  clang-tidy, clang-format, dependency-free Release, MinGW x64, GCC/Clang
+  assembly, and exact `.text`/TLS gates. Exact counts and commands are in
+  [`2026-08-31-variable-fifo-queue-acceptance-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-variable-fifo-queue-acceptance-wsl2-aarch64.txt).
+- The later powered sparse/sustained matrix selects a 2 MiB backing target;
+  adjacent targets and the independent 1 MiB request cutover remain
+  benchmarkable policy rather than mechanism constants.
 
 The reusable fixed/variable slab primitives remain documented in
 [slab.md](slab.md). Historical ordinary-page medium transactions remain only in

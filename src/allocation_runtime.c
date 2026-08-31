@@ -28,6 +28,19 @@ _Static_assert(NALLOC_SMALL_OK == NALLOC_DISPATCH_OK &&
                    NALLOC_LARGE_FAILED == NALLOC_DISPATCH_FAILED,
                "allocation mechanisms share the dispatch outcome prefix");
 
+_Static_assert(NALLOC_MEDIUM_CONTAINER_MIN_BYTES ==
+                   (size_t)NALLOC_CHUNK_PAGES * NALLOC_SIZE_CLASS_PAGE_BYTES,
+               "medium containers use one complete geometry chunk");
+
+#define NALLOC_SMALL_TRANSITION_VARIABLE_CONTAINER_LIMIT                       \
+  NALLOC_LARGE_CANDIDATE_SCAN_BUDGET
+#define NALLOC_SMALL_TRANSITION_VARIABLE_PAGE_LIMIT UINT32_C(4096)
+
+_Static_assert((size_t)NALLOC_SMALL_TRANSITION_VARIABLE_PAGE_LIMIT
+                       *NALLOC_LARGE_ZONE_PAGE_BYTES ==
+                   NALLOC_LARGE_CONTAINER_MIN_BYTES,
+               "one small transition may reclaim one default large container");
+
 bool nalloc_allocation_runtime_is_canonical(
     const nalloc_allocation_runtime *runtime) {
   return runtime != NULL && nalloc_small_runtime_is_canonical(runtime->small) &&
@@ -56,15 +69,150 @@ nalloc_allocation_try_reclaim_owner(const nalloc_allocation_runtime *runtime,
                                         runtime->small->backend);
 }
 
-static nalloc_allocation_result
-nalloc_allocation_allocate_large(const nalloc_allocation_runtime *runtime,
-                                 nalloc_thread *thread, size_t target_bytes,
-                                 uint32_t page_count, size_t size,
-                                 size_t alignment, uintptr_t *address) {
+nalloc_node_maintenance_status
+nalloc_allocation_owner_maintenance(const nalloc_allocation_runtime *runtime,
+                                    nalloc_thread *thread,
+                                    nalloc_retention_result *retention) {
+  uintptr_t owner_address = 0U;
+  const uint16_t slot =
+      nalloc_owner_registry_token_slot(thread->domain.arena.owner);
+  if (!nalloc_geometry_layout_try_registry_record(runtime->small->layout, slot,
+                                                  &owner_address)) {
+    return NALLOC_NODE_MAINTENANCE_INVALID;
+  }
+  /* Registration in this prepared owner epoch proves its separately mapped
+   * registry page committed and initialized. */
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  nalloc_owner_registry_record *const owner =
+      (nalloc_owner_registry_record *)owner_address;
+  // NOLINTEND(performance-no-int-to-ptr)
+
+  nalloc_node_maintenance_request request;
+  const nalloc_node_maintenance_status read =
+      nalloc_node_maintenance_owner_request_read(
+          runtime->small->maintenance, owner, thread->domain.arena.owner,
+          &request);
+  if (read != NALLOC_NODE_MAINTENANCE_READY) {
+    return read;
+  }
+
+  const nalloc_small_result retired =
+      nalloc_thread_retire_empty(runtime->small, thread);
+  if (retired.outcome != NALLOC_SMALL_OK) {
+    return NALLOC_NODE_MAINTENANCE_INVALID;
+  }
+
+  nalloc_retention_result observed = {0};
+  if (request.kind == NALLOC_NODE_MAINTENANCE_REQUEST_REPORT) {
+    if (!nalloc_retention_owner_retained_pages(
+            &thread->domain.arena, runtime->small->layout,
+            &observed.retained_pages_observed)) {
+      return NALLOC_NODE_MAINTENANCE_INVALID;
+    }
+    observed.outcome = NALLOC_RETENTION_OK;
+    observed.operation_status = NALLOC_VM_OK;
+  } else {
+    observed = nalloc_retention_reclaim_owner(
+        &request.owner_policy, &thread->domain.arena, runtime->small->layout,
+        runtime->small->backend);
+    if (observed.outcome == NALLOC_RETENTION_INVALID ||
+        observed.reclaimed_pages > observed.retained_pages_observed) {
+      return NALLOC_NODE_MAINTENANCE_INVALID;
+    }
+  }
+  const uint16_t retained_pages =
+      (uint16_t)(observed.retained_pages_observed - observed.reclaimed_pages);
+  const nalloc_node_maintenance_status published =
+      nalloc_node_maintenance_owner_report_publish(
+          owner, thread->domain.arena.owner, &request, retained_pages,
+          observed.outcome);
+  if (published == NALLOC_NODE_MAINTENANCE_READY && retention != NULL) {
+    *retention = observed;
+  }
+  return published;
+}
+
+static nalloc_allocation_result nalloc_allocation_allocate_large(
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
+    size_t container_min_bytes, nalloc_large_backing_policy backing_policy,
+    uint32_t page_count, size_t size, size_t alignment, uintptr_t *address) {
   const nalloc_large_result result = nalloc_large_allocate_transition(
       runtime->large, thread->domain.arena.owner, &thread->large_active,
-      target_bytes, page_count, size, alignment, address);
+      container_min_bytes, backing_policy, page_count, size, alignment,
+      address);
   return nalloc_allocation_pack(result.outcome, result.operation_status);
+}
+
+static NALLOC_NOINLINE NALLOC_COLD void
+nalloc_allocation_reclaim_empty_small_chunks(
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread) {
+  if (nalloc_thread_retire_empty(runtime->small, thread).outcome !=
+      NALLOC_SMALL_OK) {
+    return;
+  }
+  const nalloc_retention_policy policy = {
+      .retained_page_limit = 0U,
+      .maximum_pages_per_pass = NALLOC_RETENTION_OWNER_PAGE_CAPACITY,
+      .minimum_run_pages = NALLOC_CHUNK_PAGES,
+      .maximum_runs_per_pass = NALLOC_PAGE_ARENA_CHUNK_CAPACITY,
+      .reserved = 0U,
+  };
+  (void)nalloc_retention_reclaim_owner(&policy, &thread->domain.arena,
+                                       runtime->small->layout,
+                                       runtime->small->backend);
+}
+
+static NALLOC_NOINLINE NALLOC_COLD void
+nalloc_allocation_reclaim_empty_variable_containers(
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread) {
+  uint32_t reclaimed_pages = 0U;
+  (void)nalloc_large_reclaim_owner_empty_containers(
+      runtime->large, thread->domain.arena.owner, &thread->large_active,
+      NALLOC_SMALL_TRANSITION_VARIABLE_CONTAINER_LIMIT,
+      NALLOC_SMALL_TRANSITION_VARIABLE_PAGE_LIMIT, true, &reclaimed_pages);
+}
+
+static NALLOC_NOINLINE nalloc_allocation_result
+nalloc_allocation_allocate_transition(const nalloc_allocation_runtime *runtime,
+                                      nalloc_thread *thread,
+                                      nalloc_allocation_route route,
+                                      size_t size, size_t alignment,
+                                      uintptr_t *address) {
+  if (route.regime == NALLOC_ALLOCATION_SMALL) {
+    if (!nalloc_slab_ref_is_exhausted(thread->large_active.container) ||
+        !nalloc_slab_ref_is_exhausted(thread->large_active.candidate_head) ||
+        !nalloc_slab_ref_is_exhausted(thread->large_active.candidate_tail)) {
+      nalloc_allocation_reclaim_empty_variable_containers(runtime, thread);
+    }
+    const nalloc_small_result result = nalloc_small_allocate_class_transition(
+        runtime->small, thread, route.size_class, address);
+    return nalloc_allocation_pack(result.outcome, result.operation_status);
+  }
+  const bool first_container =
+      nalloc_slab_ref_is_exhausted(thread->large_active.container) &&
+      nalloc_slab_ref_is_exhausted(thread->large_active.candidate_head);
+  if (first_container && thread->domain.arena.chunk_count != 0U) {
+    nalloc_allocation_reclaim_empty_small_chunks(runtime, thread);
+  }
+  const bool medium = route.regime == NALLOC_ALLOCATION_MEDIUM;
+  const size_t container_min_bytes = medium ? NALLOC_MEDIUM_CONTAINER_MIN_BYTES
+                                            : NALLOC_LARGE_CONTAINER_MIN_BYTES;
+  const nalloc_large_backing_policy backing_policy =
+      medium && first_container ? NALLOC_LARGE_BACKING_AVOID_HUGE
+                                : NALLOC_LARGE_BACKING_PREFER_HUGE;
+  return nalloc_allocation_allocate_large(runtime, thread, container_min_bytes,
+                                          backing_policy, route.page_count,
+                                          size, alignment, address);
+}
+
+static NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
+nalloc_allocation_maintenance_transition(
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
+    nalloc_allocation_route route, size_t size, size_t alignment,
+    uintptr_t *address) {
+  (void)nalloc_allocation_owner_maintenance(runtime, thread, NULL);
+  return nalloc_allocation_allocate_transition(runtime, thread, route, size,
+                                               alignment, address);
 }
 
 nalloc_allocation_result
@@ -72,18 +220,12 @@ nalloc_allocation_allocate_slow(const nalloc_allocation_runtime *runtime,
                                 nalloc_thread *thread,
                                 nalloc_allocation_route route, size_t size,
                                 size_t alignment, uintptr_t *address) {
-  if (route.regime == NALLOC_ALLOCATION_SMALL) {
-    const nalloc_small_result result = nalloc_small_allocate_class_transition(
-        runtime->small, thread, route.size_class, address);
-    return nalloc_allocation_pack(result.outcome, result.operation_status);
+  if (nalloc_node_maintenance_requested(runtime->small->maintenance)) {
+    return nalloc_allocation_maintenance_transition(runtime, thread, route,
+                                                    size, alignment, address);
   }
-  const size_t target_bytes =
-      route.regime == NALLOC_ALLOCATION_MEDIUM
-          ? nalloc_allocation_policy_medium_limit(runtime->policy)
-          : NALLOC_LARGE_SLAB_TARGET_BYTES;
-  return nalloc_allocation_allocate_large(runtime, thread, target_bytes,
-                                          route.page_count, size, alignment,
-                                          address);
+  return nalloc_allocation_allocate_transition(runtime, thread, route, size,
+                                               alignment, address);
 }
 
 /* Runtime allocation parameters deliberately retain the public size/alignment

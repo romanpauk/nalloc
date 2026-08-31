@@ -1,8 +1,8 @@
 # Phase 7 Linux preload bootstrap
 
 Status: constrained `libnalloc.so` with zero-default cached/contiguous small
-slots and one shared variable-page-slot model for medium/large policy routes,
-2026-08-30
+slots, one shared variable-page-slot model for medium/large policy routes, and
+a non-waiting explicit purge step, 2026-08-31
 
 ## Change contract
 
@@ -27,6 +27,8 @@ Mutation and cache-line ownership:
 - The process state and the relaxed thread-slot hint occupy separate cache
   lines. The slot hint pays one RMW per registering thread, never per
   allocation.
+- Explicit purge callers share one separate claim/cursor line. A caller attempts
+  the claim once and returns `BUSY` rather than spinning or waiting.
 - Each registered thread exclusively mutates 472 bytes of initial-exec TLS:
   the pointer-free 448-byte `nalloc_thread` state plus one 24-byte active
   return lane. Existing isolated remote-return records remain the only shared
@@ -40,6 +42,8 @@ Input dimensions and production ceilings:
 - The first DSO is Linux-only and startup-preload-only.
 - One process runtime is 960 bytes on the supported 64-bit ABI. Each thread
   adds 472 bytes of TLS state.
+- Manual purge adds one 64-byte BSS claim/cursor line and uses a 65,600-byte
+  outlined stack frame only after winning the claim.
 - The 4-KiB G1 bootstrap commits exactly 404 KiB of external allocator
   metadata: the 12-KiB geometry root, 120-KiB node pool, 256-KiB registry
   plane, one 4-KiB registry commit-state page, and 12-KiB large pool. It commits
@@ -57,8 +61,8 @@ Common-path atomics, locks, OS calls, and payload accesses:
   and address arithmetic. It has no lifecycle-state branch, singleton atomic,
   lock, or OS call on a cached hit. Zero-filled unregistered TLS naturally
   fails this attempt and reaches registration out of line.
-- Every non-small request consumes an exact page-rounded range from one 20-byte
-  owner-local `(next page, remaining pages, container, candidates, live)`
+- Every non-small request consumes an exact page-rounded range from one 24-byte
+  owner-local `(next page, remaining pages, container, reuse head/tail, live)`
   record. Ordinary alignment needs only the capacity comparison; over-alignment
   adds bounded address rounding. A hit has no zone lookup, atomic, OS call,
   descriptor validation, medium/large policy branch, or payload access.
@@ -75,6 +79,9 @@ Common-path atomics, locks, OS calls, and payload accesses:
 - Bootstrap and first use of a thread are cold and may reserve/commit VM or use
   one relaxed slot-hint RMW. `calloc` and moving `realloc` access payload only
   for their specified user-visible semantics.
+- `nalloc_purge` is an explicit cold operation. It advances one process
+  reclamation generation, services the caller's registered owner once, and
+  returns without waiting for other owners.
 
 Worst-case time and metadata/code-size budget:
 
@@ -443,7 +450,7 @@ was rejected after measuring slower than arithmetic routing while adding about
 ## Shared variable-page epoch
 
 The public `malloc` body maps a failed small-class lookup to a page count and
-attempts one 20-byte `(next page, remaining pages, container, candidates,
+attempts one 24-byte `(next page, remaining pages, container, reuse head/tail,
 live)` record for every request through the 1 GiB ceiling. It does not branch on
 medium versus large before that attempt. Zero TLS naturally has an exhausted
 container reference, so first use and ordinary exhaustion share the out-of-line
@@ -457,11 +464,12 @@ release OR. Neither route reads payload, and returned starts are not inspected
 while the validated active tail can satisfy a request.
 
 Policy classification matters only after exhaustion. The default medium route
-passes a 1 MiB target to the common container transition; the large route passes
-16 MiB. The transition raises the target to the request size, selects the
-generated zone, and inspects at most four owner candidates. Inspected misses
-rotate behind one uninspected candidate, so the bounded search advances rather
-than starving reusable containers.
+passes a 2 MiB target to the common container transition; the large route passes
+16 MiB. The generated 1 MiB ceiling remains the request cutover, not a backing
+target. The transition raises the target to the request size, selects the
+generated zone, and inspects at most four owner candidates. Containers leave
+and re-enter an owner-only FIFO queue, so consumed containers cannot repeatedly
+hide older reusable containers outside the bounded window.
 
 Removing the distinct ordinary-chunk medium state reduces `nalloc_thread` to
 448 bytes and preload TLS to 472 bytes. The former fixed-stride medium,
@@ -481,7 +489,7 @@ The class computed by `malloc` directly forms a small route; a sentinel request
 is rounded to pages and compared with the compile-time default medium ceiling.
 Neither case re-enters the general size/alignment classifier. The shared slow
 dispatcher trusts this canonical route, makes one small-versus-page decision,
-and selects the 1-MiB or 16-MiB target before medium and large join the same
+and selects the 2-MiB or 16-MiB target before medium and large join the same
 variable-slot transition. It never retries either already-failed public fast
 path or validates route structure a second time.
 

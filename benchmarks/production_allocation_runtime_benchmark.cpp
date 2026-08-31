@@ -33,8 +33,18 @@ public:
               (nalloc_size_class_slot_count(record) * 3U + 3U) / 4U),
           false, 0U};
     }
-    small_ = {&layout_, &node_pool_, backend_, density_.data(),
-              &large_,  1U,          0U};
+    nalloc_node_pool_components node{};
+    if (!nalloc_node_pool_resolve(&node_pool_, &layout_, &node)) {
+      return;
+    }
+    small_ = {&layout_,
+              &node_pool_,
+              node.maintenance,
+              backend_,
+              density_.data(),
+              &large_,
+              1U,
+              0U};
     large_ = {&layout_, &large_pool_, backend_};
     runtime_ = {&small_, &large_, nalloc_allocation_policy_default()};
     std::uintptr_t warm = 0U;
@@ -324,6 +334,89 @@ BENCHMARK_DEFINE_F(AllocationRuntimeFixture, owner_reclamation_no_work)
 }
 
 BENCHMARK_REGISTER_F(AllocationRuntimeFixture, owner_reclamation_no_work)
+    ->Arg(64);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, owner_maintenance_report)
+(benchmark::State &state) {
+  if (!ready_ || size_ > NALLOC_SIZE_CLASS_SMALL_LIMIT) {
+    state.SkipWithError("owner-maintenance setup failed");
+    return;
+  }
+  nalloc_retention_result retention{};
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    state.PauseTiming();
+    std::uint32_t generation = 0U;
+    const nalloc_node_maintenance_status published =
+        nalloc_node_maintenance_publish_report_request(
+            small_.maintenance, NALLOC_RETENTION_OWNER_PAGE_CAPACITY,
+            &generation);
+    state.ResumeTiming();
+    const nalloc_node_maintenance_status answered =
+        nalloc_allocation_owner_maintenance(&runtime_, &thread_, &retention);
+    benchmark::DoNotOptimize(retention);
+    state.PauseTiming();
+    const nalloc_node_maintenance_status completed =
+        nalloc_node_maintenance_complete(small_.maintenance, generation);
+    state.ResumeTiming();
+    if (published != NALLOC_NODE_MAINTENANCE_READY ||
+        answered != NALLOC_NODE_MAINTENANCE_READY ||
+        completed != NALLOC_NODE_MAINTENANCE_READY) {
+      state.SkipWithError("owner-maintenance report failed");
+      break;
+    }
+  }
+  state.counters["chunks"] =
+      static_cast<double>(thread_.domain.arena.chunk_count);
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, owner_maintenance_report)
+    ->Arg(64);
+
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture,
+                   owner_maintenance_retire_remote_empty)
+(benchmark::State &state) {
+  if (!ready_ || size_ > NALLOC_SIZE_CLASS_SMALL_LIMIT) {
+    state.SkipWithError("owner-maintenance retirement setup failed");
+    return;
+  }
+  const nalloc_owner_token peer = nalloc_owner_token_make(2U);
+  nalloc_retention_result retention{};
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    state.PauseTiming();
+    std::uintptr_t address = 0U;
+    const nalloc_allocation_result allocated = nalloc_allocation_try_allocate(
+        &runtime_, &thread_, size_, 16U, &address);
+    const bool returned =
+        allocated.outcome == NALLOC_DISPATCH_OK &&
+        nalloc_small_slab_try_return_remote(&layout_, peer, address);
+    std::uint32_t generation = 0U;
+    const nalloc_node_maintenance_status published =
+        nalloc_node_maintenance_publish_report_request(
+            small_.maintenance, NALLOC_RETENTION_OWNER_PAGE_CAPACITY,
+            &generation);
+    state.ResumeTiming();
+    const nalloc_node_maintenance_status answered =
+        nalloc_allocation_owner_maintenance(&runtime_, &thread_, &retention);
+    benchmark::DoNotOptimize(retention);
+    state.PauseTiming();
+    const nalloc_node_maintenance_status completed =
+        nalloc_node_maintenance_complete(small_.maintenance, generation);
+    state.ResumeTiming();
+    if (!returned || published != NALLOC_NODE_MAINTENANCE_READY ||
+        answered != NALLOC_NODE_MAINTENANCE_READY ||
+        completed != NALLOC_NODE_MAINTENANCE_READY) {
+      state.SkipWithError("owner-maintenance retirement failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture,
+                     owner_maintenance_retire_remote_empty)
     ->Arg(64);
 
 BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_statistics_snapshot)

@@ -74,11 +74,10 @@ nalloc_node_pool_config_is_valid(const nalloc_geometry_layout *layout,
              &last_record);
 }
 
-static bool nalloc_node_pool_metadata_addresses(uintptr_t usable_base,
-                                                uintptr_t *directory,
-                                                uintptr_t *abandoned,
-                                                uintptr_t *slot_pool,
-                                                uintptr_t *groups) {
+static bool
+nalloc_node_pool_metadata_addresses(uintptr_t usable_base, uintptr_t *directory,
+                                    uintptr_t *abandoned, uintptr_t *slot_pool,
+                                    uintptr_t *maintenance, uintptr_t *groups) {
   return nalloc_uintptr_try_add(usable_base,
                                 (uintptr_t)NALLOC_NODE_POOL_DIRECTORY_OFFSET,
                                 directory) &&
@@ -88,6 +87,9 @@ static bool nalloc_node_pool_metadata_addresses(uintptr_t usable_base,
          nalloc_uintptr_try_add(usable_base,
                                 (uintptr_t)NALLOC_NODE_POOL_SLOT_POOL_OFFSET,
                                 slot_pool) &&
+         nalloc_uintptr_try_add(usable_base,
+                                (uintptr_t)NALLOC_NODE_POOL_MAINTENANCE_OFFSET,
+                                maintenance) &&
          nalloc_uintptr_try_add(
              usable_base, (uintptr_t)NALLOC_NODE_POOL_GROUPS_OFFSET, groups);
 }
@@ -98,10 +100,11 @@ nalloc_node_pool_initialize_metadata(uintptr_t usable_base,
   uintptr_t directory_address = 0U;
   uintptr_t abandoned_address = 0U;
   uintptr_t slot_pool_address = 0U;
+  uintptr_t maintenance_address = 0U;
   uintptr_t groups_address = 0U;
   if (!nalloc_node_pool_metadata_addresses(
           usable_base, &directory_address, &abandoned_address,
-          &slot_pool_address, &groups_address)) {
+          &slot_pool_address, &maintenance_address, &groups_address)) {
     return false;
   }
   // NOLINTBEGIN(performance-no-int-to-ptr)
@@ -111,6 +114,8 @@ nalloc_node_pool_initialize_metadata(uintptr_t usable_base,
       (nalloc_abandoned_set *)abandoned_address;
   nalloc_registry_slot_pool *const slot_pool =
       (nalloc_registry_slot_pool *)slot_pool_address;
+  nalloc_node_maintenance *const maintenance =
+      (nalloc_node_maintenance *)maintenance_address;
   nalloc_chunk_claim_group *const groups =
       (nalloc_chunk_claim_group *)groups_address;
   // NOLINTEND(performance-no-int-to-ptr)
@@ -118,7 +123,8 @@ nalloc_node_pool_initialize_metadata(uintptr_t usable_base,
                                                config.group_count) ||
       !nalloc_abandoned_set_initialize(abandoned) ||
       !nalloc_registry_slot_pool_initialize(slot_pool, config.first_slot,
-                                            config.slot_count)) {
+                                            config.slot_count) ||
+      !nalloc_node_maintenance_initialize(maintenance)) {
     return false;
   }
   for (uint32_t local = 0U; local < config.group_count; ++local) {
@@ -317,6 +323,7 @@ bool nalloc_node_pool_resolve(const nalloc_node_pool *pool,
   uintptr_t directory_address = 0U;
   uintptr_t abandoned_address = 0U;
   uintptr_t slot_pool_address = 0U;
+  uintptr_t maintenance_address = 0U;
   uintptr_t groups_address = 0U;
   uintptr_t registry_address = 0U;
   if (!nalloc_uintptr_try_add(pool->reservation.base,
@@ -324,7 +331,7 @@ bool nalloc_node_pool_resolve(const nalloc_node_pool *pool,
                               &usable_base) ||
       !nalloc_node_pool_metadata_addresses(
           usable_base, &directory_address, &abandoned_address,
-          &slot_pool_address, &groups_address) ||
+          &slot_pool_address, &maintenance_address, &groups_address) ||
       !nalloc_geometry_layout_try_registry_record(layout, pool->first_slot,
                                                   &registry_address)) {
     return false;
@@ -334,6 +341,7 @@ bool nalloc_node_pool_resolve(const nalloc_node_pool *pool,
       .claim_directory = (nalloc_chunk_claim_directory *)directory_address,
       .abandoned = (nalloc_abandoned_set *)abandoned_address,
       .slot_pool = (nalloc_registry_slot_pool *)slot_pool_address,
+      .maintenance = (nalloc_node_maintenance *)maintenance_address,
       .claim_groups = (nalloc_chunk_claim_group *)groups_address,
       .registry_records = (nalloc_owner_registry_record *)registry_address,
       // NOLINTEND(performance-no-int-to-ptr)
@@ -352,7 +360,10 @@ bool nalloc_node_pool_is_canonical(const nalloc_node_pool *pool,
       !nalloc_chunk_claim_directory_is_canonical(components.claim_directory) ||
       !nalloc_abandoned_set_is_canonical(components.abandoned,
                                          components.slot_count) ||
-      !nalloc_registry_slot_pool_is_canonical(components.slot_pool)) {
+      !nalloc_registry_slot_pool_is_canonical(components.slot_pool) ||
+      !nalloc_node_maintenance_is_canonical(components.maintenance,
+                                            components.registry_records,
+                                            components.slot_count)) {
     return false;
   }
   for (uint32_t group = 0U; group < components.group_count; ++group) {

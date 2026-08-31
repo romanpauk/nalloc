@@ -18,6 +18,10 @@ extern "C" {
 
 #define NALLOC_LARGE_HEAD_RECORD_BYTES ((size_t)UINT32_C(32))
 #define NALLOC_LARGE_HEAD_GENERATION_MAX UINT32_MAX
+#define NALLOC_LARGE_HEAD_COMMITTED_PAGE_MAX                                   \
+  (NALLOC_LARGE_ZONE_MAX_BYTES / NALLOC_LARGE_ZONE_PAGE_BYTES)
+#define NALLOC_LARGE_HEAD_COMMITTED_PAGE_SHIFT UINT32_C(35)
+#define NALLOC_LARGE_HEAD_COMMITTED_PAGE_BITS UINT32_C(19)
 #define NALLOC_LARGE_HEAD_NUMA_NODE_INVALID UINT16_MAX
 
 #define NALLOC_LARGE_HEAD_FLAG_COMMITTED UINT8_C(1)
@@ -73,6 +77,14 @@ typedef struct {
   nalloc_large_head_state state;
   uint8_t reserved[3];
 } nalloc_large_head_snapshot;
+
+/* The acquire-published head word carries the committed-prefix count. This
+ * accessor is valid only for a canonical snapshot returned by snapshot_read. */
+static inline uint32_t nalloc_large_head_snapshot_committed_pages(
+    nalloc_large_head_snapshot snapshot) {
+  return (uint32_t)(snapshot.raw >> NALLOC_LARGE_HEAD_COMMITTED_PAGE_SHIFT) &
+         ((UINT32_C(1) << NALLOC_LARGE_HEAD_COMMITTED_PAGE_BITS) - UINT32_C(1));
+}
 
 typedef struct {
   nalloc_owner_token owner;
@@ -154,7 +166,6 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_large_head_result
 nalloc_large_head_abort_activate(nalloc_large_head_record *record,
                                  nalloc_large_head_stamp stamp,
                                  nalloc_large_head_physical physical);
-
 NALLOC_NOINLINE NALLOC_COLD nalloc_large_head_result
 nalloc_large_head_publish_owned(nalloc_large_head_record *record,
                                 nalloc_large_head_stamp stamp,
@@ -183,7 +194,8 @@ nalloc_large_head_finish_retire(nalloc_large_head_record *record,
                                 nalloc_large_head_stamp stamp,
                                 nalloc_large_head_physical physical);
 
-/* Uncertain VM or metadata work terminally owns this exact extent lifetime. */
+/* Uncertain VM or metadata work terminally owns this exact extent lifetime.
+ * AVAILABLE is accepted only after a preceding pool-release failure. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_large_head_result
 nalloc_large_head_quarantine(nalloc_large_head_record *record,
                              nalloc_large_head_stamp stamp,

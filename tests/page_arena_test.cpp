@@ -497,6 +497,114 @@ TEST_F(PageArenaPlatform, HugePageAdviceFailureDoesNotPublishFalseSuccess) {
   EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena, &layout_));
 }
 
+TEST_F(PageArenaPlatform, RetainsAFreeChunkAsBackingBeforePayloadFirstTouch) {
+  require_layout();
+  const std::size_t chunk_bytes = layout_.page_size * NALLOC_CHUNK_PAGES;
+  layout_.huge_page_size = chunk_bytes;
+  layout_.vm_capabilities |=
+      NALLOC_VM_CAP_HUGE_PAGE_QUERY | NALLOC_VM_CAP_HUGE_PAGE_ADVISE;
+
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(98))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  FailingCommitBackend recording{backend_};
+  const nalloc_vm_backend injected = make_failing_backend(recording);
+  nalloc_page_id first = nalloc_page_id_invalid();
+
+  EXPECT_EQ(nalloc_page_arena_retain_free_chunk(&arena, &layout_, &injected, 0U,
+                                                &first)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  EXPECT_EQ(recording.commit_calls, 3U);
+  EXPECT_EQ(arena.described_chunk_mask, UINT8_C(1));
+  EXPECT_EQ(first.value, chunk.value << NALLOC_CHUNK_PAGE_SHIFT);
+  nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_FRESH;
+  ASSERT_TRUE(nalloc_descriptor_span_try_free_state(
+      &layout_, first, NALLOC_CHUNK_PAGES, &state));
+  EXPECT_EQ(state, NALLOC_DESCRIPTOR_SPAN_RETAINED);
+
+  uintptr_t bitmap_address = 0U;
+  ASSERT_TRUE(nalloc_geometry_layout_try_chunk_record(&layout_, chunk,
+                                                      &bitmap_address));
+  // Test deliberately inspects separately mapped owner metadata.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const auto *const bitmap =
+      reinterpret_cast<const nalloc_chunk_page_bitmap *>(bitmap_address);
+  // NOLINTEND(performance-no-int-to-ptr)
+  EXPECT_EQ(nalloc_chunk_page_bitmap_available(bitmap), NALLOC_CHUNK_PAGES);
+
+  EXPECT_EQ(
+      nalloc_page_arena_advise_huge_if_full(&arena, &layout_, &injected, first),
+      NALLOC_VM_OK);
+  EXPECT_EQ(recording.advice_calls, 1U);
+  EXPECT_EQ(nalloc_page_arena_retain_free_chunk(&arena, &layout_, &injected, 0U,
+                                                &first)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  EXPECT_EQ(recording.commit_calls, 3U);
+  EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena, &layout_));
+}
+
+TEST_F(PageArenaPlatform,
+       RetainedChunkCommitFailureQuarantinesTheExactLogicalChunk) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(99))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  FailingCommitBackend failing{backend_, 0U, 3U};
+  const nalloc_vm_backend injected = make_failing_backend(failing);
+  nalloc_page_id first = nalloc_page_id_invalid();
+
+  const nalloc_page_arena_result retention =
+      nalloc_page_arena_retain_free_chunk(&arena, &layout_, &injected, 0U,
+                                          &first);
+  EXPECT_EQ(retention.outcome, NALLOC_PAGE_ARENA_QUARANTINED);
+  EXPECT_EQ(retention.operation_status, NALLOC_VM_OUT_OF_MEMORY);
+  EXPECT_EQ(failing.commit_calls, 3U);
+  EXPECT_FALSE(nalloc_page_id_is_valid(first));
+  first = nalloc_page_id_make(chunk.value << NALLOC_CHUNK_PAGE_SHIFT);
+  uintptr_t descriptor_address = 0U;
+  ASSERT_TRUE(nalloc_geometry_try_descriptor(&layout_.geometry, first,
+                                             &descriptor_address));
+  // Test deliberately inspects separately mapped descriptor metadata.
+  // NOLINTBEGIN(performance-no-int-to-ptr)
+  const auto descriptor =
+      *reinterpret_cast<const nalloc_page_descriptor *>(descriptor_address);
+  // NOLINTEND(performance-no-int-to-ptr)
+  EXPECT_EQ(nalloc_page_descriptor_kind(descriptor),
+            NALLOC_PAGE_KIND_QUARANTINED);
+  nalloc_page_id unavailable = nalloc_page_id_invalid();
+  EXPECT_FALSE(nalloc_page_arena_allocate_range(
+      &arena, &layout_, 0U, NALLOC_CHUNK_PAGES, &unavailable));
+}
+
+TEST_F(PageArenaPlatform, RetainingAPartlyAssignedChunkFailsWithoutMutation) {
+  require_layout();
+  nalloc_page_arena arena{};
+  ASSERT_TRUE(nalloc_page_arena_initialize(
+      &arena, nalloc_owner_token_make(UINT32_C(100))));
+  nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(acquire(&arena, &chunk).outcome, NALLOC_PAGE_ARENA_OK);
+  nalloc_page_id assigned = nalloc_page_id_invalid();
+  ASSERT_TRUE(
+      nalloc_page_arena_allocate_range(&arena, &layout_, 0U, 1U, &assigned));
+  const nalloc_page_arena before = arena;
+  nalloc_page_id first = nalloc_page_id_invalid();
+  EXPECT_EQ(nalloc_page_arena_retain_free_chunk(&arena, &layout_, backend_, 0U,
+                                                &first)
+                .outcome,
+            NALLOC_PAGE_ARENA_UNAVAILABLE);
+  EXPECT_FALSE(nalloc_page_id_is_valid(first));
+  EXPECT_EQ(arena.described_chunk_mask, before.described_chunk_mask);
+  EXPECT_EQ(arena.isolated_chunk_mask, before.isolated_chunk_mask);
+  EXPECT_TRUE(
+      nalloc_page_arena_try_release_range(&arena, &layout_, assigned, 1U));
+}
+
 TEST_F(PageArenaPlatform,
        AdvisesCommittedIsolatedUnitWithoutDescriptorInterpretation) {
   require_layout();

@@ -2,6 +2,7 @@
 #define NALLOC_INTERNAL_PROCESS_RUNTIME_H
 
 #include "nalloc/internal/allocation_runtime.h"
+#include "nalloc/internal/node_reclamation.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,6 +65,19 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
 
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_process_runtime_is_ready(const nalloc_process_runtime *runtime);
+
+/* Checked cold composition over the one node currently published by process
+ * bootstrap. Scratch arrays cover that node's immutable registry range and
+ * remain caller-owned. The shared cursor persists across calls so bounded
+ * passes cannot repeatedly favor the same generated extents. Output is
+ * unchanged when process composition or scratch is invalid. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_node_maintenance_status
+nalloc_process_reclamation_step(const nalloc_process_runtime *runtime,
+                                const nalloc_node_reclamation_policy *policy,
+                                nalloc_owner_retention *owner_observations,
+                                nalloc_retention_policy *owner_policies,
+                                nalloc_large_retention_cursor *shared_cursor,
+                                nalloc_node_reclamation_report *report);
 
 /* Requires quiescence of every registered thread. All independent resources
  * are offered for release even if one release fails. Successful completion

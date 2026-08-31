@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -183,6 +185,49 @@ TEST_F(SmallSlabsPlatform, SlowCreateThenFastReusePreservesSelection) {
       nalloc_page_id_is_valid(nalloc_small_slabs_page(&slabs_, size_class)));
 }
 
+TEST_F(SmallSlabsPlatform, ReleaseOneEmptyStopsAfterOneCurrentSlab) {
+  require_arena();
+  EXPECT_EQ(nalloc_small_slabs_release_one_empty(&slabs_, &arena_, &layout_),
+            NALLOC_SMALL_SLAB_NO_CAPACITY);
+
+  const nalloc_class_id size_class =
+      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - 1U);
+  const nalloc_small_slab_density_policy policy = density_policy(size_class);
+  const std::uint16_t slot_count =
+      nalloc_size_class_slot_count(nalloc_size_class_record_for(size_class));
+  std::vector<std::uintptr_t> first_slab(slot_count);
+  std::uintptr_t second = 0U;
+  ASSERT_EQ(nalloc_small_slabs_allocate_slow(&slabs_, &arena_, &layout_,
+                                             backend_, size_class, 0U, &policy,
+                                             &first_slab[0])
+                .outcome,
+            NALLOC_SMALL_SLAB_OK);
+  for (std::uint16_t slot = 1U; slot < slot_count; ++slot) {
+    ASSERT_TRUE(nalloc_small_slabs_allocate(&slabs_, &layout_, size_class,
+                                            &first_slab[slot]));
+  }
+  ASSERT_EQ(nalloc_small_slabs_allocate_slow(&slabs_, &arena_, &layout_,
+                                             backend_, size_class, 0U, &policy,
+                                             &second)
+                .outcome,
+            NALLOC_SMALL_SLAB_OK);
+  const nalloc_page_id current = nalloc_small_slabs_page(&slabs_, size_class);
+  ASSERT_TRUE(nalloc_small_slab_try_return_local(
+      &layout_, nalloc_owner_token_make(owner_value), second));
+
+  ASSERT_EQ(nalloc_small_slabs_release_one_empty(&slabs_, &arena_, &layout_),
+            NALLOC_SMALL_SLAB_OK);
+  EXPECT_FALSE(nalloc_page_id_equal(
+      current, nalloc_small_slabs_page(&slabs_, size_class)));
+
+  for (const std::uintptr_t address : first_slab) {
+    ASSERT_TRUE(nalloc_small_slab_try_return_local(
+        &layout_, nalloc_owner_token_make(owner_value), address));
+  }
+  EXPECT_TRUE(
+      nalloc_small_slabs_retire_empty(&slabs_, &arena_, &layout_, size_class));
+}
+
 TEST_F(SmallSlabsPlatform, PolicyWordAndReuseBoundsAreCanonical) {
   require_arena();
   const nalloc_class_id size_class = nalloc_class_id_make(3U);
@@ -265,6 +310,156 @@ TEST_F(SmallSlabsPlatform, RemotePollPageAdvancesPastFullSlabsWithoutReturns) {
                                                       object));
     }
   }
+}
+
+TEST_F(SmallSlabsPlatform,
+       RetireEmptyPassDrainsQueuedSlabsWithoutPayloadAccess) {
+  require_arena();
+  const nalloc_owner_token owner = nalloc_owner_token_make(owner_value);
+  const nalloc_owner_token peer = nalloc_owner_token_make(owner_value + 1U);
+  const nalloc_class_id size_class = nalloc_class_id_make(3U);
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  const nalloc_small_slab_density_policy policy = density_policy(size_class);
+  std::array<nalloc_page_id, 3U> anchors{};
+  std::array<std::vector<std::uintptr_t>, 3U> objects;
+  for (std::size_t slab = 0U; slab < anchors.size(); ++slab) {
+    std::uintptr_t object = 0U;
+    ASSERT_EQ(nalloc_small_slabs_allocate_slow(&slabs_, &arena_, &layout_,
+                                               backend_, size_class, 0U,
+                                               &policy, &object)
+                  .outcome,
+              NALLOC_SMALL_SLAB_OK);
+    objects[slab].push_back(object);
+    anchors[slab] = nalloc_small_slabs_page(&slabs_, size_class);
+    while (
+        nalloc_small_slabs_allocate(&slabs_, &layout_, size_class, &object)) {
+      objects[slab].push_back(object);
+    }
+    const std::uintptr_t payload =
+        nalloc_geometry_page_address(&layout_.geometry, anchors[slab]);
+    ASSERT_EQ(nalloc_vm_protect(backend_, payload,
+                                static_cast<std::size_t>(record->slab_pages) *
+                                    layout_.page_size,
+                                NALLOC_VM_ACCESS_NONE),
+              NALLOC_VM_OK);
+  }
+
+  for (std::size_t slab = 0U; slab < 2U; ++slab) {
+    for (const std::uintptr_t object : objects[slab]) {
+      ASSERT_TRUE(nalloc_small_slab_try_return_remote(&layout_, peer, object));
+    }
+  }
+  ASSERT_TRUE(nalloc_small_slabs_retire_empty_pass(&slabs_, &arena_, &layout_));
+  EXPECT_TRUE(nalloc_small_slabs_is_canonical(&slabs_, &layout_));
+
+  std::uint32_t retired = 0U;
+  for (std::size_t slab = 0U; slab < 2U; ++slab) {
+    nalloc_small_slab_snapshot snapshot{};
+    retired += nalloc_small_slab_try_snapshot(&layout_, owner, anchors[slab],
+                                              &snapshot) !=
+               NALLOC_SMALL_SLAB_PROBE_READY;
+  }
+  EXPECT_EQ(retired, 1U);
+  EXPECT_EQ(nalloc_small_slabs_page(&slabs_, size_class).value,
+            anchors[2].value);
+
+  for (const std::uintptr_t object : objects[2]) {
+    ASSERT_TRUE(nalloc_small_slab_try_return_local(&layout_, owner, object));
+  }
+  ASSERT_TRUE(nalloc_small_slabs_retire_empty_pass(&slabs_, &arena_, &layout_));
+  EXPECT_TRUE(nalloc_small_slabs_is_canonical(&slabs_, &layout_));
+  for (std::size_t slab = 0U; slab < 2U; ++slab) {
+    nalloc_small_slab_snapshot snapshot{};
+    EXPECT_NE(nalloc_small_slab_try_snapshot(&layout_, owner, anchors[slab],
+                                             &snapshot),
+              NALLOC_SMALL_SLAB_PROBE_READY);
+  }
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(slabs_.slab[size_class.value]));
+}
+
+TEST(SmallSlabs, RetireEmptyPassRejectsMissingState) {
+  nalloc_small_slabs slabs{};
+  nalloc_page_arena arena{};
+  nalloc_geometry_layout layout{};
+  EXPECT_FALSE(nalloc_small_slabs_retire_empty_pass(nullptr, &arena, &layout));
+  EXPECT_FALSE(nalloc_small_slabs_retire_empty_pass(&slabs, nullptr, &layout));
+  EXPECT_FALSE(nalloc_small_slabs_retire_empty_pass(&slabs, &arena, nullptr));
+}
+
+TEST_F(SmallSlabsPlatform,
+       RetireEmptyPassRacesWithFinalRemoteReturnsWithoutLoss) {
+  require_arena();
+  constexpr std::size_t peer_count = 4U;
+  const nalloc_owner_token peer = nalloc_owner_token_make(owner_value + 1U);
+  const nalloc_class_id size_class = nalloc_class_id_make(3U);
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  const nalloc_small_slab_density_policy policy = density_policy(size_class);
+  std::vector<std::uintptr_t> objects;
+  objects.reserve(nalloc_size_class_slot_count(record));
+  std::uintptr_t object = 0U;
+  ASSERT_EQ(nalloc_small_slabs_allocate_slow(&slabs_, &arena_, &layout_,
+                                             backend_, size_class, 0U, &policy,
+                                             &object)
+                .outcome,
+            NALLOC_SMALL_SLAB_OK);
+  objects.push_back(object);
+  while (nalloc_small_slabs_allocate(&slabs_, &layout_, size_class, &object)) {
+    objects.push_back(object);
+  }
+  const nalloc_page_id anchor = nalloc_small_slabs_page(&slabs_, size_class);
+  ASSERT_EQ(
+      nalloc_vm_protect(
+          backend_, nalloc_geometry_page_address(&layout_.geometry, anchor),
+          static_cast<std::size_t>(record->slab_pages) * layout_.page_size,
+          NALLOC_VM_ACCESS_NONE),
+      NALLOC_VM_OK);
+
+  std::atomic<bool> start{false};
+  std::atomic<bool> returns_ok{true};
+  std::atomic<std::size_t> finished{0U};
+  std::array<std::thread, peer_count> workers;
+  for (std::size_t worker = 0U; worker < workers.size(); ++worker) {
+    workers[worker] = std::thread([&, worker] {
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      for (std::size_t slot = worker; slot < objects.size();
+           slot += peer_count) {
+        if (!nalloc_small_slab_try_return_remote(&layout_, peer,
+                                                 objects[slot])) {
+          returns_ok.store(false, std::memory_order_relaxed);
+        }
+      }
+      finished.fetch_add(1U, std::memory_order_release);
+    });
+  }
+  start.store(true, std::memory_order_release);
+
+  bool valid = true;
+  bool retired = false;
+  for (std::size_t attempt = 0U; attempt < 10000U && !retired; ++attempt) {
+    valid = nalloc_small_slabs_retire_empty_pass(&slabs_, &arena_, &layout_);
+    if (!valid) {
+      break;
+    }
+    retired = nalloc_slab_ref_is_exhausted(slabs_.slab[size_class.value]);
+    if (!retired) {
+      std::this_thread::yield();
+    }
+  }
+  for (std::thread &worker : workers) {
+    worker.join();
+  }
+  if (valid && !retired) {
+    valid = nalloc_small_slabs_retire_empty_pass(&slabs_, &arena_, &layout_);
+    retired = nalloc_slab_ref_is_exhausted(slabs_.slab[size_class.value]);
+  }
+  EXPECT_TRUE(valid);
+  EXPECT_TRUE(retired);
+  EXPECT_TRUE(returns_ok.load(std::memory_order_relaxed));
+  EXPECT_EQ(finished.load(std::memory_order_acquire), peer_count);
 }
 
 TEST_F(SmallSlabsPlatform, RefillPollsRemoteWindowBeforeCreating) {

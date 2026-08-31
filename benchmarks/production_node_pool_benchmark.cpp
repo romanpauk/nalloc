@@ -58,7 +58,7 @@ BENCHMARK_DEFINE_F(NodePoolFixture, resolve_components)
 BENCHMARK_REGISTER_F(NodePoolFixture, resolve_components)
     ->ArgName("groups")
     ->Arg(1)
-    ->Arg(2048);
+    ->Arg(1792);
 
 BENCHMARK_DEFINE_F(NodePoolFixture, bootstrap_release_ready_registry)
 (benchmark::State &state) {
@@ -68,12 +68,11 @@ BENCHMARK_DEFINE_F(NodePoolFixture, bootstrap_release_ready_registry)
   }
   for (auto iteration : state) {
     static_cast<void>(iteration);
-    nalloc_node_pool candidate{};
-    const nalloc_node_pool_result result = nalloc_node_pool_bootstrap(
-        backend_, &layout_, {0U, group_count_, 0U, 1U}, &candidate);
-    bool completed =
-        result.outcome == NALLOC_NODE_POOL_BOOTSTRAP_READY &&
-        nalloc_node_pool_release(backend_, &candidate) == NALLOC_VM_OK;
+    nalloc_node_pool pool{};
+    const nalloc_node_pool_result bootstrap = nalloc_node_pool_bootstrap(
+        backend_, &layout_, {0U, group_count_, 0U, 1U}, &pool);
+    bool completed = bootstrap.outcome == NALLOC_NODE_POOL_BOOTSTRAP_READY &&
+                     nalloc_node_pool_release(backend_, &pool) == NALLOC_VM_OK;
     benchmark::DoNotOptimize(completed);
   }
 }
@@ -81,6 +80,6 @@ BENCHMARK_DEFINE_F(NodePoolFixture, bootstrap_release_ready_registry)
 BENCHMARK_REGISTER_F(NodePoolFixture, bootstrap_release_ready_registry)
     ->ArgName("groups")
     ->Arg(1)
-    ->Arg(2048);
+    ->Arg(1792);
 
 } // namespace

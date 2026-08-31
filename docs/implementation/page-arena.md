@@ -3,8 +3,8 @@
 Date: 2026-08-24
 
 Status: implemented through chunk ownership, local page ranges, slab descriptor
-publication, isolated slab ranges, and dense-chunk huge-page preference;
-NUMA placement and reclamation policy remain
+publication, isolated slab ranges, retained free-chunk backing, and dense-chunk
+huge-page preference; NUMA placement and broader reclamation policy remain
 
 ## Boundary and ownership
 
@@ -134,11 +134,26 @@ After a slab or medium run is committed and its descriptors are published, a
 cold policy hook checks whether the owner-local page bitmap is full. Only then
 does it scan the fixed 512 external descriptors and require every page to be a
 canonical committed slab or page run. It advises the complete huge-aligned
-payload interior at most once per successful ownership lifecycle. Unsupported
-or failed advice cannot fail or roll back the allocation. This adds no work to
-the common small-object allocation/free path and never accesses payload. The
-platform behavior, measurements, and remaining sparse-hole policy are recorded
-in [huge-page.md](huge-page.md).
+payload interior at most once per successful ownership lifecycle.
+
+The matching free-chunk transaction is owner-exclusive. It accepts only a
+canonical ordinary bitmap with every valid page available, claims the complete
+chunk, makes its external descriptor page accessible, and captures the free
+descriptor state. If any page is fresh, one idempotent whole-range commit makes
+the complete payload chunk accessible and the transaction publishes every
+descriptor as `RETAINED` before returning the bitmap bits. The returned first
+page is the geometry result already established by the transaction. A caller
+may then apply huge-page preference while the range is complete and accessible
+but still has no user allocation; partial free chunks are ineligible.
+
+Skipped or retryable metadata work returns the complete logical claim. An
+uncertain metadata edge, payload-commit failure, or failed retained-state
+publication quarantines the exact descriptor span and keeps its bitmap bits
+unavailable. Advice remains best effort after successful publication and
+cannot fail allocation. Neither transaction reads or writes payload bytes.
+This adds no work to the common small-object allocation/free path. Platform
+behavior and remaining sparse-hole policy are recorded in
+[huge-page.md](huge-page.md).
 
 ## Verification
 
@@ -193,6 +208,17 @@ access. Acquisition and retirement remain cold/out of line.
 Raw commands, environment, coefficients of variation, object sizes, and
 assembly notes are in
 [`benchmark-results/2026-08-24-production-page-arena-wsl2-aarch64.txt`](../../benchmark-results/2026-08-24-production-page-arena-wsl2-aarch64.txt).
+
+The 2026-08-31 retained free-chunk extension adds no arena, bitmap, TLS, or BSS
+byte. Its ceiling is one 512-descriptor scan, descriptor-plane commitment when
+needed, one 2-MiB payload commit, and one separately requested best-effort
+advice call. With reclamation/reset excluded from timing, the complete fresh
+transaction measures 1,412 ns wall / 1,395 ns CPU median across seven GCC
+Release repetitions. This is a cold once-per-dense-chunk cost, not malloc
+latency. Current comparison and footprint evidence is in
+[`2026-08-31-small-dense-chunk-final-comparison-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-small-dense-chunk-final-comparison-wsl2-aarch64.txt)
+and
+[`2026-08-31-small-dense-chunk-acceptance-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-small-dense-chunk-acceptance-wsl2-aarch64.txt).
 
 ## Next boundary
 

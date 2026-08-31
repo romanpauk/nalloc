@@ -148,6 +148,8 @@ compatibility form.
 | `remote-free` | producer allocates, consumer frees through four lanes | cross-thread return and contention |
 | `thread-local` | 1..64 independent FIFO workers | allocator scaling without application sharing |
 | `mixed-lifetime` | retain every fourth object, replace the other three quarters | density, lifetime mixing, RSS, and retained state |
+| `phase-change-touch` | touched phase A, release, then touched phase B | one-way handoff, refaults, and cleanup RSS |
+| `phase-cycle-touch` | alternate touched A/B batches | reciprocal handoff, reuse floor, and refault stability |
 
 Preparation is intentionally separate from consumption. Mode selection, input
 checking, size-list expansion, mixed-lifetime slot selection, and phase function
@@ -206,7 +208,8 @@ of them intentionally leaves the other category unbound.
 The fixed matrix covers batch-one and batch FIFO/LIFO small paths, the small
 cutover, a mixed upper-small batch, batch-one touched 2-KiB and 32-KiB shapes,
 mixed medium slot sizes, page-backed medium reuse, large cutover and 2-MiB
-requests, page-backed 2-MiB reuse, sparse lifetimes,
+requests, page-backed 2-MiB reuse, touched upper-small-to-small and
+upper-small-to-medium phase changes, sparse lifetimes,
 small/medium/large remote frees, and 2/4/8-thread local scaling. `--case NAME`
 selects focused rows. `--quick` reduces every selected row to eight rounds, one
 repetition, and a smaller warmup solely for build/driver validation.
@@ -355,3 +358,181 @@ Raw commands, hashes, samples, RSS, and fault deltas are in
 [`2026-08-30-small-slots-final-ab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-small-slots-final-ab-wsl2-aarch64.txt)
 and
 [`2026-08-30-preload-full-after-small-slots-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-preload-full-after-small-slots-wsl2-aarch64.txt).
+
+## Portable phase-change checkpoint
+
+The comparison matrix now also makes retained-memory transitions visible
+without requiring a pressure source. A 16-MiB touched 32-KiB phase followed by
+one 512-object touched phase records elapsed allocation/free time, current RSS,
+faults, and cleanup RSS for every allocator. Linux `/proc` is measurement
+plumbing only; no production policy consumes it.
+
+For the 32-KiB to 64-byte case, exact release-one-before-grow gives nalloc a
+9.375-ns/pair median, ahead of jemalloc's 13.086, system malloc's 13.867, and
+mimalloc's 14.648. Nalloc's RSS stays flat during the second phase and is
+slightly below jemalloc, but system and mimalloc release the old physical pages
+and therefore remain about 15.6 MiB smaller after cleanup. For 32 KiB to 128
+KiB, the pre-policy baseline gives nalloc 23,876 ns/pair versus jemalloc's
+21,981 and leaves both near 85 MiB; system and mimalloc finish near 3 MiB.
+These two rows separate the next work cleanly: logical recycle-before-grow is
+fast enough, while backend-neutral physical retention at a later preparation
+boundary remains necessary. See
+[`2026-08-31-small-release-one-final-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-small-release-one-final-wsl2-aarch64.txt)
+and
+[`2026-08-31-portable-phase-change-baseline-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-portable-phase-change-baseline-wsl2-aarch64.txt).
+
+## Portable density and phase-retention result
+
+The selected medium policy uses one 2-MiB container geometry. The first
+container now receives best-effort avoid-huge advice before payload first
+touch; later containers receive prefer-huge advice. This keeps sparse touched
+128-KiB RSS near 1.9 MiB instead of
+the unconditional-THP experiment's 3.8 MiB while preserving the sustained
+benefit:
+
+| Case | nalloc median | Best other median | nalloc RSS | Closest comparable RSS |
+|---|---:|---:|---:|---:|
+| 128-KiB batch 1 | 4.831 ns | mimalloc 10.127 ns | 1,772 KiB | mimalloc 1,364 KiB |
+| touched 128-KiB batch 1 | 41.989 ns | mimalloc 41.606 ns | 1,896 KiB | mimalloc 1,488 KiB |
+| mixed touched medium | 172.717 ns | jemalloc 229.383 ns | 5,368 KiB | jemalloc 5,280 KiB |
+
+The touched batch-one difference from mimalloc is 0.383 ns and within the
+same-host run spread; nalloc does not claim a lead for that row. It retains the
+lowest instruction-only batch-one median and the clear mixed-workload lead.
+
+At the first variable-container transition, a portable owner-only policy now
+retires proved-empty small slabs and decommits only complete retained 2-MiB
+chunks before preparing medium backing. In 11 fresh small-to-medium phase
+processes, nalloc records a 7.877-us/pair median, 681 minor faults, and
+68,384-KiB median peak RSS. Jemalloc records 23.127 us, 16,530 faults, and
+84,884 KiB; system malloc and mimalloc record 26.445/28.397 us and
+68,784/68,936 KiB. Nalloc therefore wins both median elapsed time and useful-
+phase peak RSS in this specific workload. Its post-free RSS remains about
+68.4 MiB because empty medium containers are retained; system and mimalloc
+return to roughly 3.1/3.3 MiB. That cleanup-retention gap still requires an
+explicit purge or a later portable scheduling policy and is not hidden by the
+peak result.
+
+The 11 nalloc samples span 3.981--32.325 us despite an invariant fault count,
+showing WSL2 transparent-huge-page latency variability. Raw commands and every
+sample are in
+[`2026-08-31-portable-density-and-phase-final-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-portable-density-and-phase-final-wsl2-aarch64.txt),
+[`2026-08-31-portable-phase-reclaim-11x-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-portable-phase-reclaim-11x-wsl2-aarch64.txt),
+and the rejected target experiments beside them. Final mechanism gates and
+GCC/Clang footprint are in
+[`2026-08-31-portable-density-phase-mechanism-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-portable-density-phase-mechanism-wsl2-aarch64.txt).
+
+## Variable-container FIFO reuse result
+
+A reverse-phase extension exposed a mechanism defect before another retention
+policy was added. Sixteen warmup rounds of 512 touched 128-KiB allocations
+should reuse the same 2-MiB containers, but the bounded ordering repeatedly
+placed containers consumed in the current round before older empty containers.
+Nalloc's RSS before the following small phase consequently reached 903,800
+KiB. An owner-only head/tail FIFO queue now appends deactivated and inspected
+containers in O(1), while inspection remains capped at four.
+
+In the same five-repetition reverse-phase workload, nalloc RSS before timing
+falls to 69,880 KiB and cleanup RSS falls from 920,764 to 86,844 KiB. The timed
+32-KiB phase still records 4,241 minor faults and a 6,471-ns/pair median because
+it first-touches 16 MiB of small-region payload. System and mimalloc take eight
+faults on this host, consistent with 2-MiB fault granularity. Avoiding that gap
+requires an explicit pre-touch commit/huge-page policy tradeoff; it is not
+attributed to variable-container search.
+
+The direct non-touching 128-KiB FIFO case measures the repeated mechanism after
+warmup:
+
+| Allocator | Median ns/pair | Timed minor faults |
+|---|---:|---:|
+| nalloc | 14.619 | 0 |
+| jemalloc | 115.778 | 0 |
+| system | 1,634.184 | 65,536 |
+| mimalloc | 1,634.988 | 65,536 |
+
+These are separate-process WSL2 AArch64 results for this exact synthetic
+workload, not a general ranking. Raw commands, hashes, all samples, RSS, and
+faults are in
+[`2026-08-31-medium-128k-fifo-queue-comparison-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-medium-128k-fifo-queue-comparison-wsl2-aarch64.txt)
+and
+[`2026-08-31-portable-variable-fifo-queue-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-portable-variable-fifo-queue-wsl2-aarch64.txt).
+
+## Portable variable-to-small handoff
+
+A small consume miss now invokes one bounded owner-only variable-container
+pass before preparing another small slab. The pass inspects at most four FIFO
+entries, drains at most 4,096 pages of external return metadata, preserves one
+reuse container, and retires/decommits other proved-empty containers through
+the existing exact transaction. It never runs from `free`, touches no payload,
+and adds no persistent allocator state. The preserved container is selected by
+successful huge-page preference rather than queue age because allocation
+searches may rotate the FIFO.
+
+The first medium container receives portable best-effort `AVOID_HUGE` advice;
+later medium containers receive `PREFER_HUGE`. On the measured Linux host this
+creates an explicit sparse VMA boundary before any payload first touch and
+prevents later protection/commit changes from merging that reuse floor into the
+dense advised range. Unsupported or failed advice remains a successful
+allocation and does not create a backing assumption.
+
+The selected five-repetition WSL2 AArch64 results are:
+
+| Case / allocator | Median ns/pair | Timed minor faults | Cleanup RSS |
+|---|---:|---:|---:|
+| touched 128-KiB batch 1 / nalloc | 41.117 | 0 | 1,908 KiB |
+| alternating medium/small / nalloc | 1,164.142 | 248 | 21,304 KiB |
+| alternating medium/small / system | 1,068.597 | 320 | 3,124 KiB |
+| alternating medium/small / mimalloc | 1,084.515 | 320 | 3,280 KiB |
+| alternating medium/small / jemalloc | 208.021 | 0 | 85,472 KiB |
+
+Relative to the preceding nalloc handoff experiment, explicit sparse/dense VMA
+policy reduces timed faults from 4,336 to 248 (-94.3%) and median time from
+1,320.724 to 1,164.142 ns/pair (-11.9%). It preserves the sparse batch-one
+working set, but does not yet beat system or mimalloc in the alternating case.
+The one-way medium-to-small case still records 4,241 faults and a 5,909.604-
+ns/pair median because the following 16-MiB small arena must be physically
+first-touched. Small chunk preparation and commit/huge-page geometry are the
+next focused tradeoff; retaining all medium payload, as jemalloc does in this
+case, is not accepted as a low-RSS solution.
+
+Raw commands, hashes, allocator discovery, every sample, RSS, and faults are in
+[`2026-08-31-variable-small-vma-policy-comparison-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-variable-small-vma-policy-comparison-wsl2-aarch64.txt).
+Focused correctness, TSan, portability, assembly, cold benchmark, and footprint
+evidence is in
+[`2026-08-31-variable-small-handoff-acceptance-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-variable-small-handoff-acceptance-wsl2-aarch64.txt).
+
+## Dense small-chunk first-touch result
+
+The selected follow-up keeps the first owner small chunk sparse. Only after its
+capacity is exhausted and the owner claims a second or later chunk does one
+cold transaction commit the complete 2-MiB range, publish all external
+descriptors `RETAINED`, and request huge-page preference before the first slab
+or payload touch. It uses the chunk count and acquired entry already produced
+by refill, adds no flag or pointer, and does not repeat geometry resolution
+after the transaction returns the chunk's first page.
+
+Five fresh WSL2 AArch64 GCC Release processes per allocator/case give:
+
+| Case / allocator | Median ns/pair | Timed minor faults | Cleanup RSS |
+|---|---:|---:|---:|
+| touched 32-KiB batch 1 / nalloc | 5.054 | 0 | 1,816 KiB |
+| touched 32-KiB batch 1 / system | 12.443 | 0 | 1,240 KiB |
+| touched 32-KiB batch 1 / mimalloc | 13.117 | 0 | 1,396 KiB |
+| touched 32-KiB batch 1 / jemalloc | 13.871 | 0 | 2,324 KiB |
+| one-way medium-to-small / nalloc | 2,381.951 | 664 | 21,312 KiB |
+| one-way medium-to-small / system | 445.139 | 8 | 3,124 KiB |
+| one-way medium-to-small / mimalloc | 446.701 | 8 | 3,276 KiB |
+| one-way medium-to-small / jemalloc | 228.135 | 36 | 68,556 KiB |
+| alternating medium/small / nalloc | 1,078.165 | 248 | 21,304 KiB |
+| alternating medium/small / system | 1,104.839 | 320 | 3,120 KiB |
+| alternating medium/small / mimalloc | 1,096.855 | 320 | 3,276 KiB |
+| alternating medium/small / jemalloc | 192.648 | 0 | 85,472 KiB |
+
+Relative to the accepted handoff, nalloc's one-way transition is 59.7% faster
+and has 84.3% fewer timed faults without material cleanup-RSS growth. The
+alternating result now narrowly beats the measured system and mimalloc medians,
+but jemalloc remains much faster by retaining about four times nalloc's cleanup
+RSS. These are synthetic same-host results, not an allocator-wide ranking.
+TCMalloc was unavailable. Raw hashes, commands, environment, samples, and RSS
+are in
+[`2026-08-31-small-dense-chunk-final-comparison-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-small-dense-chunk-final-comparison-wsl2-aarch64.txt).

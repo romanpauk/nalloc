@@ -33,6 +33,13 @@ typedef struct {
   nalloc_small_slab_return_lane return_lane;
 } nalloc_preload_thread_context;
 
+typedef struct {
+  NALLOC_ALIGNAS(64) _Atomic unsigned int claimed;
+  nalloc_large_retention_cursor shared_cursor;
+  unsigned char cursor_initialized;
+  unsigned char padding[55];
+} nalloc_preload_purge_control;
+
 _Static_assert(sizeof(unsigned int) == sizeof(uint32_t),
                "preload state requires a 32-bit lock-free unsigned int");
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2,
@@ -45,12 +52,25 @@ _Static_assert(offsetof(nalloc_preload_thread_context, thread) == 0U,
                "preload state preserves the small-thread base");
 _Static_assert(sizeof(nalloc_preload_thread_context) == 472U,
                "preload adds one 24-byte return lane to compact thread state");
+_Static_assert(sizeof(nalloc_preload_purge_control) == NALLOC_CACHE_LINE_BYTES,
+               "manual purge control remains one isolated cache line");
+_Static_assert(_Alignof(nalloc_preload_purge_control) ==
+                   NALLOC_CACHE_LINE_BYTES,
+               "manual purge claim remains cache-line aligned");
 
 static nalloc_process_runtime nalloc_preload_runtime;
 static nalloc_preload_atomic_line nalloc_preload_process_state;
 static nalloc_preload_atomic_line nalloc_preload_slot_hint;
+static nalloc_preload_purge_control nalloc_preload_purge;
 static _Thread_local NALLOC_PRELOAD_TLS nalloc_preload_thread_context
     nalloc_tls;
+
+static const nalloc_node_reclamation_policy nalloc_preload_purge_policy = {
+    0U,
+    {0U, NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
+     NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U},
+    {NALLOC_LARGE_RETENTION_PAGE_CAPACITY, UINT16_MAX, UINT8_MAX, 0U},
+};
 
 static nalloc_process_runtime *nalloc_preload_process(void) {
   nalloc_preload_state state = (nalloc_preload_state)atomic_load_explicit(
@@ -424,6 +444,57 @@ NALLOC_API int nalloc_posix_memalign(void **output, size_t alignment,
   *output = (void *)address;
   // NOLINTEND(performance-no-int-to-ptr)
   return 0;
+}
+
+/* The public boundary owns the non-waiting claim. Keeping this stack-heavy
+ * transition out of line leaves unavailable and contended calls frame-free. */
+NALLOC_NOINLINE NALLOC_COLD static int
+nalloc_preload_purge_step(nalloc_process_runtime *runtime) {
+  if (nalloc_preload_purge.cursor_initialized == 0U) {
+    if (!nalloc_large_retention_cursor_initialize(
+            &runtime->large, &nalloc_preload_purge.shared_cursor)) {
+      return NALLOC_PURGE_FAILED;
+    }
+    nalloc_preload_purge.cursor_initialized = 1U;
+  }
+
+  nalloc_owner_retention
+      owner_observations[NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX];
+  nalloc_retention_policy owner_policies[NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX];
+  nalloc_node_reclamation_report report;
+  const nalloc_node_maintenance_status status = nalloc_process_reclamation_step(
+      runtime, &nalloc_preload_purge_policy, owner_observations, owner_policies,
+      &nalloc_preload_purge.shared_cursor, &report);
+  if (status != NALLOC_NODE_MAINTENANCE_READY) {
+    return status == NALLOC_NODE_MAINTENANCE_NO_REQUEST ? NALLOC_PURGE_PENDING
+                                                        : NALLOC_PURGE_FAILED;
+  }
+
+  if (report.request_kind != NALLOC_NODE_MAINTENANCE_REQUEST_NONE &&
+      nalloc_tls.thread.state == NALLOC_THREAD_REGISTERED) {
+    (void)nalloc_allocation_owner_maintenance(&runtime->allocation,
+                                              &nalloc_tls.thread, NULL);
+  }
+  return report.request_kind == NALLOC_NODE_MAINTENANCE_REQUEST_NONE
+             ? NALLOC_PURGE_COMPLETE
+             : NALLOC_PURGE_PENDING;
+}
+
+NALLOC_API int nalloc_purge(void) {
+  nalloc_process_runtime *const runtime = nalloc_preload_ready_process();
+  if (runtime == NULL) {
+    return NALLOC_PURGE_UNAVAILABLE;
+  }
+  unsigned int expected = 0U;
+  if (!atomic_compare_exchange_strong_explicit(
+          &nalloc_preload_purge.claimed, &expected, 1U, memory_order_acquire,
+          memory_order_relaxed)) {
+    return NALLOC_PURGE_BUSY;
+  }
+  const int status = nalloc_preload_purge_step(runtime);
+  atomic_store_explicit(&nalloc_preload_purge.claimed, 0U,
+                        memory_order_release);
+  return status;
 }
 
 NALLOC_API int nalloc_pointer_is_owned(const void *pointer) {

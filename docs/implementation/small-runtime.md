@@ -13,11 +13,13 @@ and density packages. It remains an explicit-context internal engine. It does
 not introduce a process singleton, a TLS model, or symbols that can interpose
 GoogleTest, Google Benchmark, or sanitizer allocation.
 
-The read-only `nalloc_small_runtime` contains five pointers and two 32-bit
-words: geometry layout, node pool, VM backend, 40 canonical density policies,
-the composed large runtime used by thread lifecycle reconciliation, bounded
-chunk-claim attempt budget, and reserved zero. It is immutable after publication
-and must outlive every registered thread using it.
+The read-only `nalloc_small_runtime` contains six pointers and two 32-bit
+words: geometry layout, node pool, its directly prepared node-maintenance
+record, VM backend, 40 canonical density policies, the composed large runtime
+used by thread lifecycle reconciliation, bounded chunk-claim attempt budget,
+and reserved zero. The maintenance pointer avoids resolving the complete node
+pool merely to learn that no request exists. The runtime is immutable after
+publication and must outlive every registered thread using it.
 
 Each allocator thread exclusively owns this exact pointer-free state:
 
@@ -26,11 +28,10 @@ biased slab references           164 bytes  offset   0
 circular reuse-queue tails       160 bytes  offset 164
 reserved alignment word           4 bytes  offset 324
 C40 density-reorder mask           8 bytes  offset 328
-variable-page slab range          20 bytes  offset 336
-owner domain                      80 bytes  offset 356
-claim group/local cursor           6 bytes  offset 436
-lifecycle + reserved               2 bytes  offset 442
-tail alignment                     4 bytes  offset 444
+variable-page slab range          24 bytes  offset 336
+owner domain                      80 bytes  offset 360
+claim group/local cursor           6 bytes  offset 440
+lifecycle + reserved               2 bytes  offset 446
 total                            448 bytes
 ```
 
@@ -52,8 +53,17 @@ registration validate the complete geometry, owner domain, policy, and empty
 `nalloc_small_slabs` record once. Zero initialization is itself a safe exhausted
 allocation representation: slab references are biased so zero is not a page,
 and the extra class-sentinel entry is also zero. Local allocation consumes
-`slab[class]` without repeating those proofs or checking lifecycle state.
-Empty cached and contiguous capacity triggers an out-of-line bitmap transition; total local
+`slab[class]` without repeating those proofs or checking lifecycle state. Only
+after prepared allocation state is exhausted does the common regime transition
+relaxed-load the prepared maintenance request word. No final request returns
+immediately. A published request transfers to the out-of-line owner maintenance
+boundary before refill; see [node-maintenance.md](node-maintenance.md).
+That requested boundary first reconciles the complete variable-container chain,
+drains external slab remote-return words, and retires at most one proved-empty
+slab per class before observing ordinary retained pages. The pass is owner-only,
+metadata-only, and described in
+[owner-cache-retirement.md](owner-cache-retirement.md). Empty cached and
+contiguous capacity triggers an out-of-line bitmap transition; total local
 exhaustion triggers reuse selection, remote drain, slab creation, or chunk
 acquisition. Successful refill prepares the next lane before returning.
 
@@ -167,12 +177,109 @@ slab-allocation retry in the newly acquired chunk. A busy metadata commit unit
 or another unavailable shared state is skipped, never polled. VM calls remain
 allowed only inside this cold transaction. At the hard eight-chunk owner
 ceiling, production policy permits the existing sparse fallback so published
-free slots are consumed before the engine reports no capacity. Mechanism tests
-retain a disabled-policy case to prove that the choice remains explicit.
+free slots are consumed before the engine reports no capacity. Before that
+fallback, a metadata-only release-one boundary inspects at most the 40 current
+slab references, acquire-drains the external remote word for each present
+candidate, releases the first proved-empty slab to the owner's page bitmap,
+retries the requested class once, and stops. It does not walk reuse queues,
+decommit payload, acquire a chunk, or perform complete cache maintenance. Thus
+a class change can consume retained pages already owned by the thread instead
+of failing at the arena ceiling, while allocation pays only for enough repair
+to prepare the requested capacity. Mechanism tests retain a disabled-policy
+case to prove that the sparse fallback choice remains explicit.
 
 The context owns policy values: dense-live thresholds, sparse fallback, and
 claim-attempt budget. Geometry, compact-ID routing, bitmap mutation, slab
 publication, and chunk claiming remain mechanisms.
+
+### Dense growth after the first chunk
+
+The first ordinary chunk owned by a thread remains sparse and demand-committed;
+this protects one-object and batch-one working sets. If sustained small demand
+exhausts that chunk and claims a second or later ordinary chunk, the cold refill
+retains the complete newly acquired chunk before creating its first slab. One
+owner-only transaction claims all 512 page bits, establishes the external
+descriptor page, issues at most one whole-range payload commit, publishes all
+pages `RETAINED`, returns the bits, and hands the already derived first page to
+best-effort huge-page advice. Slab creation then consumes retained pages without
+another payload commit. If the arena later returns to zero chunks, its next
+first chunk again uses the sparse policy.
+
+This is a prepare/consume boundary: structural checks, fallible metadata work,
+payload VM work, and backing advice finish before any object is returned. The
+existing slab bitmap path then consumes the chunk normally. Repeated malloc,
+same-owner free, and remote free gain no instruction, atomic, lock, OS call, or
+payload access. There is no additional state: the policy uses the arena's
+existing chunk count and the acquired entry returned by the claim transaction.
+
+On the five-repetition WSL2 AArch64 Release comparison, the one-way
+medium-to-small case falls from 5,909.604 to 2,381.951 ns/pair and from 4,241 to
+664 timed minor faults; cleanup RSS is unchanged at 21,312 KiB.
+The eight-round alternating case remains at 248 faults and changes from
+1,164.142 to 1,078.165 ns/pair with 21,304-KiB cleanup RSS. A touched 32-KiB
+batch-one case remains sparse at 5.054 ns/pair, zero faults, and 1,816-KiB
+cleanup RSS. These results select full-chunk retention only after first-chunk
+exhaustion; they do not justify eagerly committing the initial chunk.
+
+The first implementation incorrectly reused the complete maintenance pass at
+this boundary. In a phase that filled all eight chunks with 128 empty upper-
+small slabs and then requested 512 64-byte objects, that version retired all
+128 slabs and measured about 85--89 ns per pair. Releasing exactly one empty
+current slab instead measures a 9.375-ns median, versus 13.086 for jemalloc,
+13.867 for system malloc, and 14.648 for mimalloc in five fresh Release
+processes. Nalloc RSS remains flat through the second phase at an 18,696-KiB
+median, slightly below jemalloc's 18,960 KiB but above system/mimalloc's roughly
+3.1/3.3 MiB because this mechanism deliberately reuses rather than decommits
+the old physical pages. The focused primitive itself measures 488/487-ns
+median wall time when the empty current is class 0/39; setup is paused.
+
+The final GCC DSO grows by 312 aggregate text bytes over the pre-change build;
+the release-one helper is 160 bytes and the complete small transition grows by
+104 bytes. Clang grows by 304 aggregate text bytes and emits 180 helper bytes.
+Public `malloc`/`free`, 472-byte TLS, BSS, and every hot path are unchanged.
+Raw commands, samples, RSS, compiler versions, and footprint output are in
+[`2026-08-31-small-release-one-final-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-small-release-one-final-wsl2-aarch64.txt)
+and
+[`2026-08-31-small-release-one-mechanism-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-small-release-one-mechanism-wsl2-aarch64.txt).
+
+## Portable small-to-variable phase boundary
+
+The first medium or large transition starts from the same zero/exhausted
+variable-container state used at thread registration. If that cold boundary
+finds ordinary owner chunks, it invokes the existing owner maintenance pass
+once, then applies the existing retention policy only to complete 512-page
+retained chunks. There is no timer, RSS probe, Linux pressure source, new flag,
+or per-free counter. A later variable container uses its already prepared
+cursor and never repeats this work.
+
+The owner pass drains external remote returns and consumes consecutive empty
+current/queue-head chains in linear time across 40 classes and at most 4,096
+owner pages. A live small object prevents its slab and chunk from becoming a
+complete retained reclaim candidate. Physical reclamation uses the existing
+failure-atomic owner transaction with a zero retained-page target, 4,096-page
+hard cap, 512-page minimum run, and eight-call ceiling. It performs no payload
+access. The owner alone mutates all selected slab, arena, and descriptor state;
+the VM backend may decommit at most eight whole chunks.
+
+On the WSL2 AArch64 phase workload, 11 fresh Release repetitions put nalloc at
+a 7.877-microsecond median per pair (3.981--32.325 microseconds), versus 23.127
+for jemalloc, 26.445 for system malloc, and 28.397 for mimalloc. Nalloc has 681
+minor faults versus about 16,500 and a 68,384-KiB median peak RSS, slightly
+below system/mimalloc and 16.5 MiB below jemalloc. This is a synthetic
+all-small-empty phase and THP latency is visibly variable; a live-small test
+proves the conservative nonempty case preserves the live payload and its slab.
+
+Together with the shared slow-dispatch outlining and linear close
+consolidation, the final GCC DSO is only 120 aggregate text bytes larger than
+the preceding group-summary/medium-geometry checkpoint. Public `malloc` and
+`free` remain 456/212 bytes; TLS, BSS, and allocator metadata are unchanged.
+Raw results are in
+[`2026-08-31-portable-phase-reclaim-11x-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-portable-phase-reclaim-11x-wsl2-aarch64.txt)
+and
+[`2026-08-31-shared-slow-dispatch-comparison-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-shared-slow-dispatch-comparison-wsl2-aarch64.txt).
+Final GCC/Clang footprint, assembly inspection, sanitizer, tidy, dependency-free,
+and Windows cross-build evidence is in
+[`2026-08-31-portable-density-phase-mechanism-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-portable-density-phase-mechanism-wsl2-aarch64.txt).
 
 ## Close and failure ownership
 
@@ -183,9 +290,10 @@ each slab's external remote words:
 1. Snapshot each external descriptor/slab record without mutation. Any live
    slot, pending remote bit, or other allocation regime returns `NOT_EMPTY`;
    corruption returns `QUARANTINED`.
-2. Retire the already-proven empty slab spans through indexed small-slabs
-   retirement, unlinking each retired record directly from its complete class
-   reuse queue, then retire empty chunks from the arena tail.
+2. Retire the already-proven empty slab spans by consuming each class's
+   current/queue-head chain once, then retire empty chunks from the arena tail.
+   Work is linear in described pages plus governed slabs; close no longer scans
+   descriptors and performs a growing queue search for every slab.
 3. Close the owner domain and release its registry slot. A paused publisher
    returns `RETRYABLE`; close never waits or spins.
 
@@ -235,8 +343,9 @@ The complete core archive grows from 62,188/69,105 to 65,580/73,389 text bytes,
 a 3,392/4,284-byte increase. At that checkpoint the persistent per-thread
 footprint was 416 bytes and remained independent of live object count; the
 later biased-reference plus variable-page checkpoint was 432 bytes. The
-resulting composed thread is 456 bytes after adding the 20-byte variable-slot
-large state; `nalloc_small_slabs` and its hot offsets are unchanged.
+resulting composed thread at that historical checkpoint was 456 bytes. The
+current 24-byte variable-slot state uses former end padding, so the composed
+thread is now 448 bytes; `nalloc_small_slabs` and its hot offsets are unchanged.
 
 GCC and Clang AArch64 assembly inline the complete measured allocator portion:
 generated size mapping, indexed slab-ID load, ordinary bitmap loads/stores,

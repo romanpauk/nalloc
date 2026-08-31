@@ -2,9 +2,9 @@
 
 Date: 2026-08-25
 
-Status: 32-KiB small and provisional 1-MiB medium ceilings selected for the
-4-KiB profile; the large side now uses exact variable runs and requires renewed
-threshold evidence
+Status: 32-KiB small and provisional 1-MiB medium request ceilings selected for
+the 4-KiB profile; medium exhaustion independently prepares a 2-MiB shared
+variable container
 
 ## Boundary
 
@@ -142,7 +142,7 @@ Seven-repetition WSL2 AArch64 Release medians are:
 | sparse survivor / 256 KiB | 388 ns | 468 ns | 736 | 5 / 2,560 pages |
 | sparse survivor / 1 MiB | 366 ns | 406 ns | 320 | 1 / 512 pages |
 
-Thus the 1-MiB ceiling was 6--13% faster in those mixed workloads and reduced
+Thus the 1-MiB request ceiling was 6--13% faster in those mixed workloads and reduced
 retained resident pages by 56--65%. That experiment compared medium reuse with
 the now-retired size-segregated fixed-slot large path. It still explains the
 current generated default, but no longer validates the cutover against the
@@ -166,8 +166,9 @@ and the final cutover evidence is in
 
 The immutable dispatcher in
 [`allocation-runtime.md`](allocation-runtime.md) composes all three regimes and
-keeps this generated decision out of runtime mechanisms. The next policy gate
-reruns the threshold workload with exact variable large runs, including mixed
-sizes, survivor density, committed/resident pages, faults, and transition
-counts. Until then the 1-MiB cutover is provisional rather than a current
-performance result.
+keeps this generated request decision out of runtime mechanisms. The current
+2-MiB medium backing target is separately selected by sparse and sustained
+preload measurements in [`large-runtime.md`](large-runtime.md). The next
+cutover gate must compare the 256-KiB and 1-MiB request boundaries with that
+same shared variable mechanism; until then the 1-MiB cutover remains
+provisional rather than a current apples-to-apples result.

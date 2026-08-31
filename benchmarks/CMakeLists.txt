@@ -19,11 +19,15 @@ add_executable(
   production_large_head_benchmark.cpp
   production_large_partition_benchmark.cpp
   production_large_pool_benchmark.cpp
+  production_large_retention_benchmark.cpp
   production_large_runtime_benchmark.cpp
   production_large_zone_benchmark.cpp
   production_metadata_commit_benchmark.cpp
   production_metadata_plane_benchmark.cpp
   production_node_pool_benchmark.cpp
+  production_node_maintenance_benchmark.cpp
+  production_node_reclamation_benchmark.cpp
+  production_node_retention_benchmark.cpp
   production_owned_chunk_manifest_benchmark.cpp
   production_owner_domain_benchmark.cpp
   production_owner_recovery_benchmark.cpp
@@ -82,7 +86,11 @@ if(TARGET nalloc)
   )
   target_link_libraries(
     nalloc_preload_workload
-    PRIVATE nalloc_project_options_c Threads::Threads
+    PRIVATE nalloc_project_options_c Threads::Threads ${CMAKE_DL_LIBS}
+  )
+  target_include_directories(
+    nalloc_preload_workload
+    PRIVATE ${PROJECT_SOURCE_DIR}/include
   )
 
   if(BUILD_TESTING)
@@ -108,6 +116,10 @@ if(TARGET nalloc)
     nalloc_add_preload_workload_test(
       preload_workload_local_lifo_touch
       local-lifo-touch 4096,16384 2 8 1
+    )
+    nalloc_add_preload_workload_test(
+      preload_workload_phase_change_touch
+      phase-change-touch 4096,16384 2 8 1
     )
     nalloc_add_preload_workload_test(
       preload_workload_mixed_lifetime
@@ -145,12 +157,33 @@ if(TARGET nalloc)
       PROPERTIES LABELS "preload;benchmark-smoke" TIMEOUT 30
     )
     add_test(
+      NAME preload_workload_nalloc_purge_between_phases
+      COMMAND
+        ${CMAKE_COMMAND} -E env
+        NALLOC_BENCHMARK_WARMUP_PAIRS=8
+        NALLOC_BENCHMARK_WARMUP_BYTES=1048576
+        NALLOC_BENCHMARK_PURGE_BETWEEN_PHASES=1
+        LD_PRELOAD=$<TARGET_FILE:nalloc>
+        $<TARGET_FILE:nalloc_preload_workload> local-fifo-touch 4096 1 8 1
+    )
+    set_tests_properties(
+      preload_workload_nalloc_purge_between_phases
+      PROPERTIES LABELS "preload;benchmark-smoke" TIMEOUT 30
+    )
+    add_test(
       NAME preload_workload_rejects_empty_churn
       COMMAND
         $<TARGET_FILE:nalloc_preload_workload> mixed-lifetime 64 1 1 1
     )
+    add_test(
+      NAME preload_workload_rejects_phase_change_without_two_sizes
+      COMMAND
+        $<TARGET_FILE:nalloc_preload_workload>
+        phase-change-touch 4096 1 8 1
+    )
     set_tests_properties(
       preload_workload_rejects_empty_churn
+      preload_workload_rejects_phase_change_without_two_sizes
       PROPERTIES
         LABELS "preload;benchmark-smoke"
         TIMEOUT 30

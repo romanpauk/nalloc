@@ -115,8 +115,22 @@ nalloc_vm_status fake_commit(void *context, std::uintptr_t address,
                              std::size_t bytes) {
   auto &fake = *static_cast<FakeVm *>(context);
   ++fake.commit_calls;
-  return fake_change_range(fake, address, bytes, FakePage::reserved,
-                           FakePage::committed);
+  const nalloc_vm_status status = take_status(fake);
+  std::size_t first = 0U;
+  std::size_t count = 0U;
+  if (status != NALLOC_VM_OK || !fake.reserved ||
+      !fake_page_range(address, bytes, first, count)) {
+    return status != NALLOC_VM_OK ? status : NALLOC_VM_INVALID_ARGUMENT;
+  }
+  for (std::size_t index = first; index < first + count; ++index) {
+    if (fake.pages[index] == FakePage::read_only) {
+      return NALLOC_VM_INVALID_ARGUMENT;
+    }
+  }
+  for (std::size_t index = first; index < first + count; ++index) {
+    fake.pages[index] = FakePage::committed;
+  }
+  return NALLOC_VM_OK;
 }
 
 nalloc_vm_status fake_decommit(void *context, std::uintptr_t address,
@@ -277,6 +291,11 @@ TEST(Vm, InjectedBackendModelsLifecycleAndFailureRollback) {
   EXPECT_EQ(fake.pages[0], FakePage::committed);
   EXPECT_EQ(fake.pages[1], FakePage::committed);
   EXPECT_EQ(fake.pages[2], FakePage::reserved);
+  ASSERT_EQ(nalloc_vm_commit(&backend, region.base + FakeVm::page_size,
+                             FakeVm::page_size * 2U),
+            NALLOC_VM_OK);
+  EXPECT_EQ(fake.pages[1], FakePage::committed);
+  EXPECT_EQ(fake.pages[2], FakePage::committed);
 
   EXPECT_EQ(nalloc_vm_advise_huge(&backend, region.base, FakeVm::page_size * 2U,
                                   NALLOC_VM_HUGE_PAGE_PREFER),
@@ -348,6 +367,9 @@ TEST(Vm, PlatformBackendReservesCommitsProtectsAndReleases) {
       middle);
   bytes[0] = 0xa5U;
   bytes[info.page_size] = 0x5aU;
+  ASSERT_EQ(nalloc_vm_commit(backend, region.base, region.bytes), NALLOC_VM_OK);
+  EXPECT_EQ(bytes[0], 0xa5U);
+  EXPECT_EQ(bytes[info.page_size], 0x5aU);
 
   ASSERT_EQ(nalloc_vm_protect(backend, middle, info.page_size * 2U,
                               NALLOC_VM_ACCESS_READ),

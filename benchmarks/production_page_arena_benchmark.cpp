@@ -303,6 +303,43 @@ BENCHMARK_DEFINE_F(PageArenaFixture, retained_run_decommit_recommit)
   state.counters["pages"] = static_cast<double>(page_count);
 }
 
+BENCHMARK_DEFINE_F(PageArenaFixture, retain_free_chunk)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("platform arena setup failed");
+    return;
+  }
+  nalloc_page_id first = nalloc_page_id_invalid();
+  bool retained = false;
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    if (retained) {
+      state.PauseTiming();
+      const nalloc_page_arena_result reclaimed =
+          nalloc_page_arena_reclaim_retained_range(&arena_, &layout_, backend_,
+                                                   first, NALLOC_CHUNK_PAGES);
+      state.ResumeTiming();
+      if (reclaimed.outcome != NALLOC_PAGE_ARENA_OK) {
+        state.SkipWithError("retained chunk reset failed");
+        break;
+      }
+    }
+    first = nalloc_page_id_invalid();
+    const nalloc_page_arena_result retention =
+        nalloc_page_arena_retain_free_chunk(&arena_, &layout_, backend_, 0U,
+                                            &first);
+    benchmark::DoNotOptimize(first.value);
+    if (retention.outcome != NALLOC_PAGE_ARENA_OK ||
+        !nalloc_page_id_is_valid(first)) {
+      state.SkipWithError("free chunk retention failed");
+      break;
+    }
+    retained = true;
+  }
+  state.SetItemsProcessed(state.iterations() * NALLOC_CHUNK_PAGES);
+  state.counters["pages"] = static_cast<double>(NALLOC_CHUNK_PAGES);
+}
+
 BENCHMARK_DEFINE_F(PageArenaFixture, retention_policy_no_work_scan)
 (benchmark::State &state) {
   if (!ready_) {
@@ -420,6 +457,7 @@ BENCHMARK_REGISTER_F(PageArenaFixture, retained_run_decommit_recommit)
     ->Arg(1)
     ->Arg(32)
     ->Arg(NALLOC_CHUNK_PAGES);
+BENCHMARK_REGISTER_F(PageArenaFixture, retain_free_chunk);
 BENCHMARK_REGISTER_F(PageArenaFixture, retention_policy_no_work_scan)
     ->Arg(1)
     ->Arg(NALLOC_PAGE_ARENA_CHUNK_CAPACITY);

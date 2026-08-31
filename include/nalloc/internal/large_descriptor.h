@@ -63,6 +63,15 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_try_free_state(
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_try_free_prefix(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count, uint32_t retained_pages);
+/* The same exact pool/head claimant must first establish free_prefix. Because
+ * no other writer can then change the range, these completion phases perform
+ * one bounded publication pass rather than repeat the full validation scan. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_finish_decommit(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count, uint32_t retained_pages);
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_large_descriptor_abort_decommit(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count, uint32_t retained_pages);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_large_descriptor_try_mark_retained(const nalloc_geometry_layout *layout,
                                           nalloc_page_id anchor,

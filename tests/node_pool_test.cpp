@@ -183,6 +183,8 @@ TEST(NodePool, BootstrapsGuardedPlanesBeforePublishingComponents) {
             usable + NALLOC_NODE_POOL_ABANDONED_OFFSET);
   EXPECT_EQ(reinterpret_cast<std::uintptr_t>(components.slot_pool),
             usable + NALLOC_NODE_POOL_SLOT_POOL_OFFSET);
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(components.maintenance),
+            usable + NALLOC_NODE_POOL_MAINTENANCE_OFFSET);
   EXPECT_EQ(reinterpret_cast<std::uintptr_t>(components.claim_groups),
             usable + NALLOC_NODE_POOL_GROUPS_OFFSET);
   EXPECT_EQ(components.first_slot, 60U);
@@ -422,6 +424,7 @@ TEST(NodePool, ChecksCeilingSizesDimensionsCorruptionAndOutputs) {
       reinterpret_cast<nalloc_chunk_claim_directory *>(1U),
       reinterpret_cast<nalloc_abandoned_set *>(1U),
       reinterpret_cast<nalloc_registry_slot_pool *>(1U),
+      reinterpret_cast<nalloc_node_maintenance *>(1U),
       reinterpret_cast<nalloc_chunk_claim_group *>(1U),
       reinterpret_cast<nalloc_owner_registry_record *>(1U),
       1U,

@@ -6,19 +6,64 @@ process-isolated local/remote/scaling/RSS comparison harness implemented and
 measured across its complete synthetic matrix. One out-of-line exhaustion
 dispatcher owns all three regimes and the Release DSO retains only its
 production reachability graph; application measurements, loader/TLS
-compatibility, and Phase 6 scheduling remain, 2026-08-30
+compatibility, broader Phase 6 portable retention scheduling, multi-node
+publication, and later pressure adapters remain, 2026-08-31
 
 Current boundary: production medium and large policy routes consume exact
-variable page-slot ranges from one 20-byte active/candidate state and one
+variable page-slot ranges from one 24-byte cursor/container/reuse-queue state and one
 container transition/reclamation mechanism. Generated zones are the cold
 lock-free source of bounded backing containers, not allocation-size slots.
-Default exhaustion targets are 1 MiB for the medium policy route and 16 MiB for
-the large route; an active container may serve either. The ordinary-chunk
+Default exhaustion targets are 2 MiB for the medium policy route and 16 MiB for
+the large route; a current container may serve either. The first medium
+container receives best-effort avoid-huge advice before payload first touch;
+later medium containers and all large containers receive prefer-huge advice.
+At the first variable-container transition, a portable owner-only pass retires
+empty small slabs and decommits only complete empty 2 MiB chunks. At the
+reciprocal first small transition, another bounded owner-only pass preserves
+one variable-container reuse floor and retires/decommits up to four other empty
+containers under a 4,096-page budget. The first ordinary small chunk remains
+sparse; after its exhaustion, a newly claimed second-or-later chunk is committed
+and published as complete retained backing before its first slab and receives
+best-effort huge-page preference. None of these policies adds a hot-path
+instruction, persistent byte, free-path operation, or payload access. The
+ordinary-chunk
 medium runtime, its separate eight-byte TLS cursor, fixed-slot large path,
 direct exact-extent fallback, per-allocation run head, registry return queue,
 and fixed-stride prototype are absent from production, tests, and benchmarks.
 Historical phase descriptions and raw results below remain chronological
 evidence, not an inventory of compiled mechanisms.
+
+Approved next boundary: replace permanently separate small and variable
+backing with the staged container hierarchy in
+[implementation/container-hierarchy.md](implementation/container-hierarchy.md).
+The first slice is documentation/model work followed by one 16-MiB owned
+container containing eight current 2-MiB chunks. Fixed-slot and variable-slot
+fast paths remain unchanged; only exhaustion obtains a child range. Empty
+children may later change use without moving or touching payload. Subsequent
+slices add a guarded compact-ID owner-root manifest, a binary shared backing
+hierarchy, and a separate `EXTENT` start/head representation. The public 1-GiB
+guard is removed only after that representation, failure injection, complete
+geometry-depth tests, assembly, footprint, and sparse/touched multi-GiB
+measurements pass. Until those gates pass, the fixed ordinary/large partition
+and 1-GiB ceiling remain production truth.
+
+The variable-container reuse chain now has an owner-only FIFO tail. The
+four-byte field grows the standalone variable handle from 20 to 24 bytes but
+uses former structure padding, so the production thread remains 448 bytes and
+preload TLS remains 472 bytes. A deterministic 128-KiB FIFO test proves that
+repeated 512-object rounds stay within the first round's containers. In the
+corresponding Release workload nalloc records a 14.619-ns/pair median with zero
+timed faults, versus jemalloc's 115.778 ns and system/mimalloc at about 1.63 us.
+The reverse-phase diagnostic reduces nalloc's medium-warmup RSS from about 904
+MiB to 68 MiB. The reciprocal handoff and explicit avoid/prefer VMA policy cut
+the eight-round alternating workload from 4,336 to 248 timed faults. The
+follow-up dense-small boundary cuts the one-way 16-MiB small phase from 4,241
+to 664 faults and from 5,909.604 to 2,381.951 ns/pair, with cleanup RSS flat at
+about 21.3 MiB. Its alternating median is 1,078.165 ns/pair, narrowly ahead of
+the measured system/mimalloc results while retaining more memory; jemalloc is
+still much faster but retains about 85 MiB. The remaining one-way gap is now
+payload first-touch/THP behavior rather than per-slab protection changes or
+variable-run search.
 
 Same-owner LIFO free rewinds the one shared variable-slot active cursor. Older
 local ranges remain queued in owner-only returned-start bits and remote writers
@@ -30,7 +75,9 @@ results against the system allocator, jemalloc, and mimalloc; TCMalloc was
 unavailable. The initial matrix exposed four owner-local batched-small losses.
 The selected 21-ID plus contiguous-slot representation and direct registered
 descriptor route remove those losses; nalloc has the lowest median in all 22
-rows in the final same-host matrix. Remote 64-byte allocation/free has an
+rows in that steady-state same-host matrix. The newer reciprocal phase row
+extends the matrix and retains the losses stated above. Remote 64-byte
+allocation/free has an
 8.552-ns median with no timed faults or RSS growth. Remote medium and large
 lead the best comparison allocator by 4.37x and 8.16x, but some samples still
 materialize 60--220 KiB and 128 KiB after warmup. Variable-page remote
@@ -200,8 +247,10 @@ one bounded, quiescent owner scan, prefers whole retained chunks, and invokes at
 most eight exact transactions over at most 4,096 pages. It adds no persistent
 metadata or default automatic reclamation threshold.
 The explicit allocation runtime now provides a validating quiescent-owner hook
-over that policy. It affects only already-retained ordinary pages and does not
-hide remote draining, slab retirement, shared-large reclamation, or scheduling.
+over that policy. The requested registered-owner boundary additionally walks
+only its complete variable-container chain, drains external slab returns, and
+retires proved-empty slabs before observing or reclaiming ordinary pages.
+Shared-large physical reclamation and scheduling remain separate mechanisms.
 Initial real-runtime workloads now compare immediate retained and reclaimed
 reuse for one whole 2-MiB chunk and for 448 holes around a 256-KiB survivor.
 Whole reclaim refills with one huge-page fault; sparse reclaim saves 1.75 MiB
@@ -216,7 +265,18 @@ huge backing and saves one immediate refill fault.
 Targeted pageout now measures safe mapping-scoped kernel reclamation: lazy pages
 become fresh-zero/refault state, retained-dirty pages preserve content but still
 fault, and retained THP backing is not immediately recovered. The aggregate
-node-budget planner contract is frozen without adding persistent metadata.
+node-budget planner is implemented as two allocation-free linear passes over
+caller-owned eight-byte records, without persistent metadata. Shared
+medium/large empty containers now have their separate exact inverse
+transaction: it claims one `AVAILABLE` extent, decommits its retained prefix,
+and publishes fresh external state or terminal quarantine without touching
+payload or changing malloc/free. Aggregate shared-extent selection and the
+generation-tagged lock-free node request/report transport are also implemented.
+Planner/transport/owner/shared composition and bounded scheduling are now
+implemented without persistent coordinator state. Checked single-node process
+composition and non-waiting manual invocation are also implemented. Owner-cache
+retirement is ordered before owner reporting; multi-node publication, defaults,
+and pressure policy remain.
 
 This turns [the architecture](architecture.md) into independently testable
 increments. A phase completes only when its artifacts and gates are met. Later
@@ -502,7 +562,7 @@ recorded in [implementation/owner-domain.md](implementation/owner-domain.md).
   bookkeeping access.
 - The TLS object uses the implemented layout directly: the 164-byte biased
   slab-reference array remains first, followed by the 160-byte reuse-tail array,
-  eight-byte reorder word, 20-byte variable-page state, 80-byte owner domain,
+  eight-byte reorder word, 24-byte variable-page state, 80-byte owner domain,
   and bounded claim/lifecycle tail.
 - No per-object pointer cache.
 - Fast-path code fits the Phase 0A budget.
@@ -692,22 +752,23 @@ grow+shrink pairs measure 214--557 ns with GCC and 228--584 ns with Clang over
 The preload comparison establishes that the ordinary-chunk medium transition
 cannot be the repeated public path: mixed FIFO measured about 1,772 ns/pair
 against about 399 ns/pair for jemalloc. Medium and large policy routes now use
-the same 20-byte variable-page active/candidate state, returned-start segments,
+the same then-20-byte variable-page active/candidate state, returned-start segments,
 descriptor resolver, and container reclamation. The most-recent same-owner free
 rewinds the shared cursor; older local ranges set owner-only returned starts;
 remote free is one release OR without payload access. Transition inspects at
 most four inactive containers. A miss rotates the inspected prefix behind one
-uninspected candidate, fixing the prior bounded-prefix starvation without
+uninspected candidate, fixing the prior static bounded-prefix starvation without
 increasing the scan budget or metadata.
 
-Container target is explicit policy input rather than a second mechanism. The
-default medium route requests a 1 MiB container and the large route retains its
+Container target is explicit policy input rather than a second mechanism. At
+this historical checkpoint the default medium route requested a 1 MiB
+container and the large route retained its
 16 MiB target. Short Release diagnostics measured roughly 73 ns/pair for mixed
 medium FIFO and 387 ns/pair for the mixed-lifetime run shape at the 1 MiB target;
 the latter retained about 10.8 MiB for 4 MiB live. A 16 MiB target was faster
 but retained about 51 MiB, and a 512 KiB target was not robust under the current
 bounded candidate policy. These battery-powered WSL2 results select the current
-architecture but are not stable allocator-wide rankings. See
+checkpoint but are not stable allocator-wide rankings. See
 [implementation/slab.md](implementation/slab.md),
 [implementation/medium-slots.md](implementation/medium-slots.md), and the raw
 `2026-08-29-variable-slot-*` records.
@@ -739,6 +800,51 @@ ns/pair median versus jemalloc's 375.845. The optimized DSO adds 960 `.text`
 bytes and leaves public `malloc`, `free`, `.tbss`, and `.bss` unchanged. See
 [`2026-08-29-returned-range-failure-atomic-final-wsl2-aarch64.txt`](../benchmark-results/2026-08-29-returned-range-failure-atomic-final-wsl2-aarch64.txt).
 
+The current measured policy uses one 2-MiB medium geometry, explicitly applies
+best-effort avoid-huge advice to the first container, and applies prefer-huge
+advice to later containers after exhaustion proves sustained demand. A first
+variable-container transition also
+uses the existing owner-maintenance and retention mechanisms to decommit only
+complete empty 2-MiB small chunks. It adds no state, fast-path instruction,
+atomic, or payload access. In 11 small-to-medium phase repetitions nalloc has a
+7.877-us/pair median, 681 minor faults, and 68,384-KiB peak RSS, beating the
+best available comparison on both median time and peak RSS. Post-free medium
+retention remains about 68.4 MiB and is still an open scheduling problem. See
+[implementation/large-runtime.md](implementation/large-runtime.md),
+[implementation/small-runtime.md](implementation/small-runtime.md), and
+[implementation/preload-comparison.md](implementation/preload-comparison.md).
+
+The reciprocal variable-to-small policy inspects at most four owner FIFO
+entries, drains at most 4,096 pages, preserves one reuse container, and uses the
+existing exact decommit transaction for proved-empty excess containers. Its
+explicit sparse/dense VMA split cuts the eight-round alternating workload from
+4,336 to 248 nalloc minor faults and reduces the median from 1,320.724 to
+1,164.142 ns/pair. This remains slower than system malloc's 1,068.597 and
+mimalloc's 1,084.515 ns/pair, while nalloc cleanup RSS is 21,304 KiB versus
+about 3.1/3.3 MiB. Jemalloc records 208.021 ns/pair and zero faults at 85,472
+KiB cleanup RSS. The one-way medium-to-small row still pays 4,241 faults because
+it must first-touch a fresh 16-MiB small arena. These results select the bounded
+portable handoff but make small preparation/commit geometry the next explicit
+optimization target. See
+[`2026-08-31-variable-small-vma-policy-comparison-wsl2-aarch64.txt`](../benchmark-results/2026-08-31-variable-small-vma-policy-comparison-wsl2-aarch64.txt).
+The bounded reclaim symbol costs 1,024/1,084 bytes with GCC/Clang; complete ELF
+`.text` grows by 1,536/1,696 bytes while public hot symbols, TLS, BSS, and
+metadata remain unchanged. Correctness, sanitizer, TSan, portability, assembly,
+and footprint evidence is in
+[`2026-08-31-variable-small-handoff-acceptance-wsl2-aarch64.txt`](../benchmark-results/2026-08-31-variable-small-handoff-acceptance-wsl2-aarch64.txt).
+
+The selected dense-small follow-up keeps the first owner chunk sparse and
+retains each second-or-later freshly claimed chunk in one complete owner-only
+transaction before its first slab. It adds no TLS, arena, bitmap, BSS, or
+fast-path byte. On the same five-repetition comparison, the one-way
+medium-to-small median falls from 5,909.604 to 2,381.951 ns/pair and timed minor
+faults fall from 4,241 to 664 without material cleanup-RSS growth. The
+alternating median falls to 1,078.165 ns/pair with the existing 248 faults; the
+touched 32-KiB batch-one median remains 5.054 ns/pair with zero faults because
+its first chunk stays sparse. The complete fresh-chunk transaction measures
+1,412 ns wall / 1,395 ns CPU median outside repeated allocation. See
+[`2026-08-31-small-dense-chunk-final-comparison-wsl2-aarch64.txt`](../benchmark-results/2026-08-31-small-dense-chunk-final-comparison-wsl2-aarch64.txt).
+
 Counter-free statistics complete the Phase 5 inspection boundary. The
 96-byte owner output scans at most eight ordinary chunks and the 96-byte
 variable-slot output scans the fixed zone partition's generated extent
@@ -756,11 +862,37 @@ layout grows. See
 
 - Replaceable dense/sparse hysteresis and bounded densest-partial selection.
 - Node-local retained empty page/chunk cache.
-- Threshold/epoch reclamation with Linux/Windows policy adapters.
-- Manual purge/pressure hooks. Initial owner-local manual hook complete for a
-  registered quiescent allocation context; process coordination and pressure
-  integration remain. See
-  [implementation/runtime-reclamation.md](implementation/runtime-reclamation.md).
+- Portable threshold/epoch reclamation driven only at allocator preparation
+  boundaries. Establish time and RSS wins before adding Linux/Windows pressure
+  adapters; those adapters remain later optional inputs, not the initial
+  policy.
+- Manual purge/pressure hooks. Owner-local reclamation, stateless node
+  coordination, checked single-node process composition, and a non-waiting
+  Linux `nalloc_purge` step are complete. It uses 65,520 bytes of caller-stack
+  scratch and one 64-byte BSS claim/cursor line without changing malloc/free or
+  TLS. Registered-owner safe points now reconcile their complete variable-
+  container chain and drain remote slab returns before reporting. A complete
+  empty current/queue-head chain retires linearly in one safe point up to the
+  4,096-page owner ceiling; a live current still permits only one arbitrary
+  interior unlink per class. No live owner scans the shared extent pool.
+  Multi-node publication, default targets, and automatic pressure integration
+  remain. An experiment-only, allocation-free cgroup-v2 snapshot/delta model
+  and Linux child-command probe establish the scoped pressure input. A bounded
+  transient service shows stale retention crossing `memory.high` while an
+  explicit purge avoids all pressure events; trigger cost, cadence, hysteresis,
+  and refault protection still gate the default. See
+  [implementation/runtime-reclamation.md](implementation/runtime-reclamation.md),
+  [implementation/process-reclamation.md](implementation/process-reclamation.md),
+  [implementation/owner-cache-retirement.md](implementation/owner-cache-retirement.md),
+  and [experiments/cgroup-pressure.md](experiments/cgroup-pressure.md).
+- Recycle before grow. At the hard eight-chunk owner ceiling, small refill now
+  inspects at most one current slab in each of 40 classes, releases exactly the
+  first proved-empty slab, retries once, and stops. It performs no VM call and
+  leaves repeated allocation/free unchanged. The 32-KiB to 64-byte phase-change
+  median is 9.375 ns/pair versus 13.086 for the best available competitor;
+  nalloc RSS remains flat and slightly below jemalloc, while system/mimalloc's
+  much lower cleanup RSS keeps portable physical retention as the next gate.
+  See [implementation/small-runtime.md](implementation/small-runtime.md).
 - Exact owner-exclusive eager retained-run transaction. Initial checkpoint
   complete for ordinary 1--512-page ranges, including failure quarantine and
   huge-advice invalidation; see
@@ -770,18 +902,49 @@ layout grows. See
   whole-retained-chunk preference, partial-run minimum/budgets, and no
   persistent state; see
   [implementation/retention-policy.md](implementation/retention-policy.md).
-- Aggregate node retained-page budget. Stateless linear apportionment,
-  protected-floor behavior, active-owner skip rules, production ceilings, and
-  the level-triggered coordination boundary are specified; implementation is
-  next. See
+- Aggregate node retained-page budget. Stateless two-pass linear owner plus
+  constant shared apportionment, protected-floor behavior, ineligible
+  participant accounting, one shared-medium/large retained-page limit,
+  failure-atomic output, combined production-ceiling model tests, and Release
+  benchmarks are complete. The request/report transport and stateless bounded
+  coordinator composition are also complete. See
   [implementation/node-retention-budget.md](implementation/node-retention-budget.md).
+- Lock-free node maintenance transport. One cache-line node request, one
+  token-bound owner page limit, and one token/request-generation report are
+  complete. Report publication is O(1); reclaim publication is one bounded
+  4,095-slot pass; owners never retry or wait. The common exhausted-allocation
+  transition now performs one relaxed request hint and consumes `REPORT` or
+  `RECLAIM` out of line before refill; repeated prepared malloc and every free
+  path remain unchanged. One bounded coordinator pass now converts matching
+  reports into planner input; missing live owners are charged at their full
+  capacity and never awaited. Shared-pool observation and bounded scheduling
+  are complete. See
+  [implementation/node-maintenance.md](implementation/node-maintenance.md) and
+  [implementation/node-reclamation.md](implementation/node-reclamation.md).
+- Exact shared variable-container reclamation. One selected empty extent is
+  O(1) exact-claimed before a bounded external-descriptor scan and one payload
+  decommit; success publishes a zero prefix before pool release, while uncertain
+  VM work quarantines and retains the claim. Mechanism, failure injection,
+  protected-payload tests, and Release benchmarks are complete. Its bounded
+  shared policy is also complete: an eight-byte page/scan/call policy,
+  four-byte descending cursor, and 16-byte report exclude over-goal zones,
+  skip races, and invoke exact decommit without a retained directory. One full
+  external-metadata observation reads atomic head state/count words only in
+  ever-searched groups, skips untouched metadata pages, and separates
+  reclaimable from protected pages without payload access. Its monotonic group
+  summary reuses existing padding and reduces fresh G1 observation from about
+  342 to 0.851 microseconds. Aggregate coordination and scheduling are complete;
+  checked process/manual invocation is also complete. See
+  [implementation/large-retention.md](implementation/large-retention.md) and
+  [implementation/large-runtime.md](implementation/large-runtime.md), and
+  [implementation/process-reclamation.md](implementation/process-reclamation.md).
 - Reserved/committed/retained-dirty/lazy-reclaimable/eagerly-discarded and
   resident-estimated payload/metadata telemetry.
-- THP/chunk policy hook. Initial checkpoint complete: the VM backend exposes
-  optional prefer/avoid advice and slab/medium publication advises a fully
-  committed chunk once per owner lifecycle; large extents advise complete
-  committed huge-page subranges once per retained-prefix growth. Sparse-chunk
-  demotion, adaptive thresholds, and telemetry remain; see
+- THP/chunk policy hook. The VM backend exposes optional prefer/avoid advice;
+  ordinary chunks require full descriptor density, while 2-MiB medium
+  containers defer advice until the first prepared container exhausts. Large
+  containers advise complete committed huge-page subranges immediately.
+  Sparse-chunk demotion, broader adaptive thresholds, and telemetry remain; see
   [implementation/huge-page.md](implementation/huge-page.md).
 
 ### Workloads and gates
@@ -804,9 +967,16 @@ full-owner retained-ceiling, and targeted pageout workloads are complete; see
 [experiments/targeted-pageout.md](experiments/targeted-pageout.md). They
 validate exact logical/committed/RSS accounting and preserve the existing
 whole-retained-chunk selection priority. Targeted pageout is not a true
-pressure signal: delegated-cgroup pressure, the node-budget implementation,
-broader phase distributions, TLB counters, and cross-platform runs remain
-before an automatic policy can be selected.
+  pressure signal. The first bounded-cgroup phase change measured a
+16-MiB freed small phase followed by a 64-MiB useful medium phase stays below a
+72-MiB high watermark under system malloc, while retained nalloc records 32
+high events and about 9.26 ms of full-pressure stall; an explicit zero-target
+  purge recorded neither. The later portable transition policy now reclaims
+  complete empty small chunks before the first variable container and wins the
+  same synthetic phase on both median time and peak RSS without consulting the
+  cgroup or `/proc`. Broader phase distributions, cleanup retention,
+  reuse/refault protection, TLB counters, and cross-platform runs remain before
+  a general automatic policy can be selected.
 
 The first checkpoint freezes the policy-neutral inverse payload transaction,
 not a discard threshold. On the measured WSL2 AArch64 host, a complete
@@ -1080,9 +1250,10 @@ flags, allocator revision, affinity, page size, and THP state.
     versioned descriptor/head replacement, same-owner grow/shrink, and realloc
     move fallback are complete without metadata growth.
 16. **Variable-slot large containers:** generated zones supply aligned backing
-    containers rather than allocation slots. One 20-byte owner state consumes
+    containers rather than allocation slots. One 24-byte owner state consumes
     exact slot ranges from an active slab; segmented external bitmaps provide local
-    and one-OR remote return. A four-candidate scan drains inactive containers,
+    and one-OR remote return. A four-candidate scan removes inactive containers
+    from an owner FIFO reuse queue; deactivation and misses append in O(1),
     and close/reaping discovers them through large slot slab-head markers. The
     marker acquire now establishes one ownership/mapping boundary for
     rollover, removing repeated per-segment and per-return commitment-tree
@@ -1099,6 +1270,19 @@ flags, allocator revision, affinity, page size, and THP state.
     pass, including the complete 402-test sanitizer suites. Longer powered
     RSS/fault and mixed-lifetime measurements, scaling, TCMalloc, and
     remote-contention gates remain.
+17. **Hierarchical backing and geometry-scale extents:** approved next package,
+    not implemented. First model a binary compact-ID backing tree with 16-MiB
+    leaves and at most 20 levels for G16, then compose eight existing 2-MiB
+    chunks under one 64-byte external owner record. Empty-child
+    `VARIABLE <-> SMALL` repurposing follows only after protected-payload,
+    remote-drain, failure, and phase-change evidence. A guarded 64-entry
+    owner-root manifest precedes shared tree claim/split/release/coalesce. The
+    final representation slice adds an `EXTENT` start descriptor and separate
+    32-byte head with 64-bit requested size and 32-bit page count; the common
+    descriptor and compact variable fast path do not grow. The public 1-GiB
+    ceiling remains until all earlier gates and multi-GiB sparse/touched
+    comparisons pass. See
+    [implementation/container-hierarchy.md](implementation/container-hierarchy.md).
 
 Only the dedicated Phase 7 shared target introduces public malloc
 interposition. Core, GoogleTest, Google Benchmark, and sanitizer executables
@@ -1116,7 +1300,8 @@ remain non-interposing unless a child is explicitly launched with
 | Slots/slab | at most 256 | Phase 0A |
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
-| Large threshold | 1 MiB provisional default; 256 KiB retained for variable-slot comparison | Phase 7 remeasurement |
+| Variable target cutover | 1 MiB provisional default; 256 KiB retained for comparison; not a support ceiling | hierarchy policy measurement |
+| Compact range ceiling | 1 GiB from current 20-bit page count | retain for common form; add external `EXTENT` form before raising API ceiling |
 | Candidate queues | one 32-bit tail/class plus 64-bit C40 reorder word | Phase 4 exact discovery complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |
@@ -1124,7 +1309,7 @@ remain non-interposing unless a child is explicitly launched with
 | Remote drain | low/empty local bits | Phase 4 |
 | Live-owner stealing | disabled | invariant |
 | Abandoned-owner adoption | one-reaper CAS; empty-only reuse implemented | Phase 4 |
-| Multi-chunk runs | fixed-size extent zones; helping only if justified | Phase 5 |
+| Multi-chunk backing | current fixed zones; approved binary owned-container hierarchy with 16-MiB leaves | staged package 17 |
 | Discard mode/delay | adaptive retained cache | Phase 6 |
 | Fully inlined classes | measured subset | Phase 7 |
 | MPK | optional cold/hardened | Phase 8 |

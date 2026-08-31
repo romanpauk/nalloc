@@ -72,8 +72,13 @@ int main(void) {
         (uint16_t)((slots * UINT16_C(3) + UINT16_C(3)) / UINT16_C(4)), false,
         0U};
   }
-  runtime =
-      (nalloc_small_runtime){&layout, &pool, backend, density, NULL, 1U, 0U};
+  nalloc_node_pool_components node = {0};
+  if (!nalloc_node_pool_resolve(&pool, &layout, &node)) {
+    fprintf(stderr, "cold-payload node resolution failed\n");
+    goto cleanup;
+  }
+  runtime = (nalloc_small_runtime){
+      &layout, &pool, node.maintenance, backend, density, NULL, 1U, 0U};
   if (!nalloc_thread_initialize(&owner) || !nalloc_thread_initialize(&peer) ||
       nalloc_thread_register(&runtime, 0U, &owner).outcome != NALLOC_SMALL_OK ||
       nalloc_thread_register(&runtime, 1U, &peer).outcome != NALLOC_SMALL_OK ||

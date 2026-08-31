@@ -1,6 +1,6 @@
 # External large-allocation head
 
-Date: 2026-08-25
+Date: 2026-08-31
 
 Status: compact lock-free lifetime/retention mechanism implemented and composed
 with lazy metadata and payload VM; public routing remains
@@ -13,12 +13,18 @@ never reads or writes payload bytes. It is a 32-byte pointer-free record:
 
 | Field | Bytes | Purpose |
 |---|---:|---|
-| atomic state/generation word | 8 | exact lifetime ownership and ABA generation |
+| atomic state/generation/count word | 8 | exact lifetime ownership, ABA generation, and concurrent committed-prefix observation |
 | requested size | 4 | exact live request through 1 GiB |
 | committed prefix pages | 4 | retained physical state, possibly larger than the request |
 | NUMA node | 2 | placement fact for later policy |
 | alignment shift, zone, flags | 3 | compact immutable live routing/state |
 | reserved zero | 11 | explicit footprint and corruption check |
+
+The atomic word uses bits 0--2 for state, 3--34 for the 32-bit generation, and
+35--53 for the 0--262,144 committed-page prefix; bits 54--63 are canonical
+zero. Nineteen bits are required because the inclusive maximum is `2^18`.
+The count occupies formerly unused word bits, so the record, shadow mapping,
+and metadata working set do not grow.
 
 The record deliberately matches the existing 32-byte page-indexed run-shadow
 stride. Large anchors occupy the fixed large tail while medium anchors occupy
@@ -62,6 +68,16 @@ policy. `LIVE.committed_pages` is therefore at least the requested page count,
 not necessarily equal; retaining an older larger prefix avoids a mandatory
 decommit/refault cycle.
 
+Every state publication carries the committed-prefix count in the same atomic
+word. `INITIALIZING` initially preserves the preceding available count and
+`RETIRING` preserves the live count. Successful final publication replaces it
+with the exact resulting count. VM-uncertain `INITIALIZING` or `RETIRING`
+quarantine conservatively publishes the selected zone capacity; quarantine
+after a failed pool release preserves the already exact `AVAILABLE` count.
+Stable canonical inspection requires the atomic count to equal the external
+non-atomic fields. This deliberate duplication lets concurrent maintenance
+observe physical retention without racing those fields.
+
 Activation performs two atomic transitions: acquire-release claim to
 `INITIALIZING`, then release publication of complete immutable fields as
 `LIVE`. Exact rollback writes the proven physical result and release-publishes
@@ -97,33 +113,41 @@ Those remain runtime/reclamation policy. The mechanism is O(1), allocation
 free, lock-free when the platform's 64-bit atomics are lock-free, and contains
 no OS call, stored pointer, payload access, tree, or hash lookup.
 
+The count is carried by state transitions that already existed. It adds no
+atomic operation, shared cache line, or malloc/free fast-path load. Head
+publication uses release or acquire-release ordering; a retention observer uses
+one acquire snapshot and reads no non-atomic head field. Exact claimants still
+acquire the authoritative pool/head transition before reading the complete
+physical record.
+
 ## Verification and measured mechanism cost
 
 Focused GoogleTests freeze every public layout, initialize complete metadata
 pages, preserve retained prefixes across smaller requests, model 20,000
 deterministic fresh/retained lifetimes, prove one of sixteen concurrent frees
 wins, verify release/acquire field visibility, quarantine generation exhaustion
-and uncertain work, and reject corruption without publishing outputs.
-All 361 repository tests pass in Debug, ASan/UBSan, and TSan builds. The
-dependency-free Release build and MinGW Windows x64 cross-build also pass, as
-do dependency-aware clang-tidy and clang-format.
+and uncertain work, cover the maximum encodable prefix, and reject corruption
+without publishing outputs. The complete 484-test development suite passes;
+current sanitizer and portability gates are recorded with the shared
+observation checkpoint.
 
 Seven-repetition Release medians on WSL2 AArch64 are:
 
 | Operation | GCC 16.2 | Clang 22.1 |
 |---|---:|---:|
-| fresh full head lifetime | 39.7 ns | 30.2 ns |
-| retained full head lifetime | 38.8 ns | 29.6 ns |
-| acquire live snapshot | 1.56 ns | 0.864 ns |
+| fresh full head lifetime | 57.0 ns | 43.7 ns |
+| retained full head lifetime | 57.5 ns | 43.3 ns |
+| acquire live snapshot | 2.16 ns | 1.23 ns |
 
 A full measured lifetime includes begin/publish activation and begin/finish
 retirement: four atomic state transitions plus complete field validation. It
 excludes extent claims, metadata-page preparation, descriptors, VM work,
-payload faults, and public dispatch. The production object contributes
-3,684/3,556 bytes in the GCC/Clang `size` text column; the complete core archive
-is 89,892/101,015 text bytes, exactly that increase over the guarded-pool
-checkpoint. Commands and raw aggregate results are in
-[`benchmark-results/2026-08-25-large-head-wsl2-aarch64.txt`](../../benchmark-results/2026-08-25-large-head-wsl2-aarch64.txt).
+payload faults, and public dispatch. The current production object contributes
+6,404/6,412 bytes in the GCC/Clang `size` text column after later `OWNED`
+variable-container composition. These absolute numbers must not be read as a
+count-only delta from the original 2026-08-25 checkpoint. Commands and current
+results are in
+[`benchmark-results/2026-08-31-large-retention-observation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-large-retention-observation-wsl2-aarch64.txt).
 
 ## Next boundary
 

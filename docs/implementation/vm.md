@@ -30,6 +30,12 @@ advise    prefer/avoid huge backing without changing access or contents
 release   remove the complete reservation and clear its region handle
 ```
 
+A commit may cover a mixture of inaccessible reserved pages and already
+committed pages. It makes the fresh pages accessible and zero without changing
+the contents or accessibility of the committed subranges. This idempotent
+whole-range contract lets a cold transaction batch mixed external descriptor
+state into one payload VM call.
+
 `retain` is intentionally no operation rather than a VM call. This keeps the
 three physical states distinct: retained, lazy-reclaimable, and decommitted.
 The mechanism exposes explicit status values for invalid input, unsupported

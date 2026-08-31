@@ -18,6 +18,7 @@ extern "C" {
 
 #define NALLOC_OWNER_REGISTRY_RECORD_BYTES NALLOC_CACHE_LINE_BYTES
 #define NALLOC_OWNER_REGISTRY_SLOT_BITS UINT32_C(12)
+#define NALLOC_OWNER_REGISTRY_TOKEN_SLOT_MASK UINT32_C(0x0fff)
 #define NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX UINT16_C(4095)
 #define NALLOC_OWNER_REGISTRY_GENERATION_MAX UINT32_C(0xfffff)
 
@@ -45,14 +46,24 @@ typedef struct {
   nalloc_owner_registry_state state;
 } nalloc_owner_registry_snapshot;
 
+/* Requires a valid owner token from an established owner epoch. */
+static inline uint16_t
+nalloc_owner_registry_token_slot(nalloc_owner_token token) {
+  return (uint16_t)(token.value & NALLOC_OWNER_REGISTRY_TOKEN_SLOT_MASK);
+}
+
 #if defined(__cplusplus)
 typedef struct nalloc_owner_registry_record nalloc_owner_registry_record;
+static_assert(NALLOC_OWNER_REGISTRY_TOKEN_SLOT_MASK ==
+              ((UINT32_C(1) << NALLOC_OWNER_REGISTRY_SLOT_BITS) - UINT32_C(1)));
 #else
 typedef _Atomic uint64_t nalloc_owner_registry_atomic_word;
 
 typedef struct nalloc_owner_registry_record {
   NALLOC_ALIGNAS(64) nalloc_owner_registry_atomic_word control;
-  uint8_t padding[56];
+  nalloc_owner_registry_atomic_word maintenance_page_limit;
+  nalloc_owner_registry_atomic_word maintenance_report;
+  uint8_t padding[40];
 } nalloc_owner_registry_record;
 
 _Static_assert(sizeof(nalloc_owner_registry_record) ==
@@ -61,6 +72,19 @@ _Static_assert(sizeof(nalloc_owner_registry_record) ==
 _Static_assert(_Alignof(nalloc_owner_registry_record) ==
                    NALLOC_CACHE_LINE_BYTES,
                "owner registry records must be cache-line isolated");
+_Static_assert(offsetof(nalloc_owner_registry_record, maintenance_page_limit) ==
+                   sizeof(nalloc_owner_registry_atomic_word),
+               "maintenance page limit follows registry control");
+_Static_assert(offsetof(nalloc_owner_registry_record, maintenance_report) ==
+                   sizeof(nalloc_owner_registry_atomic_word) * 2U,
+               "maintenance report follows its page limit");
+_Static_assert(offsetof(nalloc_owner_registry_record, padding) ==
+                   sizeof(nalloc_owner_registry_atomic_word) * 3U,
+               "registry padding preserves the cold-line layout");
+_Static_assert(NALLOC_OWNER_REGISTRY_TOKEN_SLOT_MASK ==
+                   ((UINT32_C(1) << NALLOC_OWNER_REGISTRY_SLOT_BITS) -
+                    UINT32_C(1)),
+               "owner-token slot mask follows its packed bit width");
 #endif
 
 bool nalloc_owner_registry_token_make(uint16_t slot, uint32_t generation,

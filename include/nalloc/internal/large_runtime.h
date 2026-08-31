@@ -10,13 +10,18 @@ extern "C" {
 #endif
 
 #define NALLOC_LARGE_RUNTIME_BYTES (sizeof(void *) * (size_t)UINT8_C(3))
-#define NALLOC_LARGE_SLAB_TARGET_BYTES ((size_t)UINT32_C(16777216))
+#define NALLOC_MEDIUM_CONTAINER_MIN_BYTES ((size_t)UINT32_C(2097152))
+#define NALLOC_LARGE_CONTAINER_MIN_BYTES ((size_t)UINT32_C(16777216))
 #define NALLOC_LARGE_CANDIDATE_SCAN_BUDGET UINT8_C(4)
 #define NALLOC_LARGE_FREE_RANGE_CAPACITY UINT8_C(6)
-#define NALLOC_LARGE_ACTIVE_BYTES ((size_t)UINT8_C(20))
+#define NALLOC_LARGE_ACTIVE_BYTES ((size_t)UINT8_C(24))
 #define NALLOC_LARGE_CONTAINER_POLICY_BYTES NALLOC_CACHE_LINE_BYTES
+#define NALLOC_LARGE_CONTAINER_CHAIN_CAPACITY                                  \
+  ((uint32_t)NALLOC_LARGE_POOL_GROUP_COUNT_MAX *                               \
+   (uint32_t)NALLOC_LARGE_ZONE_GROUP_CAPACITY)
 
 typedef uint8_t nalloc_large_outcome;
+typedef uint8_t nalloc_large_backing_policy;
 
 #define NALLOC_LARGE_OK UINT8_C(0)
 #define NALLOC_LARGE_UNSUPPORTED_SIZE UINT8_C(1)
@@ -25,6 +30,10 @@ typedef uint8_t nalloc_large_outcome;
 #define NALLOC_LARGE_QUARANTINED UINT8_C(4)
 #define NALLOC_LARGE_FAILED UINT8_C(5)
 #define NALLOC_LARGE_INVALID UINT8_C(6)
+
+#define NALLOC_LARGE_BACKING_DEFAULT UINT8_C(0)
+#define NALLOC_LARGE_BACKING_PREFER_HUGE UINT8_C(1)
+#define NALLOC_LARGE_BACKING_AVOID_HUGE UINT8_C(2)
 
 typedef struct {
   nalloc_large_outcome outcome;
@@ -45,6 +54,7 @@ typedef struct {
   nalloc_slab_cursor cursor;
   nalloc_slab_ref container;
   nalloc_slab_ref candidate_head;
+  nalloc_slab_ref candidate_tail;
   uint32_t live_count;
 } nalloc_large_active;
 
@@ -76,7 +86,7 @@ _Static_assert(sizeof(nalloc_large_result) == 2U,
 _Static_assert(sizeof(nalloc_large_runtime) == NALLOC_LARGE_RUNTIME_BYTES,
                "large runtime contains only three pointers");
 _Static_assert(sizeof(nalloc_large_active) == NALLOC_LARGE_ACTIVE_BYTES,
-               "large variable-run active state remains five compact words");
+               "large variable-run active state remains six compact words");
 _Static_assert(sizeof(nalloc_large_container_policy) ==
                    NALLOC_LARGE_CONTAINER_POLICY_BYTES,
                "inactive container policy occupies one owner-only line");
@@ -127,9 +137,12 @@ static NALLOC_ALWAYS_INLINE bool nalloc_large_allocate_active(
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
 
+/* Backing policy is a best-effort cold VM hint. It never changes allocation
+ * geometry or the repeated active-container path. */
 NALLOC_NOINLINE nalloc_large_result nalloc_large_allocate_transition(
     const nalloc_large_runtime *runtime, nalloc_owner_token owner,
-    nalloc_large_active *active, size_t target_bytes, uint32_t page_count,
+    nalloc_large_active *active, size_t container_min_bytes,
+    nalloc_large_backing_policy backing_policy, uint32_t page_count,
     size_t size, size_t alignment, uintptr_t *address);
 
 #if !defined(__cplusplus)
@@ -174,9 +187,43 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_large_usable_size(const nalloc_large_runtime *runtime, uintptr_t address,
                          size_t *usable_size);
 
+/* The live owner deactivates its current container, then walks only its
+ * complete owner-local candidate chain. The chain remains usable for later
+ * allocation; proved-empty containers are unlinked after exact retirement. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_large_result nalloc_large_reconcile_owner(
     const nalloc_large_runtime *runtime, nalloc_owner_token owner,
     nalloc_large_active *active, bool *has_live);
+
+/* One registered owner inspects a bounded FIFO prefix. Policy may preserve one
+ * candidate as a reuse floor, preferring one without successful huge-page
+ * preference.
+ * Other containers larger than the remaining page budget and containers
+ * proved live move to the tail.
+ * Proved-empty containers retire through the normal publication protocol and
+ * are offered to exact physical reclamation. Output is written for every
+ * structurally valid pass, including zero progress, and is unchanged for
+ * invalid input. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_large_result
+nalloc_large_reclaim_owner_empty_containers(
+    const nalloc_large_runtime *runtime, nalloc_owner_token owner,
+    nalloc_large_active *active, uint8_t container_limit, uint32_t page_limit,
+    bool preserve_one, uint32_t *reclaimed_pages);
+
+/* Abandoned recovery has no owner-local chain head. It therefore resolves the
+ * immutable owner token across the shared pool once, drains matching external
+ * return state, and retires matching empty containers. Live-owner maintenance
+ * must use nalloc_large_reconcile_owner instead. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_large_result
+nalloc_large_reconcile_abandoned(const nalloc_large_runtime *runtime,
+                                 nalloc_owner_token owner, bool *has_live);
+
+/* Cold physical reclamation for one empty generated-zone extent. Policy must
+ * supply its chunk-aligned anchor and a nonzero hard page cap. On success the
+ * exact reclaimed prefix is written to distinct caller storage. No
+ * allocation/free path invokes this. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_large_result nalloc_large_reclaim_extent(
+    const nalloc_large_runtime *runtime, nalloc_page_id anchor,
+    uint32_t page_limit, uint32_t *reclaimed_pages);
 
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_large_runtime_is_canonical(const nalloc_large_runtime *runtime);

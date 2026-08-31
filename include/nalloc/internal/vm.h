@@ -51,6 +51,8 @@ typedef struct {
  * - successful reserve returns an aligned, inaccessible exact reservation;
  * - commit/decommit/discard/protect ranges are native-page aligned and lie
  *   wholly inside a live reservation;
+ * - commit may cover already committed subranges; they stay accessible and
+ *   retain their contents while fresh subranges become accessible and zero;
  * - decommit makes a range inaccessible and recommit observes fresh zeroes;
  * - discard leaves a range accessible, with contents allowed to survive;
  * - huge-page advice never changes accessibility or payload contents and is

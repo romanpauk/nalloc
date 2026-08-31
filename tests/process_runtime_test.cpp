@@ -162,6 +162,93 @@ TEST_F(ProcessRuntimePlatform, RejectsBootstrapOverPublishedRuntime) {
   EXPECT_TRUE(nalloc_process_runtime_is_ready(&runtime_));
 }
 
+TEST_F(ProcessRuntimePlatform,
+       ReclamationStepResolvesPublishedNodeAndReclaimsSharedPages) {
+  require_runtime();
+  ASSERT_TRUE(nalloc_thread_initialize(&thread_));
+  ASSERT_EQ(nalloc_thread_register(&runtime_.small, 0U, &thread_).outcome,
+            NALLOC_SMALL_OK);
+
+  constexpr std::size_t allocation_bytes = std::size_t{2U} * 1024U * 1024U;
+  std::uintptr_t address = 0U;
+  ASSERT_EQ(nalloc_allocation_allocate_registered(
+                &runtime_.allocation, &thread_, allocation_bytes,
+                NALLOC_SIZE_CLASS_MIN_ALIGNMENT, &address)
+                .outcome,
+            NALLOC_DISPATCH_OK);
+  ASSERT_EQ(
+      nalloc_allocation_deallocate(&runtime_.allocation, &thread_, address)
+          .outcome,
+      NALLOC_DISPATCH_OK);
+  ASSERT_EQ(nalloc_thread_close(&runtime_.small, &thread_).outcome,
+            NALLOC_SMALL_OK);
+
+  std::array<nalloc_owner_retention, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX>
+      observations{};
+  std::array<nalloc_retention_policy, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX>
+      policies{};
+  nalloc_large_retention_cursor cursor{};
+  ASSERT_TRUE(
+      nalloc_large_retention_cursor_initialize(&runtime_.large, &cursor));
+  const nalloc_node_reclamation_policy policy{
+      0U,
+      nalloc_retention_policy{0U, NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
+                              NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U},
+      nalloc_large_retention_policy{NALLOC_LARGE_RETENTION_PAGE_CAPACITY,
+                                    UINT16_MAX, UINT8_MAX, 0U},
+  };
+  nalloc_node_reclamation_report report{};
+
+  ASSERT_EQ(nalloc_process_reclamation_step(&runtime_, &policy,
+                                            observations.data(),
+                                            policies.data(), &cursor, &report),
+            NALLOC_NODE_MAINTENANCE_READY);
+  EXPECT_EQ(report.request_kind, NALLOC_NODE_MAINTENANCE_REQUEST_REPORT);
+  ASSERT_EQ(nalloc_process_reclamation_step(&runtime_, &policy,
+                                            observations.data(),
+                                            policies.data(), &cursor, &report),
+            NALLOC_NODE_MAINTENANCE_READY);
+  EXPECT_EQ(report.request_kind, NALLOC_NODE_MAINTENANCE_REQUEST_RECLAIM);
+  EXPECT_GE(report.shared_retained_pages, allocation_bytes / 4096U);
+  EXPECT_GE(report.shared_reclamation.reclaimed_pages,
+            allocation_bytes / 4096U);
+
+  ASSERT_EQ(nalloc_process_reclamation_step(&runtime_, &policy,
+                                            observations.data(),
+                                            policies.data(), &cursor, &report),
+            NALLOC_NODE_MAINTENANCE_READY);
+  EXPECT_EQ(report.request_kind, NALLOC_NODE_MAINTENANCE_REQUEST_REPORT);
+  ASSERT_EQ(nalloc_process_reclamation_step(&runtime_, &policy,
+                                            observations.data(),
+                                            policies.data(), &cursor, &report),
+            NALLOC_NODE_MAINTENANCE_READY);
+  EXPECT_EQ(report.request_kind, NALLOC_NODE_MAINTENANCE_REQUEST_NONE);
+  EXPECT_EQ(report.observed_retained_pages, 0U);
+}
+
+TEST_F(ProcessRuntimePlatform, InvalidReclamationScratchPreservesOutput) {
+  require_runtime();
+  nalloc_large_retention_cursor cursor{};
+  ASSERT_TRUE(
+      nalloc_large_retention_cursor_initialize(&runtime_.large, &cursor));
+  const nalloc_node_reclamation_policy policy{
+      0U,
+      nalloc_retention_policy{0U, NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
+                              NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U},
+      nalloc_large_retention_policy{NALLOC_LARGE_RETENTION_PAGE_CAPACITY,
+                                    UINT16_MAX, UINT8_MAX, 0U},
+  };
+  nalloc_node_reclamation_report report{};
+  report.generation = 73U;
+  report.request_kind = NALLOC_NODE_MAINTENANCE_REQUEST_RECLAIM;
+
+  EXPECT_EQ(nalloc_process_reclamation_step(&runtime_, &policy, nullptr,
+                                            nullptr, &cursor, &report),
+            NALLOC_NODE_MAINTENANCE_INVALID);
+  EXPECT_EQ(report.generation, 73U);
+  EXPECT_EQ(report.request_kind, NALLOC_NODE_MAINTENANCE_REQUEST_RECLAIM);
+}
+
 TEST(ProcessRuntime, RollsBackNestedPoolsWhenLargeReserveFails) {
   FailingPlatformVm vm;
   vm.failed_reserve_call = NALLOC_GEOMETRY_REGION_COUNT + 2U;

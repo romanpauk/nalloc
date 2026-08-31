@@ -25,6 +25,13 @@ add_library(
     vm/discard_model.c
     vm/discard_model.h
 )
+
+add_library(
+  nalloc_cgroup_pressure_experiment_model
+  STATIC
+    vm/cgroup_pressure_model.c
+    vm/cgroup_pressure_model.h
+)
 target_include_directories(
   nalloc_bitmap_experiment_model
   PUBLIC ${PROJECT_SOURCE_DIR}
@@ -55,6 +62,14 @@ target_include_directories(
 )
 target_link_libraries(
   nalloc_discard_experiment_model
+  PUBLIC nalloc_project_options_c
+)
+target_include_directories(
+  nalloc_cgroup_pressure_experiment_model
+  PUBLIC ${PROJECT_SOURCE_DIR}
+)
+target_link_libraries(
+  nalloc_cgroup_pressure_experiment_model
   PUBLIC nalloc_project_options_c
 )
 if(WIN32)
@@ -133,5 +148,20 @@ if(NALLOC_BUILD_EXPERIMENTS)
     nalloc_cold_payload_probe
     PRIVATE nalloc_core nalloc_discard_experiment_model
   )
+
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(
+      nalloc_cgroup_pressure_probe
+      vm/cgroup_pressure_probe.c
+    )
+    target_compile_definitions(
+      nalloc_cgroup_pressure_probe
+      PRIVATE _GNU_SOURCE
+    )
+    target_link_libraries(
+      nalloc_cgroup_pressure_probe
+      PRIVATE nalloc_cgroup_pressure_experiment_model
+    )
+  endif()
 
 endif()

@@ -26,6 +26,8 @@ bool nalloc_test_large_head_force_available(
     nalloc_large_head_physical physical);
 bool nalloc_test_large_head_corrupt_requested_size(
     nalloc_large_head_record *record, uint32_t requested_size);
+bool nalloc_test_large_head_corrupt_word(nalloc_large_head_record *record,
+                                         uint64_t raw);
 
 #ifdef __cplusplus
 } // extern "C"

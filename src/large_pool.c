@@ -412,6 +412,17 @@ bool nalloc_large_pool_try_claim(nalloc_large_pool *pool,
   return false;
 }
 
+bool nalloc_large_pool_try_claim_extent(nalloc_large_pool *pool,
+                                        nalloc_large_zone_id zone,
+                                        nalloc_large_group_id group,
+                                        nalloc_extent_id extent,
+                                        nalloc_page_id *anchor_page) {
+  nalloc_large_zone_group *resolved = NULL;
+  return nalloc_large_pool_group_resolve(pool, zone, group, &resolved) &&
+         nalloc_large_zone_group_try_claim_extent(resolved, extent,
+                                                  anchor_page);
+}
+
 bool nalloc_large_pool_try_release_extent(nalloc_large_pool *pool,
                                           nalloc_large_zone_id zone,
                                           nalloc_large_group_id group,

@@ -1,4 +1,5 @@
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -121,12 +122,102 @@ BENCHMARK_DEFINE_F(SmallSlabsFixture, slow_reuse)
   state.SetItemsProcessed(state.iterations());
 }
 
+BENCHMARK_DEFINE_F(SmallSlabsFixture, retire_empty_pass_no_slabs)
+(benchmark::State &state) {
+  if (!ready_ ||
+      !nalloc_small_slabs_retire_empty_pass(&slabs_, &arena_, &layout_)) {
+    state.SkipWithError("empty retirement setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    bool retired =
+        nalloc_small_slabs_retire_empty_pass(&slabs_, &arena_, &layout_);
+    benchmark::DoNotOptimize(retired);
+    if (!retired) {
+      state.SkipWithError("empty retirement pass failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_DEFINE_F(SmallSlabsFixture, retire_remote_empty_current)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("remote-empty retirement setup failed");
+    return;
+  }
+  const nalloc_owner_token peer =
+      nalloc_owner_token_make(benchmark_owner_value + 1U);
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    state.PauseTiming();
+    std::uintptr_t address = 0U;
+    const nalloc_small_slab_result allocated =
+        nalloc_small_slabs_allocate_slow(&slabs_, &arena_, &layout_, backend_,
+                                         size_class_, 0U, &policy_, &address);
+    const bool returned =
+        allocated.outcome == NALLOC_SMALL_SLAB_OK &&
+        nalloc_small_slab_try_return_remote(&layout_, peer, address);
+    state.ResumeTiming();
+    bool retired = returned && nalloc_small_slabs_retire_empty_pass(
+                                   &slabs_, &arena_, &layout_);
+    benchmark::DoNotOptimize(retired);
+    if (!retired) {
+      state.SkipWithError("remote-empty retirement failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
+BENCHMARK_DEFINE_F(SmallSlabsFixture, release_one_empty_current)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("empty-current release setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    state.PauseTiming();
+    if (!nalloc_page_id_is_valid(
+            nalloc_small_slabs_page(&slabs_, size_class_))) {
+      std::uintptr_t address = 0U;
+      const nalloc_small_slab_result allocated =
+          nalloc_small_slabs_allocate_slow(&slabs_, &arena_, &layout_, backend_,
+                                           size_class_, 0U, &policy_, &address);
+      if (allocated.outcome != NALLOC_SMALL_SLAB_OK ||
+          !nalloc_small_slab_try_return_local(
+              &layout_, nalloc_owner_token_make(benchmark_owner_value),
+              address)) {
+        state.SkipWithError("empty-current preparation failed");
+        return;
+      }
+    }
+    state.ResumeTiming();
+    nalloc_small_slab_outcome released =
+        nalloc_small_slabs_release_one_empty(&slabs_, &arena_, &layout_);
+    benchmark::DoNotOptimize(released);
+    if (released != NALLOC_SMALL_SLAB_OK) {
+      state.SkipWithError("empty current was not released");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+}
+
 BENCHMARK_REGISTER_F(SmallSlabsFixture, allocate_return)
     ->Arg(0)
     ->Arg(3)
     ->Arg(15)
     ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 BENCHMARK_REGISTER_F(SmallSlabsFixture, slow_reuse)->Arg(3);
+BENCHMARK_REGISTER_F(SmallSlabsFixture, retire_empty_pass_no_slabs)->Arg(3);
+BENCHMARK_REGISTER_F(SmallSlabsFixture, retire_remote_empty_current)->Arg(3);
+BENCHMARK_REGISTER_F(SmallSlabsFixture, release_one_empty_current)
+    ->Arg(0)
+    ->Arg(NALLOC_SIZE_CLASS_COUNT - 1);
 
 class DensityScanFixture : public benchmark::Fixture {
 public:
@@ -352,13 +443,25 @@ public:
             &arena_, nalloc_owner_token_make(benchmark_owner_value))) {
       return;
     }
-    nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
-    if (nalloc_page_arena_acquire_chunk(
-            &arena_, nalloc_test_chunk_claim_directory(),
-            nalloc_test_chunk_claim_groups(), benchmark_group_count, &layout_,
-            backend_, 0U, 0U, benchmark_group_count, &chunk)
-            .outcome != NALLOC_PAGE_ARENA_OK) {
+    const nalloc_size_class_record *const record =
+        nalloc_size_class_record_for(size_class_);
+    const std::size_t governed_pages =
+        (reuse_count_ + 1U) * static_cast<std::size_t>(record->slab_pages);
+    const std::size_t chunk_count =
+        (governed_pages + NALLOC_CHUNK_PAGES - 1U) / NALLOC_CHUNK_PAGES;
+    if (chunk_count > NALLOC_PAGE_ARENA_CHUNK_CAPACITY) {
       return;
+    }
+    for (std::size_t entry = 0U; entry < chunk_count; ++entry) {
+      nalloc_chunk_id chunk = nalloc_chunk_id_invalid();
+      if (nalloc_page_arena_acquire_chunk(
+              &arena_, nalloc_test_chunk_claim_directory(),
+              nalloc_test_chunk_claim_groups(), benchmark_group_count, &layout_,
+              backend_, 0U, static_cast<std::uint16_t>(entry),
+              benchmark_group_count, &chunk)
+              .outcome != NALLOC_PAGE_ARENA_OK) {
+        return;
+      }
     }
     objects_.resize(reuse_count_ + 1U);
     anchors_.resize(reuse_count_ + 1U, nalloc_page_id_invalid());
@@ -372,7 +475,7 @@ public:
   }
 
   void TearDown(const benchmark::State &) override {
-    if (ready_) {
+    if (ready_ && !objects_returned_) {
       const nalloc_owner_token owner =
           nalloc_owner_token_make(benchmark_owner_value);
       for (const auto &slab_objects : objects_) {
@@ -425,6 +528,20 @@ public:
     slabs_.policy_word &= ~(UINT64_C(1) << size_class_.value);
   }
 
+  bool prepare_empty_current_chain() {
+    const nalloc_owner_token owner =
+        nalloc_owner_token_make(benchmark_owner_value);
+    for (const auto &slab_objects : objects_) {
+      for (const std::uintptr_t object : slab_objects) {
+        if (!nalloc_small_slab_try_return_local(&layout_, owner, object)) {
+          return false;
+        }
+      }
+    }
+    objects_returned_ = true;
+    return true;
+  }
+
 protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
@@ -437,6 +554,7 @@ protected:
   nalloc_class_id size_class_{nalloc_class_id_invalid()};
   std::size_t reuse_count_{};
   bool ready_{};
+  bool objects_returned_{};
 };
 
 BENCHMARK_DEFINE_F(ReuseQueueFixture, remote_queue_poll)
@@ -493,6 +611,55 @@ BENCHMARK_DEFINE_F(ReuseQueueFixture, reorder_and_consume)
                           static_cast<std::int64_t>(reuse_count_));
 }
 
+BENCHMARK_DEFINE_F(ReuseQueueFixture, retire_empty_pass_live_queue)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("live retirement-queue setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    bool scanned =
+        nalloc_small_slabs_retire_empty_pass(&slabs_, &arena_, &layout_);
+    benchmark::DoNotOptimize(scanned);
+    if (!scanned) {
+      state.SkipWithError("live retirement-queue scan failed");
+      break;
+    }
+  }
+  state.counters["slabs"] = static_cast<double>(reuse_count_ + 1U);
+  state.SetItemsProcessed(state.iterations() *
+                          static_cast<std::int64_t>(reuse_count_ + 1U));
+}
+
+BENCHMARK_DEFINE_F(ReuseQueueFixture, retire_empty_current_chain)
+(benchmark::State &state) {
+  if (!ready_) {
+    state.SkipWithError("empty retirement-chain setup failed");
+    return;
+  }
+  for (auto ignored : state) {
+    static_cast<void>(ignored);
+    if (!prepare_empty_current_chain()) {
+      state.SkipWithError("empty retirement-chain preparation failed");
+      return;
+    }
+    const auto begin = std::chrono::steady_clock::now();
+    bool retired =
+        nalloc_small_slabs_retire_empty_pass(&slabs_, &arena_, &layout_);
+    const auto end = std::chrono::steady_clock::now();
+    state.SetIterationTime(std::chrono::duration<double>(end - begin).count());
+    benchmark::DoNotOptimize(retired);
+    if (!retired ||
+        !nalloc_slab_ref_is_exhausted(slabs_.slab[size_class_.value])) {
+      state.SkipWithError("empty retirement-chain pass failed");
+      return;
+    }
+  }
+  state.counters["slabs"] = static_cast<double>(reuse_count_ + 1U);
+  state.SetItemsProcessed(static_cast<std::int64_t>(reuse_count_ + 1U));
+}
+
 BENCHMARK_REGISTER_F(ReuseQueueFixture, remote_queue_poll)
     ->Args({2, 3})
     ->Args({8, 3})
@@ -505,5 +672,16 @@ BENCHMARK_REGISTER_F(ReuseQueueFixture, reorder_and_consume)
     ->Args({2, NALLOC_SIZE_CLASS_COUNT - 1})
     ->Args({8, NALLOC_SIZE_CLASS_COUNT - 1})
     ->Args({32, NALLOC_SIZE_CLASS_COUNT - 1});
+
+BENCHMARK_REGISTER_F(ReuseQueueFixture, retire_empty_pass_live_queue)
+    ->Args({2, 3})
+    ->Args({32, 3})
+    ->Args({1023, 3})
+    ->Args({4095, 0});
+
+BENCHMARK_REGISTER_F(ReuseQueueFixture, retire_empty_current_chain)
+    ->Args({127, NALLOC_SIZE_CLASS_COUNT - 1})
+    ->Iterations(1)
+    ->UseManualTime();
 
 } // namespace

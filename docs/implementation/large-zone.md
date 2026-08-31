@@ -70,7 +70,8 @@ slots:
 | four authoritative `_Atomic uint64_t` leaves | 32 |
 | advisory `_Atomic uint32_t` nonempty-word mask | 4 |
 | domain geometry and compact IDs | 12 |
-| explicit padding | 16 |
+| monotonic searched summary | 4 |
+| explicit padding | 12 |
 
 The resulting large-zone group is one cache line. One means available. Claim
 searches circularly from a hint and acquire-CAS clears one bit. Release performs
@@ -85,6 +86,18 @@ while directing every thread to one group is expected to contend. Later zone
 selection must shard/group requests; it must not place this line in thread-local
 hot state or pretend the adversarial shared-group result is avoidable through
 padding.
+
+Both general and exact claim entry points relaxed-publish `searched = 1`
+before attempting the authoritative availability claim. The bit is monotonic
+for the pool lifetime and uses four bytes of the former padding, so the group
+remains 64 bytes. It publishes no protected state: the availability leaves and
+large-head lifecycle retain their existing acquire/release ownership protocol.
+A concurrent observer may temporarily miss a group whose first claim has not
+yet made the relaxed store visible; the level-triggered retention coordinator
+resamples and a false positive is permanently safe. The summary lets a cold
+retention observation skip every extent head in groups that allocation has
+never searched without adding a retirement write or an allocation/free-path
+cache line.
 
 ## Verification and measured cost
 

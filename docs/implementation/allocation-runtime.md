@@ -16,10 +16,10 @@ use the same geometry and VM backend. It adds no global, per-thread, per-page,
 or per-allocation state.
 
 The explicit caller supplies a registered 448-byte `nalloc_thread`: 336 bytes
-of small active/candidate state, one 20-byte variable-slot active/candidate
-record, the 80-byte stable owner domain, eight
-bytes of bounded claim/lifecycle state, and four bytes of tail alignment. The
-same owner token governs all three slot regimes.
+of small current/reuse-queue state, one 24-byte variable-slot current/FIFO
+record, the 80-byte stable owner domain, eight bytes of bounded
+claim/lifecycle state, and four bytes of tail alignment. The same owner token
+governs all three slot regimes.
 
 This is an internal integration boundary, not a normal-signature allocator
 API. It deliberately does not bootstrap process state, select TLS, interpose
@@ -46,6 +46,49 @@ classified page count from the same active contiguous range, regardless of
 exact request size.
 Insufficient remaining pages, container preparation, and failed small
 allocation use shared out-of-line transitions.
+
+### Portable variable-to-small handoff
+
+The reciprocal phase handoff belongs to the existing small transition, before
+that transition prepares another slab. It is not a `free()` action and does
+not depend on a platform pressure source. The large runtime owns one bounded
+owner-FIFO pass composed from its existing remote drain, empty-container
+retirement, and exact extent-decommit transactions. Allocation policy supplies
+these initial limits:
+
+```text
+FIFO entries inspected per small transition       4
+container pages drained per small transition  4,096
+exact decommit calls per small transition          4
+```
+
+The page budget covers every container whose return metadata is drained, not
+only containers eventually reclaimed. A larger entry may be moved to the FIFO
+tail after its marker and terminal tail are checked, but its segment metadata
+is not scanned. A live drained entry is likewise returned to the tail. Only a
+proved-empty entry is retired and offered to the existing exact reclamation
+transaction. An unavailable exact claim is skipped; uncertain VM work retains
+the transaction's existing quarantine and cleanup ownership.
+
+The one-container reuse floor prefers a container that has not received
+huge-page preference. Queue age cannot identify that container because bounded
+variable allocation searches may rotate live FIFO entries. The first medium
+container receives best-effort `AVOID_HUGE` advice before its first payload
+touch, while following medium containers and all large containers receive
+`PREFER_HUGE`. On Linux this explicit sparse VMA boundary prevents later
+commit/decommit merging from erasing the dense containers' transparent-huge-
+page policy. The mechanism is expressed through the portable VM backing-policy
+interface; unsupported advice remains a successful allocation with no assumed
+backing geometry.
+
+The registered owner is the sole writer of the current/FIFO and container-
+policy lines. Existing remote writers still publish only to isolated remote
+bitmap lines; the pass uses their existing acquire drain. It adds no persistent
+metadata, wait, atomic operation, or payload access. Repeated allocation and
+every free path remain unchanged. At the production limits one invocation is
+`O(4,096 pages + 4 entries)` with at most four decommit calls; backing advice
+occurs only during a separate cold container-preparation transition. Complete
+close and maintenance retain their separate 386,560-container ceiling.
 
 The header retains that inline trusted helper for future fixed-class C++ use.
 Generic C-semantic wrappers instead call one noinline registered-thread symbol,

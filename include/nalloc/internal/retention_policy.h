@@ -55,6 +55,14 @@ _Static_assert(sizeof(nalloc_retention_result) == NALLOC_RETENTION_RESULT_BYTES,
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_retention_policy_is_canonical(const nalloc_retention_policy *policy);
 
+/* Owner-exclusive retained-page observation shared by REPORT and exact
+ * reclamation. It validates the complete arena shape, reads only external
+ * metadata, and leaves output unchanged on failure. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_retention_owner_retained_pages(const nalloc_page_arena *arena,
+                                      const nalloc_geometry_layout *layout,
+                                      uint16_t *retained_pages);
+
 /* Owner-exclusive, metadata-derived policy pass. Complete all-retained empty
  * chunks are selected before smaller retained runs and are never split solely
  * to meet a sub-chunk soft excess. The complete arena is validated before the

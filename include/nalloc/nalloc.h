@@ -27,6 +27,17 @@ NALLOC_API void *nalloc_aligned_alloc(size_t alignment, size_t size);
 NALLOC_API int nalloc_posix_memalign(void **output, size_t alignment,
                                      size_t size);
 
+/* One non-waiting hard-purge transition over an already initialized process.
+ * PENDING means owners or another bounded pass must make progress before a
+ * later call can complete. BUSY never waits for a concurrent/reentrant caller.
+ */
+#define NALLOC_PURGE_COMPLETE 0
+#define NALLOC_PURGE_PENDING 1
+#define NALLOC_PURGE_BUSY 2
+#define NALLOC_PURGE_UNAVAILABLE 3
+#define NALLOC_PURGE_FAILED 4
+NALLOC_API int nalloc_purge(void);
+
 /* Diagnostic boundary for separate-process tests and benchmark drivers. It
  * checks only the reserved payload window and does not inspect payload bytes.
  */

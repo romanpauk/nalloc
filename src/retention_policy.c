@@ -110,9 +110,23 @@ static bool nalloc_retention_capture_chunks(
       }
       total = (uint16_t)(total + candidate.retained_pages);
     }
-    chunks[entry] = candidate;
+    if (chunks != NULL) {
+      chunks[entry] = candidate;
+    }
   }
   *retained_pages = total;
+  return true;
+}
+
+bool nalloc_retention_owner_retained_pages(const nalloc_page_arena *arena,
+                                           const nalloc_geometry_layout *layout,
+                                           uint16_t *retained_pages) {
+  uint16_t observed = 0U;
+  if (retained_pages == NULL ||
+      !nalloc_retention_capture_chunks(arena, layout, NULL, &observed)) {
+    return false;
+  }
+  *retained_pages = observed;
   return true;
 }
 

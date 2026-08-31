@@ -21,7 +21,7 @@ total                              336 bytes
 
 It stores no metadata pointer, payload pointer, object cache, counter, lock, or
 atomic object. The small runtime places it first in its pointer-free
-448-byte `nalloc_thread` state beside one 20-byte variable-page slab record,
+448-byte `nalloc_thread` state beside one 24-byte variable-page slab record,
 the 80-byte owner domain, and bounded claim/lifecycle state. Different threads'
 states must not share a cache line. The low C40 policy bits request density
 reorder for one class queue; all upper bits are zero.

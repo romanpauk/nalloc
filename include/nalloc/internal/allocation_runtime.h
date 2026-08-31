@@ -60,6 +60,17 @@ nalloc_allocation_try_reclaim_owner(const nalloc_allocation_runtime *runtime,
                                     nalloc_thread *thread,
                                     const nalloc_retention_policy *policy);
 
+/* Trusted registered-owner epoch. One cold safe point consumes at most one
+ * published node request, then publishes the retained pages remaining after
+ * that work. The request reader and retention mechanism validate shared and
+ * arena metadata before mutation; already established runtime/thread geometry
+ * is not revalidated. Output is optional and is written only after report
+ * publication succeeds. No-request is a normal nonmutating outcome. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_node_maintenance_status
+nalloc_allocation_owner_maintenance(const nalloc_allocation_runtime *runtime,
+                                    nalloc_thread *thread,
+                                    nalloc_retention_result *retention);
+
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_slow(
     const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     nalloc_allocation_route route, size_t size, size_t alignment,

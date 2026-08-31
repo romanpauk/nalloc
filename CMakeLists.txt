@@ -131,6 +131,7 @@ add_library(
     include/nalloc/internal/large_descriptor.h
     include/nalloc/internal/large_plane.h
     include/nalloc/internal/large_pool.h
+    include/nalloc/internal/large_retention.h
     include/nalloc/internal/large_runtime.h
     include/nalloc/internal/large_zone.h
     include/nalloc/internal/manifest_plane.h
@@ -138,6 +139,9 @@ add_library(
     include/nalloc/internal/metadata_plane.h
     include/nalloc/internal/metadata_transaction.h
     include/nalloc/internal/node_pool.h
+    include/nalloc/internal/node_maintenance.h
+    include/nalloc/internal/node_reclamation.h
+    include/nalloc/internal/node_retention.h
     include/nalloc/internal/owner_domain.h
     include/nalloc/internal/owner_registry.h
     include/nalloc/internal/owner_recovery.h
@@ -183,6 +187,7 @@ add_library(
     src/large_head.c
     src/large_plane.c
     src/large_pool.c
+    src/large_retention.c
     src/large_runtime.c
     src/large_zone.c
     src/manifest_plane.c
@@ -190,6 +195,9 @@ add_library(
     src/metadata_plane.c
     src/metadata_transaction.c
     src/node_pool.c
+    src/node_maintenance.c
+    src/node_reclamation.c
+    src/node_retention.c
     src/owner_domain.c
     src/owner_registry.c
     src/owner_recovery.c
@@ -393,6 +401,8 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
       test-support/abandoned_sets.h
       test-support/owner_registry_records.c
       test-support/owner_registry_records.h
+      test-support/node_maintenance_records.c
+      test-support/node_maintenance_records.h
       test-support/owned_chunk_manifests.c
       test-support/owned_chunk_manifests.h
       test-support/registry_slot_pools.c
@@ -468,6 +478,7 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS OR NALLOC_BUILD_EXPERIMENTS)
   list(APPEND
     nalloc_quality_targets
     nalloc_bitmap_experiment_model
+    nalloc_cgroup_pressure_experiment_model
     nalloc_discard_experiment_model
     nalloc_reciprocal_experiment_model
     nalloc_size_class_experiment_model
@@ -488,6 +499,10 @@ if(NALLOC_BUILD_EXPERIMENTS)
   nalloc_binary_analysis_enable(TARGET nalloc_discard_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_reciprocal_probe)
   nalloc_binary_analysis_enable(TARGET nalloc_size_class_probe)
+  if(TARGET nalloc_cgroup_pressure_probe)
+    list(APPEND nalloc_quality_targets nalloc_cgroup_pressure_probe)
+    nalloc_binary_analysis_enable(TARGET nalloc_cgroup_pressure_probe)
+  endif()
 endif()
 
 if(BUILD_TESTING)

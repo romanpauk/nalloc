@@ -128,4 +128,54 @@ TEST(ProductionApi, AlignedApisRejectMalformedRequestsAndPreservePosixOutput) {
   EXPECT_EQ(unchanged, expected);
 }
 
+TEST(ProductionApi, ManualPurgePublishesWorkWithoutTouchingLivePayload) {
+  auto *const bytes = static_cast<unsigned char *>(nalloc_malloc(64U));
+  if (bytes == nullptr) {
+    GTEST_SKIP() << "platform could not bootstrap production runtime";
+  }
+  bytes[0] = 0x5aU;
+
+  const int status = nalloc_purge();
+
+  EXPECT_TRUE(status == NALLOC_PURGE_PENDING ||
+              status == NALLOC_PURGE_COMPLETE);
+  EXPECT_EQ(bytes[0], 0x5aU);
+  nalloc_free(bytes);
+}
+
+TEST(ProductionApi, ConcurrentManualPurgeCallersNeverWait) {
+  void *const pointer = nalloc_malloc(64U);
+  if (pointer == nullptr) {
+    GTEST_SKIP() << "platform could not bootstrap production runtime";
+  }
+
+  constexpr std::size_t thread_count = 8U;
+  std::array<int, thread_count> statuses{};
+  std::array<std::thread, thread_count> threads;
+  std::atomic<std::size_t> arrivals{0U};
+  std::atomic<bool> begin{false};
+  for (std::size_t index = 0U; index < thread_count; ++index) {
+    threads[index] = std::thread([&, index] {
+      arrivals.fetch_add(1U, std::memory_order_release);
+      while (!begin.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      statuses[index] = nalloc_purge();
+    });
+  }
+  while (arrivals.load(std::memory_order_acquire) != thread_count) {
+    std::this_thread::yield();
+  }
+  begin.store(true, std::memory_order_release);
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  for (const int status : statuses) {
+    EXPECT_TRUE(status == NALLOC_PURGE_PENDING ||
+                status == NALLOC_PURGE_COMPLETE || status == NALLOC_PURGE_BUSY);
+  }
+  nalloc_free(pointer);
+}
+
 } // namespace

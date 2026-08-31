@@ -49,7 +49,9 @@ TEST(LargeHead, UsesDensePointerFreeLockFreeRecords) {
   EXPECT_EQ(sizeof(nalloc_large_head_physical), 8U);
   EXPECT_EQ(sizeof(nalloc_large_head_fields), 16U);
   EXPECT_EQ(sizeof(nalloc_large_head_stamp), 8U);
-  EXPECT_EQ(snapshot_of(record).state, NALLOC_LARGE_HEAD_UNINITIALIZED);
+  const nalloc_large_head_snapshot unused = snapshot_of(record);
+  EXPECT_EQ(unused.state, NALLOC_LARGE_HEAD_UNINITIALIZED);
+  EXPECT_EQ(nalloc_large_head_snapshot_committed_pages(unused), 0U);
   EXPECT_TRUE(nalloc_large_head_is_canonical(record));
 
   constexpr std::uint32_t records_per_page =
@@ -58,6 +60,18 @@ TEST(LargeHead, UsesDensePointerFreeLockFreeRecords) {
       nalloc_test_large_head_record_range_reset(100U, records_per_page));
   EXPECT_FALSE(nalloc_test_large_head_record_range_reset(
       NALLOC_TEST_LARGE_HEAD_RECORD_COUNT - 1U, 2U));
+
+  ASSERT_TRUE(nalloc_test_large_head_force_available(
+      10U, 1U,
+      nalloc_large_zone_id_make(
+          static_cast<std::uint8_t>(NALLOC_LARGE_ZONE_COUNT - 1U)),
+      retained(NALLOC_LARGE_HEAD_COMMITTED_PAGE_MAX)));
+  const nalloc_large_head_snapshot maximum =
+      snapshot_of(nalloc_test_large_head_record(10U));
+  EXPECT_EQ(nalloc_large_head_snapshot_committed_pages(maximum),
+            NALLOC_LARGE_HEAD_COMMITTED_PAGE_MAX);
+  EXPECT_TRUE(
+      nalloc_large_head_is_canonical(nalloc_test_large_head_record(10U)));
 }
 
 TEST(LargeHead, PublishesRetiresAndReusesRetainedPhysicalState) {
@@ -71,12 +85,17 @@ TEST(LargeHead, PublishesRetiresAndReusesRetainedPhysicalState) {
   EXPECT_EQ(prior.committed_pages, 0U);
   EXPECT_EQ(first.generation, 1U);
   EXPECT_EQ(first.zone.value, 0U);
-  EXPECT_EQ(snapshot_of(record).state, NALLOC_LARGE_HEAD_INITIALIZING);
+  nalloc_large_head_snapshot snapshot = snapshot_of(record);
+  EXPECT_EQ(snapshot.state, NALLOC_LARGE_HEAD_INITIALIZING);
+  EXPECT_EQ(nalloc_large_head_snapshot_committed_pages(snapshot), 0U);
 
   const nalloc_large_head_fields expected = fields();
   ASSERT_EQ(nalloc_large_head_publish_live(record, first, expected),
             NALLOC_LARGE_HEAD_OK);
-  EXPECT_EQ(snapshot_of(record).state, NALLOC_LARGE_HEAD_LIVE);
+  snapshot = snapshot_of(record);
+  EXPECT_EQ(snapshot.state, NALLOC_LARGE_HEAD_LIVE);
+  EXPECT_EQ(nalloc_large_head_snapshot_committed_pages(snapshot),
+            expected.committed_pages);
 
   nalloc_large_head_fields actual{};
   nalloc_large_head_stamp retiring{};
@@ -91,6 +110,8 @@ TEST(LargeHead, PublishesRetiresAndReusesRetainedPhysicalState) {
             NALLOC_LARGE_HEAD_OK);
   const nalloc_large_head_snapshot available = snapshot_of(record);
   EXPECT_EQ(available.state, NALLOC_LARGE_HEAD_AVAILABLE);
+  EXPECT_EQ(nalloc_large_head_snapshot_committed_pages(available),
+            actual.committed_pages);
   nalloc_large_head_physical physical{};
   ASSERT_TRUE(nalloc_large_head_physical_read(record, available, &physical));
   EXPECT_EQ(physical.committed_pages, actual.committed_pages);
@@ -249,6 +270,8 @@ TEST(LargeHead, QuarantinesGenerationExhaustionAndUncertainWork) {
   EXPECT_EQ(unchanged.committed_pages, 9U);
   EXPECT_EQ(unchanged_stamp.generation, 9U);
   EXPECT_EQ(snapshot_of(exhausted).state, NALLOC_LARGE_HEAD_QUARANTINED);
+  EXPECT_EQ(nalloc_large_head_snapshot_committed_pages(snapshot_of(exhausted)),
+            1U);
 
   nalloc_large_head_record *const uncertain = reset(6U);
   nalloc_large_head_physical prior{};
@@ -260,8 +283,27 @@ TEST(LargeHead, QuarantinesGenerationExhaustionAndUncertainWork) {
                                          NALLOC_LARGE_HEAD_INITIALIZING),
             NALLOC_LARGE_HEAD_OK);
   EXPECT_EQ(snapshot_of(uncertain).state, NALLOC_LARGE_HEAD_QUARANTINED);
+  EXPECT_EQ(nalloc_large_head_snapshot_committed_pages(snapshot_of(uncertain)),
+            nalloc_large_zone_records[0].usable_pages);
   EXPECT_EQ(nalloc_large_head_abort_activate(uncertain, stamp, prior),
             NALLOC_LARGE_HEAD_STATE_MISMATCH);
+}
+
+TEST(LargeHead, AvailableHeadCanBeQuarantinedAfterPoolPublicationFailure) {
+  nalloc_large_head_record *const record = reset(9U);
+  nalloc_large_head_physical prior{};
+  nalloc_large_head_stamp stamp{};
+  ASSERT_EQ(nalloc_large_head_begin_activate(
+                record, nalloc_large_zone_id_make(0U), &prior, &stamp),
+            NALLOC_LARGE_HEAD_OK);
+  ASSERT_EQ(nalloc_large_head_abort_activate(record, stamp, retained(1U)),
+            NALLOC_LARGE_HEAD_OK);
+  EXPECT_EQ(
+      nalloc_large_head_quarantine(record, stamp, NALLOC_LARGE_HEAD_AVAILABLE),
+      NALLOC_LARGE_HEAD_OK);
+  EXPECT_EQ(snapshot_of(record).state, NALLOC_LARGE_HEAD_QUARANTINED);
+  EXPECT_EQ(nalloc_large_head_snapshot_committed_pages(snapshot_of(record)),
+            1U);
 }
 
 TEST(LargeHead, RejectsInvalidAndCorruptStateWithoutPublishingOutputs) {

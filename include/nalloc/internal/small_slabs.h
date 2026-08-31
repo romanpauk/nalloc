@@ -251,6 +251,26 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_small_slabs_retire_known_empty(
     const nalloc_geometry_layout *layout, nalloc_class_id size_class,
     nalloc_page_id anchor);
 
+/* Trusted owner refill boundary. The caller established this owner epoch.
+ * Inspect at most one current slab per class, release the first proved-empty
+ * slab to the ordinary page bitmap, and stop. This does not walk reuse queues
+ * or perform VM work. OK means one slab was released; NO_CAPACITY means none
+ * was empty; QUARANTINED means published metadata was inconsistent. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_slab_outcome
+nalloc_small_slabs_release_one_empty(nalloc_small_slabs *slabs,
+                                     nalloc_page_arena *arena,
+                                     const nalloc_geometry_layout *layout);
+
+/* One owner-exclusive cold pass drains each inspected slab's isolated remote
+ * bitmap. It retires a consecutive empty current/queue-head chain in linear
+ * time. After reaching a live current slab, it scans that class queue once and
+ * retires at most one empty interior slab. Completed exact retirements remain
+ * committed if later metadata is corrupt. Live slab order is unchanged. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_small_slabs_retire_empty_pass(nalloc_small_slabs *slabs,
+                                     nalloc_page_arena *arena,
+                                     const nalloc_geometry_layout *layout);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

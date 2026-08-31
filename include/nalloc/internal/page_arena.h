@@ -127,6 +127,18 @@ nalloc_page_arena_prepare_reserved_range(
     const nalloc_vm_backend *backend, nalloc_page_id first_page,
     uint16_t page_count, nalloc_descriptor_span_free_state *state);
 
+/* Owner-exclusive preparation of one completely free ordinary chunk. The
+ * transaction claims every logical page, prepares its external descriptors,
+ * commits one complete payload range when any page is fresh, publishes the
+ * whole range RETAINED, and only then restores logical availability. It does
+ * not touch payload bytes or choose a huge-page policy. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_page_arena_result
+nalloc_page_arena_retain_free_chunk(nalloc_page_arena *arena,
+                                    const nalloc_geometry_layout *layout,
+                                    const nalloc_vm_backend *backend,
+                                    uint8_t entry_index,
+                                    nalloc_page_id *first_page);
+
 /* The matching prepare operation has returned OK. These owner-only operations
  * either publish a complete live descriptor span or terminally mark the exact
  * logical reservation unavailable after uncertain payload VM work. */
@@ -138,9 +150,10 @@ nalloc_page_arena_publish_slot_range(nalloc_page_arena *arena,
                                      nalloc_page_descriptor descriptor);
 
 /* Best-effort density policy hook. After descriptor publication fills a
- * complete accessible chunk, advise its huge-page-aligned payload interior at
- * most once per chunk ownership lifecycle. It never changes allocation
- * correctness and returns UNSUPPORTED when the chunk is not eligible. */
+ * complete accessible chunk, or while one owner has retained the complete
+ * free chunk, advise its huge-page-aligned payload interior
+ * at most once per ownership lifecycle. Partially assigned page ranges are not
+ * eligible. It never changes allocation correctness. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_vm_status
 nalloc_page_arena_advise_huge_if_full(nalloc_page_arena *arena,
                                       const nalloc_geometry_layout *layout,

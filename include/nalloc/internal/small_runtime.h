@@ -13,7 +13,7 @@ extern "C" {
 #define NALLOC_THREAD_BYTES ((size_t)UINT16_C(448))
 #define NALLOC_SMALL_REAPER_BYTES ((size_t)UINT8_C(88))
 #define NALLOC_SMALL_RUNTIME_BYTES                                             \
-  (sizeof(void *) * (size_t)UINT8_C(5) + (size_t)UINT8_C(8))
+  (sizeof(void *) * (size_t)UINT8_C(6) + (size_t)UINT8_C(8))
 
 typedef uint8_t nalloc_thread_state;
 
@@ -48,6 +48,7 @@ typedef struct {
 typedef struct {
   const nalloc_geometry_layout *layout;
   const nalloc_node_pool *pool;
+  nalloc_node_maintenance *maintenance;
   const nalloc_vm_backend *backend;
   const nalloc_small_slab_density_policy *density;
   const nalloc_large_runtime *large;
@@ -86,7 +87,7 @@ static_assert(offsetof(nalloc_thread, small) == 0U);
 _Static_assert(sizeof(nalloc_small_result) == 2U,
                "small-runtime outcomes remain compact");
 _Static_assert(sizeof(nalloc_small_runtime) == NALLOC_SMALL_RUNTIME_BYTES,
-               "runtime context contains five pointers and two words");
+               "runtime context contains six pointers and two words");
 _Static_assert(sizeof(nalloc_thread) == NALLOC_THREAD_BYTES,
                "small thread state has a fixed compact footprint");
 _Static_assert(sizeof(nalloc_small_reaper) == NALLOC_SMALL_REAPER_BYTES,
@@ -128,8 +129,10 @@ nalloc_small_allocate_class(nalloc_thread *thread,
 
 /* Normal refill after the inline attempt failed. The shared allocation
  * dispatcher has already validated the owner epoch and classified the request;
- * the transition therefore consumes the class directly instead of remapping or
- * rescanning the complete owner domain. */
+ * the transition therefore consumes the class directly instead of remapping.
+ * If the fixed owner arena is full and has no suitable page range, one bounded
+ * metadata-only pass retires empty slabs across classes before hard capacity.
+ */
 NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_class_transition(
     const nalloc_small_runtime *runtime, nalloc_thread *thread,
     nalloc_class_id size_class, uintptr_t *address);
@@ -196,6 +199,12 @@ void nalloc_small_deallocate_routed(nalloc_thread *thread,
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_small_try_deallocate(const nalloc_small_runtime *runtime,
                             nalloc_thread *thread, uintptr_t address);
+
+/* Trusted registered-owner safe point. Reconciles current variable containers,
+ * drains external slab return bitmaps, and retires at most one proved-empty
+ * slab per class while preserving live allocations and stable ownership. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_thread_retire_empty(
+    const nalloc_small_runtime *runtime, nalloc_thread *thread);
 
 /* Close drains each bounded external remote record, proves that every described
  * allocation is an empty slab, then retires slabs/chunks and finally releases

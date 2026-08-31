@@ -1,3 +1,4 @@
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -12,6 +13,8 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "nalloc/nalloc.h"
+
 #define NALLOC_PRELOAD_BATCH_MAX ((size_t)1024U)
 #define NALLOC_PRELOAD_SIZE_COUNT_MAX ((size_t)16U)
 #define NALLOC_PRELOAD_THREAD_COUNT_MAX ((size_t)64U)
@@ -24,12 +27,15 @@
 #define NALLOC_PRELOAD_DEFAULT_ROUNDS UINT64_C(20000)
 #define NALLOC_PRELOAD_DEFAULT_SIZE ((size_t)64U)
 #define NALLOC_PRELOAD_DEFAULT_BATCH NALLOC_PRELOAD_BATCH_MAX
+#define NALLOC_PRELOAD_PURGE_TRANSITIONS_MAX UINT32_C(16)
 
 typedef enum {
   NALLOC_WORKLOAD_LOCAL_FIFO = 0,
   NALLOC_WORKLOAD_LOCAL_LIFO,
   NALLOC_WORKLOAD_LOCAL_FIFO_TOUCH,
   NALLOC_WORKLOAD_LOCAL_LIFO_TOUCH,
+  NALLOC_WORKLOAD_PHASE_CHANGE_TOUCH,
+  NALLOC_WORKLOAD_PHASE_CYCLE_TOUCH,
   NALLOC_WORKLOAD_REMOTE_FREE,
   NALLOC_WORKLOAD_THREAD_LOCAL,
   NALLOC_WORKLOAD_MIXED_LIFETIME,
@@ -63,6 +69,10 @@ typedef struct {
   uint64_t rss_after_timed_kib;
   uint64_t rss_after_cleanup_kib;
   uint64_t max_rss_kib;
+  uint64_t purge_before_ns;
+  uint64_t purge_total_ns;
+  uint32_t purge_steps;
+  int purge_status;
 } nalloc_workload_result;
 
 _Static_assert(NALLOC_PRELOAD_BATCH_MAX - 1U <= UINT16_MAX,
@@ -82,8 +92,18 @@ typedef struct {
 
 typedef int (*nalloc_local_phase)(const nalloc_workload_config *, uint64_t,
                                   uintptr_t *);
+typedef int (*nalloc_purge_function)(void);
+
+typedef struct {
+  nalloc_local_phase warmup;
+  nalloc_local_phase timed;
+} nalloc_local_phases;
+
+_Static_assert(sizeof(nalloc_purge_function) == sizeof(void *),
+               "dynamic purge symbol must fit one function pointer");
 
 static volatile uintptr_t nalloc_preload_benchmark_sink;
+static nalloc_purge_function nalloc_preload_purge;
 
 static void nalloc_usage(const char *program) {
   (void)fprintf(
@@ -91,7 +111,8 @@ static void nalloc_usage(const char *program) {
       "usage: %s [MODE] [SIZES] [ROUNDS] [BATCH] [THREADS]\n"
       "       %s [SIZE] [ROUNDS] [BATCH]  # legacy local-fifo form\n"
       "modes: local-fifo local-lifo local-fifo-touch local-lifo-touch\n"
-      "       remote-free thread-local mixed-lifetime\n"
+      "       phase-change-touch phase-cycle-touch remote-free thread-local\n"
+      "       mixed-lifetime\n"
       "SIZES is one byte size or a comma-separated list of at most 16 sizes.\n",
       program, program);
 }
@@ -148,6 +169,8 @@ static int nalloc_workload_from_name(const char *name,
       {"local-lifo", NALLOC_WORKLOAD_LOCAL_LIFO},
       {"local-fifo-touch", NALLOC_WORKLOAD_LOCAL_FIFO_TOUCH},
       {"local-lifo-touch", NALLOC_WORKLOAD_LOCAL_LIFO_TOUCH},
+      {"phase-change-touch", NALLOC_WORKLOAD_PHASE_CHANGE_TOUCH},
+      {"phase-cycle-touch", NALLOC_WORKLOAD_PHASE_CYCLE_TOUCH},
       {"remote-free", NALLOC_WORKLOAD_REMOTE_FREE},
       {"thread-local", NALLOC_WORKLOAD_THREAD_LOCAL},
       {"mixed-lifetime", NALLOC_WORKLOAD_MIXED_LIFETIME},
@@ -171,6 +194,10 @@ static const char *nalloc_workload_name(nalloc_workload_kind kind) {
     return "local-fifo-touch";
   case NALLOC_WORKLOAD_LOCAL_LIFO_TOUCH:
     return "local-lifo-touch";
+  case NALLOC_WORKLOAD_PHASE_CHANGE_TOUCH:
+    return "phase-change-touch";
+  case NALLOC_WORKLOAD_PHASE_CYCLE_TOUCH:
+    return "phase-cycle-touch";
   case NALLOC_WORKLOAD_REMOTE_FREE:
     return "remote-free";
   case NALLOC_WORKLOAD_THREAD_LOCAL:
@@ -199,9 +226,22 @@ static int nalloc_u64_multiply(uint64_t left, uint64_t right,
 }
 
 static int nalloc_prepare_config(nalloc_workload_config *config) {
+  const int phase_change = config->kind == NALLOC_WORKLOAD_PHASE_CHANGE_TOUCH;
+  const int phase_cycle = config->kind == NALLOC_WORKLOAD_PHASE_CYCLE_TOUCH;
+  if ((phase_change != 0 || phase_cycle != 0) && config->size_count != 2U) {
+    return 0;
+  }
+  const size_t phase_live_size =
+      phase_cycle != 0 && config->sizes[0] > config->sizes[1]
+          ? config->sizes[0]
+          : config->sizes[1];
   uint64_t bytes_per_batch = 0U;
   for (size_t index = 0U; index < config->batch; ++index) {
-    const size_t request = config->sizes[index % config->size_count];
+    const size_t request =
+        phase_change != 0
+            ? config->sizes[1]
+            : (phase_cycle != 0 ? phase_live_size
+                                : config->sizes[index % config->size_count]);
     config->slot_sizes[index] = request;
     if (!nalloc_u64_add(bytes_per_batch, (uint64_t)request, &bytes_per_batch)) {
       return 0;
@@ -241,6 +281,10 @@ static int nalloc_prepare_config(nalloc_workload_config *config) {
     }
   } else if (config->kind == NALLOC_WORKLOAD_MIXED_LIFETIME) {
     pairs_per_round = (uint64_t)config->churn_count;
+  } else if (phase_cycle != 0 &&
+             !nalloc_u64_multiply(pairs_per_round, UINT64_C(2),
+                                  &pairs_per_round)) {
+    return 0;
   }
   uint64_t ignored_pairs = 0U;
   if (!nalloc_u64_multiply(config->rounds, pairs_per_round, &ignored_pairs)) {
@@ -248,7 +292,19 @@ static int nalloc_prepare_config(nalloc_workload_config *config) {
   }
 
   uint64_t warmup_bytes_per_round = 0U;
-  if (!nalloc_u64_multiply(bytes_per_batch, warmup_multiplier,
+  uint64_t warmup_batch_bytes = bytes_per_batch;
+  uint64_t warmup_batch_count = warmup_multiplier;
+  if (phase_change != 0) {
+    warmup_batch_bytes = (uint64_t)config->sizes[0];
+    warmup_batch_count = (uint64_t)config->batch;
+  } else if (phase_cycle != 0) {
+    if (!nalloc_u64_add((uint64_t)config->sizes[0], (uint64_t)config->sizes[1],
+                        &warmup_batch_bytes)) {
+      return 0;
+    }
+    warmup_batch_count = (uint64_t)config->batch;
+  }
+  if (!nalloc_u64_multiply(warmup_batch_bytes, warmup_batch_count,
                            &warmup_bytes_per_round) ||
       warmup_bytes_per_round == 0U) {
     return 0;
@@ -425,6 +481,54 @@ static void nalloc_record_metrics(const nalloc_metric_snapshot *before,
   result->rss_after_timed_kib = after->rss_kib;
 }
 
+static int nalloc_prepare_purge(void) {
+  const char *const requested = getenv("NALLOC_BENCHMARK_PURGE_BETWEEN_PHASES");
+  if (requested == NULL) {
+    return 1;
+  }
+  if (strcmp(requested, "1") != 0) {
+    return 0;
+  }
+  void *const symbol = dlsym(RTLD_DEFAULT, "nalloc_purge");
+  if (symbol == NULL) {
+    return 0;
+  }
+  memcpy((void *)&nalloc_preload_purge, (const void *)&symbol,
+         sizeof(nalloc_preload_purge));
+  return nalloc_preload_purge != NULL;
+}
+
+static int nalloc_purge_between_phases(nalloc_workload_result *result) {
+  if (nalloc_preload_purge == NULL) {
+    return 1;
+  }
+  struct timespec begin = {0};
+  if (clock_gettime(CLOCK_MONOTONIC, &begin) != 0) {
+    return 0;
+  }
+  for (uint32_t step = 0U; step < NALLOC_PRELOAD_PURGE_TRANSITIONS_MAX;
+       ++step) {
+    const int status = nalloc_preload_purge();
+    ++result->purge_steps;
+    result->purge_status = status;
+    if (status == NALLOC_PURGE_COMPLETE) {
+      struct timespec end = {0};
+      uint64_t accumulated = 0U;
+      if (clock_gettime(CLOCK_MONOTONIC, &end) != 0 ||
+          !nalloc_u64_add(result->purge_total_ns, nalloc_elapsed_ns(begin, end),
+                          &accumulated)) {
+        return 0;
+      }
+      result->purge_total_ns = accumulated;
+      return 1;
+    }
+    if (status != NALLOC_PURGE_PENDING) {
+      return 0;
+    }
+  }
+  return 0;
+}
+
 static void nalloc_touch_pages(size_t size, void *pointer, size_t page_size) {
   volatile unsigned char *const bytes = (volatile unsigned char *)pointer;
   bytes[0] = 0U;
@@ -470,6 +574,28 @@ static int nalloc_allocate_batch_touch(const nalloc_workload_config *config,
     }
     pointers[index] = pointer;
     nalloc_touch_pages(config->slot_sizes[index], pointer, page_size);
+    accumulated += (uintptr_t)pointer ^ (uintptr_t)index;
+  }
+  *checksum = accumulated;
+  return 1;
+}
+
+static int
+nalloc_allocate_uniform_batch_touch(const nalloc_workload_config *config,
+                                    void **pointers, uintptr_t *checksum,
+                                    size_t request) {
+  uintptr_t accumulated = *checksum;
+  const size_t batch = config->batch;
+  for (size_t index = 0U; index < batch; ++index) {
+    void *const pointer = malloc(request);
+    if (pointer == NULL) {
+      for (size_t cleanup = 0U; cleanup < index; ++cleanup) {
+        free(pointers[cleanup]);
+      }
+      return 0;
+    }
+    pointers[index] = pointer;
+    nalloc_touch_pages(request, pointer, config->page_size);
     accumulated += (uintptr_t)pointer ^ (uintptr_t)index;
   }
   *checksum = accumulated;
@@ -548,20 +674,54 @@ static int nalloc_local_lifo_touch(const nalloc_workload_config *config,
   return 1;
 }
 
-static int nalloc_execute_local(const nalloc_workload_config *config,
-                                nalloc_local_phase phase,
-                                nalloc_workload_result *result) {
+static int nalloc_phase_change_warmup(const nalloc_workload_config *config,
+                                      uint64_t rounds, uintptr_t *checksum) {
+  void *pointers[NALLOC_PRELOAD_BATCH_MAX];
+  uintptr_t accumulated = 0U;
+  for (uint64_t round = 0U; round < rounds; ++round) {
+    if (!nalloc_allocate_uniform_batch_touch(config, pointers, &accumulated,
+                                             config->sizes[0])) {
+      return 0;
+    }
+    nalloc_free_fifo(pointers, config->batch);
+  }
+  *checksum += accumulated;
+  return 1;
+}
+
+static int nalloc_phase_cycle_touch(const nalloc_workload_config *config,
+                                    uint64_t rounds, uintptr_t *checksum) {
+  void *pointers[NALLOC_PRELOAD_BATCH_MAX];
+  uintptr_t accumulated = 0U;
+  for (uint64_t round = 0U; round < rounds; ++round) {
+    for (size_t phase = 0U; phase < 2U; ++phase) {
+      if (!nalloc_allocate_uniform_batch_touch(config, pointers, &accumulated,
+                                               config->sizes[phase])) {
+        return 0;
+      }
+      nalloc_free_fifo(pointers, config->batch);
+    }
+  }
+  *checksum += accumulated;
+  return 1;
+}
+
+static int nalloc_execute_local_phases(const nalloc_workload_config *config,
+                                       nalloc_local_phases phases,
+                                       nalloc_workload_result *result) {
   result->rss_initial_kib = nalloc_current_rss_kib(config->page_size);
-  if (!phase(config, config->warmup_rounds, &result->checksum)) {
+  if (!phases.warmup(config, config->warmup_rounds, &result->checksum) ||
+      !nalloc_purge_between_phases(result)) {
     return 0;
   }
+  result->purge_before_ns = result->purge_total_ns;
   nalloc_metric_snapshot before;
   nalloc_metric_snapshot after;
   struct timespec begin = {0};
   struct timespec end = {0};
   if (!nalloc_metric_snapshot_read_before(config->page_size, &before) ||
       clock_gettime(CLOCK_MONOTONIC, &begin) != 0 ||
-      !phase(config, config->rounds, &result->checksum) ||
+      !phases.timed(config, config->rounds, &result->checksum) ||
       clock_gettime(CLOCK_MONOTONIC, &end) != 0 ||
       !nalloc_metric_snapshot_read_after(config->page_size, &after)) {
     return 0;
@@ -569,7 +729,26 @@ static int nalloc_execute_local(const nalloc_workload_config *config,
   result->elapsed_ns = nalloc_elapsed_ns(begin, end);
   result->pairs = config->rounds * (uint64_t)config->batch;
   nalloc_record_metrics(&before, &after, result);
+  if (!nalloc_purge_between_phases(result)) {
+    return 0;
+  }
   result->rss_after_cleanup_kib = nalloc_current_rss_kib(config->page_size);
+  return 1;
+}
+
+static int nalloc_execute_local(const nalloc_workload_config *config,
+                                nalloc_local_phase phase,
+                                nalloc_workload_result *result) {
+  const nalloc_local_phases phases = {phase, phase};
+  return nalloc_execute_local_phases(config, phases, result);
+}
+
+static int nalloc_execute_phase_cycle(const nalloc_workload_config *config,
+                                      nalloc_workload_result *result) {
+  if (!nalloc_execute_local(config, nalloc_phase_cycle_touch, result)) {
+    return 0;
+  }
+  result->pairs *= UINT64_C(2);
   return 1;
 }
 
@@ -1033,6 +1212,14 @@ static int nalloc_execute(const nalloc_workload_config *config,
     return nalloc_execute_local(config, nalloc_local_fifo_touch, result);
   case NALLOC_WORKLOAD_LOCAL_LIFO_TOUCH:
     return nalloc_execute_local(config, nalloc_local_lifo_touch, result);
+  case NALLOC_WORKLOAD_PHASE_CHANGE_TOUCH:
+    return nalloc_execute_local_phases(
+        config,
+        (nalloc_local_phases){nalloc_phase_change_warmup,
+                              nalloc_local_fifo_touch},
+        result);
+  case NALLOC_WORKLOAD_PHASE_CYCLE_TOUCH:
+    return nalloc_execute_phase_cycle(config, result);
   case NALLOC_WORKLOAD_REMOTE_FREE:
     return nalloc_execute_remote(config, result);
   case NALLOC_WORKLOAD_THREAD_LOCAL:
@@ -1053,9 +1240,16 @@ int main(int argc, char **argv) {
     nalloc_usage(argv[0]);
     return 1;
   }
+  if (!nalloc_prepare_purge()) {
+    return 1;
+  }
 
   nalloc_workload_result result = {0};
   if (!nalloc_execute(&config, &result) || result.pairs == 0U) {
+    (void)fprintf(stderr,
+                  "workload failed: purge_steps=%" PRIu32
+                  " purge_status=%d errno=%d\n",
+                  result.purge_steps, result.purge_status, errno);
     return 2;
   }
   nalloc_preload_benchmark_sink = result.checksum;
@@ -1078,13 +1272,16 @@ int main(int argc, char **argv) {
       " ns_per_pair=%.3f minor_faults=%" PRIu64 " major_faults=%" PRIu64
       " rss_initial_kib=%" PRIu64 " rss_before_timed_kib=%" PRIu64
       " rss_after_timed_kib=%" PRIu64 " rss_after_cleanup_kib=%" PRIu64
-      " max_rss_kib=%" PRIu64 " checksum=%" PRIuPTR "\n",
+      " max_rss_kib=%" PRIu64 " purge_before_ns=%" PRIu64
+      " purge_total_ns=%" PRIu64 " purge_steps=%" PRIu32
+      " purge_status=%d checksum=%" PRIuPTR "\n",
       nalloc_workload_name(config.kind), config.size_count, minimum_size,
       maximum_size, config.batch, config.threads, config.rounds,
       config.warmup_rounds, config.live_bytes, result.pairs, result.elapsed_ns,
       nanoseconds_per_pair, result.minor_faults, result.major_faults,
       result.rss_initial_kib, result.rss_before_timed_kib,
       result.rss_after_timed_kib, result.rss_after_cleanup_kib,
-      result.max_rss_kib, result.checksum);
+      result.max_rss_kib, result.purge_before_ns, result.purge_total_ns,
+      result.purge_steps, result.purge_status, result.checksum);
   return 0;
 }

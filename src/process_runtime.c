@@ -55,10 +55,15 @@ nalloc_process_bootstrap_failed(nalloc_process_runtime *runtime,
   return nalloc_process_pack(NALLOC_PROCESS_BOOTSTRAP_FAILED, operation_status);
 }
 
-static void nalloc_process_bind_contexts(nalloc_process_runtime *runtime) {
+static bool nalloc_process_bind_contexts(nalloc_process_runtime *runtime) {
+  nalloc_node_pool_components node;
+  if (!nalloc_node_pool_resolve(&runtime->node_pool, &runtime->layout, &node)) {
+    return false;
+  }
   runtime->small = (nalloc_small_runtime){
       &runtime->layout,
       &runtime->node_pool,
+      node.maintenance,
       runtime->backend,
       runtime->density,
       &runtime->large,
@@ -75,6 +80,7 @@ static void nalloc_process_bind_contexts(nalloc_process_runtime *runtime) {
       &runtime->large,
       nalloc_allocation_policy_default(),
   };
+  return true;
 }
 
 nalloc_process_result
@@ -132,8 +138,8 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
         .reserved = 0U,
     };
   }
-  nalloc_process_bind_contexts(runtime);
-  if (!nalloc_process_runtime_is_ready(runtime)) {
+  if (!nalloc_process_bind_contexts(runtime) ||
+      !nalloc_process_runtime_is_ready(runtime)) {
     return nalloc_process_bootstrap_failed(runtime, NALLOC_VM_UNSUPPORTED);
   }
   return nalloc_process_pack(NALLOC_PROCESS_BOOTSTRAP_READY, NALLOC_VM_OK);
@@ -155,6 +161,24 @@ bool nalloc_process_runtime_is_ready(const nalloc_process_runtime *runtime) {
     return false;
   }
   return nalloc_allocation_runtime_is_canonical(&runtime->allocation);
+}
+
+nalloc_node_maintenance_status
+nalloc_process_reclamation_step(const nalloc_process_runtime *runtime,
+                                const nalloc_node_reclamation_policy *policy,
+                                nalloc_owner_retention *owner_observations,
+                                nalloc_retention_policy *owner_policies,
+                                nalloc_large_retention_cursor *shared_cursor,
+                                nalloc_node_reclamation_report *report) {
+  nalloc_node_pool_components node;
+  if (!nalloc_process_runtime_is_ready(runtime) ||
+      !nalloc_node_pool_resolve(&runtime->node_pool, &runtime->layout, &node)) {
+    return NALLOC_NODE_MAINTENANCE_INVALID;
+  }
+  return nalloc_node_reclamation_step(
+      node.maintenance, node.registry_records, node.first_slot, node.slot_count,
+      &runtime->large, policy, owner_observations, owner_policies,
+      shared_cursor, report);
 }
 
 nalloc_vm_status

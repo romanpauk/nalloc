@@ -201,6 +201,38 @@ bool nalloc_large_descriptor_try_free_prefix(
   return true;
 }
 
+static bool nalloc_large_descriptor_replace_free_prefix(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count, uint32_t retained_pages,
+    nalloc_page_descriptor replacement) {
+  nalloc_large_descriptor_range range;
+  if (!nalloc_large_descriptor_try_range(layout, anchor, page_count, &range) ||
+      retained_pages == 0U || retained_pages > page_count) {
+    return false;
+  }
+  for (uint32_t page = 0U; page < page_count; ++page) {
+    range.first[page] = replacement;
+  }
+  return true;
+}
+
+bool nalloc_large_descriptor_finish_decommit(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count, uint32_t retained_pages) {
+  const nalloc_page_descriptor unused = nalloc_page_descriptor_unused();
+  return nalloc_large_descriptor_replace_free_prefix(layout, anchor, page_count,
+                                                     retained_pages, unused);
+}
+
+bool nalloc_large_descriptor_abort_decommit(
+    const nalloc_geometry_layout *layout, nalloc_page_id anchor,
+    uint32_t page_count, uint32_t retained_pages) {
+  const nalloc_page_descriptor quarantined =
+      nalloc_page_descriptor_quarantined();
+  return nalloc_large_descriptor_replace_free_prefix(
+      layout, anchor, page_count, retained_pages, quarantined);
+}
+
 bool nalloc_large_descriptor_try_mark_retained(
     const nalloc_geometry_layout *layout, nalloc_page_id anchor,
     uint32_t page_count) {

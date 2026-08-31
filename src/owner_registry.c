@@ -10,8 +10,6 @@
 #define NALLOC_OWNER_REGISTRY_SLOT_MASK UINT64_C(0xfff)
 #define NALLOC_OWNER_REGISTRY_RESERVED_MASK UINT64_C(0xfffffff800000000)
 
-#define NALLOC_OWNER_REGISTRY_TOKEN_SLOT_MASK UINT32_C(0xfff)
-
 static uint64_t
 nalloc_owner_registry_control_pack(nalloc_owner_registry_state state,
                                    uint16_t slot, uint32_t generation) {
@@ -90,8 +88,7 @@ bool nalloc_owner_registry_token_decode(nalloc_owner_token token,
       !nalloc_owner_token_is_valid(token)) {
     return false;
   }
-  const uint16_t decoded_slot =
-      (uint16_t)(token.value & NALLOC_OWNER_REGISTRY_TOKEN_SLOT_MASK);
+  const uint16_t decoded_slot = nalloc_owner_registry_token_slot(token);
   const uint32_t decoded_generation =
       token.value >> NALLOC_OWNER_REGISTRY_SLOT_BITS;
   if (decoded_slot >= NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX ||
@@ -109,13 +106,17 @@ bool nalloc_owner_registry_initialize(nalloc_owner_registry_record *record) {
     return false;
   }
   atomic_init(&record->control, UINT64_C(0));
+  atomic_init(&record->maintenance_page_limit, UINT64_C(0));
+  atomic_init(&record->maintenance_report, UINT64_C(0));
   (void)memset(record->padding, 0, sizeof(record->padding));
   return true;
 }
 
 bool nalloc_owner_registry_atomics_are_lock_free(
     const nalloc_owner_registry_record *record) {
-  return record != NULL && atomic_is_lock_free(&record->control);
+  return record != NULL && atomic_is_lock_free(&record->control) &&
+         atomic_is_lock_free(&record->maintenance_page_limit) &&
+         atomic_is_lock_free(&record->maintenance_report);
 }
 
 nalloc_owner_registry_record *
@@ -184,6 +185,10 @@ nalloc_owner_registry_activate(nalloc_owner_registry_record *record,
     return nalloc_owner_registry_classify_actual(expected);
   }
 
+  atomic_store_explicit(&record->maintenance_page_limit, UINT64_C(0),
+                        memory_order_relaxed);
+  atomic_store_explicit(&record->maintenance_report, UINT64_C(0),
+                        memory_order_relaxed);
   (void)memset(record->padding, 0, sizeof(record->padding));
 
   expected = initializing;

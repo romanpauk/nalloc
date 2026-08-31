@@ -55,7 +55,9 @@ bool nalloc_test_large_head_force_available(
   (void)memset(record->reserved, 0, sizeof(record->reserved));
   atomic_store_explicit(&record->word,
                         (uint64_t)NALLOC_LARGE_HEAD_AVAILABLE |
-                            ((uint64_t)generation << UINT32_C(3)),
+                            ((uint64_t)generation << UINT32_C(3)) |
+                            ((uint64_t)physical.committed_pages
+                             << NALLOC_LARGE_HEAD_COMMITTED_PAGE_SHIFT),
                         memory_order_relaxed);
   return true;
 }
@@ -66,5 +68,14 @@ bool nalloc_test_large_head_corrupt_requested_size(
     return false;
   }
   record->requested_size = requested_size;
+  return true;
+}
+
+bool nalloc_test_large_head_corrupt_word(nalloc_large_head_record *record,
+                                         uint64_t raw) {
+  if (record == NULL) {
+    return false;
+  }
+  atomic_store_explicit(&record->word, raw, memory_order_relaxed);
   return true;
 }
