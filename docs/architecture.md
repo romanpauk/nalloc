@@ -352,43 +352,47 @@ mechanism, specializations, lifecycle, and byte budgets are specified in
 variable-page integration is in
 [implementation/medium-slots.md](implementation/medium-slots.md).
 
-### 3.7 Approved backing-container hierarchy
+### 3.7 Approved shared page containers
 
-The next backing architecture removes the assumption that small slabs and
-variable allocations require permanently separate payload domains. This is an
-approved design, not yet an implemented invariant: production still uses the
-fixed ordinary prefix and generated large tail described later in this
-document.
+The next backing change removes the assumption that small slabs and variable
+allocations require permanently separate payload domains. This is an approved
+design, not yet an implemented invariant: production still uses the fixed
+ordinary prefix and generated large tail described later in this document.
 
-The first owned backing container is 16 MiB on a 4-KiB-page profile. It
-contains eight existing 2-MiB chunks. Whole children may hold fixed-slot slabs,
-variable page-slot ranges, or part of a geometry-scale extent. An empty child
-may change use only through a cold external transition after remote drain and
-an exact empty proof. Payload stays at the same address and is neither copied
-nor inspected. Retained resident pages may therefore serve a later allocation
-form without another payload fault.
+The first shared backing container is the existing 16-MiB generated container
+on a 4-KiB-page profile. Its eight existing 2-MiB chunk page records become one
+owner-local page provider. Exact page ranges may back fixed-slot slabs or
+variable allocations. The container itself has no allocation-form state;
+external `SLAB` and `SLOT_RANGE` descriptors remain authoritative for free.
+Returning an empty child range makes those pages available to either form, so
+cross-form reuse needs no conversion transaction.
 
-Backing acquisition above 16 MiB is a binary hierarchy. Shared atomic state
-claims one complete power-of-two container; after the claim, exact user ranges
-and further subdivision are owner-local. The buddy shape therefore bounds cold
-split/coalesce work but does not round user-visible committed bytes to a power
-of two. A transition skips another thread's transient node rather than polling
-it.
+Each 2-MiB chunk's existing external 128-byte page bitmap supplies exact page
+availability. Segment-local and isolated atomic lines retain their current
+variable-allocation start-return semantics, so same-owner and remote free do
+not grow. Owner drain expands a returned start through its external descriptor
+and returns the complete range to the chunk bitmaps. This removes the bounded
+six-range cache, its omitted-hole repair behavior, and its live counter.
+Complete container emptiness is derived from the page maps after remote drain.
 
-The 32-KiB fixed-slot boundary remains a measured policy. The 1-MiB
-medium/large cutover remains only a compact cursor-target experiment. The
-current 1-GiB limit is not architectural: compact `SLOT_RANGE` descriptors keep
-their 20-bit page count, while larger requests will use one `EXTENT` start
-descriptor and a separate external 32-byte head with a 64-bit requested size
-and 32-bit page count. That representation is bounded by the selected geometry
-and compact page IDs, below 16 TiB for G16/4-KiB pages, rather than by the
-common descriptor.
+Generated claims larger than 16 MiB remain dedicated to one variable
+allocation in this package. Only its exact prefix is committed; the unused
+virtual suffix is not offered to another child. This preserves support through
+the current 1-GiB ceiling without retaining a second arbitrary-range mechanism.
 
-No small or compact-variable fast path enters the hierarchy. Those paths keep
-consuming the current slab or page cursor until exhaustion. The complete
-ownership, byte budget, publication protocol, large-request representation,
-and incremental gates are in
-[implementation/container-hierarchy.md](implementation/container-hierarchy.md).
+The implementation extracts the range reservation/return boundary already in
+the variable runtime and connects small refill to it. It reuses existing
+container heads, segment bitmaps, owner chain, remote-return records, generated
+zone claims, and VM transactions. It adds no backing tree, split/coalesce
+protocol, owner-root manifest, metadata plane, or extent representation.
+
+No small or variable fast path enters the page provider. Those paths keep
+consuming the current slab or page cursor until exhaustion. The first package
+is limited to 1,000 gross production C/header lines and must become net smaller
+after the obsolete small backing source is removed. Requests above 1 GiB stay
+unsupported until this production-connected change is measured. The complete
+ownership, byte budget, publication protocol, exclusions, and stop gates are in
+[implementation/shared-page-containers.md](implementation/shared-page-containers.md).
 
 ## 4. Virtual-address geometry
 

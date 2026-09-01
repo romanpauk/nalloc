@@ -33,19 +33,21 @@ and fixed-stride prototype are absent from production, tests, and benchmarks.
 Historical phase descriptions and raw results below remain chronological
 evidence, not an inventory of compiled mechanisms.
 
-Approved next boundary: replace permanently separate small and variable
-backing with the staged container hierarchy in
-[implementation/container-hierarchy.md](implementation/container-hierarchy.md).
-The first slice is documentation/model work followed by one 16-MiB owned
-container containing eight current 2-MiB chunks. Fixed-slot and variable-slot
-fast paths remain unchanged; only exhaustion obtains a child range. Empty
-children may later change use without moving or touching payload. Subsequent
-slices add a guarded compact-ID owner-root manifest, a binary shared backing
-hierarchy, and a separate `EXTENT` start/head representation. The public 1-GiB
-guard is removed only after that representation, failure injection, complete
-geometry-depth tests, assembly, footprint, and sparse/touched multi-GiB
-measurements pass. Until those gates pass, the fixed ordinary/large partition
-and 1-GiB ceiling remain production truth.
+Approved next boundary: let fixed-slot slabs and variable allocations reserve
+exact page ranges from the existing 16-MiB variable container; see
+[implementation/shared-page-containers.md](implementation/shared-page-containers.md).
+The container is an untyped page provider. Existing descriptors identify its
+child allocations, and returning an empty child range makes the pages available
+to either form without a conversion state machine. The implementation must
+compose each container's eight existing chunk page bitmaps into one exact
+page-availability map, delete the six-range cache/live counter/repair path,
+connect small refill to the production route, reuse existing heads/return
+bitmaps/owner chains, and then delete the separate small backing source. It may
+add no metadata plane, backing tree, owner-root manifest, or extent
+representation and is capped at 1,000 gross production C/header lines.
+Generated claims above 16 MiB remain dedicated single-allocation containers
+with exact payload commitment. Requests above 1 GiB remain a separate later
+design.
 
 The variable-container reuse chain now has an owner-only FIFO tail. The
 four-byte field grows the standalone variable handle from 20 to 24 bytes but
@@ -1270,19 +1272,23 @@ flags, allocator revision, affinity, page size, and THP state.
     pass, including the complete 402-test sanitizer suites. Longer powered
     RSS/fault and mixed-lifetime measurements, scaling, TCMalloc, and
     remote-contention gates remain.
-17. **Hierarchical backing and geometry-scale extents:** approved next package,
-    not implemented. First model a binary compact-ID backing tree with 16-MiB
-    leaves and at most 20 levels for G16, then compose eight existing 2-MiB
-    chunks under one 64-byte external owner record. Empty-child
-    `VARIABLE <-> SMALL` repurposing follows only after protected-payload,
-    remote-drain, failure, and phase-change evidence. A guarded 64-entry
-    owner-root manifest precedes shared tree claim/split/release/coalesce. The
-    final representation slice adds an `EXTENT` start descriptor and separate
-    32-byte head with 64-bit requested size and 32-bit page count; the common
-    descriptor and compact variable fast path do not grow. The public 1-GiB
-    ceiling remains until all earlier gates and multi-GiB sparse/touched
-    comparisons pass. See
-    [implementation/container-hierarchy.md](implementation/container-hierarchy.md).
+17. **Shared page containers:** approved replacement package, not implemented.
+    Compose the eight existing 2-MiB chunk page bitmaps into exact availability
+    for variable allocations and fixed-slot slab refill. Existing segment-local
+    and atomic lines retain start-return semantics; owner drain expands starts
+    through external descriptors. This deletes the six-range cache, live
+    counter, and omitted-hole repair path without growing same-owner or remote
+    free. The first container is the existing generated 16-MiB form and has no
+    small/variable type. Existing descriptors, owner chain, return records,
+    claim mechanism, and VM transactions remain authoritative. After lifecycle
+    integration, delete the separate small backing source and reciprocal
+    source-specific reclamation. The whole package is capped at 1,000 gross
+    production C/header lines and may not add a backing tree, owner-root
+    manifest, metadata plane, or extent representation. Generated claims above
+    16 MiB remain dedicated single-allocation containers with exact payload
+    commitment. Requests above 1 GiB remain a later separately budgeted design.
+    See
+    [implementation/shared-page-containers.md](implementation/shared-page-containers.md).
 
 Only the dedicated Phase 7 shared target introduces public malloc
 interposition. Core, GoogleTest, Google Benchmark, and sanitizer executables
@@ -1300,8 +1306,8 @@ remain non-interposing unless a child is explicitly launched with
 | Slots/slab | at most 256 | Phase 0A |
 | Max slab | 128 KiB | Phase 0A |
 | Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
-| Variable target cutover | 1 MiB provisional default; 256 KiB retained for comparison; not a support ceiling | hierarchy policy measurement |
-| Compact range ceiling | 1 GiB from current 20-bit page count | retain for common form; add external `EXTENT` form before raising API ceiling |
+| Variable target cutover | 1 MiB provisional default; 256 KiB retained for comparison; not a support ceiling | shared-container policy measurement |
+| Compact range ceiling | 1 GiB from current 20-bit page count | retain; larger-allocation design follows shared-container integration |
 | Candidate queues | one 32-bit tail/class plus 64-bit C40 reorder word | Phase 4 exact discovery complete |
 | Page-pool synchronization | owner-local chunks plus atomic claim plane | Phase 2 |
 | Claim summaries | advisory hierarchy plus bounded leaf fallback | Phase 2 |
@@ -1309,7 +1315,7 @@ remain non-interposing unless a child is explicitly launched with
 | Remote drain | low/empty local bits | Phase 4 |
 | Live-owner stealing | disabled | invariant |
 | Abandoned-owner adoption | one-reaper CAS; empty-only reuse implemented | Phase 4 |
-| Multi-chunk backing | current fixed zones; approved binary owned-container hierarchy with 16-MiB leaves | staged package 17 |
+| Multi-chunk backing | current generated containers; share exact page ranges between slabs and variable allocations | package 17 |
 | Discard mode/delay | adaptive retained cache | Phase 6 |
 | Fully inlined classes | measured subset | Phase 7 |
 | MPK | optional cold/hardened | Phase 8 |
