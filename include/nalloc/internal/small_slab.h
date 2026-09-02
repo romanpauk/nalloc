@@ -56,6 +56,23 @@ typedef struct {
   uint8_t reserved;
 } nalloc_small_slab_return_lane;
 
+/* Owner-local allocation route indexed by canonical size class. The table
+ * index supplies the class identity, so each entry needs only the two derived
+ * addresses. Zero initialization is exhausted and transfers to class/slab
+ * selection without accessing metadata. */
+typedef struct {
+  uintptr_t payload_base_and_stride;
+  nalloc_local_bitmap *local;
+  uint32_t reciprocal;
+  uint16_t slab_pages;
+  uint8_t slot_shift;
+  uint8_t reserved;
+} nalloc_small_class_cursor;
+
+#define NALLOC_SMALL_CLASS_CURSOR_STRIDE_SHIFT UINT8_C(4)
+#define NALLOC_SMALL_CLASS_CURSOR_STRIDE_MASK                                  \
+  (((uintptr_t)UINT16_C(1) << NALLOC_SIZE_CLASS_PAGE_SHIFT) - (uintptr_t)1U)
+
 #define NALLOC_SMALL_SLAB_RETURN_LANE_RECIPROCAL_SHIFT UINT8_MAX
 
 typedef uint8_t nalloc_small_slab_probe_outcome;
@@ -71,6 +88,12 @@ static_assert(sizeof(nalloc_small_slab_local_return) == 8U);
 static_assert(sizeof(nalloc_small_slab_snapshot) == 12U);
 static_assert(sizeof(nalloc_small_slab_return_lane) ==
               sizeof(uintptr_t) * 2U + 8U);
+static_assert(sizeof(nalloc_small_class_cursor) == sizeof(uintptr_t) * 2U + 8U);
+static_assert(NALLOC_SIZE_CLASS_QUANTUM_SHIFT ==
+              NALLOC_SMALL_CLASS_CURSOR_STRIDE_SHIFT);
+static_assert((NALLOC_SIZE_CLASS_SMALL_LIMIT >>
+               NALLOC_SMALL_CLASS_CURSOR_STRIDE_SHIFT) <=
+              NALLOC_SMALL_CLASS_CURSOR_STRIDE_MASK);
 #else
 _Static_assert(sizeof(nalloc_small_slab_result) == 2U,
                "slab slow-path results remain compact");
@@ -81,6 +104,15 @@ _Static_assert(sizeof(nalloc_small_slab_snapshot) == 12U,
 _Static_assert(sizeof(nalloc_small_slab_return_lane) ==
                    sizeof(uintptr_t) * 2U + 8U,
                "bound return lane contains two addresses and two words");
+_Static_assert(sizeof(nalloc_small_class_cursor) == sizeof(uintptr_t) * 2U + 8U,
+               "class cursor contains two addresses and return arithmetic");
+_Static_assert(NALLOC_SIZE_CLASS_QUANTUM_SHIFT ==
+                   NALLOC_SMALL_CLASS_CURSOR_STRIDE_SHIFT,
+               "class cursor stores stride in generated quantum units");
+_Static_assert((NALLOC_SIZE_CLASS_SMALL_LIMIT >>
+                NALLOC_SMALL_CLASS_CURSOR_STRIDE_SHIFT) <=
+                   NALLOC_SMALL_CLASS_CURSOR_STRIDE_MASK,
+               "every small stride fits the payload-base low page bits");
 #endif
 
 static inline nalloc_local_bitmap *
@@ -128,6 +160,84 @@ nalloc_small_slab_return_lane_initialize(nalloc_small_slab_return_lane *lane) {
   lane->reserved = 0U;
 }
 
+static inline void
+nalloc_small_class_cursor_initialize(nalloc_small_class_cursor *cursor) {
+  cursor->payload_base_and_stride = 0U;
+  cursor->local = NULL;
+  cursor->reciprocal = 0U;
+  cursor->slab_pages = 0U;
+  cursor->slot_shift = 0U;
+  cursor->reserved = 0U;
+}
+
+static inline void nalloc_small_class_cursor_bind(
+    nalloc_small_class_cursor *cursor, const nalloc_geometry_layout *layout,
+    nalloc_class_id size_class, nalloc_page_id anchor) {
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  const uintptr_t payload_base =
+      nalloc_geometry_page_address(&layout->geometry, anchor);
+  const uint32_t class_size = nalloc_size_class_size(record);
+  cursor->payload_base_and_stride =
+      payload_base |
+      ((uintptr_t)class_size >> NALLOC_SMALL_CLASS_CURSOR_STRIDE_SHIFT);
+  cursor->local = nalloc_small_slab_local_record(layout, anchor);
+  cursor->reciprocal = record->reciprocal;
+  cursor->slab_pages = record->slab_pages;
+  cursor->slot_shift = nalloc_size_is_power_of_two(class_size)
+                           ? (uint8_t)nalloc_u64_trailing_zeroes(class_size)
+                           : NALLOC_SMALL_SLAB_RETURN_LANE_RECIPROCAL_SHIFT;
+  cursor->reserved = 0U;
+}
+
+static inline bool
+nalloc_small_class_cursor_allocate(nalloc_small_class_cursor *cursor,
+                                   uintptr_t *address) {
+  nalloc_local_bitmap *const local = cursor->local;
+  if (local == NULL) {
+    return false;
+  }
+  nalloc_slot_id slot;
+  if (!nalloc_slab_take_slot(local, &slot)) {
+    return false;
+  }
+  const uintptr_t packed = cursor->payload_base_and_stride;
+  const uintptr_t payload_base =
+      packed & ~NALLOC_SMALL_CLASS_CURSOR_STRIDE_MASK;
+  const uintptr_t class_size = (packed & NALLOC_SMALL_CLASS_CURSOR_STRIDE_MASK)
+                               << NALLOC_SMALL_CLASS_CURSOR_STRIDE_SHIFT;
+  *address = payload_base + (uintptr_t)slot.value * class_size;
+  return true;
+}
+
+/* The external descriptor supplied this cursor's class. A range hit proves
+ * the pointer belongs to the owner-selected slab and permits a direct
+ * owner-local bitmap return. A miss leaves all state unchanged. */
+static inline bool
+nalloc_small_class_cursor_return(const nalloc_small_class_cursor *cursor,
+                                 uintptr_t address) {
+  const uintptr_t payload_base =
+      cursor->payload_base_and_stride & ~NALLOC_SMALL_CLASS_CURSOR_STRIDE_MASK;
+  const uintptr_t wide_offset = address - payload_base;
+  const uintptr_t slab_bytes = (uintptr_t)cursor->slab_pages
+                               << NALLOC_SIZE_CLASS_PAGE_SHIFT;
+  if (wide_offset >= slab_bytes) {
+    return false;
+  }
+  const uint32_t offset = (uint32_t)wide_offset;
+  uint32_t quotient = 0U;
+  if (NALLOC_LIKELY(cursor->slot_shift !=
+                    NALLOC_SMALL_SLAB_RETURN_LANE_RECIPROCAL_SHIFT)) {
+    quotient = offset >> cursor->slot_shift;
+  } else {
+    quotient =
+        (uint32_t)(((uint64_t)offset * (uint64_t)cursor->reciprocal) >> 32U);
+  }
+  nalloc_local_bitmap_return(cursor->local,
+                             nalloc_slot_id_make((uint16_t)quotient));
+  return true;
+}
+
 /* Refill/dispatch has established a published owner-local slab. Preparation
  * performs no payload access and remains valid until the caller ends the owner
  * epoch or prepares a different slab. */
@@ -159,6 +269,10 @@ static inline bool nalloc_small_slab_return_lane_contains(
 static inline bool
 nalloc_small_slab_return_lane_try(const nalloc_small_slab_return_lane *lane,
                                   uintptr_t address) {
+  nalloc_local_bitmap *const local = lane->local;
+  if (local == NULL) {
+    return false;
+  }
   const uintptr_t wide_offset = address - lane->payload_base;
   const uintptr_t slab_bytes = (uintptr_t)lane->slab_pages
                                << NALLOC_SIZE_CLASS_PAGE_SHIFT;
@@ -175,7 +289,7 @@ nalloc_small_slab_return_lane_try(const nalloc_small_slab_return_lane *lane,
         (uint32_t)(((uint64_t)offset * (uint64_t)lane->reciprocal) >> 32U);
   }
   const nalloc_slot_id slot = nalloc_slot_id_make((uint16_t)quotient);
-  nalloc_local_bitmap_return(lane->local, slot);
+  nalloc_local_bitmap_return(local, slot);
   return true;
 }
 
@@ -234,15 +348,6 @@ static inline bool nalloc_small_slab_allocate_transition(
   return true;
 }
 
-/* The caller consumed `slab[class]`'s complete local availability before
- * entering this transition. The owner detaches pending remote words, merges
- * them into its private bitmap, and consumes one returned slot. A false result
- * leaves a racing remote return authoritative for the normal transition or a
- * later attempt. */
-NALLOC_NOINLINE bool nalloc_small_slab_allocate_remote_returned(
-    const nalloc_geometry_layout *layout, nalloc_class_id size_class,
-    nalloc_page_id anchor, uintptr_t *address);
-
 static inline void
 nalloc_small_slab_return_local(const nalloc_geometry_layout *layout,
                                nalloc_class_id size_class,
@@ -274,6 +379,15 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_small_slab_result nalloc_small_slab_create(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     const nalloc_vm_backend *backend, nalloc_class_id size_class,
     uint8_t start_entry, nalloc_page_id *anchor);
+/* The caller has exclusively reserved the class's exact page range in an
+ * external page provider. Known preparation failures leave that reservation
+ * caller-owned; uncertain VM failures quarantine the external descriptors. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_slab_result
+nalloc_small_slab_create_reserved(const nalloc_geometry_layout *layout,
+                                  const nalloc_vm_backend *backend,
+                                  nalloc_owner_token owner,
+                                  nalloc_class_id size_class,
+                                  nalloc_page_id anchor);
 
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_small_slab_try_allocate_local(
     const nalloc_geometry_layout *layout, nalloc_owner_token owner,
@@ -332,12 +446,26 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_small_slab_try_drain_remote(
     nalloc_class_id size_class, nalloc_page_id anchor,
     nalloc_bitmap_drain_result *result);
 
+/* One acquire drain followed by owner-local occupancy is sufficient for an
+ * exact empty decision. A legal return racing after the exchange still has an
+ * allocated local slot, so it cannot be retired in that attempt. */
+NALLOC_NOINLINE NALLOC_COLD bool nalloc_small_slab_try_empty_after_drain(
+    const nalloc_geometry_layout *layout, nalloc_owner_token owner,
+    nalloc_class_id size_class, nalloc_page_id anchor, bool *empty);
+
 /* Retirement requires every local bit and no pending remote bit. A live legal
  * remote return is represented in exactly one of those planes across drain, so
  * an empty slab cannot retire around it. */
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_small_slab_retire_empty(
     nalloc_page_arena *arena, const nalloc_geometry_layout *layout,
     nalloc_class_id size_class, nalloc_page_id anchor);
+
+/* Deterministic cold routing for a fixed-slot slab page. A true result returns
+ * the first page of the 16-MiB shared container; false means that the page uses
+ * another partition. The caller has already established a bounded slab page. */
+bool nalloc_small_slab_page_container(const nalloc_geometry_layout *layout,
+                                      nalloc_page_id anchor,
+                                      nalloc_page_id *container);
 
 #ifdef __cplusplus
 } // extern "C"

@@ -1,6 +1,10 @@
 #include "nalloc/internal/small_slab.h"
 
+#include "nalloc/internal/descriptor_span.h"
+#include "nalloc/internal/large_partition.h"
+#include "nalloc/internal/large_zone.h"
 #include "nalloc/internal/metadata_plane.h"
+#include "nalloc/internal/page_container.h"
 
 static nalloc_small_slab_result
 nalloc_small_slab_metadata_result(nalloc_metadata_transaction_result result) {
@@ -40,26 +44,76 @@ static bool nalloc_small_slab_page_geometry_is_supported(
          layout->geometry.page_shift == NALLOC_SIZE_CLASS_PAGE_SHIFT;
 }
 
-bool nalloc_small_slab_allocate_remote_returned(
-    const nalloc_geometry_layout *layout, nalloc_class_id size_class,
-    nalloc_page_id anchor, uintptr_t *address) {
-  nalloc_local_bitmap *const local =
-      nalloc_small_slab_local_record(layout, anchor);
-  nalloc_remote_bitmap *const remote =
-      nalloc_small_slab_remote_record(layout, anchor);
-  bool returned = false;
-  for (uint8_t word = 0U; word < local->word_count; ++word) {
-    const uint64_t detached =
-        nalloc_remote_bitmap_take_word_if_pending(remote, word);
-    if (detached == 0U) {
-      continue;
-    }
-    local->free_words[word] |= detached;
-    local->nonempty_word_mask |= (uint8_t)(UINT8_C(1) << word);
-    returned = true;
+nalloc_small_slab_result nalloc_small_slab_create_reserved(
+    const nalloc_geometry_layout *layout, const nalloc_vm_backend *backend,
+    nalloc_owner_token owner, nalloc_class_id size_class,
+    nalloc_page_id anchor) {
+  const nalloc_size_class_record *const size_record =
+      nalloc_size_class_try_record(size_class);
+  if (!nalloc_small_slab_page_geometry_is_supported(layout) ||
+      !nalloc_vm_backend_is_complete(backend) ||
+      !nalloc_owner_token_is_valid(owner) || size_record == NULL ||
+      !nalloc_page_id_is_valid(anchor) ||
+      size_record->slab_pages >
+          NALLOC_CHUNK_PAGES - nalloc_geometry_page_in_chunk(anchor).value) {
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_INVALID,
+                                      NALLOC_VM_INVALID_ARGUMENT};
   }
-  return returned && nalloc_small_slab_allocate_transition(layout, size_class,
-                                                           anchor, address);
+  nalloc_page_descriptor descriptor = nalloc_page_descriptor_unused();
+  if (!nalloc_page_descriptor_make_slab(
+          (nalloc_small_slab_descriptor_fields){
+              .owner = owner,
+              .anchor = nalloc_geometry_page_in_chunk(anchor),
+              .size_class = size_class,
+              .shape_id = nalloc_size_class_shape_id(size_class),
+              .flags = NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED,
+          },
+          &descriptor)) {
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_INVALID,
+                                      NALLOC_VM_INVALID_ARGUMENT};
+  }
+  nalloc_bitmap_plane_records records;
+  nalloc_metadata_transaction_result metadata =
+      nalloc_bitmap_plane_prepare(layout, anchor, owner, backend, &records);
+  if (metadata.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return nalloc_small_slab_metadata_result(metadata);
+  }
+  if (!nalloc_local_bitmap_initialize(
+          records.local, nalloc_size_class_slot_count(size_record), true)) {
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                      NALLOC_VM_OK};
+  }
+  nalloc_remote_bitmap_initialize(records.remote);
+
+  metadata = nalloc_descriptor_span_prepare(layout, backend, owner, anchor,
+                                            size_record->slab_pages);
+  if (metadata.outcome != NALLOC_METADATA_TRANSACTION_READY) {
+    return nalloc_small_slab_metadata_result(metadata);
+  }
+  nalloc_descriptor_span_free_state state = NALLOC_DESCRIPTOR_SPAN_FRESH;
+  if (!nalloc_descriptor_span_try_free_state(layout, anchor,
+                                             size_record->slab_pages, &state)) {
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                      NALLOC_VM_OK};
+  }
+  if (state != NALLOC_DESCRIPTOR_SPAN_RETAINED) {
+    const nalloc_vm_status committed = nalloc_vm_commit(
+        backend, nalloc_geometry_page_address(&layout->geometry, anchor),
+        (size_t)size_record->slab_pages * layout->page_size);
+    if (committed != NALLOC_VM_OK) {
+      (void)nalloc_descriptor_span_try_quarantine(layout, anchor,
+                                                  size_record->slab_pages);
+      return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_FAILED, committed};
+    }
+  }
+  if (!nalloc_descriptor_span_try_publish(
+          layout, anchor, size_record->slab_pages, descriptor)) {
+    (void)nalloc_descriptor_span_try_quarantine(layout, anchor,
+                                                size_record->slab_pages);
+    return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_QUARANTINED,
+                                      NALLOC_VM_OK};
+  }
+  return (nalloc_small_slab_result){NALLOC_SMALL_SLAB_OK, NALLOC_VM_OK};
 }
 
 static nalloc_small_slab_result
@@ -544,6 +598,34 @@ bool nalloc_small_slab_try_drain_remote(const nalloc_geometry_layout *layout,
   return nalloc_remote_bitmap_try_drain(records.local, records.remote, result);
 }
 
+bool nalloc_small_slab_try_empty_after_drain(
+    const nalloc_geometry_layout *layout, nalloc_owner_token owner,
+    nalloc_class_id size_class, nalloc_page_id anchor, bool *empty) {
+  const nalloc_size_class_record *const size_record =
+      nalloc_size_class_try_record(size_class);
+  nalloc_page_descriptor descriptor;
+  nalloc_bitmap_plane_records records;
+  nalloc_bitmap_drain_result drained;
+  if (empty == NULL || size_record == NULL ||
+      !nalloc_small_slab_page_geometry_is_supported(layout) ||
+      !nalloc_small_slab_descriptor_read(layout, anchor, &descriptor) ||
+      !nalloc_small_slab_descriptor_matches(descriptor, owner, size_class,
+                                            anchor) ||
+      !nalloc_bitmap_plane_resolve(layout, anchor, &records) ||
+      !nalloc_local_bitmap_is_canonical(records.local) ||
+      records.local->slot_count != nalloc_size_class_slot_count(size_record) ||
+      !nalloc_remote_bitmap_atomics_are_lock_free(records.remote)) {
+    return false;
+  }
+  nalloc_remote_bitmap_drain_report(records.local, records.remote, &drained);
+  if (drained.overlap_with_local) {
+    return false;
+  }
+  *empty = nalloc_local_bitmap_available(records.local) ==
+           nalloc_size_class_slot_count(size_record);
+  return true;
+}
+
 bool nalloc_small_slab_retire_empty(nalloc_page_arena *arena,
                                     const nalloc_geometry_layout *layout,
                                     nalloc_class_id size_class,
@@ -567,6 +649,40 @@ bool nalloc_small_slab_retire_empty(nalloc_page_arena *arena,
           0U) {
     return false;
   }
+  nalloc_page_id container = nalloc_page_id_invalid();
+  if (nalloc_small_slab_page_container(layout, anchor, &container)) {
+    if (!nalloc_descriptor_span_try_retire(
+            layout, anchor, size_record->slab_pages, descriptor)) {
+      return false;
+    }
+    if (nalloc_page_container_return(
+            layout, container, NALLOC_PAGE_CONTAINER_PAGES,
+            (nalloc_page_range){anchor, size_record->slab_pages})) {
+      return true;
+    }
+    (void)nalloc_descriptor_span_try_publish(
+        layout, anchor, size_record->slab_pages, descriptor);
+    return false;
+  }
   return nalloc_page_arena_try_release_described_range(arena, layout, anchor,
                                                        size_record->slab_pages);
+}
+
+bool nalloc_small_slab_page_container(const nalloc_geometry_layout *layout,
+                                      nalloc_page_id anchor,
+                                      nalloc_page_id *container) {
+  nalloc_large_partition_route route;
+  if (layout == NULL || container == NULL || !nalloc_page_id_is_valid(anchor) ||
+      anchor.value >= layout->geometry.page_count ||
+      nalloc_large_partition_try_classify(
+          layout->geometry.profile, nalloc_geometry_chunk_id(anchor), &route) !=
+          NALLOC_LARGE_PARTITION_CHUNK_LARGE ||
+      nalloc_large_zone_record_for(route.zone)->usable_pages !=
+          NALLOC_PAGE_CONTAINER_PAGES) {
+    return false;
+  }
+  *container = nalloc_page_id_make(
+      (nalloc_geometry_chunk_id(anchor).value - route.chunk_offset)
+      << NALLOC_CHUNK_PAGE_SHIFT);
+  return true;
 }

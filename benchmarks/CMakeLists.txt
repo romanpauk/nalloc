@@ -34,6 +34,7 @@ add_executable(
   production_owner_registry_benchmark.cpp
   production_geometry_bootstrap_benchmark.cpp
   production_page_bitmap_benchmark.cpp
+  production_page_container_benchmark.cpp
   production_page_arena_benchmark.cpp
   production_page_pool_benchmark.cpp
   production_process_runtime_benchmark.cpp

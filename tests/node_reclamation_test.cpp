@@ -57,7 +57,7 @@ protected:
     return nalloc_node_reclamation_policy{
         retained_pages,
         owner_policy,
-        nalloc_large_retention_policy{64U, UINT16_MAX, 8U, 0U},
+        nalloc_large_retention_policy{8192U, UINT16_MAX, 8U, 0U},
     };
   }
 
@@ -75,13 +75,14 @@ protected:
   nalloc_page_id retire_extent() {
     nalloc_large_active slab{};
     EXPECT_TRUE(nalloc_large_active_initialize(&slab));
-    const std::size_t target_bytes = 64U * layout_.page_size;
-    const std::size_t size = layout_.page_size - 1U;
+    constexpr std::uint32_t pages = 8192U;
+    const std::size_t target_bytes = pages * layout_.page_size;
+    const std::size_t size = target_bytes - 1U;
     std::uintptr_t address = 0U;
     EXPECT_EQ(nalloc_large_allocate_transition(
                   &runtime_, nalloc_owner_token_make(1U), &slab, target_bytes,
-                  NALLOC_LARGE_BACKING_PREFER_HUGE, 1U, size, layout_.page_size,
-                  &address)
+                  NALLOC_LARGE_BACKING_PREFER_HUGE, pages, size,
+                  layout_.page_size, &address)
                   .outcome,
               NALLOC_LARGE_OK);
     const nalloc_page_id anchor = nalloc_slab_ref_page(slab.container);
@@ -237,10 +238,10 @@ TEST_F(NodeReclamationPlatform, SharedExtentIsReclaimedInOneBoundedPass) {
   ASSERT_EQ(step(&runtime_, selected, nullptr, 0U, nullptr, nullptr, &report),
             NALLOC_NODE_MAINTENANCE_READY);
   EXPECT_EQ(report.request_kind, NALLOC_NODE_MAINTENANCE_REQUEST_RECLAIM);
-  EXPECT_EQ(report.shared_retained_pages, 64U);
+  EXPECT_EQ(report.shared_retained_pages, 8192U);
   EXPECT_EQ(report.shared_retained_page_limit, 0U);
   EXPECT_EQ(report.shared_reclamation.outcome, NALLOC_RETENTION_OK);
-  EXPECT_EQ(report.shared_reclamation.reclaimed_pages, 64U);
+  EXPECT_EQ(report.shared_reclamation.reclaimed_pages, 8192U);
   EXPECT_LE(report.shared_reclamation.reclaim_calls, 8U);
 
   ASSERT_EQ(step(&runtime_, selected, nullptr, 0U, nullptr, nullptr, &report),
@@ -275,9 +276,9 @@ TEST_F(NodeReclamationPlatform, SharedQuarantineBecomesAProtectedShortfall) {
   ASSERT_EQ(step(&runtime, selected, nullptr, 0U, nullptr, nullptr, &report),
             NALLOC_NODE_MAINTENANCE_READY);
   EXPECT_EQ(report.request_kind, NALLOC_NODE_MAINTENANCE_REQUEST_RECLAIM);
-  EXPECT_EQ(report.shared_retained_pages, 64U);
-  EXPECT_EQ(report.shared_retained_page_limit, 64U);
-  EXPECT_EQ(report.budget_shortfall_pages, 64U);
+  EXPECT_EQ(report.shared_retained_pages, 8192U);
+  EXPECT_EQ(report.shared_retained_page_limit, 8192U);
+  EXPECT_EQ(report.budget_shortfall_pages, 8192U);
   EXPECT_EQ(report.shared_reclamation.outcome, NALLOC_RETENTION_NO_WORK);
   EXPECT_EQ(vm.decommit_calls, 1U);
 }

@@ -235,6 +235,24 @@ void nalloc_remote_bitmap_drain(nalloc_local_bitmap *local,
   }
 }
 
+void nalloc_remote_bitmap_drain_report(nalloc_local_bitmap *local,
+                                       nalloc_remote_bitmap *remote,
+                                       nalloc_bitmap_drain_result *report) {
+  *report = (nalloc_bitmap_drain_result){0};
+  for (uint8_t word_index = 0U; word_index < local->word_count; ++word_index) {
+    const uint64_t returned = take_remote_word(remote, word_index);
+    report->returned_words[word_index] = returned;
+    report->returned_count = (uint16_t)(report->returned_count +
+                                        nalloc_u64_population_count(returned));
+    if (((local->free_words[word_index] |
+          nalloc_local_bitmap_consumable_word(local, word_index)) &
+         returned) != 0U) {
+      report->overlap_with_local = true;
+    }
+    merge_remote_word(local, word_index, returned);
+  }
+}
+
 bool nalloc_remote_bitmap_try_drain(nalloc_local_bitmap *local,
                                     nalloc_remote_bitmap *remote,
                                     nalloc_bitmap_drain_result *result) {
@@ -242,19 +260,7 @@ bool nalloc_remote_bitmap_try_drain(nalloc_local_bitmap *local,
       result == NULL) {
     return false;
   }
-  *result = (nalloc_bitmap_drain_result){0};
-  for (uint8_t word_index = 0U; word_index < local->word_count; ++word_index) {
-    const uint64_t returned = take_remote_word(remote, word_index);
-    result->returned_words[word_index] = returned;
-    result->returned_count = (uint16_t)(result->returned_count +
-                                        nalloc_u64_population_count(returned));
-    if (((local->free_words[word_index] |
-          nalloc_local_bitmap_consumable_word(local, word_index)) &
-         returned) != 0U) {
-      result->overlap_with_local = true;
-    }
-    merge_remote_word(local, word_index, returned);
-  }
+  nalloc_remote_bitmap_drain_report(local, remote, result);
   return true;
 }
 

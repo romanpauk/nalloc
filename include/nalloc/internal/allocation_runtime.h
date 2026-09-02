@@ -75,6 +75,12 @@ NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_allocate_slow(
     const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     nalloc_allocation_route route, size_t size, size_t alignment,
     uintptr_t *address);
+/* The public small-class attempt and its bitmap transition both exhausted the
+ * published slab. This carries that exact signal into refill. */
+NALLOC_NOINLINE nalloc_allocation_result
+nalloc_allocation_allocate_small_exhausted(
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
+    nalloc_class_id size_class, uintptr_t *address);
 
 /* The caller supplied a canonical route classified once against
  * runtime->policy. This is the active route consumer shared by dynamic C
@@ -138,29 +144,6 @@ nalloc_allocation_deallocate(const nalloc_allocation_runtime *runtime,
 NALLOC_NOINLINE nalloc_allocation_result nalloc_allocation_deallocate_page(
     const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
     uintptr_t address, nalloc_page_id page);
-
-#if !defined(__cplusplus)
-/* Slab publication prepares one immutable dense return route per payload page.
- * A live-page caller consumes that route directly; false identifies another
- * allocation regime and leaves all allocator state unchanged. */
-static inline bool nalloc_allocation_try_deallocate_slab_page(
-    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
-    uintptr_t address, nalloc_page_id page) {
-  const uintptr_t descriptor_address =
-      nalloc_geometry_descriptor(&runtime->small->layout->geometry, page);
-  // Descriptor publication proves this external page accessible.
-  // NOLINTBEGIN(performance-no-int-to-ptr)
-  const nalloc_page_descriptor descriptor =
-      *(const nalloc_page_descriptor *)descriptor_address;
-  // NOLINTEND(performance-no-int-to-ptr)
-  if (nalloc_page_descriptor_kind(descriptor) != NALLOC_PAGE_KIND_SLAB) {
-    return false;
-  }
-  nalloc_small_deallocate_described(thread, runtime->small->layout, address,
-                                    page, descriptor);
-  return true;
-}
-#endif
 
 NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
 nalloc_allocation_try_deallocate(const nalloc_allocation_runtime *runtime,

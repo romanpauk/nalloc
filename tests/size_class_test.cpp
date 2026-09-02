@@ -18,20 +18,21 @@ constexpr std::array<std::uint32_t, NALLOC_SIZE_CLASS_COUNT> class_sizes{
 };
 
 constexpr std::array<std::uint8_t, NALLOC_SIZE_CLASS_COUNT> slab_pages{
-    1,  2,  3,  4,  5,  6,  7,  8,  10, 12, 14, 16, 20, 24,
-    28, 32, 30, 30, 28, 32, 30, 30, 28, 32, 30, 30, 28, 32,
-    30, 30, 28, 32, 30, 30, 28, 32, 30, 30, 28, 32,
+    1,  2,  3,  4,  5,  6,  7,  8,  10, 12, 14, 16,  20, 24,
+    28, 32, 30, 30, 28, 32, 30, 30, 28, 32, 30, 30,  28, 32,
+    30, 30, 28, 32, 30, 30, 28, 32, 30, 30, 28, 128,
 };
 
 constexpr std::array<std::uint16_t, NALLOC_SIZE_CLASS_COUNT> slot_counts{
     256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256,
     256, 256, 192, 160, 128, 128, 96,  80,  64,  64,  48,  40,  32,  32,
-    24,  20,  16,  16,  12,  10,  8,   8,   6,   5,   4,   4,
+    24,  20,  16,  16,  12,  10,  8,   8,   6,   5,   4,   16,
 };
 
 TEST(SizeClass, FreezesCompactGeneratedRecords) {
   EXPECT_EQ(sizeof(nalloc_size_class_record), 16U);
   EXPECT_EQ(sizeof(nalloc_size_class_records), 640U);
+  EXPECT_EQ(sizeof(nalloc_size_class_map_128), 256U);
   for (std::size_t index = 0U; index < class_sizes.size(); ++index) {
     const nalloc_size_class_record *record = nalloc_size_class_record_for(
         nalloc_class_id_make(static_cast<std::uint8_t>(index)));
@@ -52,6 +53,17 @@ TEST(SizeClass, FreezesCompactGeneratedRecords) {
                       nalloc_size_class_bitmap_words(record) - 1U)));
     EXPECT_EQ(nalloc_size_class_slab_bytes(record),
               class_sizes[index] * slot_counts[index]);
+  }
+}
+
+TEST(SizeClass, CompactMapMatchesEveryRepresentedBucket) {
+  for (std::size_t index = 0U; index < NALLOC_SIZE_CLASS_MAP_COUNT; ++index) {
+    const std::size_t request = (index + 1U)
+                                << NALLOC_SIZE_CLASS_MAP_GRANULARITY_SHIFT;
+    const auto expected = static_cast<std::uint8_t>(
+        std::lower_bound(class_sizes.begin(), class_sizes.end(), request) -
+        class_sizes.begin());
+    EXPECT_EQ(nalloc_size_class_map_128[index], expected) << "index=" << index;
   }
 }
 

@@ -25,12 +25,21 @@ public:
     }
     runtime_ = {&layout_, &pool_, backend_};
     size_ = static_cast<std::size_t>(pages_) * layout_.page_size - 1U;
+    std::uintptr_t setup_address = 0U;
     ready_ = nalloc_large_runtime_is_canonical(&runtime_) &&
              nalloc_large_allocate_transition(
                  &runtime_, owner_, &active_, NALLOC_LARGE_CONTAINER_MIN_BYTES,
                  NALLOC_LARGE_BACKING_PREFER_HUGE, pages_, size_,
-                 layout_.page_size, &setup_address_)
+                 layout_.page_size, &setup_address)
                      .outcome == NALLOC_LARGE_OK;
+    if (ready_) {
+      const nalloc_page_id page =
+          nalloc_geometry_page_id(&layout_.geometry, setup_address);
+      ready_ = nalloc_slab_cursor_restore_high(&active_.cursor, page, pages_);
+      if (ready_) {
+        nalloc_slot_range_descriptor_retire(&layout_, page);
+      }
+    }
     seed_ = active_;
     batch_ = static_cast<std::size_t>(active_.cursor.available_slots / pages_);
     if (batch_ > addresses_.size()) {
@@ -41,8 +50,6 @@ public:
 
   void TearDown(const benchmark::State &) override {
     if (ready_) {
-      benchmark::DoNotOptimize(
-          nalloc_large_try_deallocate(&runtime_, owner_, setup_address_));
       for (std::size_t index = 0U; index < batch_; ++index) {
         benchmark::DoNotOptimize(
             nalloc_large_try_deallocate(&runtime_, owner_, addresses_[index]));
@@ -69,7 +76,6 @@ protected:
   nalloc_large_active seed_{};
   nalloc_owner_token owner_{nalloc_owner_token_make(1U)};
   std::array<std::uintptr_t, 8U> addresses_{};
-  std::uintptr_t setup_address_{};
   std::size_t size_{};
   std::size_t batch_{};
   std::uint32_t pages_{};
@@ -108,7 +114,65 @@ BENCHMARK_REGISTER_F(LargeRuntimeFixture, active_slot_batch)
     ->Arg(512)
     ->Arg(1024);
 
-static void BM_LargeRuntimeReturnedRangeTransition(benchmark::State &state) {
+BENCHMARK_DEFINE_F(LargeRuntimeFixture, coalesce_local_fifo)
+(benchmark::State &state) {
+  if (!ready_ || batch_ < 2U) {
+    state.SkipWithError("large FIFO coalesce setup failed");
+    return;
+  }
+  for (auto iteration : state) {
+    static_cast<void>(iteration);
+    state.PauseTiming();
+    active_ = seed_;
+    bool setup = true;
+    for (std::size_t index = 0U; index < batch_; ++index) {
+      setup =
+          nalloc_large_allocate_active(&runtime_, &active_, pages_, size_,
+                                       layout_.page_size, &addresses_[index]) &&
+          setup;
+    }
+    for (std::size_t index = 0U; index + 1U < batch_; ++index) {
+      const nalloc_page_id page =
+          nalloc_geometry_page_id(&layout_.geometry, addresses_[index]);
+      const nalloc_chunk_id chunk = nalloc_geometry_chunk_id(page);
+      const nalloc_page_id control =
+          nalloc_page_id_make((chunk.value << NALLOC_CHUNK_PAGE_SHIFT) + 1U);
+      nalloc_slab_return_local(nalloc_slab_local_record(&layout_, control),
+                               nalloc_geometry_page_in_chunk(page).value);
+      ++active_.local_return_count;
+    }
+    const nalloc_page_id last =
+        nalloc_geometry_page_id(&layout_.geometry, addresses_[batch_ - 1U]);
+    setup =
+        nalloc_slab_cursor_restore_high(&active_.cursor, last, pages_) && setup;
+    if (setup) {
+      nalloc_slot_range_descriptor_retire(&layout_, last);
+    }
+    state.ResumeTiming();
+
+    if (!setup) {
+      state.SkipWithError("large FIFO coalesce preparation failed");
+      break;
+    }
+    nalloc_large_coalesce_local_returns(&layout_, &active_);
+    benchmark::ClobberMemory();
+    if (active_.local_return_count != 0U ||
+        active_.cursor.next_slot.value != seed_.cursor.next_slot.value ||
+        active_.cursor.available_slots != seed_.cursor.available_slots) {
+      state.SkipWithError("large FIFO coalesce failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations() *
+                          static_cast<std::int64_t>(batch_ - 1U));
+  batch_ = 0U;
+}
+
+BENCHMARK_REGISTER_F(LargeRuntimeFixture, coalesce_local_fifo)
+    ->Arg(257)
+    ->Arg(512);
+
+static void BM_LargeRuntimeRangeRefillTransition(benchmark::State &state) {
   const nalloc_vm_backend *const backend = nalloc_vm_platform_backend();
   nalloc_geometry_layout layout{};
   nalloc_large_pool pool{};
@@ -128,7 +192,7 @@ static void BM_LargeRuntimeReturnedRangeTransition(benchmark::State &state) {
   constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
   const std::size_t size =
       static_cast<std::size_t>(pages) * layout.page_size - 1U;
-  std::array<std::uintptr_t, 4U> addresses{};
+  std::array<std::uintptr_t, 8U> addresses{};
 
   auto allocate = [&](std::uint32_t request_pages,
                       std::uintptr_t *address) -> bool {
@@ -157,19 +221,22 @@ static void BM_LargeRuntimeReturnedRangeTransition(benchmark::State &state) {
             NALLOC_LARGE_OK;
     state.ResumeTiming();
 
-    std::uintptr_t reused = 0U;
-    const bool allocated = allocate(pages, &reused);
-    benchmark::DoNotOptimize(reused);
+    std::uintptr_t next = 0U;
+    const bool allocated = allocate(pages, &next);
+    benchmark::DoNotOptimize(next);
     benchmark::ClobberMemory();
 
     state.PauseTiming();
-    bool cleaned = allocated && reused == addresses[1];
-    for (std::size_t index : {0U, 2U, 3U}) {
+    bool cleaned = allocated;
+    for (std::size_t index = 0U; index < addresses.size(); ++index) {
+      if (index == 1U) {
+        continue;
+      }
       cleaned = nalloc_large_try_deallocate(&runtime, owner, addresses[index])
                         .outcome == NALLOC_LARGE_OK &&
                 cleaned;
     }
-    cleaned = nalloc_large_try_deallocate(&runtime, owner, reused).outcome ==
+    cleaned = nalloc_large_try_deallocate(&runtime, owner, next).outcome ==
                   NALLOC_LARGE_OK &&
               cleaned;
     bool has_live = true;
@@ -195,7 +262,7 @@ static void BM_LargeRuntimeReturnedRangeTransition(benchmark::State &state) {
   }
 }
 
-BENCHMARK(BM_LargeRuntimeReturnedRangeTransition);
+BENCHMARK(BM_LargeRuntimeRangeRefillTransition);
 
 static void BM_LargeRuntimeReconcileOwner(benchmark::State &state) {
   const nalloc_vm_backend *const backend = nalloc_vm_platform_backend();

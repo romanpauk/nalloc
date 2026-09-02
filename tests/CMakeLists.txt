@@ -39,6 +39,7 @@ add_executable(
   owner_recovery_test.cpp
   page_bitmap_test.cpp
   page_arena_test.cpp
+  page_container_test.cpp
   page_pool_test.cpp
   process_runtime_test.cpp
   owner_registry_test.cpp

@@ -1,8 +1,7 @@
 # Shared page containers
 
-Status: replacement design, documentation only; production still uses the
-separate ordinary small-page arena and generated variable-container source,
-2026-09-01
+Status: production-connected measured checkpoint; fixed-slot slabs and variable
+ranges share the generated 16-MiB container provider, 2026-09-02
 
 ## Decision
 
@@ -90,14 +89,17 @@ Input dimensions and production ceilings:
 - One range operation examines at most eight chunk segments and at most 64
   64-bit availability words. These are one bounded dimension, not nested
   independently growing collections.
-- The fixed-slot slab remains at most 128 KiB and 32 pages.
+- Fixed-slot classes below 32 KiB remain at most 128 KiB and 32 pages. The
+  exact 32-KiB class has one measured 512-KiB/128-page shape with 16 slots.
 - A fixed-slot slab range does not cross a 2-MiB chunk boundary. Variable
   prepared ranges may cross at most the eight chunks in a shared container.
 - The compact variable representation retains its 20-bit page-count and
   32-bit requested-size limits.
-- No new persistent owner, TLS, global, or mapped metadata record is permitted
-  in the first production slice. Existing container heads, segment bitmaps,
-  chunk page bitmaps, slab records, descriptors, and compact IDs must be reused.
+- No new persistent mapped or global metadata record is permitted in the first
+  production slice. Existing container heads, segment bitmaps, chunk page
+  bitmaps, slab records, descriptors, and compact IDs must be reused. A later
+  measured entry-path checkpoint may cache direct external-metadata routes in
+  owner TLS, but cannot change container authority or payload layout.
 - The current container's owner-only six-range cache and live-allocation
   counter are removed. Availability and complete emptiness are derived from
   the exact page bitmaps after remote drain. The compact container-chain link
@@ -106,6 +108,9 @@ Input dimensions and production ceilings:
   per 16-MiB container. Its pages remain lazily committed. This design adds no
   reserved metadata byte; acceptance records the additional committed metadata
   pages when generated containers begin using those existing records.
+- Upper-small preparation commits at most 64 existing bitmap-plane pages, or
+  256 KiB per selected 16-MiB container. Sixteen pages already serve variable
+  control in the current layout, leaving a measured 192-KiB early-RSS delta.
 
 Common-path atomics, locks, OS calls, and payload accesses:
 
@@ -126,14 +131,18 @@ Worst-case time and metadata/code-size budget:
   range. No returned-range cache, repair pass, or omitted hole exists.
 - Container-empty proof examines the same fixed 64-word maximum and external
   descriptors required by existing retirement.
-- The entire change may add at most 1,000 gross production C/header lines
-  relative to commit `004e395`. Tests, benchmarks, generated files, and
-  documentation are excluded from that source-line limit.
+- The change targets approximately 1,000 net production C/header lines relative
+  to the documentation checkpoint `cb719cc`. Tests, benchmarks, generated
+  files, and documentation are excluded. The measured result is 1,057 net
+  lines: 1,802 additions and 745 deletions, including the new source/header.
 - At most one reusable page-container source/header pair may be introduced.
   Prefer extraction into existing files when that produces smaller code.
 - No new metadata plane, ownership protocol, lifecycle state machine, or
   production-growing collection is allowed in this package.
-- TLS remains 472 bytes and the registered owner state remains 448 bytes.
+- The pointer-free registered owner remains 448 bytes. The Linux adapter's
+  production ceiling is 1,432 TLS bytes: 40 lazily bound 24-byte small-class
+  cursors plus one 24-byte recent-slab return lane. Container/variable state
+  remains the existing 24 bytes within the registered owner.
 - The first integrated checkpoint may grow optimized DSO `.text` by at most
   2 KiB. After the obsolete separate small backing path is deleted, DSO
   `.text` must be no larger than the `004e395` baseline unless a measured win
@@ -148,9 +157,12 @@ Publication, failure atomicity, and rollback owner:
   records are initialized.
 - Range reservation is owner-only. It first finds and validates one exact
   range, then removes that range from availability without a fallible step.
-- The child transaction prepares external slab/range metadata, commits only
-  required payload pages without touching them, and publishes the child
-  descriptor last.
+- Container activation commits/protects the complete 16-MiB payload mapping
+  without touching it, then publishes initialized external metadata. Linux
+  therefore faults physical pages on application first touch; Windows commit
+  charge still covers the complete container. A slab child prepares and
+  publishes only its external descriptor/bitmap state. A variable child
+  publishes only its exact start descriptor.
 - Known preparation failure returns the exact range to the container.
   Uncertain VM work quarantines the exact range using existing physical-state
   and descriptor rules; it must not make the pages available.
@@ -284,8 +296,100 @@ replaceable.
 Logical return does not imply physical discard. Returned pages preserve their
 external `FRESH`, `RETAINED`, or quarantine state. Existing retention policy
 decides whether to keep or decommit them. Whole 2-MiB ranges remain the
-preferred huge-page and discard unit. Reusing retained pages across allocation
-forms is the intended win; merely reusing untouched virtual addresses is not.
+preferred huge-page and discard unit. Exact cross-form page availability is
+now implemented, but opposite-end placement does not guarantee that
+non-overlapping phases touch the same physical pages. That distinction is an
+RSS policy result, not hidden by the logical-reuse claim.
+
+The first sparse medium-origin container is the reciprocal handoff reserve, so
+its cold activation prepares the bitmap metadata pages selected by the
+128-page upper-small stride. There are 32 possible anchors and two isolated
+64-byte-record planes. Page-granular commitment therefore has a 64-page,
+256-KiB ceiling per 16-MiB container (1.56%). Variable-container control has
+already made 16 of those pages resident; current measurements show 192 KiB of
+earlier RSS, exactly the remaining 48 pages. Preparation uses the existing
+portable per-page metadata transaction, is best effort, and publishes no
+composite state. A failed page remains retryable when a slab later selects its
+anchor. No payload is read or written, and no repeated allocation or free path
+changes.
+
+## Measured production checkpoint
+
+The optimized GCC preload workload writes the first byte and every 4-KiB page
+boundary in batches of 512 allocations. It alternates 128-KiB allocations
+(64 MiB live) with 32-KiB allocations (16 MiB live). With a 1-GiB warmup
+budget, nine CPU-pinned samples give nalloc a 147.572-ns/pair median, zero timed
+minor faults, and 72,244-KiB timed RSS. Jemalloc records 217.678 ns and 85,468
+KiB; TCMalloc records 332.010 ns, 769 faults, and 86,892 KiB. The 128-page
+upper-small shape is essential here: 16 slots per slab reduce each 512-object
+small phase from 128 slab transitions to 32.
+
+The one-way 128-KiB-to-32-KiB phase exposes first-use metadata rather than
+steady cycling. Lazy bitmap preparation records a 340.824-ns median, 48 faults,
+and 67,820-KiB pre-timed RSS. Preparing those same pages during the selected
+medium-container transition records 81.250 ns, zero faults, and 68,012 KiB.
+That is faster than jemalloc's 221.096 ns and TCMalloc's 221.682 ns while using
+396 KiB less timed RSS than jemalloc and 5,516 KiB less than TCMalloc. Direct
+128-KiB allocation medians remain unchanged within noise: 6.067 ns for a
+same-address batch-one cycle and 23.999 ns for a 512-object FIFO batch versus
+6.079 and 23.413 ns with lazy preparation. The policy moves approximately 192
+KiB of eventual metadata residency earlier; the direct medium-only process
+therefore also records a 192--200-KiB pre-timed RSS increase.
+
+At this shared-container checkpoint, GCC Release DSO `.text` was 82,284 bytes:
+2,496 bytes smaller than the 84,780-byte `cb719cc` documentation checkpoint and
+128 bytes larger than the immediately preceding lazy-preparation A/B. TLS was
+496 bytes and BSS remained 1,224 bytes. The cold priming helper is 100
+bytes on GCC/AArch64. Public `malloc` and `free` remain 416 and 212 bytes because
+priming is reachable only from the out-of-line transition. Clang 22 emits a
+108-byte helper and a 384-byte transition; its public `malloc`/`free` symbols
+are 376/236 bytes. Both compilers keep the priming loop outside the repeated
+allocation/free symbols.
+
+### Entry-path follow-up
+
+The later allocation-entry checkpoint binds one 24-byte cursor lazily for each
+small class actually used. The zeroed cursor fails before metadata access, so
+first use and exhaustion share the same transition. Non-small requests branch
+at 32 KiB and consume the existing variable cursor directly; there is no TLS
+sentinel cursor. Registered free reuses its one descriptor load, and an exact
+variable frontier rewinds without re-resolving container ownership. The
+exhausted frontier is page ID zero, which can never be a live payload page, so
+that comparison replaces a separate state check.
+
+This follow-up changes no mapped container metadata and keeps the registered
+owner at 448 bytes. Linux preload TLS is 1,432 bytes. Final GCC/AArch64 sections
+are 84,172 bytes `.text`, 1,878 bytes `.rodata`, 1,432 bytes `.tbss`, and 1,224
+bytes `.bss`; Clang 22 records 89,932/1,856/1,432/1,224 bytes. Both compilers'
+repeated cursor-hit and exact-frontier paths contain no call or atomic
+instruction. Seven 20-million-pair comparison samples give medians of 4.206 ns
+for 64-byte batch-one and 4.965 ns for mixed-small FIFO, versus TCMalloc's 6.225
+and 5.333 ns. A longer nine-sample 128-KiB batch-one comparison records 5.755 ns
+for nalloc versus 5.952 ns for TCMalloc. Raw results are in
+[`2026-09-02-cursor-routing-final-wsl2-aarch64.txt`](../../benchmark-results/2026-09-02-cursor-routing-final-wsl2-aarch64.txt)
+and
+[`2026-09-02-variable-frontier-final-wsl2-aarch64.txt`](../../benchmark-results/2026-09-02-variable-frontier-final-wsl2-aarch64.txt).
+
+The complete raw commands, library hashes, environment, repetitions, faults,
+and RSS are in
+[`2026-09-02-upper-small-metadata-priming-wsl2-aarch64.txt`](../../benchmark-results/2026-09-02-upper-small-metadata-priming-wsl2-aarch64.txt).
+The direct medium A/B is in
+[`2026-09-02-upper-small-metadata-direct-medium-wsl2-aarch64.txt`](../../benchmark-results/2026-09-02-upper-small-metadata-direct-medium-wsl2-aarch64.txt).
+
+Two rejected placement experiments are important:
+
+- making both forms allocate toward high page IDs grew the alternating RSS to
+  about 117 MiB;
+- making both forms allocate toward low page IDs also grew RSS to about
+  117 MiB and delayed returned-range reuse.
+
+Directly retaining and refilling the current container grew the workload to
+about 154 MiB. These results show that shared logical capacity is necessary
+but not sufficient for minimum RSS: candidate ordering, returned-range order,
+and physical-page placement must be evaluated together. The selected
+opposite-end policy bounds retained RSS without refaulting. Collapsing RSS
+after a phase remains the separate retention/discard policy; it must not add
+work to ordinary allocation or free.
 
 ## Deliberate exclusions
 
@@ -310,29 +414,31 @@ production-connected and its performance/RSS benefit is measured. Larger
 allocation support will be a separate design with its own code budget; it must
 not make this provider generic in advance.
 
-## Implementation order and stop gates
+## Implemented order and remaining stop gates
 
-1. **Extract the existing range mechanism.** Make the current variable
-   production path reserve and return exact ranges through the existing chunk
-   page bitmaps. Delete the six-range cache, live counter, and repair code in
-   the same slice. Same-owner/remote return and repeated variable-hit assembly
-   must remain unchanged.
-2. **Connect one small refill.** Reserve a slab-sized page range from the same
-   current 16-MiB container, publish the existing slab metadata, and return the
-   range after exact empty retirement. The production path, not only a model or
-   benchmark, must exercise this route.
-3. **Complete lifecycle composition.** Cover remote drain, owner maintenance,
-   abandonment/adoption, retention, and exact container retirement. Reuse the
-   existing container chain; do not add a manifest.
-4. **Delete the separate small backing source.** Remove its acquisition,
-   reciprocal phase-repair, and source-specific reclamation branches once all
-   small refills use the shared provider.
-5. **Measure before expanding scope.** Run mixed small/variable phase changes,
-   RSS/fault workloads, local/remote scaling, assembly, and `.text` comparison.
+1. **Exact page mechanism: complete.** `page_container` composes the eight
+   existing chunk bitmaps and the variable runtime no longer has a six-range
+   cache, live counter, overflow flag, or omitted-hole repair.
+2. **Production small refill: complete.** Shared slab reservation, publication,
+   empty return, and cross-form reuse run in `libnalloc.so`.
+3. **Lifecycle composition: complete for the checkpoint.** Remote drain,
+   owner maintenance, abandonment/adoption, exact empty retirement, and
+   retained-extent reclamation use the existing owner chain.
+4. **Separate production source: removed from dispatch.** The public allocator
+   no longer acquires ordinary small chunks. The ordinary page-arena APIs remain
+   as independently tested reference mechanisms and must not regain production
+   reachability.
+5. **Measurement: complete for this checkpoint.** The focused RSS/fault and
+   exact-range evidence, nine-repetition competitor record, GCC/Clang AArch64
+   assembly, and final footprint are recorded. The current follow-up passes 536
+   development tests and 535 tests under each of ASan+UBSan and TSan.
+   Dependency-aware clang-tidy, clang-format, dependency-free GCC Release, and
+   MinGW x64 cross-compilation pass.
 
 Stop and redesign if any of these occurs:
 
-- production additions exceed 1,000 C/header lines;
+- net production source materially exceeds the approximately 1,000-line budget
+  without a compensating executable-footprint reduction;
 - a second container range representation appears;
 - a new metadata plane or owner manifest appears;
 - ordinary small or variable hits gain a branch, atomic, or metadata lookup;

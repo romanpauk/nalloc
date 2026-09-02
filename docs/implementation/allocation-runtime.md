@@ -2,10 +2,10 @@
 
 Date: 2026-08-26
 
-Status: three policy regimes with cached/contiguous-slot small and one shared
-variable-slot medium/large runtime; retired medium runtime removed;
-metadata-only usable-size lookup, counter-free statistics, and Linux
-normal-signature symbols are integrated
+Status: three policy regimes over one shared 16-MiB page-container source;
+cached/contiguous-slot small, variable-range medium/large, metadata-only
+usable-size lookup, counter-free statistics, and Linux normal-signature symbols
+are integrated
 
 ## Boundary
 
@@ -16,7 +16,7 @@ use the same geometry and VM backend. It adds no global, per-thread, per-page,
 or per-allocation state.
 
 The explicit caller supplies a registered 448-byte `nalloc_thread`: 336 bytes
-of small current/reuse-queue state, one 24-byte variable-slot current/FIFO
+of small slab/reuse-queue state, one 24-byte variable-range cursor/FIFO
 record, the 80-byte stable owner domain, eight bytes of bounded
 claim/lifecycle state, and four bytes of tail alignment. The same owner token
 governs all three slot regimes.
@@ -47,28 +47,32 @@ exact request size.
 Insufficient remaining pages, container preparation, and failed small
 allocation use shared out-of-line transitions.
 
-### Portable variable-to-small handoff
+### Portable cross-form handoff
 
-The reciprocal phase handoff belongs to the existing small transition, before
-that transition prepares another slab. It is not a `free()` action and does
-not depend on a platform pressure source. The large runtime owns one bounded
-owner-FIFO pass composed from its existing remote drain, empty-container
-retirement, and exact extent-decommit transactions. Allocation policy supplies
-these initial limits:
+Small and variable children already return exact pages to the same container
+bitmaps. Cross-form handoff therefore changes which child reserves a range; it
+does not convert a typed arena. It is not a `free()` action and does not depend
+on a platform pressure source.
+
+Before entering variable policy, the allocation transition drains and retires
+empty small slabs so their exact page ranges are selectable. Before the first
+small refill of an epoch, the large runtime owns one bounded FIFO pass composed
+from existing remote drain, complete-empty proof, and retained-extent
+reclamation. Allocation policy supplies these limits:
 
 ```text
 FIFO entries inspected per small transition       4
 container pages drained per small transition  4,096
-exact decommit calls per small transition          4
+complete extents reclaimed per transition          4
 ```
 
 The page budget covers every container whose return metadata is drained, not
 only containers eventually reclaimed. A larger entry may be moved to the FIFO
 tail after its marker and terminal tail are checked, but its segment metadata
 is not scanned. A live drained entry is likewise returned to the tail. Only a
-proved-empty entry is retired and offered to the existing exact reclamation
+page-map-proved-empty entry is retired and offered to the exact reclamation
 transaction. An unavailable exact claim is skipped; uncertain VM work retains
-the transaction's existing quarantine and cleanup ownership.
+the transaction's quarantine and cleanup ownership.
 
 The one-container reuse floor prefers a container that has not received
 huge-page preference. Queue age cannot identify that container because bounded
@@ -82,11 +86,11 @@ interface; unsupported advice remains a successful allocation with no assumed
 backing geometry.
 
 The registered owner is the sole writer of the current/FIFO and container-
-policy lines. Existing remote writers still publish only to isolated remote
+policy lines and exact page maps. Existing remote writers still publish only to isolated remote
 bitmap lines; the pass uses their existing acquire drain. It adds no persistent
 metadata, wait, atomic operation, or payload access. Repeated allocation and
 every free path remain unchanged. At the production limits one invocation is
-`O(4,096 pages + 4 entries)` with at most four decommit calls; backing advice
+`O(4,096 pages + 4 entries)` with at most four extent reclamations; backing advice
 occurs only during a separate cold container-preparation transition. Complete
 close and maintenance retain their separate 386,560-container ceiling.
 
@@ -97,11 +101,11 @@ policy/small-slabs machinery. The validating allocator validates context once an
 then calls the same symbol. This is an explicit code-size choice, not an added
 policy layer.
 
-All page-slot requests use generated zones only when the shared active cursor
-exhausts. Medium policy supplies its configured ceiling as the next-container
-target; large policy supplies 16 MiB. Only exhaustion derives and claims a
-bounded starting extent. Shared claim contention is therefore outside the
-repeated active path.
+All page-range requests use generated zones only when the shared cursor
+exhausts. Medium policy retains its 2-MiB target input and large policy supplies
+16 MiB, but the common shared-provider minimum is 16 MiB. Only exhaustion
+derives and claims another extent. Shared claim contention is therefore outside
+the repeated path.
 
 The validating boundary validates complete contexts and normalizes size zero to
 one byte. It rejects zero/non-power-of-two alignment and size or alignment

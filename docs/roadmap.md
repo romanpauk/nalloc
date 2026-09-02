@@ -1,58 +1,54 @@
 # nalloc implementation roadmap
 
-Status: constrained Phase 7 Linux `libnalloc.so` preload checkpoint with
-cached/contiguous-slot small, variable-page-range medium/large consolidation, and the
-process-isolated local/remote/scaling/RSS comparison harness implemented and
-measured across its complete synthetic matrix. One out-of-line exhaustion
-dispatcher owns all three regimes and the Release DSO retains only its
-production reachability graph; application measurements, loader/TLS
-compatibility, broader Phase 6 portable retention scheduling, multi-node
-publication, and later pressure adapters remain, 2026-08-31
+Status: constrained Phase 7 Linux `libnalloc.so` checkpoint with shared
+16-MiB page containers production-connected for fixed-slot small slabs and
+variable-page medium/large allocations. Exact page bitmaps replace the former
+bounded returned-range cache, and the production small path no longer acquires
+ordinary chunks. The checkpoint's sanitizer, portability, assembly, footprint,
+and focused allocator-comparison gates pass. Broader application measurements,
+multi-node publication, and pressure adapters remain, 2026-09-02
 
-Current boundary: production medium and large policy routes consume exact
-variable page-slot ranges from one 24-byte cursor/container/reuse-queue state and one
-container transition/reclamation mechanism. Generated zones are the cold
-lock-free source of bounded backing containers, not allocation-size slots.
-Default exhaustion targets are 2 MiB for the medium policy route and 16 MiB for
-the large route; a current container may serve either. The first medium
-container receives best-effort avoid-huge advice before payload first touch;
-later medium containers and all large containers receive prefer-huge advice.
-At the first variable-container transition, a portable owner-only pass retires
-empty small slabs and decommits only complete empty 2 MiB chunks. At the
-reciprocal first small transition, another bounded owner-only pass preserves
-one variable-container reuse floor and retires/decommits up to four other empty
-containers under a 4,096-page budget. The first ordinary small chunk remains
-sparse; after its exhaustion, a newly claimed second-or-later chunk is committed
-and published as complete retained backing before its first slab and receives
-best-effort huge-page preference. None of these policies adds a hot-path
-instruction, persistent byte, free-path operation, or payload access. The
-ordinary-chunk
-medium runtime, its separate eight-byte TLS cursor, fixed-slot large path,
-direct exact-extent fallback, per-allocation run head, registry return queue,
-and fixed-stride prototype are absent from production, tests, and benchmarks.
-Historical phase descriptions and raw results below remain chronological
-evidence, not an inventory of compiled mechanisms.
+Current boundary: all requests through 16 MiB draw from owner-local untyped
+16-MiB containers. Eight existing per-chunk page bitmaps provide exact range
+availability for both slab and variable children; `SLAB` and `SLOT_RANGE`
+descriptors remain the free-routing authority. One 24-byte TLS record holds the
+variable cursor and complete candidate FIFO. Small retains its fixed-class slab
+table. The Linux entry adapter additionally binds one 24-byte cursor lazily for
+each of C40 and one recent-slab return lane; total TLS is 1,432 bytes while the
+pointer-free registered owner remains 448 bytes. Small classification is
+arithmetic through 512 bytes and one generated 256-byte map thereafter.
+Neither fast path enters the page provider. Registered free reuses one
+descriptor load; an exact variable frontier rewinds directly. Remote return
+remains one release OR, and owner drain alone returns descriptor-defined ranges
+to the page maps. Generated claims above 16 MiB remain dedicated single-allocation
+containers with exact payload-prefix commitment through the 1-GiB ceiling.
+The exact 32-KiB class uses a measured 128-page/512-KiB shape with 16 slots;
+all other classes retain the 32-page/128-KiB ceiling. First medium-container
+activation best-effort prepares the 64 external bitmap pages that a subsequent
+32-KiB phase can select. This moves 192 KiB of metadata residency before the
+handoff and removes 48 timed minor faults without changing any repeated
+allocation or free path.
 
-Approved next boundary: let fixed-slot slabs and variable allocations reserve
-exact page ranges from the existing 16-MiB variable container; see
-[implementation/shared-page-containers.md](implementation/shared-page-containers.md).
-The container is an untyped page provider. Existing descriptors identify its
-child allocations, and returning an empty child range makes the pages available
-to either form without a conversion state machine. The implementation must
-compose each container's eight existing chunk page bitmaps into one exact
-page-availability map, delete the six-range cache/live counter/repair path,
-connect small refill to the production route, reuse existing heads/return
-bitmaps/owner chains, and then delete the separate small backing source. It may
-add no metadata plane, backing tree, owner-root manifest, or extent
-representation and is capped at 1,000 gross production C/header lines.
-Generated claims above 16 MiB remain dedicated single-allocation containers
-with exact payload commitment. Requests above 1 GiB remain a separate later
-design.
+The first medium-origin container receives best-effort avoid-huge advice before
+payload first touch; later dense and large-origin containers receive
+prefer-huge advice. Fixed slabs reserve low page IDs and variable cursors reserve
+high page IDs. The selected alternating-phase policy has a 72,244-KiB median
+timed RSS for a 64-MiB live peak with zero timed faults after warmup.
+Same-direction and
+direct-current placement experiments grew RSS to roughly 117 and 154 MiB and
+were rejected. Logical page return is therefore complete, while physical
+discard remains a separate pressure policy.
 
-The variable-container reuse chain now has an owner-only FIFO tail. The
-four-byte field grows the standalone variable handle from 20 to 24 bytes but
-uses former structure padding, so the production thread remains 448 bytes and
-preload TLS remains 472 bytes. A deterministic 128-KiB FIFO test proves that
+Next boundary: run broader application and loader/TLS compatibility workloads
+against the now-closed shared-container checkpoint. Do not expand above 1 GiB,
+add NUMA policy, or introduce another range representation before those results
+show the next production bottleneck.
+
+The variable-container reuse chain has an owner-only FIFO tail. The four-byte
+field grows the standalone variable handle from 20 to 24 bytes but uses former
+structure padding, so the production thread remains 448 bytes. The later class
+cursors are adapter-only prepared state and bring preload TLS to 1,432 bytes.
+A deterministic 128-KiB FIFO test proves that
 repeated 512-object rounds stay within the first round's containers. In the
 corresponding Release workload nalloc records a 14.619-ns/pair median with zero
 timed faults, versus jemalloc's 115.778 ns and system/mimalloc at about 1.63 us.
@@ -67,11 +63,13 @@ still much faster but retains about 85 MiB. The remaining one-way gap is now
 payload first-touch/THP behavior rather than per-slab protection changes or
 variable-run search.
 
-Same-owner LIFO free rewinds the one shared variable-slot active cursor. Older
-local ranges remain queued in owner-only returned-start bits and remote writers
-still perform one release OR. At exhaustion, the owner coalesces at most six
-exact free ranges in the existing container-policy line and publishes one
-best-fit range as the next active cursor. Non-LIFO, remote/scaling,
+Same-owner LIFO free rewinds the one shared variable-slot cursor. The registered
+route reuses its descriptor load, and the exact nonzero frontier is itself the
+current epoch signal. Older local ranges remain queued in owner-only returned-
+start bits; a frontier rewind folds at most 16 adjacent descriptor-defined
+ranges, and remote writers still perform one release OR. Exhaustion returns
+complete ranges to the exact page maps and reserves another bounded cursor.
+Non-LIFO, remote/scaling,
 mixed-lifetime, RSS, and fault workloads have complete five-repetition Release
 results against the system allocator, jemalloc, and mimalloc; TCMalloc was
 unavailable. The initial matrix exposed four owner-local batched-small losses.
@@ -85,6 +83,16 @@ lead the best comparison allocator by 4.37x and 8.16x, but some samples still
 materialize 60--220 KiB and 128 KiB after warmup. Variable-page remote
 working-set stability and application workloads are the next focused
 performance gates.
+
+The 2026-09-02 entry-path follow-up closes the two narrow steady-state losses
+that remained after per-class cursor preparation. In CPU-pinned GCC Release
+runs, 64-byte batch-one is 4.206 ns/pair versus TCMalloc's 6.225, mixed-small
+FIFO is 4.965 versus 5.333, and 128-KiB batch-one is 5.755 versus 5.952 over the
+longer nine-sample run. The compact map adds 232 net mapped read-only bytes; the
+final DSO is 84,172 bytes `.text`, 1,878 `.rodata`, 1,432 `.tbss`, and 1,224
+`.bss` with GCC and 89,932/1,856/1,432/1,224 bytes with Clang. This closes only
+those synthetic cases. Broader application, thread-
+scaling, RSS, and lifetime-distribution gates remain the next boundary.
 
 The distinct small and variable-page fast paths now converge only after
 exhaustion. One dispatcher branches to the canonical-class small transition or
@@ -357,13 +365,15 @@ Small standalone experiments, not allocator implementation:
    Clang/GCC/MSVC; inspect instructions.
 4. Generate 40/44/48 class candidates; compare waste, slab tail, mapping cycles,
    branches, table bytes, and `.text`.
-5. Search shapes under 256 slots, one chunk, and candidate 128 KiB maximum;
-   report resident metadata by workload distribution.
+5. Search shapes under 256 slots and one chunk. Use a 128-KiB candidate maximum
+   normally; the measured exact 32-KiB exception may use 512 KiB. Report
+   resident metadata by workload distribution.
 6. Benchmark one-to-four-word local bitmaps and remote atomics, including many
    producers on one word.
 7. Validate reciprocal slot division and exact-boundary checks. The initial
    [reciprocal experiment](experiments/reciprocals.md) selects one Q32
-   multiplier and correction-free multiply-high under the 128-KiB slab bound.
+   multiplier and correction-free multiply-high under the generated slab
+   bounds.
 8. Probe `MADV_FREE`, `MADV_DONTNEED`, Windows reset/decommit, THP, and refault
    behavior without embedding policy. The initial
    [discard experiment](experiments/discard.md) measures Linux base/huge-page
@@ -1001,7 +1011,8 @@ optimization is active before general interposition compatibility and C++.
 The exact `libnalloc.so` target exports prefixed and normal malloc-family names
 from one implementation, bootstraps a 960-byte process composition root
 without public allocation, and registers the 448-byte owner state in
-initial-exec TLS beside a 24-byte bound return lane. Singleton publication
+initial-exec TLS beside 40 lazily bound 24-byte class cursors and one 24-byte
+recent-slab return lane (1,432 bytes total). Singleton publication
 is one-writer release/acquire; a
 contender never spins, while a registered thread performs no singleton atomic
 on ordinary malloc/free. A real CTest child not linked to nalloc reaches the DSO
@@ -1037,10 +1048,14 @@ alternative, but only one of 40 batch-16 cases. The first transition cliff is
 at the 2,048-byte class with 12 slots per slab, and one-slot classes at 16 KiB
 and above also lose to the system allocator and mimalloc. The first upper-class
 capacity checkpoint is now implemented: removing the generator's page penalty
-raises the 2-KiB class to 64 slots and the 32-KiB class to four while retaining
-the existing 32-page/128-KiB ceiling and adding no common-hit instruction.
-Focused diagnostics improve both cliffs and a mixed upper-small batch, with no
-Linux RSS/fault or production footprint delta. Production also enables the
+raises the 2-KiB class to 64 slots. A later measured exception raises the exact
+32-KiB class to 16 slots in 128 pages/512 KiB while all other classes retain
+the existing 32-page/128-KiB ceiling. It adds no common-hit instruction.
+Focused diagnostics improve both cliffs and a mixed upper-small batch. The
+first medium-container transition now prepares the upper-small external
+bitmap pages: the one-way handoff falls from 48 timed faults and 340.824 ns to
+zero faults and 81.250 ns, at a 192-KiB earlier-residency cost and 128-byte DSO
+`.text` increase. Production also enables the
 existing hard-capacity sparse fallback: dense allocation remains preferred
 while the arena can grow, but a full eight-chunk owner consumes already-
 published sparse free slots before failing. Quiet-host C40, Windows commit-
@@ -1272,22 +1287,19 @@ flags, allocator revision, affinity, page size, and THP state.
     pass, including the complete 402-test sanitizer suites. Longer powered
     RSS/fault and mixed-lifetime measurements, scaling, TCMalloc, and
     remote-contention gates remain.
-17. **Shared page containers:** approved replacement package, not implemented.
-    Compose the eight existing 2-MiB chunk page bitmaps into exact availability
+17. **Shared page containers:** production-connected; checkpoint gates pass.
+    The eight existing 2-MiB chunk page bitmaps now provide exact availability
     for variable allocations and fixed-slot slab refill. Existing segment-local
     and atomic lines retain start-return semantics; owner drain expands starts
-    through external descriptors. This deletes the six-range cache, live
-    counter, and omitted-hole repair path without growing same-owner or remote
-    free. The first container is the existing generated 16-MiB form and has no
-    small/variable type. Existing descriptors, owner chain, return records,
-    claim mechanism, and VM transactions remain authoritative. After lifecycle
-    integration, delete the separate small backing source and reciprocal
-    source-specific reclamation. The whole package is capped at 1,000 gross
-    production C/header lines and may not add a backing tree, owner-root
-    manifest, metadata plane, or extent representation. Generated claims above
-    16 MiB remain dedicated single-allocation containers with exact payload
-    commitment. Requests above 1 GiB remain a later separately budgeted design.
-    See
+    through external descriptors. The six-range cache, live counter, and
+    omitted-hole repair path are gone. The first container is the existing
+    generated 16-MiB form and has no small/variable type. Existing descriptors,
+    owner FIFO, return records, claim mechanism, and VM transactions remain
+    authoritative. The production small path no longer acquires ordinary
+    chunks; its standalone reference mechanisms remain test-only. Generated
+    claims above 16 MiB remain dedicated single-allocation containers with
+    exact payload-prefix commitment. Requests above 1 GiB remain a later
+    separately budgeted design. See
     [implementation/shared-page-containers.md](implementation/shared-page-containers.md).
 
 Only the dedicated Phase 7 shared target introduces public malloc
@@ -1304,7 +1316,7 @@ remain non-interposing unless a child is explicitly launched with
 | Dense descriptor | implemented tagged 8 bytes | Phase 1 complete |
 | Classes | 40 plus 44/48 competitors | Phase 0A |
 | Slots/slab | at most 256 | Phase 0A |
-| Max slab | 128 KiB | Phase 0A |
+| Max slab | 128 KiB normally; 512 KiB for exact 32-KiB class | Phase 7 measured |
 | Small threshold | 32 KiB selected for C40/4-KiB profile | Phase 5 measured |
 | Variable target cutover | 1 MiB provisional default; 256 KiB retained for comparison; not a support ceiling | shared-container policy measurement |
 | Compact range ceiling | 1 GiB from current 20-bit page count | retain; larger-allocation design follows shared-container integration |

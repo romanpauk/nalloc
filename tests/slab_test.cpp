@@ -67,6 +67,19 @@ TEST(Slab, VariableOwnerRewindsOnlyTheMostRecentSlotRangeInTheSameSlab) {
   EXPECT_EQ(active.available_slots, 49U);
 }
 
+TEST(Slab, DescendingCursorConsumesAndRestoresOnlyTheNewestRange) {
+  nalloc_slab_cursor cursor{nalloc_page_id_make(UINT32_C(1080)), 80U};
+  nalloc_page_id first = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_slab_cursor_take_high(&cursor, 9U, &first));
+  EXPECT_EQ(first.value, 1071U);
+  EXPECT_EQ(cursor.available_slots, 71U);
+  EXPECT_FALSE(nalloc_slab_cursor_restore_high(
+      &cursor, nalloc_page_id_make(UINT32_C(1062)), 9U));
+  ASSERT_TRUE(nalloc_slab_cursor_restore_high(&cursor, first, 9U));
+  EXPECT_EQ(cursor.next_slot.value, 1080U);
+  EXPECT_EQ(cursor.available_slots, 80U);
+}
+
 TEST(Slab, FixedOwnerSpecializationConsumesCachedSlots) {
   nalloc_local_bitmap bitmap{};
   ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, 65U, true));

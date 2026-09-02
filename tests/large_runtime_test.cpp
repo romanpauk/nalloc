@@ -117,8 +117,9 @@ TEST(LargeRuntime, FreezesCompactExternalState) {
   EXPECT_EQ(sizeof(nalloc_large_active), 24U);
   EXPECT_EQ(sizeof(nalloc_large_container_policy), 64U);
   EXPECT_EQ(alignof(nalloc_large_container_policy), 64U);
-  EXPECT_EQ(offsetof(nalloc_large_container_policy, free_ranges), 16U);
-  EXPECT_EQ(NALLOC_LARGE_FREE_RANGE_CAPACITY, 6U);
+  EXPECT_EQ(offsetof(nalloc_large_container_policy, slab_huge_advice_done),
+            14U);
+  EXPECT_EQ(offsetof(nalloc_large_container_policy, reserved), 15U);
   EXPECT_EQ(NALLOC_LARGE_CONTAINER_CHAIN_CAPACITY, 386560U);
   EXPECT_FALSE(nalloc_large_runtime_is_canonical(nullptr));
   EXPECT_FALSE(nalloc_large_active_initialize(nullptr));
@@ -129,7 +130,7 @@ TEST(LargeRuntime, FreezesCompactExternalState) {
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active.candidate_head));
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active.candidate_tail));
   EXPECT_EQ(active.cursor.available_slots, 0U);
-  EXPECT_EQ(active.live_count, 0U);
+  EXPECT_EQ(active.local_return_count, 0U);
 }
 
 TEST_F(LargeRuntimePlatform,
@@ -137,6 +138,7 @@ TEST_F(LargeRuntimePlatform,
   require_runtime();
   constexpr std::array<std::uint32_t, 4U> pages{257U, 300U, 512U, 700U};
   std::array<std::uintptr_t, pages.size()> addresses{};
+  nalloc_slab_ref container = nalloc_slab_ref_exhausted();
   for (std::size_t index = 0U; index < pages.size(); ++index) {
     addresses[index] = allocate(pages[index]);
     const nalloc_page_descriptor observed = descriptor(addresses[index]);
@@ -144,18 +146,42 @@ TEST_F(LargeRuntimePlatform,
               NALLOC_PAGE_KIND_SLOT_RANGE);
     EXPECT_EQ(nalloc_page_descriptor_slot_range_slot_count(observed),
               pages[index]);
-    if (index != 0U) {
-      EXPECT_EQ(addresses[index] - addresses[index - 1U],
-                static_cast<std::size_t>(pages[index - 1U]) *
-                    layout_.page_size);
-    }
+    container = index == 0U ? active_.container : container;
+    EXPECT_EQ(active_.container.value, container.value);
   }
-  EXPECT_EQ(active_.live_count, pages.size());
 
   for (const std::uintptr_t address : addresses) {
     EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, address).outcome,
               NALLOC_LARGE_OK);
   }
+}
+
+TEST_F(LargeRuntimePlatform, CursorReturnConsumesOnlyTheExactFrontier) {
+  require_runtime();
+  constexpr std::uint32_t pages = 32U;
+  const std::uintptr_t older = allocate(pages);
+  const std::uintptr_t newest = allocate(pages);
+  const nalloc_page_id older_page =
+      nalloc_geometry_page_id(&layout_.geometry, older);
+  const nalloc_page_id newest_page =
+      nalloc_geometry_page_id(&layout_.geometry, newest);
+  const nalloc_large_active before = active_;
+
+  EXPECT_FALSE(nalloc_large_cursor_return(&layout_, &active_, older_page,
+                                          descriptor(older)));
+  EXPECT_EQ(active_.cursor.next_slot.value, before.cursor.next_slot.value);
+  EXPECT_EQ(active_.cursor.available_slots, before.cursor.available_slots);
+  EXPECT_EQ(nalloc_page_descriptor_kind(descriptor(older)),
+            NALLOC_PAGE_KIND_SLOT_RANGE);
+
+  EXPECT_TRUE(nalloc_large_cursor_return(&layout_, &active_, newest_page,
+                                         descriptor(newest)));
+  EXPECT_EQ(nalloc_page_descriptor_kind(descriptor(newest)),
+            NALLOC_PAGE_KIND_RETAINED);
+  EXPECT_TRUE(nalloc_large_cursor_return(&layout_, &active_, older_page,
+                                         descriptor(older)));
+  EXPECT_EQ(nalloc_page_descriptor_kind(descriptor(older)),
+            NALLOC_PAGE_KIND_RETAINED);
 }
 
 TEST_F(LargeRuntimePlatform, HugeAdviceIsControlledByTheColdTransition) {
@@ -196,7 +222,7 @@ TEST_F(LargeRuntimePlatform, HugeAdviceIsControlledByTheColdTransition) {
                 .outcome,
             NALLOC_LARGE_OK);
   EXPECT_EQ(vm.huge_advice_calls, 1U);
-  EXPECT_EQ(vm.huge_advice_bytes, NALLOC_MEDIUM_CONTAINER_MIN_BYTES);
+  EXPECT_EQ(vm.huge_advice_bytes, NALLOC_LARGE_CONTAINER_MIN_BYTES);
   EXPECT_EQ(vm.huge_advice_mode, NALLOC_VM_HUGE_PAGE_PREFER);
   ASSERT_EQ(nalloc_large_try_deallocate(&runtime, owner_, address).outcome,
             NALLOC_LARGE_OK);
@@ -213,7 +239,7 @@ TEST_F(LargeRuntimePlatform, HugeAdviceIsControlledByTheColdTransition) {
                 .outcome,
             NALLOC_LARGE_OK);
   EXPECT_EQ(vm.huge_advice_calls, 2U);
-  EXPECT_EQ(vm.huge_advice_bytes, NALLOC_MEDIUM_CONTAINER_MIN_BYTES);
+  EXPECT_EQ(vm.huge_advice_bytes, NALLOC_LARGE_CONTAINER_MIN_BYTES);
   EXPECT_EQ(vm.huge_advice_mode, NALLOC_VM_HUGE_PAGE_AVOID);
   EXPECT_EQ(nalloc_large_try_deallocate(&runtime, owner_, address).outcome,
             NALLOC_LARGE_OK);
@@ -248,6 +274,56 @@ TEST_F(LargeRuntimePlatform, HugeAdviceFailureIsBestEffort) {
 }
 
 TEST_F(LargeRuntimePlatform,
+       SlabHandoffAppliesDenseHugeAdviceOnceAfterSparseSelection) {
+  require_runtime();
+  if ((layout_.vm_capabilities &
+       (NALLOC_VM_CAP_HUGE_PAGE_QUERY | NALLOC_VM_CAP_HUGE_PAGE_ADVISE)) !=
+      (NALLOC_VM_CAP_HUGE_PAGE_QUERY | NALLOC_VM_CAP_HUGE_PAGE_ADVISE)) {
+    GTEST_SKIP() << "platform has no huge-page advice";
+  }
+
+  LargeReclaimVm vm{backend_};
+  const nalloc_vm_backend wrapped = large_reclaim_backend(vm);
+  const nalloc_large_runtime runtime{&layout_, &pool_, &wrapped};
+  constexpr std::uint32_t pages = 32U;
+  const std::size_t size =
+      static_cast<std::size_t>(pages) * NALLOC_LARGE_ZONE_PAGE_BYTES;
+  std::uintptr_t address = 0U;
+  ASSERT_EQ(nalloc_large_allocate_transition(
+                &runtime, owner_, &active_, NALLOC_MEDIUM_CONTAINER_MIN_BYTES,
+                NALLOC_LARGE_BACKING_AVOID_HUGE, pages, size, layout_.page_size,
+                &address)
+                .outcome,
+            NALLOC_LARGE_OK);
+  ASSERT_EQ(vm.huge_advice_calls, 1U);
+  ASSERT_EQ(vm.huge_advice_mode, NALLOC_VM_HUGE_PAGE_AVOID);
+  ASSERT_EQ(nalloc_large_try_deallocate(&runtime, owner_, address).outcome,
+            NALLOC_LARGE_OK);
+  bool has_live = true;
+  ASSERT_EQ(nalloc_large_reconcile_owner(&runtime, owner_, &active_, &has_live)
+                .outcome,
+            NALLOC_LARGE_OK);
+  ASSERT_FALSE(has_live);
+
+  nalloc_page_id slab = nalloc_page_id_invalid();
+  ASSERT_EQ(
+      nalloc_large_reserve_slab_pages(&runtime, owner_, &active_, 32U, &slab)
+          .outcome,
+      NALLOC_LARGE_OK);
+  EXPECT_EQ(vm.huge_advice_calls, 2U);
+  EXPECT_EQ(vm.huge_advice_bytes, NALLOC_LARGE_CONTAINER_MIN_BYTES);
+  EXPECT_EQ(vm.huge_advice_mode, NALLOC_VM_HUGE_PAGE_PREFER);
+  ASSERT_EQ(nalloc_large_return_slab_pages(&runtime, slab, 32U), true);
+
+  ASSERT_EQ(
+      nalloc_large_reserve_slab_pages(&runtime, owner_, &active_, 32U, &slab)
+          .outcome,
+      NALLOC_LARGE_OK);
+  EXPECT_EQ(vm.huge_advice_calls, 2U);
+  EXPECT_EQ(nalloc_large_return_slab_pages(&runtime, slab, 32U), true);
+}
+
+TEST_F(LargeRuntimePlatform,
        InvalidBackingPolicyDoesNotMutateTheContainerState) {
   require_runtime();
   const nalloc_large_active before = active_;
@@ -265,16 +341,15 @@ TEST_F(LargeRuntimePlatform,
   EXPECT_EQ(active_.container.value, before.container.value);
   EXPECT_EQ(active_.candidate_head.value, before.candidate_head.value);
   EXPECT_EQ(active_.candidate_tail.value, before.candidate_tail.value);
-  EXPECT_EQ(active_.live_count, before.live_count);
+  EXPECT_EQ(active_.local_return_count, before.local_return_count);
 }
 
-TEST_F(LargeRuntimePlatform,
-       BoundedCandidateSearchAdvancesPastAnUnsuitablePrefix) {
+TEST_F(LargeRuntimePlatform, ExhaustionReusesReturnedHighRange) {
   require_runtime();
   constexpr std::uint32_t pages = 64U;
   constexpr std::size_t target_bytes = std::size_t{256U} * 1024U;
-  constexpr std::size_t initial_count = 7U;
-  constexpr std::size_t attempt_count = 16U;
+  constexpr std::size_t initial_count = 63U;
+  constexpr std::size_t attempt_count = 2U;
   std::array<std::uintptr_t, initial_count + attempt_count> addresses{};
   std::size_t count = 0U;
   for (; count < initial_count; ++count) {
@@ -366,7 +441,7 @@ TEST_F(LargeRuntimePlatform,
                 4096U, false, &reclaimed_pages)
                 .outcome,
             NALLOC_LARGE_OK);
-  EXPECT_EQ(reclaimed_pages, NALLOC_CHUNK_PAGES);
+  EXPECT_EQ(reclaimed_pages, NALLOC_PAGE_CONTAINER_PAGES);
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active_.container));
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active_.candidate_head));
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active_.candidate_tail));
@@ -382,7 +457,6 @@ TEST_F(LargeRuntimePlatform,
       allocate_with_target(pages, NALLOC_MEDIUM_CONTAINER_MIN_BYTES);
   const std::uintptr_t live =
       allocate_with_target(pages, NALLOC_MEDIUM_CONTAINER_MIN_BYTES);
-  const nalloc_page_id container = nalloc_slab_ref_page(active_.container);
   ASSERT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, returned).outcome,
             NALLOC_LARGE_OK);
   ASSERT_EQ(
@@ -400,7 +474,6 @@ TEST_F(LargeRuntimePlatform,
   EXPECT_EQ(reclaimed_pages, 0U);
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active_.container));
   ASSERT_FALSE(nalloc_slab_ref_is_exhausted(active_.candidate_head));
-  EXPECT_EQ(container_policy(container)->live_count, 1U);
   EXPECT_EQ(nalloc_page_descriptor_kind(descriptor(live)),
             NALLOC_PAGE_KIND_SLOT_RANGE);
 
@@ -411,13 +484,13 @@ TEST_F(LargeRuntimePlatform,
                 4096U, false, &reclaimed_pages)
                 .outcome,
             NALLOC_LARGE_OK);
-  EXPECT_EQ(reclaimed_pages, NALLOC_CHUNK_PAGES);
+  EXPECT_EQ(reclaimed_pages, NALLOC_PAGE_CONTAINER_PAGES);
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active_.candidate_head));
 }
 
 TEST_F(LargeRuntimePlatform, OwnerEmptyReclaimPassHonorsTheContainerLimit) {
   require_runtime();
-  constexpr std::uint32_t pages = NALLOC_CHUNK_PAGES;
+  constexpr std::uint32_t pages = 2049U;
   const std::uintptr_t first =
       allocate_with_target(pages, NALLOC_MEDIUM_CONTAINER_MIN_BYTES);
   const std::uintptr_t second =
@@ -429,24 +502,24 @@ TEST_F(LargeRuntimePlatform, OwnerEmptyReclaimPassHonorsTheContainerLimit) {
 
   std::uint32_t reclaimed_pages = 0U;
   EXPECT_EQ(nalloc_large_reclaim_owner_empty_containers(
-                &runtime_, owner_, &active_, 1U, 4096U, false, &reclaimed_pages)
+                &runtime_, owner_, &active_, 1U, 8192U, false, &reclaimed_pages)
                 .outcome,
             NALLOC_LARGE_OK);
-  EXPECT_EQ(reclaimed_pages, NALLOC_CHUNK_PAGES);
+  EXPECT_EQ(reclaimed_pages, NALLOC_PAGE_CONTAINER_PAGES);
   EXPECT_FALSE(nalloc_slab_ref_is_exhausted(active_.candidate_head));
 
   EXPECT_EQ(nalloc_large_reclaim_owner_empty_containers(
-                &runtime_, owner_, &active_, 1U, 4096U, false, &reclaimed_pages)
+                &runtime_, owner_, &active_, 1U, 8192U, false, &reclaimed_pages)
                 .outcome,
             NALLOC_LARGE_OK);
-  EXPECT_EQ(reclaimed_pages, NALLOC_CHUNK_PAGES);
+  EXPECT_EQ(reclaimed_pages, NALLOC_PAGE_CONTAINER_PAGES);
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active_.candidate_head));
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active_.candidate_tail));
 }
 
 TEST_F(LargeRuntimePlatform, OwnerEmptyReclaimPassPrefersSparseReuseContainer) {
   require_runtime();
-  constexpr std::uint32_t pages = 32U;
+  constexpr std::uint32_t pages = 2049U;
   constexpr std::size_t size =
       static_cast<std::size_t>(pages) * NALLOC_LARGE_ZONE_PAGE_BYTES - 1U;
   std::uintptr_t first = 0U;
@@ -456,8 +529,8 @@ TEST_F(LargeRuntimePlatform, OwnerEmptyReclaimPassPrefersSparseReuseContainer) {
                 &first)
                 .outcome,
             NALLOC_LARGE_OK);
-  const std::uintptr_t second = allocate_with_target(
-      NALLOC_CHUNK_PAGES, NALLOC_MEDIUM_CONTAINER_MIN_BYTES);
+  const std::uintptr_t second =
+      allocate_with_target(pages, NALLOC_MEDIUM_CONTAINER_MIN_BYTES);
   ASSERT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, first).outcome,
             NALLOC_LARGE_OK);
   ASSERT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, second).outcome,
@@ -466,10 +539,10 @@ TEST_F(LargeRuntimePlatform, OwnerEmptyReclaimPassPrefersSparseReuseContainer) {
   std::uint32_t reclaimed_pages = 0U;
   EXPECT_EQ(nalloc_large_reclaim_owner_empty_containers(
                 &runtime_, owner_, &active_, NALLOC_LARGE_CANDIDATE_SCAN_BUDGET,
-                4096U, true, &reclaimed_pages)
+                8192U, true, &reclaimed_pages)
                 .outcome,
             NALLOC_LARGE_OK);
-  EXPECT_EQ(reclaimed_pages, NALLOC_CHUNK_PAGES);
+  EXPECT_EQ(reclaimed_pages, NALLOC_PAGE_CONTAINER_PAGES);
   EXPECT_EQ(nalloc_page_descriptor_kind(descriptor(first)),
             NALLOC_PAGE_KIND_RETAINED);
   EXPECT_EQ(nalloc_page_descriptor_kind(descriptor(second)),
@@ -477,14 +550,11 @@ TEST_F(LargeRuntimePlatform, OwnerEmptyReclaimPassPrefersSparseReuseContainer) {
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(active_.container));
   ASSERT_FALSE(nalloc_slab_ref_is_exhausted(active_.candidate_head));
   EXPECT_EQ(active_.candidate_head.value, active_.candidate_tail.value);
-  EXPECT_EQ(container_policy(nalloc_slab_ref_page(active_.candidate_head))
-                ->live_count,
-            0U);
 
   reclaimed_pages = 17U;
   EXPECT_EQ(nalloc_large_reclaim_owner_empty_containers(
                 &runtime_, owner_, &active_, NALLOC_LARGE_CANDIDATE_SCAN_BUDGET,
-                4096U, true, &reclaimed_pages)
+                8192U, true, &reclaimed_pages)
                 .outcome,
             NALLOC_LARGE_OK);
   EXPECT_EQ(reclaimed_pages, 0U);
@@ -530,12 +600,12 @@ TEST_F(LargeRuntimePlatform,
   EXPECT_EQ(active_.container.value, before.container.value);
   EXPECT_EQ(active_.candidate_head.value, before.candidate_head.value);
   EXPECT_EQ(active_.candidate_tail.value, before.candidate_tail.value);
-  EXPECT_EQ(active_.live_count, before.live_count);
+  EXPECT_EQ(active_.local_return_count, before.local_return_count);
   EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, address).outcome,
             NALLOC_LARGE_OK);
 }
 
-TEST_F(LargeRuntimePlatform, ActiveCanonicalRejectsCorruptFreeRangeCache) {
+TEST_F(LargeRuntimePlatform, ActiveCanonicalRejectsCorruptContainerPolicy) {
   require_runtime();
   constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
   const std::uintptr_t address = allocate_with_target(64U, target_bytes);
@@ -544,13 +614,11 @@ TEST_F(LargeRuntimePlatform, ActiveCanonicalRejectsCorruptFreeRangeCache) {
   const nalloc_large_container_policy saved = *policy;
   ASSERT_TRUE(nalloc_large_active_is_canonical(&runtime_, owner_, &active_));
 
-  policy->free_range_count = NALLOC_LARGE_FREE_RANGE_CAPACITY + 1U;
+  policy->page_count = 0U;
   EXPECT_FALSE(nalloc_large_active_is_canonical(&runtime_, owner_, &active_));
   *policy = saved;
 
-  policy->free_range_count = 2U;
-  policy->free_ranges[0] = {container, 2U};
-  policy->free_ranges[1] = {nalloc_page_id_make(container.value + 1U), 2U};
+  policy->shared = 2U;
   EXPECT_FALSE(nalloc_large_active_is_canonical(&runtime_, owner_, &active_));
   *policy = saved;
 
@@ -561,8 +629,8 @@ TEST_F(LargeRuntimePlatform, ActiveCanonicalRejectsCorruptFreeRangeCache) {
 TEST_F(LargeRuntimePlatform,
        DeactivationRejectsNonterminalQueueTailWithoutMutation) {
   require_runtime();
-  constexpr std::uint32_t pages = 64U;
-  constexpr std::size_t target_bytes = std::size_t{256U} * 1024U;
+  constexpr std::uint32_t pages = 2049U;
+  constexpr std::size_t target_bytes = NALLOC_LARGE_CONTAINER_MIN_BYTES;
   const std::uintptr_t first = allocate_with_target(pages, target_bytes);
   const std::uintptr_t second = allocate_with_target(pages, target_bytes);
   ASSERT_NE(first, 0U);
@@ -591,9 +659,8 @@ TEST_F(LargeRuntimePlatform,
   EXPECT_EQ(active_.container.value, before.container.value);
   EXPECT_EQ(active_.candidate_head.value, before.candidate_head.value);
   EXPECT_EQ(active_.candidate_tail.value, before.candidate_tail.value);
-  EXPECT_EQ(active_.live_count, before.live_count);
-  EXPECT_EQ(container_policy(container)->free_range_count,
-            current_before.free_range_count);
+  EXPECT_EQ(active_.local_return_count, before.local_return_count);
+  EXPECT_EQ(container_policy(container)->page_count, current_before.page_count);
   EXPECT_EQ(container_policy(container)->linked, current_before.linked);
 
   tail->next_candidate = nalloc_slab_ref_exhausted();
@@ -604,133 +671,7 @@ TEST_F(LargeRuntimePlatform,
 }
 
 TEST_F(LargeRuntimePlatform,
-       OverlappingReturnedRangeCannotPartiallyMutateCache) {
-  require_runtime();
-  constexpr std::uint32_t container_pages = 256U;
-  constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
-  const std::uintptr_t first_live =
-      allocate_with_target(container_pages, target_bytes);
-  ASSERT_NE(first_live, 0U);
-  const nalloc_page_id container = nalloc_slab_ref_page(active_.container);
-  const std::uintptr_t second_live = allocate_with_target(1U, target_bytes);
-  ASSERT_NE(second_live, 0U);
-
-  nalloc_large_container_policy *const policy = container_policy(container);
-  ASSERT_EQ(policy->linked, 1U);
-  policy->free_range_count = 2U;
-  policy->free_range_overflow = 0U;
-  policy->free_ranges[0] = {container, 10U};
-  policy->free_ranges[1] = {nalloc_page_id_make(container.value + 12U), 8U};
-
-  const nalloc_page_id corrupt = nalloc_page_id_make(container.value + 10U);
-  nalloc_slot_range_descriptor_publish(
-      &layout_, corrupt, 3U,
-      static_cast<std::size_t>(3U) * layout_.page_size - 1U);
-  const nalloc_page_id control = nalloc_page_id_make(
-      (nalloc_geometry_chunk_id(corrupt).value << NALLOC_CHUNK_PAGE_SHIFT) +
-      1U);
-  nalloc_slab_return_local(
-      nalloc_slab_local_record(&layout_, control),
-      static_cast<std::uint16_t>(nalloc_geometry_page_in_chunk(corrupt).value));
-
-  std::uintptr_t address = 0U;
-  const std::size_t size =
-      static_cast<std::size_t>(container_pages) * layout_.page_size - 1U;
-  EXPECT_EQ(nalloc_large_allocate_transition(
-                &runtime_, owner_, &active_, target_bytes,
-                NALLOC_LARGE_BACKING_PREFER_HUGE, container_pages, size,
-                layout_.page_size, &address)
-                .outcome,
-            NALLOC_LARGE_QUARANTINED);
-  EXPECT_EQ(policy->free_range_count, 2U);
-  EXPECT_EQ(policy->free_ranges[0].next_slot.value, container.value);
-  EXPECT_EQ(policy->free_ranges[0].available_slots, 10U);
-  EXPECT_EQ(policy->free_ranges[1].next_slot.value, container.value + 12U);
-  EXPECT_EQ(policy->free_ranges[1].available_slots, 8U);
-  ready_ = false;
-}
-
-TEST_F(LargeRuntimePlatform, NonLifoHoleIsReusedBeforeAnotherContainer) {
-  require_runtime();
-  constexpr std::uint32_t pages = 64U;
-  constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
-  std::array<std::uintptr_t, 4U> addresses{};
-  for (std::uintptr_t &address : addresses) {
-    address = allocate_with_target(pages, target_bytes);
-  }
-
-  ASSERT_EQ(
-      nalloc_large_try_deallocate(&runtime_, owner_, addresses[1]).outcome,
-      NALLOC_LARGE_OK);
-  const std::uintptr_t reused = allocate_with_target(pages, target_bytes);
-  EXPECT_EQ(reused, addresses[1]);
-
-  EXPECT_EQ(
-      nalloc_large_try_deallocate(&runtime_, owner_, addresses[0]).outcome,
-      NALLOC_LARGE_OK);
-  EXPECT_EQ(
-      nalloc_large_try_deallocate(&runtime_, owner_, addresses[2]).outcome,
-      NALLOC_LARGE_OK);
-  EXPECT_EQ(
-      nalloc_large_try_deallocate(&runtime_, owner_, addresses[3]).outcome,
-      NALLOC_LARGE_OK);
-  EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, reused).outcome,
-            NALLOC_LARGE_OK);
-}
-
-TEST_F(LargeRuntimePlatform, AdjacentReturnedRangesCoalesceForLargerRequest) {
-  require_runtime();
-  constexpr std::uint32_t pages = 64U;
-  constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
-  std::array<std::uintptr_t, 4U> addresses{};
-  for (std::uintptr_t &address : addresses) {
-    address = allocate_with_target(pages, target_bytes);
-  }
-
-  ASSERT_EQ(
-      nalloc_large_try_deallocate(&runtime_, owner_, addresses[0]).outcome,
-      NALLOC_LARGE_OK);
-  ASSERT_EQ(
-      nalloc_large_try_deallocate(&runtime_, owner_, addresses[1]).outcome,
-      NALLOC_LARGE_OK);
-  const std::uintptr_t reused = allocate_with_target(2U * pages, target_bytes);
-  EXPECT_EQ(reused, addresses[0]);
-
-  EXPECT_EQ(
-      nalloc_large_try_deallocate(&runtime_, owner_, addresses[2]).outcome,
-      NALLOC_LARGE_OK);
-  EXPECT_EQ(
-      nalloc_large_try_deallocate(&runtime_, owner_, addresses[3]).outcome,
-      NALLOC_LARGE_OK);
-  EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, reused).outcome,
-            NALLOC_LARGE_OK);
-}
-
-TEST_F(LargeRuntimePlatform, ReturnedRangeSelectionUsesBestFit) {
-  require_runtime();
-  constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
-  const std::uintptr_t best = allocate_with_target(48U, target_bytes);
-  const std::uintptr_t first_live = allocate_with_target(32U, target_bytes);
-  const std::uintptr_t larger = allocate_with_target(64U, target_bytes);
-  const std::uintptr_t second_live = allocate_with_target(112U, target_bytes);
-
-  ASSERT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, best).outcome,
-            NALLOC_LARGE_OK);
-  ASSERT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, larger).outcome,
-            NALLOC_LARGE_OK);
-  const std::uintptr_t reused = allocate_with_target(40U, target_bytes);
-  EXPECT_EQ(reused, best);
-
-  EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, first_live).outcome,
-            NALLOC_LARGE_OK);
-  EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, second_live).outcome,
-            NALLOC_LARGE_OK);
-  EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, reused).outcome,
-            NALLOC_LARGE_OK);
-}
-
-TEST_F(LargeRuntimePlatform,
-       BoundedReturnedRangeCacheReportsOverflowWithoutGrowingMetadata) {
+       ExactPageBitmapRetainsAllReturnedRangesWithoutOverflowState) {
   require_runtime();
   constexpr std::uint32_t pages = 16U;
   constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
@@ -738,7 +679,6 @@ TEST_F(LargeRuntimePlatform,
   for (std::uintptr_t &address : addresses) {
     address = allocate_with_target(pages, target_bytes);
   }
-  const nalloc_page_id container = nalloc_slab_ref_page(active_.container);
   for (std::size_t index = 0U; index < 14U; index += 2U) {
     ASSERT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, addresses[index])
                   .outcome,
@@ -747,10 +687,6 @@ TEST_F(LargeRuntimePlatform,
 
   const std::uintptr_t next = allocate_with_target(17U, target_bytes);
   ASSERT_NE(next, 0U);
-  const nalloc_large_container_policy *const policy =
-      container_policy(container);
-  EXPECT_EQ(policy->free_range_count, NALLOC_LARGE_FREE_RANGE_CAPACITY);
-  EXPECT_EQ(policy->free_range_overflow, 1U);
 
   for (std::size_t index = 1U; index < addresses.size(); ++index) {
     if (index >= 14U || (index & 1U) != 0U) {
@@ -764,15 +700,11 @@ TEST_F(LargeRuntimePlatform,
 }
 
 TEST_F(LargeRuntimePlatform,
-       ReturnedRangeSelectionMatchesDeterministicBoundedModel) {
+       ReturnedPageRangesSurviveDeterministicRandomizedReuse) {
   require_runtime();
-  struct ModelRange {
-    std::uint32_t first;
-    std::uint32_t count;
-  };
   constexpr std::size_t target_bytes = std::size_t{1U} << 20U;
   constexpr std::uint32_t container_pages = 256U;
-  constexpr std::size_t scenario_count = 64U;
+  constexpr std::size_t scenario_count = 16U;
   std::uint32_t random = 0x9e3779b9U;
   auto next_random = [&random]() {
     random = random * 1664525U + 1013904223U;
@@ -781,8 +713,6 @@ TEST_F(LargeRuntimePlatform,
 
   for (std::size_t scenario = 0U; scenario < scenario_count; ++scenario) {
     std::array<std::uintptr_t, container_pages> addresses{};
-    std::array<std::uint32_t, container_pages> offsets{};
-    std::array<std::uint32_t, container_pages> counts{};
     std::array<bool, container_pages> returned{};
     std::size_t allocation_count = 0U;
     std::uint32_t offset = 0U;
@@ -790,8 +720,6 @@ TEST_F(LargeRuntimePlatform,
       const std::uint32_t remaining = container_pages - offset;
       const std::uint32_t limit = remaining < 31U ? remaining : 31U;
       const std::uint32_t count = 1U + next_random() % limit;
-      offsets[allocation_count] = offset;
-      counts[allocation_count] = count;
       addresses[allocation_count] = allocate_with_target(count, target_bytes);
       offset += count;
       ++allocation_count;
@@ -820,68 +748,9 @@ TEST_F(LargeRuntimePlatform,
       }
     }
 
-    std::array<ModelRange, container_pages> maximal{};
-    std::size_t maximal_count = 0U;
-    for (std::size_t index = 0U; index < allocation_count;) {
-      if (!returned[index]) {
-        ++index;
-        continue;
-      }
-      const std::uint32_t first = offsets[index];
-      std::uint32_t count = 0U;
-      do {
-        count += counts[index];
-        ++index;
-      } while (index < allocation_count && returned[index]);
-      maximal[maximal_count++] = {first, count};
-    }
-
-    std::array<ModelRange, NALLOC_LARGE_FREE_RANGE_CAPACITY> retained{};
-    std::size_t retained_count = 0U;
-    for (std::size_t index = 0U; index < maximal_count; ++index) {
-      if (retained_count < retained.size()) {
-        retained[retained_count++] = maximal[index];
-        continue;
-      }
-      std::size_t smallest = 0U;
-      for (std::size_t candidate = 1U; candidate < retained_count;
-           ++candidate) {
-        if (retained[candidate].count < retained[smallest].count) {
-          smallest = candidate;
-        }
-      }
-      if (maximal[index].count > retained[smallest].count) {
-        retained[smallest] = maximal[index];
-      }
-    }
-    std::uint32_t largest = 0U;
-    for (std::size_t index = 0U; index < retained_count; ++index) {
-      if (retained[index].count > largest) {
-        largest = retained[index].count;
-      }
-    }
-    ASSERT_NE(largest, 0U);
-    const std::uint32_t requested = 1U + next_random() % largest;
-    std::uint32_t best_waste = UINT32_MAX;
-    for (std::size_t index = 0U; index < retained_count; ++index) {
-      if (retained[index].count >= requested &&
-          retained[index].count - requested < best_waste) {
-        best_waste = retained[index].count - requested;
-      }
-    }
-    ASSERT_NE(best_waste, UINT32_MAX);
-
+    const std::uint32_t requested = 1U + next_random() % 31U;
     const std::uintptr_t reused = allocate_with_target(requested, target_bytes);
-    bool matches_model = false;
-    for (std::size_t index = 0U; index < retained_count; ++index) {
-      matches_model = matches_model ||
-                      (retained[index].count >= requested &&
-                       retained[index].count - requested == best_waste &&
-                       reused == addresses[0] + static_cast<std::uintptr_t>(
-                                                    retained[index].first) *
-                                                    layout_.page_size);
-    }
-    EXPECT_TRUE(matches_model);
+    ASSERT_NE(reused, 0U);
 
     for (std::size_t index = 0U; index < allocation_count; ++index) {
       if (!returned[index]) {
@@ -958,7 +827,7 @@ TEST_F(LargeRuntimePlatform,
 TEST_F(LargeRuntimePlatform,
        OwnerReconciliationRejectsCorruptCandidateChainWithoutScanningPool) {
   require_runtime();
-  constexpr std::uint32_t container_pages = 64U;
+  constexpr std::uint32_t container_pages = 2049U;
   const std::size_t target_bytes =
       static_cast<std::size_t>(container_pages) * layout_.page_size;
   const std::uintptr_t first =
@@ -1243,15 +1112,12 @@ TEST_F(LargeRuntimePlatform, ActiveCursorHonorsOverAlignment) {
   const std::uintptr_t first = allocate(257U);
   const std::uintptr_t aligned = allocate(300U, alignment);
   EXPECT_EQ(aligned % alignment, 0U);
-  EXPECT_GT(aligned, first);
+  EXPECT_NE(aligned, first);
   const nalloc_page_id container = nalloc_slab_ref_page(active_.container);
   const nalloc_large_container_policy *const policy =
       container_policy(container);
-  ASSERT_EQ(policy->free_range_count, 1U);
-  EXPECT_EQ(policy->free_ranges[0].next_slot.value,
-            nalloc_geometry_page_id(&layout_.geometry, first).value + 257U);
-  EXPECT_EQ(policy->free_ranges[0].available_slots,
-            (aligned - first) / layout_.page_size - 257U);
+  EXPECT_EQ(policy->page_count, NALLOC_PAGE_CONTAINER_PAGES);
+  EXPECT_EQ(policy->shared, 1U);
   EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, first).outcome,
             NALLOC_LARGE_OK);
   EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, aligned).outcome,

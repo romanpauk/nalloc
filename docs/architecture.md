@@ -299,26 +299,28 @@ Applied to the allocator regimes:
 | Mechanism | Consumed state | Consume operation | Epoch-ending signal |
 |---|---|---|---|
 | Geometry/shadow mapping | immutable validated layout and fixed bases | direct ID/address arithmetic | runtime release or profile replacement |
-| Small allocation | `slab[class]` biased reference, cached slot IDs, and one contiguous slot sequence | pop one ID or advance one byte and construct the address | zero slab reference or no consumable slots |
-| Same-owner small return | bound `slab[class]` route when it matches | slot arithmetic and cached push, or one backing-bitmap set when full | queued pointer or slab transition |
+| Small allocation | lazily bound TLS `small_cursor[class]`: payload base/stride and direct owner-local bitmap pointer | consume one cached/contiguous slot and construct the address | null bitmap pointer or no consumable slots |
+| Same-owner small return | recent-slab lane, then the descriptor-selected class cursor | slot arithmetic and cached push, or one backing-bitmap set when full | cursor range miss or slab transition |
 | General/remote small return | published dense descriptor and remote record | arithmetic route or one release OR | owner drain/ownership lifecycle |
-| Owner page arena | owned chunk entries and complete local bitmaps | local page-range bit operations | no suitable local range |
-| Variable page-slot allocation | next page-slot ID, available slots, container ID, reuse head/tail IDs, and live-allocation count | alignment/capacity check, cursor advance, one slot-range descriptor store, address arithmetic | requested slots do not fit the shared active container |
+| Shared page container | eight owner-local chunk page bitmaps | bounded exact range reservation/return | no suitable range or complete container retirement |
+| Variable page-slot allocation | next page-slot ID, available slots, container ID, and reuse head/tail IDs | capacity/alignment check, cursor advance, one slot-range descriptor store, address arithmetic | requested slots do not fit the shared current container |
+| Same-owner variable return | external start descriptor plus current cursor frontier | exact-frontier rewind and descriptor retirement | page differs from the frontier or older returns are pending |
 | Remote drain | acquire-detached bitmap/list snapshot | owner-only merge/reconcile | detached batch consumed |
 | Reclamation | quiescent exact retained selection | one bounded VM transaction | transaction completion or failure |
 
-The preload small-allocation entry now applies this rule directly. Zero-filled
-TLS contains zero slab references, and zero means exhausted rather than a
-valid page ID. Therefore an unregistered thread executes the same class lookup,
-slab-reference load, and failed consume attempt as an exhausted registered
-thread; registration is owned by the out-of-line transition. A live lane pops
-one cached byte-sized slot ID or advances one contiguous slot sequence. Empty
-consumable state calls one bitmap transition, and that transition owns the sole
-backing-availability test. A false result is the exact signal to drain remote
-returns or enter the reuse/refill policy; the caller does not preview and then
-recheck the same summary byte. `free` retains the bound same-slab route. A
-registered lane miss derives the page and enters descriptor routing directly;
-only an unregistered/foreign boundary enters the defensive process transition.
+The preload small-allocation entry applies this rule directly. Zero-filled TLS
+contains 40 null class cursors. Therefore an unregistered thread executes the
+same class lookup and failed cursor consume as an exhausted registered thread;
+registration is owned by the out-of-line transition. A class is bound lazily
+on first use and then names its payload base/stride and external owner-local
+bitmap directly. Empty consumable state calls one bitmap transition, and that
+transition owns the sole backing-availability test. A false result is the exact
+signal to drain remote returns or enter reuse/refill policy; the caller does not
+preview and recheck the same summary byte. Requests above 32 KiB branch directly
+to the variable cursor and do not probe a TLS sentinel entry. `free` retains the
+bound recent-slab route. A registered lane miss derives the page and reuses its
+single descriptor load for class-cursor or variable-frontier return; only an
+unregistered/foreign boundary enters the defensive process transition.
 
 Small and variable-page allocation share the slab mechanism contract: prepare a
 bounded collection of addressable payload units, consume until one exact
@@ -341,23 +343,20 @@ Variable-slot segment heads are immutable, and their local/remote maps occupy
 separate cache lines. Remote free is one release OR. An acquire exchange
 places a racing return in the current or next drain. The owner reconstructs
 the returned slot count from its immutable slot-range descriptor without
-touching payload. Exhaustion coalesces returned ranges into a bounded
-owner-local cache in the existing container-policy line, chooses a best-fit
-range, and publishes it as the next active cursor. Allocation then consumes
-that cursor without consulting return state again. Capacity overflow omits a
-hole from immediate selection rather than growing metadata; the full range is
-recovered when the live count reaches zero. The
+touching payload. Exhaustion returns complete ranges to the exact owner-local
+container page bitmaps and reserves the next bounded cursor from that same
+authority. Allocation then consumes that cursor without consulting return
+state again. There is no range-cache overflow or omitted-hole repair. The
 mechanism, specializations, lifecycle, and byte budgets are specified in
 [implementation/slab.md](implementation/slab.md); the completed
 variable-page integration is in
 [implementation/medium-slots.md](implementation/medium-slots.md).
 
-### 3.7 Approved shared page containers
+### 3.7 Shared page containers
 
-The next backing change removes the assumption that small slabs and variable
-allocations require permanently separate payload domains. This is an approved
-design, not yet an implemented invariant: production still uses the fixed
-ordinary prefix and generated large tail described later in this document.
+Production small slabs and variable allocations no longer require permanently
+separate payload domains. They reserve child ranges from the same generated
+16-MiB backing containers.
 
 The first shared backing container is the existing 16-MiB generated container
 on a 4-KiB-page profile. Its eight existing 2-MiB chunk page records become one
@@ -380,17 +379,16 @@ allocation in this package. Only its exact prefix is committed; the unused
 virtual suffix is not offered to another child. This preserves support through
 the current 1-GiB ceiling without retaining a second arbitrary-range mechanism.
 
-The implementation extracts the range reservation/return boundary already in
-the variable runtime and connects small refill to it. It reuses existing
+The implementation extracts the range reservation/return boundary and
+connects small refill to it. It reuses existing
 container heads, segment bitmaps, owner chain, remote-return records, generated
 zone claims, and VM transactions. It adds no backing tree, split/coalesce
 protocol, owner-root manifest, metadata plane, or extent representation.
 
 No small or variable fast path enters the page provider. Those paths keep
-consuming the current slab or page cursor until exhaustion. The first package
-is limited to 1,000 gross production C/header lines and must become net smaller
-after the obsolete small backing source is removed. Requests above 1 GiB stay
-unsupported until this production-connected change is measured. The complete
+consuming the current slab or page cursor until exhaustion. The production DSO
+is smaller than the documentation checkpoint and retains the same TLS and BSS
+sizes. Requests above 1 GiB stay unsupported. The complete
 ownership, byte budget, publication protocol, exclusions, and stop gates are in
 [implementation/shared-page-containers.md](implementation/shared-page-containers.md).
 
@@ -747,12 +745,16 @@ measurements are recorded in
 ### 7.2 Mapping
 
 - Through 128: direct rounded 16-byte-quantum arithmetic.
-- Above: C40 uses a compact `clz`/shift arithmetic path; general generated
-  tables use `clz` plus three or four boundary comparisons.
-- A full 2-KiB quantum map remains a benchmark competitor because it was fastest
-  while hot, but is not the default without cache-pressure evidence.
+- Through 256 and 512: direct 32-byte- and 64-byte-quantum arithmetic.
+- From 513 through 32,768: one generated byte lookup indexed at 128-byte
+  granularity. All retained boundaries are aligned to that granularity, so no
+  correction branch is required.
+- The compact map occupies 256 immutable bytes. An alternating production A/B
+  won all nine samples, reduced mixed-small median time by 4.3%, and reduced
+  GCC/AArch64 `.text` by 32 bytes while increasing mapped read-only bytes by
+  232 after section alignment.
 - Constant C++ sizes: constexpr selection disappears at compile time.
-- No long branch chain or large request-indexed table.
+- No long branch chain or per-request-byte table.
 
 The generated allocation-policy layer additionally accepts alignment. For the
 4-KiB-page C40 profile, it rounds the requested size to
@@ -770,13 +772,15 @@ AArch64 assembly.
 ### 7.3 Shape
 
 A slab is a payload-page range containing only user objects. It never crosses a
-512-page chunk, has at most 256 slots, is page-aligned, jointly limits tail waste
-and stranded pages, and initially caps at 128 KiB. Offline search chooses
+512-page chunk, has at most 256 slots, is page-aligned, and jointly limits tail
+waste and stranded pages. Offline search chooses
 `slab_pages`/`slot_count` per class. Its current score includes slab tail,
 projected 128-byte control state, and dense descriptors. Its independent page-
-count penalty is zero after focused upper-small refill measurements; hard 32-
-page, 128-KiB, and 256-slot ceilings remain. Every selected C40 shape happens
-to have zero slab tail. Whether objects may
+count penalty is zero after focused upper-small refill measurements. Classes
+below 32 KiB retain the 32-page/128-KiB candidate ceiling. The exact 32-KiB
+class uses a measured 128-page/512-KiB exception with 16 slots, reducing a
+512-object batch from 128 slab transitions to 32. The hard 256-slot and one-
+chunk ceilings remain, and every selected C40 shape has zero slab tail. Whether objects may
 cross pages remains a future search input because it trades tail waste against
 fault/TLB behavior.
 
@@ -791,11 +795,12 @@ External descriptors/run records retain free information, never a prefix.
 ### 7.4 Slot arithmetic
 
 The initial [reciprocal experiment](experiments/reciprocals.md) selects a
-32-bit Q32 ceiling multiplier per small class. For valid slab offsets below
-128 KiB, `high32(offset * multiplier)` is the exact quotient without a
-correction or per-class shift. The proof depends on both the maximum slab and
-maximum class size and must be regenerated if either changes. The multiplier
-costs four bytes/class because the divisor is the existing class size.
+32-bit Q32 ceiling multiplier per small class. For classes below 32 KiB, valid
+slab offsets remain below 128 KiB and the original error bound proves
+`high32(offset * multiplier)` exact without correction. The enlarged 32-KiB
+class is a power of two, so its Q32 reciprocal has zero error through the
+512-KiB slab. The multiplier costs four bytes/class because the divisor is the
+existing class size.
 
 Checked/debug deallocation first orders `uintptr_t` addresses, then subtracts,
 checks the slab bound, verifies `slot * class_size == offset`, and checks the
@@ -860,15 +865,16 @@ generic local-free routing, and complete close is implemented in
 
 ### 8.2 Local allocation
 
-The implemented `nalloc_thread` state is exactly 448 bytes and contains no
-pointer: a 336-byte `nalloc_small_slabs` record, one 24-byte shared
-variable-slot slab record, an 80-byte owner domain, and eight bytes of
-bounded claim cursor/lifecycle state. The future TLS
-wrapper can embed this representation without changing slab-reference offset zero;
-the current engine accepts it explicitly so no global singleton or TLS model is
-prematurely fixed. Geometry, node pool, VM backend, and 40 density records live
-in a separate read-only context that outlives registered threads. There is no
-object-pointer cache. A complete descriptor/bitmap scan was rejected as the
+The implemented pointer-free `nalloc_thread` state is exactly 448 bytes: a
+336-byte `nalloc_small_slabs` record, one 24-byte shared variable-slot record,
+an 80-byte owner domain, and eight bytes of bounded claim cursor/lifecycle
+state. The Linux preload wrapper adds 40 lazily bound 24-byte class cursors and
+one 24-byte recent-slab return lane, for 1,432 bytes of initial-exec TLS. Their
+direct pointers address only external owner-local metadata; they are prepared
+execution data, never payload metadata, and are invalidated at lifecycle or
+repurposing transitions. Geometry, node pool, VM backend, and density policy
+live in a separate read-only context that outlives registered threads. There is
+no object-pointer cache. A complete descriptor/bitmap scan was rejected as the
 ordinary refill path after measuring 3.80 us for one described chunk and 31.4
 us for eight with optimized GCC. Every slab transition instead queues the
 exhausted prior slab in a complete owner-only circular compact-ID queue using
@@ -878,11 +884,12 @@ reorders only that queue, and cold retirement unlinks its target directly.
 and without coupling discovery order to density order. Its storage in
 `slab[class]` external record is not part of the mechanism name.
 
-The inline integrated attempt maps the request to one of C40 classes or the
-permanently exhausted non-small sentinel, loads one biased slab reference,
-then pops one byte-sized slot ID or advances one contiguous sequence. Zero-
-filled state is a valid exhausted representation, so first use and registered
-exhaustion share this attempt without a lifecycle branch. The out-of-line
+The inline integrated attempt maps a small request to one of C40 classes,
+selects that class's TLS cursor, and then pops one byte-sized slot ID or advances
+one contiguous sequence. A null external-bitmap pointer is the zero-default
+exhaustion signal, so first use and registered exhaustion share this attempt
+without a lifecycle branch. Requests above the small ceiling enter the shared
+variable cursor directly. The out-of-line
 slot transition publishes four or more contiguous backing slots directly;
 shorter first sequences use a bounded 21-ID fragmented fallback;
 slab refill validates and reuses the queue head or publishes a new ID only after
@@ -1304,21 +1311,27 @@ advisory-empty word and acquire-exchanges a word observed nonzero. A missed
 racing OR remains authoritative for the next drain and cannot authorize
 retirement; `free` performs no payload access.
 
-Small refill keeps the first ordinary owner chunk sparse. Once that chunk is
-exhausted, each newly claimed later chunk crosses one owner-only preparation
-boundary before its first slab: claim all valid page bits, establish the dense
-external descriptor page, commit the complete payload range with no payload
-touch, publish every free descriptor `RETAINED`, return the page bits, and
-optionally request huge-page preference. The transaction returns the already
-validated first page so policy does not reconstruct the acquired chunk. A
-slab then consumes retained pages without another VM call. Skipped/retryable
-metadata work restores the complete claim; an uncertain publication or payload
-commit failure quarantines the exact span and keeps it unavailable. This adds
-no thread state and no instruction to repeated allocation or any free path.
+Small refill reserves at most 128 low-address pages from the same owner-local
+16-MiB page container used by variable ranges. The range stays inside one
+geometry chunk. Its transaction prepares the external bitmap and descriptor
+span, publishes the slab only after all fallible work succeeds, and returns the
+exact range on a known failure. An uncertain publication quarantines the range.
+The production path never acquires an ordinary small chunk. This adds no thread
+state and no instruction to repeated allocation or any free path.
+
+The first sparse medium-origin container also prepares the 32 local/remote
+bitmap-page pairs addressed by the 128-page upper-small shape. These 64
+independently guarded metadata pages govern 16 MiB with a 256-KiB ceiling; 16
+are already resident for variable-container control, so the measured earlier
+residency is 192 KiB. Preparation is best effort and each existing metadata
+transaction remains independently failure-atomic. It touches no payload and
+adds no instruction to a repeated allocation or free. If the container is
+later repurposed, 32-KiB slab publication initializes only the selected records
+and does not incur the former metadata page faults.
 
 Medium and large are policy routes into one variable form of the slab contract.
 One compact TLS record names the shared active backing container and holds its
-next page, remaining pages, reuse head/tail, and live-allocation count.
+next page, remaining pages, and reuse head/tail.
 Allocation aligns and advances that cursor, publishes one exact `SLOT_RANGE`
 start descriptor, and reconstructs the payload address. The request consumes
 only its page-rounded length; policy supplies the next-container target, and a
@@ -1333,27 +1346,29 @@ zero/exhausted current-container reference identifies the first medium
 container without another TLS field or fast-path check; unsupported advice does
 not fail allocation or create a backing assumption.
 
-A same-owner free of the most recently consumed allocation rewinds the active cursor,
-decrements its owner-local live estimate, and retires only the external start
-descriptor. It therefore prepares that exact address for the next allocation
-without a return-bitmap repair or transition. An older same-owner allocation sets one
-ordinary returned-start bit, and a remote free performs one release OR. Neither
-fallback is inspected while validated tail capacity can still satisfy requests.
+A same-owner free of the most recently consumed allocation reuses the descriptor
+already loaded by registered routing, compares its page ID with the current
+cursor frontier, rewinds the cursor, and retires only that external descriptor.
+The zeroed/exhausted cursor has frontier page ID zero, which geometry never
+returns as live payload, so a separate container-state check is unnecessary.
+This prepares the exact address for the next allocation without a bitmap repair,
+owner re-resolution, atomic, or transition. An older same-owner allocation sets
+one ordinary returned-start bit, and a remote free performs one release OR.
+Neither fallback is inspected while validated tail capacity can still satisfy
+requests.
 
-Exhaustion transfers out of line. The transition drains candidate remote
+Exhaustion transfers out of line. The transition returns an unused current
+cursor suffix to the exact page maps, drains candidate remote
 segments, removes and inspects at most four owner-only inactive containers from
 a FIFO reuse queue, or claims and prepares another backing extent. Deactivation
 and inspected misses append at the tail, so a wide allocation batch cannot
 hide older empty containers behind the containers it just consumed.
-Each container-policy cache line holds at most six coalesced free ranges. The
-transition selects the fitting range with least residual waste and installs the
-aligned suffix as the next active cursor; any alignment prefix remains in the
-owner-only range cache. A full cache retains the six largest tracked ranges,
-records bounded overflow, and recovers omitted holes when the container becomes
-empty. Range insertion first preflights all six entries and mutates only after
-bounds and non-overlap are established. These scans are bounded by six and
-occur only at transition; the
-allocation and free paths do not grow.
+Owner drain resolves returned starts through their external descriptors and
+returns each exact range to the container's eight chunk page bitmaps. A bounded
+64-word search reserves at least one 2-MiB cursor batch when possible, falling
+back to the exact request under fragmentation. Variable ranges prefer high page
+IDs; fixed slabs prefer low page IDs. These searches occur only at transition;
+the allocation and free paths do not grow.
 
 The reciprocal transition from variable ranges to small objects performs one
 bounded owner-only pass before preparing a small slab. It inspects at most four
@@ -1378,8 +1393,8 @@ request through the 1-GiB ceiling remains valid; one container governs at most
 262,144 pages.
 Commitment does not touch user pages. Close or abandoned-owner reaping uses the
 markers to discover containers, drain exact returned slot ranges, retire external
-metadata, and release backing claims only after the live-allocation count reaches
-zero. There is no ordinary-chunk medium engine or direct exact-extent fallback.
+metadata, and release backing claims only after the exact page maps prove the
+container empty. There is no ordinary-chunk medium engine or direct exact-extent fallback.
 The lifecycle, memory ordering, target sweep, and fairness evidence are in
 [implementation/medium-slots.md](implementation/medium-slots.md) and
 [implementation/large-runtime.md](implementation/large-runtime.md).

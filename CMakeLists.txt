@@ -203,6 +203,7 @@ add_library(
     src/owner_recovery.c
     src/owned_chunk_manifest.c
     src/page_bitmap.c
+    src/page_container.c
     src/page_arena.c
     src/page_pool.c
     src/process_runtime.c

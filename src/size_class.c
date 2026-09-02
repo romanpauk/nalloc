@@ -5,10 +5,16 @@ const nalloc_size_class_record
 #include "nalloc/internal/generated/size_class_data.inc"
 };
 
+const uint8_t nalloc_size_class_map_128[NALLOC_SIZE_CLASS_MAP_COUNT] = {
+#include "nalloc/internal/generated/size_class_map.inc"
+};
+
 _Static_assert(sizeof(nalloc_size_class_records) ==
                    (size_t)NALLOC_SIZE_CLASS_COUNT *
                        NALLOC_SIZE_CLASS_RECORD_BYTES,
                "generated class table size must remain exact");
+_Static_assert(sizeof(nalloc_size_class_map_128) == NALLOC_SIZE_CLASS_MAP_COUNT,
+               "generated compact map size must remain exact");
 
 const nalloc_size_class_record *
 nalloc_size_class_try_record(nalloc_class_id size_class) {

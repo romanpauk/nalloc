@@ -88,7 +88,7 @@ bytes per live slab. No state or pointer resides in payload.
 `nalloc_small_slab_create` is cold and out of line. One invocation owns this order:
 
 1. validate the generated class and owner-local arena;
-2. reserve the class's one-to-32-page shape within one owned chunk;
+2. reserve the class's one-to-128-page shape within one owned chunk;
 3. construct the immutable owner/class/shape/chunk-local-anchor descriptor;
 4. prepare the local and remote guarded record pages;
 5. initialize the local bitmap with every valid slot free and the remote
@@ -147,7 +147,8 @@ Preparation resolves the payload base and external local-bitmap address once.
 Consumption first performs one unsigned half-open slab-range comparison. A
 power-of-two class uses `offset >> slot_shift`; every other class uses
 `high32(offset * reciprocal)`. The generated reciprocal is exact without a
-correction under the 128-KiB slab bound. A hit sets only the owner-local bit and
+correction under the generated slab bound: non-power-of-two classes remain
+within 128 KiB, while the 512-KiB class is an exact power of two. A hit sets only the owner-local bit and
 does not reload a descriptor, class, anchor, owner token, or policy state. A
 range miss changes nothing and transfers to general routing. The lane must be
 invalidated or replaced before its slab can retire, transfer ownership, or be

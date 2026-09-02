@@ -39,7 +39,7 @@ extern "C" {
 typedef struct {
   nalloc_slab_ref slab[NALLOC_SMALL_SLABS_SLOT_COUNT];
   nalloc_page_id reuse_tail[NALLOC_SIZE_CLASS_COUNT];
-  uint32_t reserved;
+  uint32_t shared_slab_count;
   uint64_t policy_word;
 } nalloc_small_slabs;
 
@@ -60,7 +60,7 @@ static_assert(NALLOC_SIZE_CLASS_COUNT <= 64U);
 static_assert(sizeof(nalloc_small_slabs) == NALLOC_SMALL_SLABS_BYTES);
 static_assert(NALLOC_SMALL_SLABS_REF_BYTES == 164U);
 static_assert(NALLOC_SMALL_SLABS_ID_BYTES == 160U);
-static_assert(offsetof(nalloc_small_slabs, reserved) == 324U);
+static_assert(offsetof(nalloc_small_slabs, shared_slab_count) == 324U);
 static_assert(offsetof(nalloc_small_slabs, policy_word) == 328U);
 static_assert(sizeof(nalloc_small_slabs_density) == 24U);
 #else
@@ -71,8 +71,8 @@ _Static_assert(NALLOC_SMALL_SLABS_REF_BYTES == 164U,
                "C40 slab references and one sentinel remain compact");
 _Static_assert(NALLOC_SMALL_SLABS_ID_BYTES == 160U,
                "the generated C40 reuse-tail array remains 160 bytes");
-_Static_assert(offsetof(nalloc_small_slabs, reserved) == 324U,
-               "the small-slabs record names its alignment word");
+_Static_assert(offsetof(nalloc_small_slabs, shared_slab_count) == 324U,
+               "the shared-slab count reuses the alignment word");
 _Static_assert(offsetof(nalloc_small_slabs, policy_word) == 328U,
                "the policy word remains naturally aligned");
 _Static_assert(sizeof(nalloc_small_slabs_density) == 24U,
@@ -94,6 +94,11 @@ static inline bool
 nalloc_small_slabs_reuse_queue_is_empty(const nalloc_small_slabs *slabs,
                                         nalloc_class_id size_class) {
   return !nalloc_page_id_is_valid(slabs->reuse_tail[size_class.value]);
+}
+
+static inline bool
+nalloc_small_slabs_has_shared(const nalloc_small_slabs *slabs) {
+  return slabs->shared_slab_count != 0U;
 }
 
 bool nalloc_small_slabs_initialize(nalloc_small_slabs *slabs);
@@ -239,6 +244,30 @@ NALLOC_NOINLINE nalloc_small_slab_result nalloc_small_slabs_allocate_transition(
     const nalloc_geometry_layout *layout, const nalloc_vm_backend *backend,
     nalloc_class_id size_class, uint8_t start_entry,
     const nalloc_small_slab_density_policy *policy, uintptr_t *address);
+/* Reuse and remote-drain portion of refill, without acquiring payload pages.
+ * NO_CAPACITY transfers the owner to its configured page provider. */
+NALLOC_NOINLINE nalloc_small_slab_result nalloc_small_slabs_reuse_transition(
+    nalloc_small_slabs *slabs, nalloc_page_arena *arena,
+    const nalloc_geometry_layout *layout, nalloc_class_id size_class,
+    const nalloc_small_slab_density_policy *policy, uintptr_t *address);
+/* The caller's bitmap transition proved that the published class slab has no
+ * owner-local slot. Reuse therefore starts at the density-ordered queue rather
+ * than probing the same slab again. */
+NALLOC_NOINLINE nalloc_small_slab_result
+nalloc_small_slabs_exhausted_transition(
+    nalloc_small_slabs *slabs, nalloc_page_arena *arena,
+    const nalloc_geometry_layout *layout, nalloc_class_id size_class,
+    const nalloc_small_slab_density_policy *policy, uintptr_t *address);
+/* Completes a refill after another owner-local page provider published an
+ * empty replacement slab. Queue mutation is identical to ordinary-arena
+ * creation and remains outside the allocation hit. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_small_slab_result
+nalloc_small_slabs_install_created(nalloc_small_slabs *slabs,
+                                   nalloc_page_arena *arena,
+                                   const nalloc_geometry_layout *layout,
+                                   nalloc_class_id size_class,
+                                   nalloc_page_id replacement,
+                                   uintptr_t *address);
 
 /* Retires only the selected empty slab. Cold retirement unlinks an arbitrary
  * queued slab directly, preserving the complete queue without reconstruction.
@@ -270,6 +299,13 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_small_slabs_retire_empty_pass(nalloc_small_slabs *slabs,
                                      nalloc_page_arena *arena,
                                      const nalloc_geometry_layout *layout);
+
+/* Owner-exclusive close check. Drains remote words and inspects the complete
+ * current/queued slab set without changing thread state or queue links. */
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_small_slabs_check_live(nalloc_small_slabs *slabs,
+                              nalloc_page_arena *arena,
+                              const nalloc_geometry_layout *layout, bool *live);
 
 #ifdef __cplusplus
 } // extern "C"

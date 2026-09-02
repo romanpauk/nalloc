@@ -7,10 +7,15 @@ function(nalloc_generate_size_classes output_directory)
   set(NALLOC_SIZE_CLASS_MIN_ALIGNMENT 16)
   set(NALLOC_SIZE_CLASS_TINY_LIMIT 128)
   set(NALLOC_SIZE_CLASS_SMALL_LIMIT 32768)
+  set(NALLOC_SIZE_CLASS_UPPER_BASE 16384)
+  set(NALLOC_SIZE_CLASS_UPPER_FIRST 36)
+  set(NALLOC_SIZE_CLASS_UPPER_GRANULARITY_SHIFT 12)
+  set(NALLOC_SIZE_CLASS_MAP_GRANULARITY_SHIFT 7)
+  set(NALLOC_SIZE_CLASS_MAP_COUNT 256)
   set(NALLOC_SIZE_CLASS_PAGE_BYTES 4096)
   set(NALLOC_SIZE_CLASS_PAGE_SHIFT 12)
-  set(NALLOC_SIZE_CLASS_MAX_SLAB_PAGES 32)
-  set(NALLOC_SIZE_CLASS_MAX_SLAB_BYTES 131072)
+  set(NALLOC_SIZE_CLASS_MAX_SLAB_PAGES 128)
+  set(NALLOC_SIZE_CLASS_MAX_SLAB_BYTES 524288)
   set(NALLOC_SIZE_CLASS_MAX_SLOTS 256)
   set(NALLOC_SIZE_CLASS_CONTROL_BYTES 128)
   set(NALLOC_SIZE_CLASS_DESCRIPTOR_BYTES 8)
@@ -48,8 +53,12 @@ function(nalloc_generate_size_classes output_directory)
     endif()
     set(nalloc_previous_size ${class_size})
 
+    set(nalloc_class_max_slab_pages 32)
+    if(class_size EQUAL NALLOC_SIZE_CLASS_SMALL_LIMIT)
+      set(nalloc_class_max_slab_pages ${NALLOC_SIZE_CLASS_MAX_SLAB_PAGES})
+    endif()
     unset(best_score)
-    foreach(pages RANGE 1 ${NALLOC_SIZE_CLASS_MAX_SLAB_PAGES})
+    foreach(pages RANGE 1 ${nalloc_class_max_slab_pages})
       math(EXPR slab_bytes "${pages} * ${NALLOC_SIZE_CLASS_PAGE_BYTES}")
       math(EXPR slots "${slab_bytes} / ${class_size}")
       if(slots GREATER NALLOC_SIZE_CLASS_MAX_SLOTS)
@@ -101,10 +110,35 @@ function(nalloc_generate_size_classes output_directory)
     )
   endforeach()
 
+  set(nalloc_class_map "")
+  math(EXPR nalloc_class_map_last "${NALLOC_SIZE_CLASS_MAP_COUNT} - 1")
+  foreach(map_index RANGE 0 ${nalloc_class_map_last})
+    math(EXPR request
+         "(${map_index} + 1) * (1 << ${NALLOC_SIZE_CLASS_MAP_GRANULARITY_SHIFT})")
+    set(class_id 0)
+    foreach(class_size IN LISTS nalloc_class_sizes)
+      if(request LESS_EQUAL class_size)
+        break()
+      endif()
+      math(EXPR class_id "${class_id} + 1")
+    endforeach()
+    if(class_id GREATER_EQUAL NALLOC_SIZE_CLASS_COUNT)
+      message(FATAL_ERROR "C40 compact map does not cover ${request}")
+    endif()
+    string(APPEND nalloc_class_map "UINT8_C(${class_id}),")
+  endforeach()
+
   list(GET nalloc_class_sizes 0 nalloc_first_size)
   list(GET nalloc_class_sizes -1 nalloc_last_size)
+  list(GET nalloc_class_sizes 35 nalloc_upper_base)
+  list(GET nalloc_class_sizes ${NALLOC_SIZE_CLASS_UPPER_FIRST}
+       nalloc_upper_first)
+  math(EXPR nalloc_expected_upper_first
+       "${NALLOC_SIZE_CLASS_UPPER_BASE} + (1 << ${NALLOC_SIZE_CLASS_UPPER_GRANULARITY_SHIFT})")
   if(NOT nalloc_first_size EQUAL NALLOC_SIZE_CLASS_QUANTUM OR
-     NOT nalloc_last_size EQUAL NALLOC_SIZE_CLASS_SMALL_LIMIT)
+     NOT nalloc_last_size EQUAL NALLOC_SIZE_CLASS_SMALL_LIMIT OR
+     NOT nalloc_upper_base EQUAL NALLOC_SIZE_CLASS_UPPER_BASE OR
+     NOT nalloc_upper_first EQUAL nalloc_expected_upper_first)
     message(FATAL_ERROR "C40 must cover the complete configured small regime")
   endif()
 
@@ -118,5 +152,10 @@ function(nalloc_generate_size_classes output_directory)
     WRITE
     "${output_directory}/nalloc/internal/generated/size_class_data.inc"
     "${nalloc_records}"
+  )
+  file(
+    WRITE
+    "${output_directory}/nalloc/internal/generated/size_class_map.inc"
+    "${nalloc_class_map}\n"
   )
 endfunction()

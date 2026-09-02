@@ -2,6 +2,7 @@
 #define NALLOC_INTERNAL_LARGE_RUNTIME_H
 
 #include "nalloc/internal/large_pool.h"
+#include "nalloc/internal/page_container.h"
 #include "nalloc/internal/slab_plane.h"
 #include "nalloc/internal/slot_range_descriptor.h"
 
@@ -13,7 +14,7 @@ extern "C" {
 #define NALLOC_MEDIUM_CONTAINER_MIN_BYTES ((size_t)UINT32_C(2097152))
 #define NALLOC_LARGE_CONTAINER_MIN_BYTES ((size_t)UINT32_C(16777216))
 #define NALLOC_LARGE_CANDIDATE_SCAN_BUDGET UINT8_C(4)
-#define NALLOC_LARGE_FREE_RANGE_CAPACITY UINT8_C(6)
+#define NALLOC_LARGE_LOCAL_COALESCE_LIMIT UINT8_C(16)
 #define NALLOC_LARGE_ACTIVE_BYTES ((size_t)UINT8_C(24))
 #define NALLOC_LARGE_CONTAINER_POLICY_BYTES NALLOC_CACHE_LINE_BYTES
 #define NALLOC_LARGE_CONTAINER_CHAIN_CAPACITY                                  \
@@ -55,20 +56,19 @@ typedef struct {
   nalloc_slab_ref container;
   nalloc_slab_ref candidate_head;
   nalloc_slab_ref candidate_tail;
-  uint32_t live_count;
+  uint32_t local_return_count;
 } nalloc_large_active;
 
 /* Cold owner-only state stored in one otherwise unused external local record.
  * Remote writers never select or modify this cache line. */
 typedef struct {
   NALLOC_ALIGNAS(64) nalloc_slab_ref next_candidate;
-  uint32_t live_count;
+  uint32_t page_count;
   uint32_t generation;
   uint8_t linked;
-  uint8_t free_range_count;
-  uint8_t free_range_overflow;
-  uint8_t reserved8;
-  nalloc_slab_cursor free_ranges[NALLOC_LARGE_FREE_RANGE_CAPACITY];
+  uint8_t shared;
+  uint8_t slab_huge_advice_done;
+  uint8_t reserved[49];
 } nalloc_large_container_policy;
 
 #if defined(__cplusplus)
@@ -79,7 +79,6 @@ static_assert(sizeof(nalloc_large_container_policy) ==
               NALLOC_LARGE_CONTAINER_POLICY_BYTES);
 static_assert(alignof(nalloc_large_container_policy) ==
               NALLOC_CACHE_LINE_BYTES);
-static_assert(offsetof(nalloc_large_container_policy, free_ranges) == 16U);
 #else
 _Static_assert(sizeof(nalloc_large_result) == 2U,
                "large results remain two bytes");
@@ -93,8 +92,6 @@ _Static_assert(sizeof(nalloc_large_container_policy) ==
 _Static_assert(_Alignof(nalloc_large_container_policy) ==
                    NALLOC_CACHE_LINE_BYTES,
                "inactive container policy remains isolated");
-_Static_assert(offsetof(nalloc_large_container_policy, free_ranges) == 16U,
-               "six compact free ranges begin after cold policy state");
 #endif
 
 bool nalloc_large_active_initialize(nalloc_large_active *active);
@@ -110,32 +107,52 @@ nalloc_large_active_is_canonical(const nalloc_large_runtime *runtime,
 static NALLOC_ALWAYS_INLINE bool nalloc_large_allocate_active(
     const nalloc_large_runtime *runtime, nalloc_large_active *active,
     uint32_t page_count, size_t size, size_t alignment, uintptr_t *address) {
-  if (!NALLOC_LIKELY(!nalloc_slab_ref_is_exhausted(active->container))) {
+  nalloc_page_id first = nalloc_page_id_invalid();
+  if (!nalloc_slab_cursor_take_high(&active->cursor, page_count, &first)) {
     return false;
   }
-  const uintptr_t next_address = nalloc_geometry_page_address(
-      &runtime->layout->geometry, active->cursor.next_slot);
-  uint32_t skipped_pages = 0U;
-  if (alignment > NALLOC_LARGE_ZONE_PAGE_BYTES) {
-    const uintptr_t mask = (uintptr_t)alignment - (uintptr_t)1U;
-    const uintptr_t skip_bytes = ((uintptr_t)0U - next_address) & mask;
-    skipped_pages =
-        (uint32_t)(skip_bytes >> runtime->layout->geometry.page_shift);
-  }
-  const uint32_t remaining = active->cursor.available_slots;
-  if (!NALLOC_LIKELY(skipped_pages == 0U && page_count <= remaining)) {
+  const uintptr_t payload =
+      nalloc_geometry_page_address(&runtime->layout->geometry, first);
+  if (alignment > NALLOC_LARGE_ZONE_PAGE_BYTES &&
+      (payload & ((uintptr_t)alignment - (uintptr_t)1U)) != 0U) {
+    active->cursor.next_slot.value += page_count;
+    active->cursor.available_slots += page_count;
     return false;
   }
-  const nalloc_page_id first = active->cursor.next_slot;
-  active->cursor.next_slot.value = first.value + page_count;
-  active->cursor.available_slots = remaining - page_count;
-  ++active->live_count;
   nalloc_slot_range_descriptor_publish(runtime->layout, first, page_count,
                                        size);
-  *address = nalloc_geometry_page_address(&runtime->layout->geometry, first);
+  *address = payload;
   return true;
 }
 // NOLINTEND(bugprone-easily-swappable-parameters)
+
+/* The owner restored the lowest live range and has older same-container
+ * returns in external owner-local start bits. Fold at most the fixed limit of
+ * adjacent descriptor-defined ranges into the cursor. */
+NALLOC_NOINLINE void
+nalloc_large_coalesce_local_returns(const nalloc_geometry_layout *layout,
+                                    nalloc_large_active *active);
+
+/* A valid live slot-range descriptor and exact nonzero cursor-frontier page
+ * identify the owner's most recent variable allocation. An exhausted active
+ * record has the zero frontier, which geometry never returns as a live payload
+ * page, so the frontier comparison is also the epoch signal. Misses leave the
+ * owner-local cursor unchanged. */
+static NALLOC_ALWAYS_INLINE bool
+nalloc_large_cursor_return(const nalloc_geometry_layout *layout,
+                           nalloc_large_active *active, nalloc_page_id page,
+                           nalloc_page_descriptor descriptor) {
+  const uint32_t page_count =
+      nalloc_page_descriptor_slot_range_slot_count(descriptor);
+  if (!nalloc_slab_cursor_restore_high(&active->cursor, page, page_count)) {
+    return false;
+  }
+  nalloc_slot_range_descriptor_retire(layout, page);
+  if (active->local_return_count != 0U) {
+    nalloc_large_coalesce_local_returns(layout, active);
+  }
+  return true;
+}
 
 /* Backing policy is a best-effort cold VM hint. It never changes allocation
  * geometry or the repeated active-container path. */
@@ -144,6 +161,16 @@ NALLOC_NOINLINE nalloc_large_result nalloc_large_allocate_transition(
     nalloc_large_active *active, size_t container_min_bytes,
     nalloc_large_backing_policy backing_policy, uint32_t page_count,
     size_t size, size_t alignment, uintptr_t *address);
+
+/* Cold fixed-slab backing from the same untyped 16-MiB containers. The
+ * returned range never crosses a geometry chunk. Its descriptor remains the
+ * allocation-form authority after the caller publishes the slab. */
+NALLOC_NOINLINE NALLOC_COLD nalloc_large_result nalloc_large_reserve_slab_pages(
+    const nalloc_large_runtime *runtime, nalloc_owner_token owner,
+    nalloc_large_active *active, uint16_t page_count, nalloc_page_id *first);
+NALLOC_NOINLINE NALLOC_COLD bool
+nalloc_large_return_slab_pages(const nalloc_large_runtime *runtime,
+                               nalloc_page_id first, uint16_t page_count);
 
 #if !defined(__cplusplus)
 static inline void nalloc_large_deallocate_described(
@@ -156,23 +183,18 @@ static inline void nalloc_large_deallocate_described(
   const nalloc_slab_head *const head = nalloc_slab_head_record(layout, control);
   const uint16_t start_slot = nalloc_geometry_page_in_chunk(page).value;
   if (nalloc_owner_token_equal(head->owner, current_owner)) {
-    if (!nalloc_slab_ref_is_exhausted(active->container)) {
-      const nalloc_page_id container = nalloc_slab_ref_page(active->container);
-      const uint32_t consumed_pages =
-          active->cursor.next_slot.value - container.value;
-      const uint32_t container_pages =
-          consumed_pages + active->cursor.available_slots;
-      const uint32_t page_count =
-          nalloc_page_descriptor_slot_range_slot_count(descriptor);
-      if (nalloc_slab_cursor_restore_last(&active->cursor, container,
-                                          container_pages, page, page_count)) {
-        --active->live_count;
-        nalloc_slot_range_descriptor_retire(layout, page);
-        return;
-      }
+    if (nalloc_large_cursor_return(layout, active, page, descriptor)) {
+      return;
     }
     nalloc_slab_return_local(nalloc_slab_local_record(layout, control),
                              start_slot);
+    if (!nalloc_slab_ref_is_exhausted(active->container)) {
+      const nalloc_page_id container = nalloc_slab_ref_page(active->container);
+      if (page.value - container.value < NALLOC_PAGE_CONTAINER_PAGES &&
+          active->local_return_count < NALLOC_PAGE_CONTAINER_PAGES) {
+        ++active->local_return_count;
+      }
+    }
     return;
   }
   nalloc_slab_return_remote_inline(nalloc_slab_remote_record(layout, control),

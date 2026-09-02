@@ -58,14 +58,15 @@ static bool nalloc_statistics_add_slab(
       nalloc_page_descriptor_slab_class(descriptor);
   const nalloc_size_class_record *const record =
       nalloc_size_class_try_record(size_class);
+  const uint16_t slab_pages = record == NULL ? 0U : record->slab_pages;
   nalloc_small_slab_snapshot snapshot;
   if (record == NULL ||
       nalloc_page_descriptor_slab_anchor(descriptor).value != local ||
       nalloc_small_slab_try_snapshot(runtime->small->layout, owner->arena.owner,
                                      anchor, &snapshot) !=
           NALLOC_SMALL_SLAB_PROBE_READY ||
-      !nalloc_statistics_span_matches(bitmap, descriptors, local,
-                                      record->slab_pages, descriptor) ||
+      !nalloc_statistics_span_matches(bitmap, descriptors, local, slab_pages,
+                                      descriptor) ||
       !nalloc_statistics_add(&statistics->small_slab_count, UINT64_C(1)) ||
       !nalloc_statistics_add(&statistics->small_live_objects, snapshot.live) ||
       !nalloc_statistics_add(&statistics->small_remote_pending_objects,
@@ -74,12 +75,12 @@ static bool nalloc_statistics_add_slab(
                                      snapshot.live,
                                      nalloc_size_class_size(record)) ||
       !nalloc_statistics_add(&statistics->described_payload_pages,
-                             record->slab_pages) ||
+                             slab_pages) ||
       !nalloc_statistics_add(&statistics->committed_payload_pages,
-                             record->slab_pages)) {
+                             slab_pages)) {
     return false;
   }
-  *page_count = record->slab_pages;
+  *page_count = slab_pages;
   return true;
 }
 
@@ -244,6 +245,17 @@ static bool nalloc_statistics_large_start_is_returned(
   return true;
 }
 
+static const nalloc_large_container_policy *
+nalloc_statistics_large_policy(const nalloc_allocation_runtime *runtime,
+                               nalloc_page_id container) {
+  const uintptr_t address =
+      runtime->large->layout->bases[NALLOC_GEOMETRY_REGION_LOCAL] +
+      (uintptr_t)(container.value + UINT32_C(2)) *
+          NALLOC_GEOMETRY_LOCAL_RECORD_BYTES;
+  // NOLINTNEXTLINE(performance-no-int-to-ptr)
+  return (const nalloc_large_container_policy *)address;
+}
+
 static bool nalloc_statistics_add_large_variable_owned(
     const nalloc_allocation_runtime *runtime,
     const nalloc_large_zone_snapshot *group, nalloc_page_id first,
@@ -263,15 +275,22 @@ static bool nalloc_statistics_add_large_variable_owned(
       first_segment.head->generation != marker_snapshot.generation) {
     return false;
   }
-  const uint32_t container_pages =
+  const uint32_t extent_pages =
       nalloc_large_zone_record_for(group->zone)->usable_pages;
-  if (marker.committed_pages != container_pages ||
+  const nalloc_large_container_policy *const policy =
+      nalloc_statistics_large_policy(runtime, first);
+  const uint32_t container_pages = policy->page_count;
+  if (policy->generation != marker_snapshot.generation ||
+      policy->shared > UINT8_C(1) || container_pages == 0U ||
+      container_pages > extent_pages ||
+      marker.committed_pages < container_pages ||
       container_pages >
           runtime->large->layout->geometry.page_count - first.value) {
     return false;
   }
 
   uint64_t live_pages = 0U;
+  uint64_t slab_pages = 0U;
   uint64_t live_runs = 0U;
   uint64_t described_pages = 0U;
   uint32_t offset = 0U;
@@ -290,8 +309,22 @@ static bool nalloc_statistics_add_large_variable_owned(
     const nalloc_page_descriptor raw =
         *(const nalloc_page_descriptor *)descriptor_address;
     // NOLINTEND(performance-no-int-to-ptr)
-    if (nalloc_page_descriptor_raw(raw) == NALLOC_PAGE_KIND_RETAINED) {
+    if (nalloc_page_descriptor_is_free(raw)) {
       ++offset;
+      continue;
+    }
+    if (nalloc_page_descriptor_kind(raw) == NALLOC_PAGE_KIND_SLAB) {
+      const nalloc_size_class_record *const record =
+          nalloc_size_class_try_record(nalloc_page_descriptor_slab_class(raw));
+      const uint32_t pages = record == NULL ? 0U : record->slab_pages;
+      if (record == NULL || pages > container_pages - offset ||
+          nalloc_page_descriptor_slab_anchor(raw).value !=
+              nalloc_geometry_page_in_chunk(page).value ||
+          !nalloc_statistics_add(&described_pages, pages) ||
+          !nalloc_statistics_add(&slab_pages, pages)) {
+        return false;
+      }
+      offset += pages;
       continue;
     }
     nalloc_page_descriptor descriptor;
@@ -331,9 +364,11 @@ static bool nalloc_statistics_add_large_variable_owned(
                              described_pages) ||
       !nalloc_statistics_add(&statistics->committed_payload_pages,
                              marker.committed_pages) ||
+      live_pages + slab_pages > marker.committed_pages ||
       !nalloc_statistics_add(&statistics->retained_payload_pages,
-                             (uint64_t)marker.committed_pages - live_pages) ||
-      (live_runs == 0U &&
+                             (uint64_t)marker.committed_pages - live_pages -
+                                 slab_pages) ||
+      (live_runs == 0U && slab_pages == 0U &&
        !nalloc_statistics_add(&statistics->retained_extents, UINT64_C(1)))) {
     return false;
   }

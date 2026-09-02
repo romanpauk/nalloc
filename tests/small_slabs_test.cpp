@@ -96,7 +96,7 @@ TEST(SmallSlabs, LayoutIsExactAndInitializationUsesInvalidIds) {
   for (const nalloc_page_id tail : slabs.reuse_tail) {
     EXPECT_FALSE(nalloc_page_id_is_valid(tail));
   }
-  EXPECT_EQ(slabs.reserved, 0U);
+  EXPECT_EQ(slabs.shared_slab_count, 0U);
   EXPECT_EQ(slabs.policy_word, 0U);
 }
 
@@ -235,9 +235,9 @@ TEST_F(SmallSlabsPlatform, PolicyWordAndReuseBoundsAreCanonical) {
   EXPECT_EQ(nalloc_small_slabs_reorder_mask(&slabs_), 1U);
   EXPECT_TRUE(nalloc_small_slabs_is_canonical(&slabs_, &layout_));
 
-  slabs_.reserved = 1U;
+  slabs_.shared_slab_count = layout_.geometry.page_count + 1U;
   EXPECT_FALSE(nalloc_small_slabs_is_canonical(&slabs_, &layout_));
-  slabs_.reserved = 0U;
+  slabs_.shared_slab_count = 0U;
   slabs_.policy_word |= UINT64_C(1) << 63U;
   EXPECT_FALSE(nalloc_small_slabs_is_canonical(&slabs_, &layout_));
   slabs_.policy_word = 0U;
@@ -1886,6 +1886,13 @@ TEST_F(SmallSlabsPlatform, EveryClassCanOwnOneSlab) {
                 &arena_, nalloc_test_chunk_claim_directory(),
                 nalloc_test_chunk_claim_groups(), group_count, &layout_,
                 backend_, 0U, 1U, group_count, &second_chunk)
+                .outcome,
+            NALLOC_PAGE_ARENA_OK);
+  nalloc_chunk_id third_chunk = nalloc_chunk_id_invalid();
+  ASSERT_EQ(nalloc_page_arena_acquire_chunk(
+                &arena_, nalloc_test_chunk_claim_directory(),
+                nalloc_test_chunk_claim_groups(), group_count, &layout_,
+                backend_, 0U, 1U, group_count, &third_chunk)
                 .outcome,
             NALLOC_PAGE_ARENA_OK);
   const nalloc_owner_token owner = nalloc_owner_token_make(owner_value);

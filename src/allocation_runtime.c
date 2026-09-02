@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "nalloc/internal/bitmap_plane.h"
 #include "nalloc/internal/large_partition.h"
 #include "nalloc/internal/metadata_plane.h"
 
@@ -35,11 +36,22 @@ _Static_assert(NALLOC_MEDIUM_CONTAINER_MIN_BYTES ==
 #define NALLOC_SMALL_TRANSITION_VARIABLE_CONTAINER_LIMIT                       \
   NALLOC_LARGE_CANDIDATE_SCAN_BUDGET
 #define NALLOC_SMALL_TRANSITION_VARIABLE_PAGE_LIMIT UINT32_C(4096)
+#define NALLOC_UPPER_SMALL_METADATA_ANCHORS                                    \
+  (NALLOC_PAGE_CONTAINER_PAGES / NALLOC_SIZE_CLASS_MAX_SLAB_PAGES)
+#define NALLOC_UPPER_SMALL_METADATA_BYTES                                      \
+  ((size_t)NALLOC_UPPER_SMALL_METADATA_ANCHORS * (size_t)UINT8_C(2) *          \
+   NALLOC_SIZE_CLASS_PAGE_BYTES)
 
 _Static_assert((size_t)NALLOC_SMALL_TRANSITION_VARIABLE_PAGE_LIMIT
                        *NALLOC_LARGE_ZONE_PAGE_BYTES ==
                    NALLOC_LARGE_CONTAINER_MIN_BYTES,
-               "one small transition may reclaim one default large container");
+               "one small epoch transition may reclaim one shared container");
+_Static_assert(NALLOC_PAGE_CONTAINER_PAGES % NALLOC_SIZE_CLASS_MAX_SLAB_PAGES ==
+                       0U &&
+                   NALLOC_UPPER_SMALL_METADATA_ANCHORS == UINT32_C(32),
+               "upper-small metadata primes 32 aligned slab anchors");
+_Static_assert(NALLOC_UPPER_SMALL_METADATA_BYTES == (size_t)UINT32_C(262144),
+               "upper-small metadata has a 256 KiB container ceiling");
 
 bool nalloc_allocation_runtime_is_canonical(
     const nalloc_allocation_runtime *runtime) {
@@ -143,23 +155,25 @@ static nalloc_allocation_result nalloc_allocation_allocate_large(
   return nalloc_allocation_pack(result.outcome, result.operation_status);
 }
 
+/* Shared containers may next serve fixed slots. Prime the independently
+ * guarded bitmap pages needed by the maximum small class while the container
+ * transition is already cold. Each page transaction owns its own failure;
+ * partial best-effort completion remains safe and useful. */
 static NALLOC_NOINLINE NALLOC_COLD void
-nalloc_allocation_reclaim_empty_small_chunks(
-    const nalloc_allocation_runtime *runtime, nalloc_thread *thread) {
-  if (nalloc_thread_retire_empty(runtime->small, thread).outcome !=
-      NALLOC_SMALL_OK) {
+nalloc_allocation_prime_upper_small_metadata(
+    const nalloc_allocation_runtime *runtime, const nalloc_thread *thread) {
+  if (nalloc_slab_ref_is_exhausted(thread->large_active.container)) {
     return;
   }
-  const nalloc_retention_policy policy = {
-      .retained_page_limit = 0U,
-      .maximum_pages_per_pass = NALLOC_RETENTION_OWNER_PAGE_CAPACITY,
-      .minimum_run_pages = NALLOC_CHUNK_PAGES,
-      .maximum_runs_per_pass = NALLOC_PAGE_ARENA_CHUNK_CAPACITY,
-      .reserved = 0U,
-  };
-  (void)nalloc_retention_reclaim_owner(&policy, &thread->domain.arena,
-                                       runtime->small->layout,
-                                       runtime->small->backend);
+  const nalloc_page_id container =
+      nalloc_slab_ref_page(thread->large_active.container);
+  for (uint32_t offset = 0U; offset < NALLOC_PAGE_CONTAINER_PAGES;
+       offset += NALLOC_SIZE_CLASS_MAX_SLAB_PAGES) {
+    nalloc_bitmap_plane_records records;
+    (void)nalloc_bitmap_plane_prepare(
+        runtime->small->layout, nalloc_page_id_make(container.value + offset),
+        thread->domain.arena.owner, runtime->small->backend, &records);
+  }
 }
 
 static NALLOC_NOINLINE NALLOC_COLD void
@@ -179,30 +193,37 @@ nalloc_allocation_allocate_transition(const nalloc_allocation_runtime *runtime,
                                       size_t size, size_t alignment,
                                       uintptr_t *address) {
   if (route.regime == NALLOC_ALLOCATION_SMALL) {
-    if (!nalloc_slab_ref_is_exhausted(thread->large_active.container) ||
-        !nalloc_slab_ref_is_exhausted(thread->large_active.candidate_head) ||
-        !nalloc_slab_ref_is_exhausted(thread->large_active.candidate_tail)) {
+    if (!nalloc_small_slabs_has_shared(&thread->small) &&
+        (!nalloc_slab_ref_is_exhausted(thread->large_active.container) ||
+         !nalloc_slab_ref_is_exhausted(thread->large_active.candidate_head) ||
+         !nalloc_slab_ref_is_exhausted(thread->large_active.candidate_tail))) {
       nalloc_allocation_reclaim_empty_variable_containers(runtime, thread);
     }
     const nalloc_small_result result = nalloc_small_allocate_class_transition(
         runtime->small, thread, route.size_class, address);
     return nalloc_allocation_pack(result.outcome, result.operation_status);
   }
+  if (nalloc_small_slabs_has_shared(&thread->small) &&
+      !nalloc_small_slabs_retire_empty_pass(
+          &thread->small, &thread->domain.arena, runtime->small->layout)) {
+    return nalloc_allocation_pack(NALLOC_SMALL_QUARANTINED, NALLOC_VM_OK);
+  }
   const bool first_container =
       nalloc_slab_ref_is_exhausted(thread->large_active.container) &&
       nalloc_slab_ref_is_exhausted(thread->large_active.candidate_head);
-  if (first_container && thread->domain.arena.chunk_count != 0U) {
-    nalloc_allocation_reclaim_empty_small_chunks(runtime, thread);
-  }
   const bool medium = route.regime == NALLOC_ALLOCATION_MEDIUM;
   const size_t container_min_bytes = medium ? NALLOC_MEDIUM_CONTAINER_MIN_BYTES
                                             : NALLOC_LARGE_CONTAINER_MIN_BYTES;
   const nalloc_large_backing_policy backing_policy =
       medium && first_container ? NALLOC_LARGE_BACKING_AVOID_HUGE
                                 : NALLOC_LARGE_BACKING_PREFER_HUGE;
-  return nalloc_allocation_allocate_large(runtime, thread, container_min_bytes,
-                                          backing_policy, route.page_count,
-                                          size, alignment, address);
+  const nalloc_allocation_result result = nalloc_allocation_allocate_large(
+      runtime, thread, container_min_bytes, backing_policy, route.page_count,
+      size, alignment, address);
+  if (medium && first_container && result.outcome == NALLOC_DISPATCH_OK) {
+    nalloc_allocation_prime_upper_small_metadata(runtime, thread);
+  }
+  return result;
 }
 
 static NALLOC_NOINLINE NALLOC_COLD nalloc_allocation_result
@@ -226,6 +247,22 @@ nalloc_allocation_allocate_slow(const nalloc_allocation_runtime *runtime,
   }
   return nalloc_allocation_allocate_transition(runtime, thread, route, size,
                                                alignment, address);
+}
+
+nalloc_allocation_result nalloc_allocation_allocate_small_exhausted(
+    const nalloc_allocation_runtime *runtime, nalloc_thread *thread,
+    nalloc_class_id size_class, uintptr_t *address) {
+  if (nalloc_node_maintenance_requested(runtime->small->maintenance)) {
+    (void)nalloc_allocation_owner_maintenance(runtime, thread, NULL);
+    const nalloc_small_result allocated =
+        nalloc_small_allocate_class_transition(runtime->small, thread,
+                                               size_class, address);
+    return nalloc_allocation_pack(allocated.outcome,
+                                  allocated.operation_status);
+  }
+  const nalloc_small_result allocated = nalloc_small_allocate_class_exhausted(
+      runtime->small, thread, size_class, address);
+  return nalloc_allocation_pack(allocated.outcome, allocated.operation_status);
 }
 
 /* Runtime allocation parameters deliberately retain the public size/alignment

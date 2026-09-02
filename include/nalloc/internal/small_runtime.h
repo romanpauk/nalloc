@@ -136,6 +136,11 @@ nalloc_small_allocate_class(nalloc_thread *thread,
 NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_class_transition(
     const nalloc_small_runtime *runtime, nalloc_thread *thread,
     nalloc_class_id size_class, uintptr_t *address);
+/* Bitmap exhaustion was established by the caller. This enters refill at the
+ * next reusable slab while retaining the ordinary remote-drain fallback. */
+NALLOC_NOINLINE nalloc_small_result nalloc_small_allocate_class_exhausted(
+    const nalloc_small_runtime *runtime, nalloc_thread *thread,
+    nalloc_class_id size_class, uintptr_t *address);
 
 /* Valid live same-owner slab pointer contract. All routing and bookkeeping
  * remain in external metadata; no payload byte is accessed. */

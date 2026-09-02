@@ -44,6 +44,21 @@ nalloc_slab_cursor_take(nalloc_slab_cursor *cursor, uint32_t slot_count,
   return true;
 }
 
+/* High-to-low specialization. Preparation stores the exclusive upper bound
+ * in next_slot and proves that subtracting any accepted slot_count is safe. */
+static NALLOC_ALWAYS_INLINE bool
+nalloc_slab_cursor_take_high(nalloc_slab_cursor *cursor, uint32_t slot_count,
+                             nalloc_page_id *first_slot) {
+  const uint32_t available = cursor->available_slots;
+  if (!NALLOC_LIKELY(slot_count <= available)) {
+    return false;
+  }
+  cursor->next_slot.value -= slot_count;
+  cursor->available_slots = available - slot_count;
+  *first_slot = cursor->next_slot;
+  return true;
+}
+
 /* A valid owner-local allocation may restore the cursor when it is exactly the
  * most recently consumed slot range from this slab. */
 static NALLOC_ALWAYS_INLINE bool nalloc_slab_cursor_restore_last(
@@ -56,6 +71,20 @@ static NALLOC_ALWAYS_INLINE bool nalloc_slab_cursor_restore_last(
     return false;
   }
   cursor->next_slot = first_slot;
+  cursor->available_slots += slot_count;
+  return true;
+}
+
+/* Valid-live-pointer routing proves that this range was consumed by the
+ * cursor and that restoring its compact page count cannot overflow. */
+static NALLOC_ALWAYS_INLINE bool
+nalloc_slab_cursor_restore_high(nalloc_slab_cursor *cursor,
+                                nalloc_page_id first_slot,
+                                uint32_t slot_count) {
+  if (!NALLOC_LIKELY(first_slot.value == cursor->next_slot.value)) {
+    return false;
+  }
+  cursor->next_slot.value += slot_count;
   cursor->available_slots += slot_count;
   return true;
 }

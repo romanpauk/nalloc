@@ -37,7 +37,8 @@ void expect_thread_equal(const nalloc_thread &actual,
             expected.large_active.candidate_head.value);
   EXPECT_EQ(actual.large_active.candidate_tail.value,
             expected.large_active.candidate_tail.value);
-  EXPECT_EQ(actual.large_active.live_count, expected.large_active.live_count);
+  EXPECT_EQ(actual.large_active.local_return_count,
+            expected.large_active.local_return_count);
 
   const nalloc_page_arena &actual_arena = actual.domain.arena;
   const nalloc_page_arena &expected_arena = expected.domain.arena;
@@ -76,7 +77,9 @@ protected:
             backend_, &layout_,
             {0U, runtime_group_count, runtime_first_slot, runtime_slot_count},
             &pool_)
-            .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY) {
+                .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY ||
+        nalloc_large_pool_bootstrap(backend_, &layout_, &large_pool_).outcome !=
+            NALLOC_LARGE_POOL_BOOTSTRAP_READY) {
       return;
     }
     for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
@@ -90,8 +93,9 @@ protected:
     if (!nalloc_node_pool_resolve(&pool_, &layout_, &node)) {
       return;
     }
+    large_ = {&layout_, &large_pool_, backend_};
     runtime_ = {
-        &layout_, &pool_, node.maintenance, backend_, density_.data(), nullptr,
+        &layout_, &pool_, node.maintenance, backend_, density_.data(), &large_,
         2U,       0U};
     ready_ = nalloc_thread_initialize(&thread_) &&
              nalloc_small_runtime_is_canonical(&runtime_);
@@ -101,6 +105,10 @@ protected:
     if (ready_ && thread_.state == NALLOC_THREAD_REGISTERED) {
       EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome,
                 NALLOC_SMALL_OK);
+    }
+    if (nalloc_large_pool_has_reservation(&large_pool_)) {
+      EXPECT_EQ(nalloc_large_pool_release(backend_, &large_pool_),
+                NALLOC_VM_OK);
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
       EXPECT_EQ(nalloc_node_pool_release(backend_, &pool_), NALLOC_VM_OK);
@@ -134,9 +142,11 @@ protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool pool_{};
+  nalloc_large_pool large_pool_{};
   std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
       density_{};
   nalloc_small_runtime runtime_{};
+  nalloc_large_runtime large_{};
   nalloc_thread thread_{};
   bool ready_{};
 };
@@ -165,7 +175,7 @@ TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread.large_active.candidate_head));
   EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread.large_active.candidate_tail));
   EXPECT_EQ(thread.large_active.cursor.available_slots, 0U);
-  EXPECT_EQ(thread.large_active.live_count, 0U);
+  EXPECT_EQ(thread.large_active.local_return_count, 0U);
 }
 
 TEST_F(SmallRuntimePlatform,
@@ -177,7 +187,8 @@ TEST_F(SmallRuntimePlatform,
   const std::uintptr_t address = allocate(64U);
   ASSERT_NE(address, 0U);
   EXPECT_EQ(address % 64U, 0U);
-  EXPECT_EQ(thread_.domain.arena.chunk_count, 1U);
+  EXPECT_EQ(thread_.domain.arena.chunk_count, 0U);
+  EXPECT_FALSE(nalloc_slab_ref_is_exhausted(thread_.large_active.container));
   // Test code acts as the user and verifies allocator free leaves payload
   // untouched.
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
@@ -476,6 +487,33 @@ TEST_F(SmallRuntimePlatform, ClosePreflightPreservesLiveState) {
   EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 
+TEST_F(SmallRuntimePlatform, CloseCheckPreservesQueuedLiveSlabs) {
+  require_runtime();
+  const nalloc_class_id size_class =
+      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - 1U);
+  const nalloc_size_class_record *const record =
+      nalloc_size_class_record_for(size_class);
+  const std::size_t slot_count = nalloc_size_class_slot_count(record);
+  std::vector<std::uintptr_t> objects;
+  objects.reserve(slot_count + 1U);
+  for (std::size_t index = 0U; index <= slot_count; ++index) {
+    objects.push_back(allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT));
+    ASSERT_NE(objects.back(), 0U);
+  }
+  ASSERT_FALSE(
+      nalloc_small_slabs_reuse_queue_is_empty(&thread_.small, size_class));
+  const nalloc_thread before = thread_;
+
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome,
+            NALLOC_SMALL_NOT_EMPTY);
+  expect_thread_equal(thread_, before);
+
+  for (const std::uintptr_t address : objects) {
+    nalloc_small_deallocate(&thread_, &layout_, address);
+  }
+  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
+}
+
 TEST_F(SmallRuntimePlatform, CloseQuarantinesWrongOwnerSlabDescriptor) {
   require_runtime();
   const std::uintptr_t address = allocate(64U);
@@ -515,85 +553,6 @@ TEST_F(SmallRuntimePlatform, CloseQuarantinesWrongOwnerSlabDescriptor) {
     descriptor[page_index] = saved;
   }
   nalloc_small_deallocate(&thread_, &layout_, address);
-  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
-}
-
-TEST_F(SmallRuntimePlatform, LargestClassAutomaticallyGrowsPastOneChunk) {
-  require_runtime();
-  std::vector<std::uintptr_t> objects;
-  objects.reserve(65U);
-  for (std::size_t index = 0U; index < 65U; ++index) {
-    objects.push_back(allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT));
-  }
-  EXPECT_EQ(thread_.domain.arena.chunk_count, 2U);
-  for (const std::uintptr_t address : objects) {
-    nalloc_small_deallocate(&thread_, &layout_, address);
-  }
-  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
-}
-
-TEST_F(SmallRuntimePlatform,
-       HardCapacitySweepFindsAnOlderRemoteReturnBeforeFailure) {
-  require_runtime();
-  nalloc_thread peer{};
-  ASSERT_TRUE(nalloc_thread_initialize(&peer));
-  ASSERT_EQ(nalloc_thread_register(&runtime_, 1U, &peer).outcome,
-            NALLOC_SMALL_OK);
-
-  const nalloc_size_class_record *const record = nalloc_size_class_record_for(
-      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - 1U));
-  const std::size_t object_count =
-      static_cast<std::size_t>(NALLOC_PAGE_ARENA_CHUNK_CAPACITY) *
-      NALLOC_CHUNK_PAGES / record->slab_pages *
-      nalloc_size_class_slot_count(record);
-  std::vector<std::uintptr_t> objects;
-  objects.reserve(object_count);
-  for (std::size_t index = 0U; index < object_count; ++index) {
-    const std::uintptr_t address = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
-    ASSERT_NE(address, 0U);
-    objects.push_back(address);
-  }
-  ASSERT_EQ(thread_.domain.arena.chunk_count, NALLOC_PAGE_ARENA_CHUNK_CAPACITY);
-
-  const std::uintptr_t oldest = objects.front();
-  nalloc_small_deallocate_routed(&peer, &layout_, oldest);
-  const std::uintptr_t reused = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
-  EXPECT_EQ(reused, oldest);
-
-  objects.front() = reused;
-  for (const std::uintptr_t address : objects) {
-    nalloc_small_deallocate(&thread_, &layout_, address);
-  }
-  EXPECT_EQ(nalloc_thread_close(&runtime_, &peer).outcome, NALLOC_SMALL_OK);
-  EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
-}
-
-TEST_F(SmallRuntimePlatform,
-       FullArenaRecyclesEmptySlabsBeforeCrossClassGrowth) {
-  require_runtime();
-  const nalloc_class_id largest =
-      nalloc_class_id_make(NALLOC_SIZE_CLASS_COUNT - 1U);
-  const nalloc_size_class_record *const record =
-      nalloc_size_class_record_for(largest);
-  const std::size_t object_count =
-      static_cast<std::size_t>(NALLOC_PAGE_ARENA_CHUNK_CAPACITY) *
-      NALLOC_CHUNK_PAGES / record->slab_pages *
-      nalloc_size_class_slot_count(record);
-  std::vector<std::uintptr_t> objects;
-  objects.reserve(object_count);
-  for (std::size_t index = 0U; index < object_count; ++index) {
-    objects.push_back(allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT));
-  }
-  ASSERT_EQ(thread_.domain.arena.chunk_count, NALLOC_PAGE_ARENA_CHUNK_CAPACITY);
-  for (const std::uintptr_t address : objects) {
-    nalloc_small_deallocate(&thread_, &layout_, address);
-  }
-
-  const std::uintptr_t recycled = allocate(64U);
-  ASSERT_NE(recycled, 0U);
-  EXPECT_EQ(thread_.domain.arena.chunk_count, NALLOC_PAGE_ARENA_CHUNK_CAPACITY);
-
-  nalloc_small_deallocate(&thread_, &layout_, recycled);
   EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome, NALLOC_SMALL_OK);
 }
 

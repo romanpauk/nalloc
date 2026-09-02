@@ -1,503 +1,226 @@
-# Large page-slot runtime
+# Variable page-range runtime
 
-Date: 2026-08-29
+Date: 2026-09-01
 
-Status: production variable-slot container path shared by medium and large
-policy routes; former ordinary-chunk medium, fixed-slot large, and direct
-one-allocation extent paths removed; bounded FIFO reuse search and returned-
-range reuse are active
+Status: production path shared by medium and large policy routes; 16-MiB page
+containers also supply fixed-slot small slabs
 
-## Boundary and owner
+## Boundary and representation
 
-`nalloc_large_runtime` is a 24-byte read-only composer over fixed geometry, the
-lock-free large backing pool, and the VM backend. It does not own request policy
-or thread state. `nalloc_large_active` is the sole hot non-small allocation
-state and is exactly 24 bytes:
+`nalloc_large_runtime` is a 24-byte read-only composition of geometry, the
+lock-free generated-zone pool, and the VM backend. `nalloc_large_active` is the
+sole per-owner non-small allocation state and remains 24 bytes:
 
 ```text
-active slab cursor       8 bytes  next page ID + remaining pages
-active container ref      4 bytes  biased page ID; zero means exhausted
-candidate head ref        4 bytes  owner-only inactive-container chain
-candidate tail ref        4 bytes  O(1) FIFO append; zero means empty
-live-start count          4 bytes  owner estimate until the next drain
+page cursor              8 bytes  next page ID + available pages
+container reference      4 bytes  biased page ID; zero means none
+candidate head           4 bytes  owner-only FIFO
+candidate tail           4 bytes  O(1) append
+local return count        4 bytes  bounded adjacent-coalesce trigger
 ```
 
-The registered thread exclusively mutates this record. A zeroed record is a
-valid exhausted epoch, so first use and ordinary exhaustion fail the same
-active attempt and enter the same out-of-line transition.
+The registered owner is the only writer. A zero-filled record is a valid
+exhausted state, so first use and ordinary exhaustion enter the same out-of-line
+transition. The record adds no atomics or global access to a cursor hit.
 
-Generated large zones are not allocation size classes. They are a cold,
-lock-free source of aligned backing containers. The transition receives a
-policy target and asks for `max(request, target)`: 2 MiB by default for a
-medium-route exhaustion and 16 MiB for a large-route exhaustion. The request
-itself consumes only its exact page-rounded slot range.
+Requests through 16 MiB use an untyped 16-MiB shared container. Requests above
+16 MiB through the current 1-GiB descriptor ceiling use one generated-zone
+claim as a dedicated variable allocation. Only the exact requested prefix of a
+dedicated claim is committed. Its unused virtual suffix is not a second page
+allocator.
 
-The former fixed-slot per-zone TLS table, kind-2 fixed large descriptor
-route, and direct `LARGE` lifecycle are not production fallbacks. Their
-runtime APIs, dispatch branches, tests, and benchmark were removed together.
-The retained large-head/zone/pool mechanisms now describe and claim backing
-containers only.
+## Payload and external metadata
 
-## Payload and shadow layout
+Payload mappings contain only user bytes. No header, link, size, owner, bitmap,
+or free-list node is stored in payload, including after free.
 
-Payload containers contain only user bytes. No header, link, bitmap, requested
-size, owner pointer, or free-list node is stored in a payload page.
+Each variable allocation publishes one eight-byte `SLOT_RANGE` descriptor at
+its first page. It stores the exact page count and requested byte size. Interior
+pages remain `RETAINED`, so exact-base validation and usable-size lookup require
+only shadow arithmetic and never inspect payload.
 
-Each live allocation has one eight-byte `SLOT_RANGE` descriptor at its start
-page in the dense descriptor shadow. It stores:
+A 16-MiB shared container is eight 2-MiB geometry chunks or 4,096 native pages.
+The existing external 128-byte chunk bitmap supplies one exact availability bit
+per page. The eight records therefore cost 1,024 logical metadata bytes per
+container, or 0.0061% of governed payload, and introduce no new metadata plane.
 
-```text
-kind                       4 bits
-page_count - 1            20 bits  1..262144 pages
-requested_size - 1        32 bits  1..2^32 bytes
-committed/zero flags       2 bits
-reserved                   6 bits
-```
+Every 2-MiB segment also has the existing immutable head, owner-local returned-
+start bitmap, and isolated atomic remote-return bitmap. A returned start is
+expanded through its `SLOT_RANGE` descriptor during owner drain, after which
+the complete exact range is returned to the page bitmap. There is no bounded
+free-range cache, live counter, overflow state, or repair scan.
 
-Interior pages remain `RETAINED`; exact-base lookup therefore rejects
-interior pointers without a payload access. Pointer-to-descriptor lookup is
-fixed-geometry arithmetic.
-
-A container is divided into at most 512 geometry segments of at most 512
-native pages each. Every segment uses the reusable slab shadow planes:
-
-```text
-immutable segment head    32 bytes  owner, generation, slot/page count
-owner-local returns       64 bytes  512 returned-start bits
-shared remote returns     64 bytes  512 atomic returned-start bits
-```
-
-Only allocation start pages are returned. An allocation may cross segment boundaries;
-its start segment owns its return bit and its start descriptor supplies the
-complete length. One owner-only 64-byte container-policy record holds the live
-estimate, generation, candidate link, six eight-byte coalesced free ranges,
-and a bounded-overflow flag. It lives at a separate local-shadow record that
-remote writers cannot select. The cache repurposes existing padding, so the
-record and allocator-wide metadata commitment do not grow.
-
-At 4-KiB pages, the segment state is 160 bytes per 2 MiB, about 0.0076%, in
-addition to the geometry-wide eight-byte page descriptor cost of about 0.195%.
-At the 1-GiB ceiling there are at most 512 segment records, or 80 KiB, plus one
-64-byte policy record and the existing large head. Payload decommit cannot
-remove any of this metadata.
+The 64-byte owner-only container policy line now contains only the FIFO link,
+governed page count, generation, and shared/dedicated flags. Its remaining bytes
+stay reserved. Remote writers never select or modify this line.
 
 ## Prepare, consume, transition
 
-The mechanism is the same slot-range consumer used by medium allocation:
-preparation publishes a bounded `(next_slot, available_slots)` cursor; the
-owner repeatedly consumes exact page-slot ranges; insufficient capacity is the
-only normal transition signal.
-
-The normal large allocation path is:
+The repeated page allocation path is:
 
 ```text
-load biased active-container ref
-derive current page address
-if over-aligned, compute skipped whole pages
-if any pages would be skipped, transition
-compare requested pages with remaining
-advance next page and remaining
-increment owner-local live estimate
-store one SLOT_RANGE start descriptor
-reconstruct payload address
-return
+load biased container reference
+derive next page address
+check alignment adjustment and available pages
+advance the owner cursor
+publish one external start descriptor
+return the address
 ```
 
-For ordinary page alignment the adjustment is zero. An over-aligned request
-hits only when the cursor is already aligned; otherwise the transition caches
-the complete old cursor, retains the prefix, and publishes an aligned cursor.
-No page is silently skipped. A hit performs no atomic operation, lock, global
-mutation, search, VM operation, structural validation, or payload access.
-Per-request size classification and the one descriptor store remain necessary
-allocation work; already active geometry and ownership are not revalidated.
+Normal page alignment has zero adjustment. A hit performs no lock, atomic,
+global mutation, search, structural validation, VM operation, or payload
+access. It consumes state whose geometry and ownership were established by the
+transition.
 
-A same-owner free compares the exact described allocation end with the already
-active cursor. If it is the most recent allocation, the owner rewinds the
-cursor, restores its exact page count, decrements the owner-local live estimate,
-and retires the external start descriptor. This is constant-time stack reuse;
-the next allocation consumes already active data without a refill or bitmap
-repair. It adds no shared access to allocation and no atomic, lock, OS call, or
-payload access to free.
+A same-owner LIFO free rewinds the cursor when the allocation starts at its
+exact frontier, retires the external descriptor, and performs no atomic or
+payload access. The registered preload route loads the descriptor once and
+passes it directly to this operation; it does not reload or reclassify it in a
+general deallocator. The exact nonzero frontier is also the current-container
+epoch proof: a zero/exhausted record cannot equal a live payload page, so no
+separate container-state load is required. Other same-owner returns set one
+ordinary owner-local start bit. A later frontier rewind coalesces at most 16
+adjacent descriptor-defined local returns. A remote return performs one release
+OR in the isolated remote line. Neither form interrupts a still-usable cursor.
 
-Older local and all remote returns deliberately do not refill holes in the
-active cursor. The owner continues consuming already validated tail space until
-it no longer fits the next request. The transition then turns returned exact
-ranges into another bounded cursor epoch. This preserves the repository-wide
-rule that active data is consumed without checking repair state after every
-operation.
+On exhaustion the noinline transition:
 
-On exhaustion, the noinline transition:
+1. validates the current container and FIFO tail;
+2. returns an unused shared-cursor suffix to the exact page maps;
+3. appends the current container to the FIFO;
+4. removes and inspects at most four candidates from the FIFO head;
+5. acquire-drains their remote start bitmaps and validates returned external
+   descriptors;
+6. retires returned descriptors and returns their exact page ranges;
+7. reserves a fitting page range and installs the next cursor, or appends the
+   miss at the FIFO tail; and
+8. claims and publishes another generated container only after the bounded
+   reuse search fails.
 
-1. deactivates the current container into its owner-only policy record and
-   appends it to the owner reuse queue;
-2. removes and inspects at most four inactive containers from the queue head;
-3. validates and acquire-reads each candidate's `OWNED` marker once;
-4. derives segment records by fixed arithmetic, validates their immutable
-   owner/generation/shape, and acquire-drains remote-return state;
-5. derives returned start descriptors by fixed arithmetic, validates their
-   canonical slot-range shape, preflights each exact range against the complete
-   bounded cache, then coalesces it and retires its descriptor; an invalid
-   overlap cannot partially mutate the range cache;
-6. resets a container to one full free range when its live count reaches zero;
-7. best-fit selects one of at most six fitting free ranges, preserves any
-   alignment prefix, and installs the aligned suffix as the next active cursor,
-   or prepares another backing container; and
-8. appends inspected misses to the queue tail so later bounded searches begin
-   with older uninspected containers; and
-9. consumes the triggering request before publishing the new active epoch.
+For a shared container, normal policy reserves a 512-page (2-MiB) batch when
+possible and falls back to the exact request if fragmentation prevents that
+batch. Search spans at most eight chunk records and 64 bitmap words. Variable
+ranges prefer high page IDs. Fixed-slot slabs use the same page maps but prefer
+low page IDs and never cross a 2-MiB chunk boundary. These directions preserve
+one contiguous middle interval and reduce interference while allocations of
+both forms coexist.
 
-The marker acquire is the active mapping boundary. Marker publication occurs
-only after every governed segment and descriptor metadata page is committed and
-initialized, and retirement removes selectable references before those records
-can be restored or decommitted. Consequently rollover does not repeat
-commitment-tree validation for every segment or returned start. This is not a
-second mapping implementation: validated external callers prove the same geometry
-locations through the validated metadata boundary, while the marker-active
-traversal uses the sole direct arithmetic primitive directly. Corrupt owner,
-generation, slot count, bitmap shape, or descriptor state still quarantines the
-container.
+The candidate scan is bounded at four containers. Deactivation and misses
+append in O(1), so a wide batch does not repeatedly put the newest full
+container ahead of older candidates. A candidate remains owner-local for most
+of its lifetime; no paused owner can block another thread's progress.
 
-Returned holes never interrupt active tail consumption. At transition, however,
-reusing a best-fit hole is preferable to opening another physical container:
-it reduces committed/metadata working-set spread while leaving the subsequent
-consume epoch just as simple. The cache coalesces adjacency and retains at most
-six ranges. If a seventh disjoint range arrives, it records overflow and keeps
-the six largest ranges; an omitted range remains logically retained and is
-recovered when the container becomes empty. This is bounded prospective page
-density, not complete best-fit extent management.
+## Container transaction
 
-The candidate scan ceiling remains four. Head and tail references make the
-complete owner-local chain a FIFO queue: deactivation and miss requeue are
-O(1), and each transition still inspects at most four containers. The tail
-record must be linked and terminal before append; this is preflighted before
-the current cursor suffix or any queue link is mutated. A sparse container with
-no fitting cached range is still drain-only for that request.
+One activation transaction owns claim, metadata preparation, VM accessibility,
+publication, and rollback:
 
-## Container preparation transaction
+1. map `max(request, policy target, 16 MiB)` to a generated zone;
+2. atomically claim one complete extent;
+3. prepare the external large head and descriptor metadata;
+4. begin a new head generation;
+5. commit/protect the governed payload mapping without touching it;
+6. apply best-effort huge-page advice selected by cold policy;
+7. publish the governed descriptor span as `RETAINED`;
+8. initialize the exact page maps for a shared container;
+9. publish every segment head/local/remote record;
+10. initialize the owner-only policy line; and
+11. release-publish `OWNED(owner, control, zone)` before the TLS reference.
 
-One transaction owns claim, metadata preparation, VM commitment, publication,
-and rollback:
+On Linux, making the complete 16-MiB mapping accessible does not instantiate
+payload pages; application first touch determines residency and NUMA placement.
+On Windows, the current backend incurs complete-container commit charge. A
+future incremental-commit policy must therefore preserve the same publication
+and rollback ownership rather than silently changing this transaction.
 
-1. map the target container size/alignment to a generated zone;
-2. atomically claim one complete zone extent;
-3. prepare the external large head and every descriptor metadata page;
-4. begin the large-head activation generation;
-5. validate retained descriptor state;
-6. commit only a missing inaccessible payload suffix;
-7. optionally advise complete huge-page-aligned interior ranges when the
-   caller's cold density policy requests it;
-8. mark the full container descriptor range `RETAINED`;
-9. prepare and publish every segment head/local/remote record;
-10. initialize the owner-only container policy; and
-11. release-publish one `OWNED(owner, first_segment, zone)` marker before
-    publishing the TLS active range.
+Failure before publication releases only resources acquired by this
+transaction. An uncertain partial publication, commit failure whose cleanup
+cannot be proved, or failed claim release quarantines the exact extent. The
+caller output is unchanged until the triggering allocation is fully published.
 
-VM commit changes accessibility but does not touch payload bytes, so application
-first touch continues to determine residency and NUMA placement. Huge-page
-advice is opportunistic: inability to advise does not fail allocation and no
-huge-page assumption enters pointer arithmetic. The mechanism receives one
-cold backing policy: default, prefer huge pages, or avoid huge pages. It does
-not embed a density threshold or platform rule.
+## Free ordering and remote drain
 
-The current medium policy uses one 2-MiB container geometry throughout. A
-fresh owner with no variable container gives its first container best-effort
-avoid-huge advice before payload first touch; later medium containers receive
-prefer-huge advice. This keeps a lone medium allocation base-page-dense while
-creating an explicit sparse VMA boundary before later dense containers are
-committed. Large-route containers retain immediate prefer-huge advice. This
-adds no state: the existing zero/exhausted active-container reference is the
-first-container signal. Reusing a previously advised retained container
-preserves its physical preference fact.
+The owner-local return uses ordinary stores. The owner alone consumes that
+state, so no ordering stronger than program order is needed. A remote writer
+performs one release OR after the application handoff. Owner drain uses acquire
+exchange; a racing return is either in the detached word or remains published
+for the next drain. Descriptor retirement and exact page return occur only
+after the corresponding bit was detached. The remote writer never changes the
+owner cursor, page maps, FIFO, or payload.
 
-Failure before marker publication releases only the claim and state known to
-belong to that transaction. An uncertain commit, partial metadata publication,
-failed terminal head transition, or failed claim release quarantines the exact
-container and keeps it unavailable. The caller's output is unchanged until the
-triggering allocation has been published successfully. Decommit is not used as
-fallible rollback.
+Before ownership transfer or container retirement, every segment is drained.
+The exact page maps must then prove all governed pages available. The owner
+removes the container from TLS/FIFO selection before restoring segment records
+or releasing the generated-zone claim. Abandoned-owner reconciliation follows
+the published head markers rather than reconstructing ownership from payload.
 
-## Free and memory ordering
+## Small-slab composition
 
-Same-owner free performs deterministic pointer-to-descriptor routing. An exact
-most-recent match rewinds only the owner's active cursor/live count and stores
-`RETAINED` to the external start descriptor. Otherwise it performs one ordinary
-OR in the owner-local returned-start line; that fallback does not decrement the
-live estimate because the later drain owns reconciliation.
+Small refill calls the same provider for at most 128 pages. The provider keeps a
+selected container current across repeated slab refills, reserves a low-address
+range contained in one geometry chunk, and returns only a compact page ID. The
+slab transaction then prepares its existing external bitmap and descriptors.
+An empty slab retires those descriptors before returning the exact page range.
 
-Cross-owner free performs one atomic `fetch_or(release)` in the isolated remote
-line. It modifies neither the owner's TLS state nor the owner-local return line.
-It performs no payload access, lock, OS operation, candidate-list mutation, or
-large-pool mutation.
+The public allocation runtime no longer obtains ordinary small chunks. The
+ordinary page-arena mechanisms remain standalone reference/test components and
+are not a production fallback.
 
-The owner inspects each remote word with a relaxed atomic load. Zero is only an
-advisory skip: a racing or not-yet-observed release OR remains authoritative for
-the next drain, while the unchanged live estimate prevents false retirement. A
-nonzero word is detached with `exchange(0, acquire)`. Atomic modification order
-places a racing release OR either in the detached word or in the next drain, so
-a valid return cannot be lost. The acquire observes descriptor publication and
-pointer-handoff effects sequenced before the release. The container marker's
-acquire read separately synchronizes with its release publication and
-establishes accessibility of the immutable segment and descriptor records used
-by rollover. No sequentially consistent operation is used.
+## Density, huge pages, and RSS
 
-Validated free additionally proves fixed-geometry bounds, exact page base,
-canonical slot-range descriptor, large-partition membership, segment generation,
-start-slot bounds, and that the selected return bit was previously clear.
-Unvalidated free relies on the live-pointer C allocation contract and consumes
-the already published route.
+Logical free and physical discard remain separate. Shared containers allow
+small and variable forms to reuse the same exact capacity, but normal free does
+not call the OS. Opposite-end placement is the selected default because both
+same-direction experiments grew the alternating workload from about 84.8 MiB
+to about 117 MiB RSS. A direct-current refill experiment reached about 154 MiB
+and was rejected.
 
-## Close, abandonment, and retirement
+The selected policy's final nine-repetition touched alternating workload has a
+72,244-KiB median timed RSS with zero timed faults after warmup for a 64-MiB
+live peak. Pressure-driven discard is a separate policy and may trade retained
+high-water-mark payload for later faults; it must not add work to the normal
+allocation or free paths.
 
-Before normal close or thread abandonment clears TLS, the live owner deactivates
-its current container by appending it to its complete owner-local FIFO reuse
-queue. A structural preflight then checks at most
-`NALLOC_LARGE_CONTAINER_CHAIN_CAPACITY` links (386,560 at the G16 pool ceiling),
-including exact owner/generation markers, linked state, live-count bounds, and
-the free-range cache. The owner walks only that chain, acquire-drains each
-container, keeps live containers linked, and retires empty containers. This
-same path is used at requested maintenance safe points; it never reconstructs a
-live owner by scanning the shared extent pool.
+The first medium-origin container requests `MADV_NOHUGEPAGE` where supported;
+subsequent dense containers and large-origin containers request huge-page
+preference. Advice is best effort and never changes arithmetic or correctness.
 
-An abandoned-owner reaper has no trusted owner-local head, so its separate
-recovery resolver scans the bounded large partition once for the immutable
-owner token. It clears stale local links, drains each matching `OWNED` marker,
-retires empty containers, and reports whether live ranges remain. Only this
-abandoned recovery path pays the global pool scan. Across live owners, work is
-proportional to the sum of their chain lengths rather than owners multiplied by
-shared extent capacity.
+## Ceilings and footprint
 
-An empty container is retired in this order:
+- shared container: 4,096 pages, eight chunks, 16 MiB at 4 KiB/page;
+- page search: at most 64 bitmap words;
+- slab reservation: at most 128 pages and one chunk;
+- candidate search: four containers per transition;
+- dedicated descriptor: at most 262,144 pages and 2^32 requested bytes;
+- request support: 1 GiB;
+- owner state: 24 bytes;
+- container policy: one existing 64-byte owner-only line;
+- new persistent metadata: zero reserved bytes and 1,024 logical existing
+  bitmap bytes per shared container.
 
-1. transition the marker from `OWNED` to `RETIRING`;
-2. prove every local/remote return lane empty and remove every segment head;
-3. preserve committed/huge-page physical facts in the large head;
-4. finish the head as `AVAILABLE`;
-5. atomically release the backing extent claim; and
-6. clear the owner-only policy record.
+The production DSO uses 1,432 bytes of TLS: the 448-byte registered owner,
+40 lazily bound small-class cursors, and one recent small-return lane. The
+variable runtime itself remains the same 24-byte member of the registered owner
+and adds no prepared lane. BSS remains 1,224 bytes.
 
-No allocator transition waits for or polls a paused owner. A racing remote free
-is either observed by the current drain or leaves a bit that prevents a false
-empty proof on the next lifecycle pass.
+## Evidence and remaining work
 
-## Mechanism versus policy
+GoogleTests cover exact bitmap modeling, chunk boundaries, alignment,
+duplicate return, local/remote return, payload protection, cross-form reuse,
+abandonment, candidate FIFO behavior, and empty retirement. Google Benchmarks
+cover page reservation/return, variable cursor hits/transitions, and shared
+small refill. The process-isolated preload workload records time, current/peak
+RSS, faults, and competitor results.
 
-Stable mechanisms:
+The focused exact-frontier test proves an older allocation cannot rewind the
+cursor while newest-to-oldest returns can. In the final GCC/AArch64 Release
+comparison, nine 50-million-pair 128-KiB batch-one samples give nalloc a
+5.755-ns median versus TCMalloc's 5.952 ns and the system allocator's 12.062 ns.
+The final DSO has 84,172 bytes of `.text`; deleting the redundant epoch check
+removed 96 bytes from the immediately preceding build. The raw comparison is
+[`2026-09-02-variable-frontier-final-wsl2-aarch64.txt`](../../benchmark-results/2026-09-02-variable-frontier-final-wsl2-aarch64.txt).
 
-- generated-zone extent claim/release;
-- retained-prefix VM preparation;
-- slot-range cursor and exact slot-range descriptor;
-- bounded owner-local free-range coalescing and cursor publication;
-- fixed-geometry segment routing;
-- slab local/remote returned-start bitmaps;
-- large-head marker publication;
-- owner reconciliation and empty retirement.
-
-Replaceable policy:
-
-- per-policy container target (2 MiB medium, 16 MiB large by default);
-- candidate scan budget of four;
-- free-range selection score and bounded-overflow retention preference;
-- empty-container retention versus immediate claim release;
-- decommit/discard thresholds;
-- huge-page preference threshold;
-- NUMA placement;
-- large request ceiling.
-
-Changing policy must not add validation, shared mutation, or remote-state reads
-to the active consume epoch.
-
-The 2-MiB medium target and exhaustion-conditioned advice are measured policy,
-not geometry requirements. An unconditional 2-MiB/THP experiment was very fast
-but raised a single touched 128-KiB allocation's RSS from about 1.9 to 3.8 MiB.
-A mixed 1-MiB-first/2-MiB-growth geometry raised mixed-touch RSS to about
-6.8 MiB and had unstable phase latency. Keeping one 2-MiB geometry while
-withholding advice until a transition preserves sparse RSS and still reduces
-the small-to-medium phase's minor faults from roughly 16,500 to 681.
-
-## Evidence and remaining gates
-
-Focused GoogleTests cover compact layout, mixed exact slot counts in one
-container, cross-segment allocations, over-alignment, exact-base and duplicate-return
-rejection, protected-payload remote return, exhaustion-triggered drain/reuse,
-non-LIFO hole reuse, adjacent coalescing, best-fit selection, bounded overflow,
-corrupt-cache rejection, failure-atomic overlap preflight, owner reconciliation,
-thread abandonment/reaping, and cold statistics. Sixty-four deterministic
-randomized 256-page scenarios compare selection with an independent
-bounded-range model.
-
-The production large-runtime source was reduced from 1,800 to 928 lines when
-the fixed-slot/direct implementation was removed. This is structural evidence,
-not a binary-size result. That consolidation checkpoint's GCC Release evidence
-records 97,084 DSO
-`.text` bytes, 480 TLS bytes, a 660-byte public `malloc` body, and a call-free
-ordinary-alignment large hit. Clang records 106,844 DSO `.text` bytes and a
-476-byte `malloc`. The compile-time native-page specialization
-removed 72 bytes from `malloc` without changing the dynamic aligned path. The
-retired fixed-head/descriptor/router slice had no production caller after this
-consolidation; deleting it removed another 992 DSO `.text` bytes while
-preserving the small allocator's fixed bitmap consume/return adapter. Focused
-ASan/UBSan and TSan, dependency-free GCC, MinGW x64, clang-format, and
-dependency-aware clang-tidy gates passed at that checkpoint. Commands,
-environment, raw footprint, assembly observations, and limitations are in
-[`2026-08-27-variable-large-consolidation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-27-variable-large-consolidation-wsl2-aarch64.txt).
-The subsequent owner-LIFO checkpoint adds no metadata, leaves the 660-byte GCC
-and 476-byte Clang `malloc` bodies unchanged, and grows DSO `.text` by 64/96
-bytes to 97,148/106,940 bytes. In short pinned batch-one runs, its 1-MiB+1
-median is 10.58 ns/pair and its 2-MiB median is 10.50 ns/pair, versus
-216.08/160.00 ns before rewind in the initial single diagnostic. These narrow
-results establish the mechanism cost, not allocator-wide performance. Raw
-commands, repetitions, and limitations are in
-[`2026-08-28-large-lifo-rewind-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-large-lifo-rewind-wsl2-aarch64.txt).
-The active-mapping rollover checkpoint then replaces per-segment and
-per-return commitment-tree traversal with one marker acquire plus arithmetic
-mapping. An exact same-build A/B for a batch-16 rollover workload reduces
-retired instructions by 60.3% and branches by 68.3%; elapsed time improved by
-roughly 40% in the paired samples but remained host-frequency-sensitive.
-It adds no metadata, leaves GCC/Clang `malloc`, `free`, and TLS sizes unchanged,
-and changes DSO `.text` by +96/+128 bytes. Raw counters, commands, environment,
-and limitations are in
-[`2026-08-28-large-rollover-mapping-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-large-rollover-mapping-wsl2-aarch64.txt).
-The next slab drain checkpoint writes detached words directly into caller
-storage, removes redundant drain popcounts, performs shape validation once, and
-skips acquire exchange for an advisory-zero remote word. Relative to the
-active-mapping checkpoint, the exact workload retires 30.3% fewer instructions
-and 28.8% fewer branches; the integrated batch-16 median falls from 1,060 to 635
-ns. It adds no metadata or DSO `.text` and leaves public hot bodies unchanged.
-Raw intermediate/final counters, remote-heavy measurements, assembly, and
-limitations are in
-[`2026-08-28-unit-slab-drain-wsl2-aarch64.txt`](../../benchmark-results/2026-08-28-unit-slab-drain-wsl2-aarch64.txt).
-
-The bounded returned-range checkpoint repurposes the existing 64-byte policy
-record for six compact ranges and therefore adds zero TLS, `.bss`, `.tbss`, or
-metadata bytes. Relative to the immediately preceding 91,676-byte artifact,
-GCC Release `.text` is 92,636 bytes (+960); public `malloc` and `free` remain
-468 and 164 bytes. In the exact final five-repetition mixed-lifetime run
-diagnostic, the nalloc median is 241.766 ns/pair versus jemalloc's 375.845. Its
-median pre-timed RSS delta falls from the earlier 9,484 KiB to 5,468 KiB for
-3,968 KiB live (-42.3%); jemalloc records 4,500 KiB in the new session. These
-battery-powered WSL2 AArch64 measurements establish that returned ranges reduce
-the identified spread, not a general allocator ranking. Raw commands,
-environment, samples, and allocator discovery are in
-[`2026-08-29-returned-range-failure-atomic-final-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-returned-range-failure-atomic-final-wsl2-aarch64.txt).
-The focused transition benchmark, compiler, footprint, and limitations are in
-[`2026-08-29-returned-range-transition-wsl2-aarch64.txt`](../../benchmark-results/2026-08-29-returned-range-transition-wsl2-aarch64.txt).
-
-## FIFO reuse queue checkpoint
-
-A 512-object FIFO batch of 128-KiB requests exposed a weakness that the earlier
-bounded-prefix rotation test did not cover. Containers consumed in the current
-round repeatedly re-entered the four-entry scan window, while older completely
-returned containers remained behind them. Sixteen warmup rounds therefore grew
-the payload working set to about 904 MiB instead of reusing about 64 MiB.
-
-The owner record now stores both head and tail references. Deactivation and
-inspected misses append at the tail; inspection removes from the head. All
-operations remain owner-only and O(1) outside the existing four-container
-inspection. A tail append first proves that head/tail emptiness agrees and that
-the recorded tail is linked and terminal. Current cursor and free-range state
-remain unchanged if that preflight fails.
-
-The tail grows `nalloc_large_active` from 20 to 24 bytes, but consumes existing
-alignment padding in `nalloc_thread`; the production thread remains 448 bytes
-and preload TLS remains 472 bytes. GCC/Clang Release DSO aggregate text grows by
-224/200 bytes to 103,410/113,692 bytes. Public `malloc` and `free` remain
-456/212 bytes with GCC and 396/236 bytes with Clang. AArch64 inspection confirms
-that the inline variable allocation hit does not load the queue head or tail and
-has no new branch.
-
-The direct five-repetition 128-KiB FIFO median is 14.619 ns/pair for nalloc,
-115.778 for jemalloc, and about 1.63 us for system/mimalloc, with zero nalloc
-timed faults. The reverse phase's nalloc pre-timed RSS falls from 903,800 to
-69,880 KiB. Raw allocator samples are in
-[`2026-08-31-medium-128k-fifo-queue-comparison-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-medium-128k-fifo-queue-comparison-wsl2-aarch64.txt)
-and
-[`2026-08-31-portable-variable-fifo-queue-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-portable-variable-fifo-queue-wsl2-aarch64.txt).
-Final correctness, portability, assembly, and footprint gates for this queue
-change are recorded in
-[`2026-08-31-variable-fifo-queue-acceptance-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-variable-fifo-queue-acceptance-wsl2-aarch64.txt).
-
-## Exact empty-extent reclamation
-
-Empty retirement still separates logical return from physical reclamation: it
-release-returns the extent bit while preserving the committed prefix in the
-external head and `RETAINED` descriptors. The implemented
-`nalloc_large_reclaim_extent` transaction later accepts one chunk-aligned
-anchor, a hard page cap, and distinct reclaimed-page output selected by policy,
-and performs:
-
-1. deterministic partition routing to zone, group, and extent;
-2. one O(1) exact acquire claim of the authoritative extent bit;
-3. acquire-claim of a nonempty `AVAILABLE` head as `INITIALIZING`;
-4. one complete validation of the `RETAINED` prefix and `UNUSED` suffix;
-5. one contiguous payload decommit of the physical prefix;
-6. one descriptor publication pass to `UNUSED` and release-publication of a
-   zero physical prefix; and
-7. release-return of the authoritative extent bit.
-
-The exact pool claim prevents activation from selecting the extent while VM or
-descriptor work is in flight. Acquire on that claim observes the retirement
-writes preceding the earlier release. The head acquire-release transition owns
-its non-atomic physical fields. Descriptor and zero-prefix writes are sequenced
-before the final head/pool release publications, so a later acquire claimant
-observes complete fresh state. Summary-bit repair remains advisory and relaxed.
-No operation waits for a paused thread.
-
-The transaction handles one generated extent, 64 through 262,144 pages. After
-exact claim, a zero physical prefix or one larger than the hard cap is returned
-without a head transition or VM operation. Success alone writes the exact
-reclaimed-page output. It is
-O(extent pages), performs two bounded descriptor passes and one VM call, and
-adds no persistent metadata. It never reads or writes payload bytes. The normal
-allocation, local-free, and remote-free paths are unchanged; there is no poll,
-counter, OS call, or new branch in those paths.
-
-All geometry/address products are checked before VM work. Descriptor validation
-precedes the fallible call. A failed or uncertain decommit publishes every
-extent descriptor and the head `QUARANTINED` and deliberately keeps the pool
-bit claimed. Successful decommit publishes `UNUSED` only while the exact
-claim/head transition still excludes another writer. Metadata remains mapped
-and is sufficient to diagnose or release the quarantined reservation even
-though payload is inaccessible.
-
-Focused tests cover exact claims, concurrent exact-claim uniqueness, hard-cap
-no-op with unchanged output, zero-prefix no-op, descriptor finish/abort,
-protected-payload success, and injected failure at the sole VM step. Current
-optimized median CPU times for 256-KiB, 1-MiB, and 16-MiB extents are roughly
-0.970/0.999, 1.058/1.069, and 2.545/2.443 microseconds with GCC/Clang. These
-include real decommit but exclude later refaults and do not choose a policy.
-The five changed mechanism objects grow by 1,516 bytes with GCC and 1,612 bytes
-with Clang including unwind data; no metadata/TLS/BSS is added. Public
-malloc/free symbol sizes are unchanged. Raw commands and accounting are in
-[`2026-08-30-large-extent-reclamation-wsl2-aarch64.txt`](../../benchmark-results/2026-08-30-large-extent-reclamation-wsl2-aarch64.txt).
-
-The bounded shared policy now excludes zones larger than its page goal, scans
-the eligible extent ring in descending size order, skips races without waiting,
-and invokes this exact mechanism under page/scan/call limits. Its cursor,
-measurements, and composition are documented in
-[large-retention.md](large-retention.md) and
-[node-reclamation.md](node-reclamation.md). Process invocation, automatic
-defaults, and pressure signals remain separate.
-
-## Variable-to-small handoff checkpoint
-
-The allocation policy composes the FIFO drain, retirement, and exact decommit
-mechanisms into one portable pass before a failed small consume prepares more
-payload. One invocation inspects at most four owner entries, drains at most
-4,096 pages, issues at most four exact decommits, and preserves one reusable
-container. Live and over-budget entries append to the FIFO tail. The preserved
-entry prefers a container without successful huge-page preference; queue order
-alone is insufficient because variable allocation searches rotate entries.
-
-No metadata layout, TLS, BSS, local free, remote free, or repeated allocation
-path changes. The registered owner is the only queue/policy writer, and the
-existing acquire drain consumes remote release returns. Advice failure is
-best-effort and allocation remains valid. The focused real-decommit benchmark
-for two empty 2-MiB containers has a 1.325-us GCC Release median. Relative to
-the preceding portable-density checkpoint, GCC/Clang ELF `.text` grows by
-1,536/1,696 bytes to 83,756/90,380 bytes. Public `malloc`, `free`, and shared
-slow-dispatch symbol sizes remain unchanged.
-
-Development, ASan/UBSan, focused TSan, clang-tidy/format, dependency-free GCC,
-and MinGW x64 gates pass. Raw commands, exact footprint, assembly observations,
-and limitations are in
-[`2026-08-31-variable-small-handoff-acceptance-wsl2-aarch64.txt`](../../benchmark-results/2026-08-31-variable-small-handoff-acceptance-wsl2-aarch64.txt).
+The shared-container comparison is recorded in
+[`2026-09-01-shared-page-containers-final-wsl2-aarch64.txt`](../../benchmark-results/2026-09-01-shared-page-containers-final-wsl2-aarch64.txt).
+NUMA-aware container sourcing and requests above 1 GiB remain later
+policy/design work.

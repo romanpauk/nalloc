@@ -43,6 +43,7 @@ _Static_assert(NALLOC_SIZE_CLASS_MIN_ALIGNMENT >= _Alignof(max_align_t),
 
 extern const nalloc_size_class_record
     nalloc_size_class_records[NALLOC_SIZE_CLASS_COUNT];
+extern const uint8_t nalloc_size_class_map_128[NALLOC_SIZE_CLASS_MAP_COUNT];
 
 #define NALLOC_SIZE_CLASS_SENTINEL NALLOC_SIZE_CLASS_COUNT
 
@@ -54,11 +55,15 @@ static inline nalloc_class_id nalloc_size_class_map_tiny(size_t size) {
 }
 
 static inline nalloc_class_id nalloc_size_class_map_larger_small(size_t size) {
-  const unsigned int octave = nalloc_size_floor_log2(size - 1U) - 7U;
-  const size_t base = (size_t)NALLOC_SIZE_CLASS_TINY_LIMIT << octave;
-  const size_t subgroup = (size - base - 1U) >> (octave + 5U);
+  if (size <= 256U) {
+    return nalloc_class_id_make((uint8_t)(4U + ((size - 1U) >> 5U)));
+  }
+  if (size <= 512U) {
+    return nalloc_class_id_make((uint8_t)(8U + ((size - 1U) >> 6U)));
+  }
   return nalloc_class_id_make(
-      (uint8_t)(8U + octave * 4U + (unsigned int)subgroup));
+      nalloc_size_class_map_128[(size - 1U) >>
+                                NALLOC_SIZE_CLASS_MAP_GRANULARITY_SHIFT]);
 }
 
 /* Requires 1 <= size <= NALLOC_SIZE_CLASS_SMALL_LIMIT. */

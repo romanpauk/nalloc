@@ -2,7 +2,7 @@
 
 Status: constrained `libnalloc.so` with zero-default cached/contiguous small
 slots, one shared variable-page-slot model for medium/large policy routes, and
-a non-waiting explicit purge step, 2026-08-31
+a non-waiting explicit purge step, 2026-09-02
 
 ## Change contract
 
@@ -29,10 +29,10 @@ Mutation and cache-line ownership:
   allocation.
 - Explicit purge callers share one separate claim/cursor line. A caller attempts
   the claim once and returns `BUSY` rather than spinning or waiting.
-- Each registered thread exclusively mutates 472 bytes of initial-exec TLS:
-  the pointer-free 448-byte `nalloc_thread` state plus one 24-byte active
-  return lane. Existing isolated remote-return records remain the only shared
-  free targets.
+- Each registered thread exclusively mutates 1,432 bytes of initial-exec TLS:
+  the pointer-free 448-byte `nalloc_thread` state, 40 lazily bound 24-byte
+  class cursors, and one 24-byte recent-slab return lane. Existing isolated
+  remote-return records remain the only shared free targets.
 - The process composition root lives in the DSO's private data mapping. Node,
   geometry, and allocation metadata remain in their existing separately mapped
   guarded regions. Nothing is added to payload pages.
@@ -41,7 +41,7 @@ Input dimensions and production ceilings:
 
 - The first DSO is Linux-only and startup-preload-only.
 - One process runtime is 960 bytes on the supported 64-bit ABI. Each thread
-  adds 472 bytes of TLS state.
+  adds 1,432 bytes of TLS state.
 - Manual purge adds one 64-byte BSS claim/cursor line and uses a 65,600-byte
   outlined stack frame only after winning the claim.
 - The 4-KiB G1 bootstrap commits exactly 404 KiB of external allocator
@@ -56,11 +56,12 @@ Input dimensions and production ceilings:
 
 Common-path atomics, locks, OS calls, and payload accesses:
 
-- Local `malloc` first consumes a zero-safe class lane: size mapping, one TLS
-  slab-reference load, one cached-count decrement, one byte slot-ID load,
+- Local small `malloc` first consumes a zero-safe class cursor: size mapping,
+  one TLS cursor selection, one cached-count decrement, one byte slot-ID load,
   and address arithmetic. It has no lifecycle-state branch, singleton atomic,
-  lock, or OS call on a cached hit. Zero-filled unregistered TLS naturally
-  fails this attempt and reaches registration out of line.
+  lock, or OS call on a cached hit. Zero-filled unregistered TLS has a null
+  external-bitmap pointer, naturally fails this attempt, and reaches
+  registration out of line. Each class is bound only after it is first used.
 - Every non-small request consumes an exact page-rounded range from one 24-byte
   owner-local `(next page, remaining pages, container, reuse head/tail, live)`
   record. Ordinary alignment needs only the capacity comparison; over-alignment
@@ -69,13 +70,15 @@ Common-path atomics, locks, OS calls, and payload accesses:
   Exhaustion drains/selects at most four inactive containers before a fallible
   backing-container/VM transition. Medium and large policy differ only in the
   next-container target passed to that transition.
-- Same-owner variable-slot free updates only the start segment's owner bitmap;
-  cross-owner free performs one release OR in the separate remote line and
-  does not access payload.
-- Same-owner `free` first consumes a bound recent-slab lane. A miss consumes
-  the slab's published dense page descriptor in an out-of-line route. Neither
-  path has an atomic, lock, OS call, or payload access. Cross-owner slab free
-  retains its one release bitmap RMW.
+- Same-owner variable-slot free rewinds an exact current frontier directly.
+  Older returns update only the start segment's owner bitmap; cross-owner free
+  performs one release OR in the separate remote line and does not access
+  payload.
+- Same-owner `free` first consumes a bound recent-slab lane. A miss loads the
+  published dense page descriptor once, then selects the descriptor's small
+  class cursor or attempts the exact variable frontier. Only a range/ownership
+  miss enters the out-of-line route. None of these paths accesses payload;
+  cross-owner slab free retains its one release bitmap RMW.
 - Bootstrap and first use of a thread are cold and may reserve/commit VM or use
   one relaxed slot-hint RMW. `calloc` and moving `realloc` access payload only
   for their specified user-visible semantics.
@@ -472,8 +475,9 @@ and re-enter an owner-only FIFO queue, so consumed containers cannot repeatedly
 hide older reusable containers outside the bounded window.
 
 Removing the distinct ordinary-chunk medium state reduces `nalloc_thread` to
-448 bytes and preload TLS to 472 bytes. The former fixed-stride medium,
-fixed-slot large, exact-extent, and isolated-chunk medium results remain
+448 bytes. The later per-class cursor checkpoint keeps that core unchanged but
+brings the Linux adapter's complete TLS to 1,432 bytes. The former fixed-stride
+medium, fixed-slot large, exact-extent, and isolated-chunk medium results remain
 historical experiment evidence only. Current mechanism, target-sweep, RSS, and
 fairness evidence is in [medium-slots.md](medium-slots.md); reusable primitives
 remain in [slab.md](slab.md).
@@ -692,14 +696,16 @@ The change contract is:
   published owner-local bits between disjoint representations and has no
   fallible operation or rollback state.
 
-A registered `free` that misses the bound return lane now derives the page from
-the established process geometry and enters the existing noinline descriptor
-route directly. The C `free` contract supplies an exact live allocation base;
-registration established the fixed-window geometry; slab creation published
-the dense descriptor before returning the pointer. The unregistered/foreign
-boundary retains the defensive process-ready and ownership checks. No
-descriptor, ownership, or geometry check is repeated within the registered
-epoch, and no payload byte is accessed.
+A registered `free` that misses the bound recent-slab lane derives the page from
+the established process geometry and loads its descriptor once. A slab
+descriptor supplies the class cursor; a slot-range descriptor can rewind the
+variable cursor directly when its page equals the cursor frontier. The general
+route receives that already loaded descriptor on a miss and does not reload or
+reclassify it. The C `free` contract supplies an exact live allocation base;
+registration established the fixed-window geometry; allocation published the
+descriptor before returning the pointer. The unregistered/foreign boundary
+retains defensive process-ready and ownership checks. No payload byte is
+accessed.
 
 Against the untouched starting DSO, 11-repetition medians improve 64-byte FIFO
 batch-64 by 14.7%, 64-byte LIFO batch-64 by 10.0%, mixed-small FIFO by 5.2%,
@@ -725,6 +731,49 @@ The final 422-test development, 421-test ASan+UBSan, and 421-test TSan suites
 pass, as do dependency-aware clang-tidy, clang-format, the dependency-free GCC
 Release build, the MinGW Windows x64 cross-build, and GCC/Clang Release
 assembly and footprint gates.
+
+## Lazy class cursors and exact variable frontier
+
+The current entry path replaces the one selected small entry with 40 lazily
+bound class cursors. A cursor contains the packed payload base/stride, a direct
+pointer to its separate owner-local bitmap, and the reciprocal/extent fields
+needed by return. Zero initialization leaves the pointer null, so an unused
+class performs the normal failed consume and enters class preparation without a
+registration branch. Exhaustion rebinds only that class. The underlying
+pointer-free C40 slab-reference table and its non-small sentinel remain the
+portable policy state; the preload cursor table has exactly 40 entries and no
+sentinel.
+
+Small classification uses arithmetic through 512 bytes and a generated
+256-byte, 128-byte-granularity table above that point. The map won all nine
+alternating mixed-small A/B pairs, with a 5.258-ns median versus 5.496 ns for
+the arithmetic form. It reduced `.text` by 32 bytes and added 264 bytes of
+`.rodata` including section alignment.
+
+For registered non-small free, the already loaded `SLOT_RANGE` descriptor and
+exact current frontier are sufficient to restore the variable cursor. An
+exhausted record has frontier page ID zero, which fixed geometry never returns
+as live payload, so the previous container-reference check was redundant. The
+operation uses ordinary owner-local stores, retires only external metadata, and
+falls back to owner-local or remote returned-start bits on a frontier miss.
+
+The final GCC/AArch64 DSO sections are 84,172 bytes `.text`, 1,878 bytes
+`.rodata`, 1,432 bytes `.tbss`, and 1,224 bytes `.bss`; public `malloc`/`free`
+are 632/480 bytes. Clang 22 emits 89,932 bytes `.text`, 1,856 bytes `.rodata`,
+the same TLS/BSS, and 480/448-byte public symbols. Inspection of both compilers'
+common cursor and exact variable-frontier paths finds no call or atomic
+instruction; Clang calls only after a small cursor/class preparation miss.
+
+In seven 20-million-pair samples, nalloc records 4.206 ns for 64-byte batch-one
+and 4.965 ns for mixed-small FIFO, versus TCMalloc's 6.225 and 5.333 ns. Nine
+50-million-pair 128-KiB batch-one samples record 5.755 ns for nalloc versus
+5.952 ns for TCMalloc and 12.062 ns for the system allocator. These are narrow
+steady-state allocation/free comparisons, not allocator-wide rankings. Raw
+evidence is in
+[`2026-09-02-cursor-routing-final-wsl2-aarch64.txt`](../../benchmark-results/2026-09-02-cursor-routing-final-wsl2-aarch64.txt),
+[`2026-09-02-size-class-map-ab-wsl2-aarch64.txt`](../../benchmark-results/2026-09-02-size-class-map-ab-wsl2-aarch64.txt),
+and
+[`2026-09-02-variable-frontier-final-wsl2-aarch64.txt`](../../benchmark-results/2026-09-02-variable-frontier-final-wsl2-aarch64.txt).
 
 ## Next performance checkpoints
 

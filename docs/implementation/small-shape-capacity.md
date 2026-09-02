@@ -1,6 +1,6 @@
 # Upper-small slab capacity policy
 
-Date: 2026-08-29
+Date: 2026-09-02
 
 Status: implemented generated policy; focused WSL2 AArch64 diagnostics complete,
 quiet-host and Windows runtime measurements remain required
@@ -15,8 +15,9 @@ Mechanism and policy owner:
   candidate fallback only after slab creation reports no capacity. The slab,
   bitmap, slab-reference, refill, VM, and reclamation mechanisms are
   unchanged.
-- The hard mechanism ceilings remain 32 native pages, 128 KiB, and 256 slots
-  per slab. Equal-score candidates continue to select the smaller page count.
+- Classes below 32 KiB retain the 32-native-page/128-KiB ceiling. The exact
+  32-KiB class may search through 128 pages/512 KiB. Every class retains the
+  256-slot and one-chunk ceilings. Equal-score candidates select fewer pages.
 
 Mutation and cache-line ownership:
 
@@ -28,10 +29,11 @@ Mutation and cache-line ownership:
 
 Input dimensions and production ceilings:
 
-- The fixed inputs are the 40 C40 class sizes and candidates of 1..32 4-KiB
-  pages with at most 256 slots.
-- Activating one slab in every class now represents 912 payload pages, or
-  3,735,552 bytes, versus 226 pages and 925,696 bytes under the former
+- The fixed inputs are the 40 C40 class sizes, candidates of 1..32 4-KiB pages
+  for the first 39 classes, and 1..128 pages for the exact 32-KiB class, all
+  with at most 256 slots.
+- Activating one slab in every class now represents 1,008 payload pages, or
+  4,128,768 bytes, versus 226 pages and 925,696 bytes under the former
   1,000-ppm page penalty. The owner-domain hard ceiling remains eight 2-MiB
   chunks; this policy does not raise the maximum governed payload range.
 - The immutable table remains 40 16-byte records, or 640 bytes. Local and
@@ -54,10 +56,10 @@ Common-path atomics, locks, OS calls, and payload accesses:
 
 Worst-case time and metadata/code-size budget:
 
-- Shape generation scans 32 candidates for each of 40 fixed classes at
-  configure time. Runtime lookup remains O(1).
-- A refill may reserve and commit at most 32 pages, and bounded remote polling
-  may inspect at most 32 descriptors. Both were already structural ceilings.
+- Shape generation scans 32 candidates for 39 fixed classes and 128 candidates
+  for one fixed class at configure time. Runtime lookup remains O(1).
+- A refill may reserve and commit at most 128 pages, and bounded remote polling
+  may inspect at most 128 descriptors.
 - Hard-capacity sparse selection uses the existing bounded reuse-queue
   reorder and O(1) head selection. It adds no independently growing dimension
   or scan to the transition.
@@ -113,7 +115,18 @@ use 28, 30, or 32 pages where that minimizes byte overhead. In particular:
 | 2 KiB | 6 / 12 | 32 / 64 |
 | 8 KiB | 6 / 3 | 32 / 16 |
 | 16 KiB | 4 / 1 | 32 / 8 |
-| 32 KiB | 8 / 1 | 32 / 4 |
+| 32 KiB | 8 / 1 | 128 / 16 |
+
+The 128-page last row is a later targeted exception, not a global relaxation.
+With the shared page provider, a 512-object 32-KiB batch otherwise crosses the
+complete slab transition 128 times. Sixteen slots cut that to 32 transitions
+without adding a fast-path instruction or crossing a 2-MiB chunk. In the
+touched alternating medium/small workload, the final nine-repetition run gives
+nalloc a 147.572-ns median versus jemalloc's 217.678 and TCMalloc's 332.010.
+Direct untouched 32-KiB
+allocation remains faster than TCMalloc; the remaining first-use cost was
+metadata page residency and is handled by the separate bounded preparation
+policy in [shared-page-containers.md](shared-page-containers.md).
 
 This is the same prepare/consume/transition model used elsewhere: refill
 validates and publishes a bounded batch of slots, allocation consumes it until
@@ -166,8 +179,9 @@ transition frequency for the same live batch.
 
 Windows `MEM_COMMIT` charges the complete prepared range even before payload is
 resident. The worst one-slab-per-class charge grows by 2,809,856 bytes
-per thread. This is accepted provisionally because allocation speed is the
-first priority and the 128-KiB per-slab and eight-chunk owner ceilings already
+per thread, plus 393,216 bytes for the 32-KiB follow-up, or 3,203,072 bytes in
+total. This is accepted provisionally because allocation speed is the first
+priority and the 512-KiB per-slab and one-chunk ceilings already
 bound the policy. A native Windows working-set/commit-charge comparison is a
 required portability gate. If it is unacceptable, the competing policy is a
 platform profile or progressive prepared commitment decided at transition;

@@ -181,6 +181,19 @@ nalloc_local_bitmap_has_available(const nalloc_local_bitmap *bitmap) {
          bitmap->nonempty_word_mask != 0U;
 }
 
+/* The caller established that every slot is owner-locally available and the
+ * shape fits one bitmap word. Re-expressing that state as one ascending
+ * sequence changes no allocation state and makes the next epoch consume slots
+ * in address order. */
+static inline void
+nalloc_local_bitmap_set_all_available_contiguous(nalloc_local_bitmap *bitmap) {
+  bitmap->free_words[0] = UINT64_C(0);
+  bitmap->nonempty_word_mask = 0U;
+  bitmap->cached_count = 0U;
+  bitmap->first_contiguous_slot = 0U;
+  bitmap->contiguous_slot_count = (uint8_t)bitmap->slot_count;
+}
+
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_local_bitmap_try_return(nalloc_local_bitmap *bitmap,
                                nalloc_slot_id slot);
@@ -245,6 +258,12 @@ nalloc_remote_bitmap_try_return(nalloc_remote_bitmap *bitmap,
 /* The owner alone drains and mutates the local bitmap. */
 void nalloc_remote_bitmap_drain(nalloc_local_bitmap *local,
                                 nalloc_remote_bitmap *remote);
+/* The caller established canonical local shape and valid output at its
+ * boundary. This acquire-drains once and reports duplicate overlap without
+ * repeating structural validation. */
+void nalloc_remote_bitmap_drain_report(nalloc_local_bitmap *local,
+                                       nalloc_remote_bitmap *remote,
+                                       nalloc_bitmap_drain_result *report);
 NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_remote_bitmap_try_drain(nalloc_local_bitmap *local,
                                nalloc_remote_bitmap *remote,

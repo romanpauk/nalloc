@@ -173,6 +173,27 @@ TEST(Bitmap, ContiguousSlotsAreConsumedWithoutRepeatedRefill) {
   EXPECT_EQ(bitmap.cached_count, 0U);
 }
 
+TEST(Bitmap, EntirelyAvailableOneWordShapeCanResumeInAddressOrder) {
+  nalloc_local_bitmap bitmap{};
+  ASSERT_TRUE(nalloc_local_bitmap_initialize(&bitmap, 4U, true));
+  std::array<nalloc_slot_id, 4U> slots{};
+  for (nalloc_slot_id &slot : slots) {
+    ASSERT_TRUE(nalloc_local_bitmap_allocate(&bitmap, &slot));
+  }
+  for (const nalloc_slot_id slot : slots) {
+    nalloc_local_bitmap_return(&bitmap, slot);
+  }
+  ASSERT_EQ(nalloc_local_bitmap_available(&bitmap), 4U);
+
+  nalloc_local_bitmap_set_all_available_contiguous(&bitmap);
+  ASSERT_TRUE(nalloc_local_bitmap_is_canonical(&bitmap));
+  for (std::uint16_t expected = 0U; expected < 4U; ++expected) {
+    nalloc_slot_id slot = nalloc_slot_id_invalid();
+    ASSERT_TRUE(nalloc_local_bitmap_allocate(&bitmap, &slot));
+    EXPECT_EQ(slot.value, expected);
+  }
+}
+
 TEST(Bitmap, CacheOverflowUsesBackingBitmapWithoutFastPathRepair) {
   nalloc_local_bitmap bitmap{};
   constexpr std::uint16_t slot_count = NALLOC_BITMAP_SLOT_CACHE_CAPACITY + 1U;

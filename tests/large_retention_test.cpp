@@ -53,14 +53,14 @@ protected:
     EXPECT_TRUE(nalloc_large_active_initialize(&slab));
     const std::size_t target_bytes =
         static_cast<std::size_t>(container_pages) * layout_.page_size;
-    const std::size_t size = layout_.page_size - 1U;
+    const std::size_t size = target_bytes - 1U;
     std::uintptr_t address = 0U;
-    EXPECT_EQ(
-        nalloc_large_allocate_transition(&runtime_, owner_, &slab, target_bytes,
-                                         NALLOC_LARGE_BACKING_PREFER_HUGE, 1U,
-                                         size, layout_.page_size, &address)
-            .outcome,
-        NALLOC_LARGE_OK);
+    EXPECT_EQ(nalloc_large_allocate_transition(
+                  &runtime_, owner_, &slab, target_bytes,
+                  NALLOC_LARGE_BACKING_PREFER_HUGE, container_pages, size,
+                  layout_.page_size, &address)
+                  .outcome,
+              NALLOC_LARGE_OK);
     const nalloc_page_id anchor = nalloc_slab_ref_page(slab.container);
     EXPECT_EQ(nalloc_large_try_deallocate(&runtime_, owner_, address).outcome,
               NALLOC_LARGE_OK);
@@ -156,18 +156,18 @@ TEST_F(LargeRetentionPlatform, ObservesOnlyEmptyExtentPhysicalPrefixes) {
   EXPECT_EQ(observation.retained_pages, 0U);
   EXPECT_EQ(observation.protected_pages, 0U);
 
-  const nalloc_page_id small = retire_extent(64U);
-  static_cast<void>(retire_extent(512U));
+  const nalloc_page_id small = retire_extent(8192U);
+  static_cast<void>(retire_extent(16384U));
   ASSERT_TRUE(nalloc_large_retention_observe(&runtime_, &observation));
-  EXPECT_EQ(observation.retained_pages, 576U);
+  EXPECT_EQ(observation.retained_pages, 24576U);
   EXPECT_EQ(observation.protected_pages, 0U);
 
   nalloc_large_head_record *head = nullptr;
   ASSERT_TRUE(nalloc_large_plane_resolve(&layout_, small, &head));
   ASSERT_TRUE(nalloc_test_large_head_corrupt_word(head, UINT64_MAX));
   ASSERT_TRUE(nalloc_large_retention_observe(&runtime_, &observation));
-  EXPECT_EQ(observation.retained_pages, 576U);
-  EXPECT_EQ(observation.protected_pages, 64U);
+  EXPECT_EQ(observation.retained_pages, 24576U);
+  EXPECT_EQ(observation.protected_pages, 8192U);
 
   const nalloc_large_retention_observation unchanged{9U, 9U};
   observation = unchanged;
@@ -311,8 +311,8 @@ TEST_F(LargeRetentionPlatform, SubminimumGoalDoesNotInspectAnExtent) {
 TEST_F(LargeRetentionPlatform,
        DescendingPassReclaimsTheLargerProtectedExtentFirst) {
   require_runtime();
-  const nalloc_page_id small = retire_extent(64U);
-  const nalloc_page_id large = retire_extent(512U);
+  const nalloc_page_id small = retire_extent(8192U);
+  const nalloc_page_id large = retire_extent(16384U);
   ASSERT_TRUE(nalloc_page_id_is_valid(small));
   ASSERT_TRUE(nalloc_page_id_is_valid(large));
 
@@ -321,13 +321,13 @@ TEST_F(LargeRetentionPlatform,
   const nalloc_large_runtime runtime{&layout_, &pool_, &wrapped};
   nalloc_large_retention_cursor cursor{};
   ASSERT_TRUE(nalloc_large_retention_cursor_initialize(&runtime, &cursor));
-  const nalloc_large_retention_policy policy{512U, UINT16_MAX, 8U, 0U};
+  const nalloc_large_retention_policy policy{16384U, UINT16_MAX, 8U, 0U};
   const nalloc_large_retention_report report =
       nalloc_large_retention_reclaim(&runtime, &policy, &cursor);
   EXPECT_EQ(report.outcome, NALLOC_RETENTION_OK);
   EXPECT_EQ(report.reclaim_calls, 1U);
   EXPECT_EQ(report.reclaimed_extents, 1U);
-  EXPECT_EQ(report.reclaimed_pages, 512U);
+  EXPECT_EQ(report.reclaimed_pages, 16384U);
   EXPECT_EQ(vm.decommit_calls, 1U);
   EXPECT_EQ(vm.decommit_address,
             nalloc_geometry_page_address(&layout_.geometry, large));
@@ -335,20 +335,20 @@ TEST_F(LargeRetentionPlatform,
 
 TEST_F(LargeRetentionPlatform, PageGoalAndCallLimitResumeWithoutOvershooting) {
   require_runtime();
-  const nalloc_page_id first_anchor = retire_extent(64U);
-  const nalloc_page_id second_anchor = retire_extent(96U);
+  const nalloc_page_id first_anchor = retire_extent(8192U);
+  const nalloc_page_id second_anchor = retire_extent(16384U);
 
   LargeReclaimVm vm{backend_};
   const nalloc_vm_backend wrapped = large_reclaim_backend(vm);
   const nalloc_large_runtime runtime{&layout_, &pool_, &wrapped};
   nalloc_large_retention_cursor cursor{};
   ASSERT_TRUE(nalloc_large_retention_cursor_initialize(&runtime, &cursor));
-  const nalloc_large_retention_policy policy{160U, UINT16_MAX, 1U, 0U};
+  const nalloc_large_retention_policy policy{24576U, UINT16_MAX, 1U, 0U};
   const nalloc_large_retention_report first =
       nalloc_large_retention_reclaim(&runtime, &policy, &cursor);
   EXPECT_EQ(first.outcome, NALLOC_RETENTION_PARTIAL);
   EXPECT_EQ(first.reclaim_calls, 1U);
-  EXPECT_EQ(first.reclaimed_pages, 96U);
+  EXPECT_EQ(first.reclaimed_pages, 16384U);
   EXPECT_EQ(vm.decommit_calls, 1U);
   const std::uintptr_t first_decommit = vm.decommit_address;
   EXPECT_EQ(first_decommit,
@@ -359,7 +359,7 @@ TEST_F(LargeRetentionPlatform, PageGoalAndCallLimitResumeWithoutOvershooting) {
   EXPECT_EQ(second.outcome, NALLOC_RETENTION_PARTIAL);
   EXPECT_EQ(second.reclaim_calls, 1U);
   EXPECT_EQ(second.reclaimed_extents, 1U);
-  EXPECT_EQ(second.reclaimed_pages, 64U);
+  EXPECT_EQ(second.reclaimed_pages, 8192U);
   EXPECT_EQ(vm.decommit_calls, 2U);
   EXPECT_EQ(vm.decommit_address,
             nalloc_geometry_page_address(&layout_.geometry, first_anchor));
@@ -367,7 +367,7 @@ TEST_F(LargeRetentionPlatform, PageGoalAndCallLimitResumeWithoutOvershooting) {
 
 TEST_F(LargeRetentionPlatform, ClaimedExtentIsSkippedWithoutWaiting) {
   require_runtime();
-  const nalloc_page_id anchor = retire_extent(64U);
+  const nalloc_page_id anchor = retire_extent(8192U);
   nalloc_large_partition_route route{};
   ASSERT_EQ(
       nalloc_large_partition_try_classify(
@@ -380,7 +380,7 @@ TEST_F(LargeRetentionPlatform, ClaimedExtentIsSkippedWithoutWaiting) {
 
   nalloc_large_retention_cursor cursor{};
   ASSERT_TRUE(nalloc_large_retention_cursor_initialize(&runtime_, &cursor));
-  const nalloc_large_retention_policy policy{64U, UINT16_MAX, 8U, 0U};
+  const nalloc_large_retention_policy policy{8192U, UINT16_MAX, 8U, 0U};
   const nalloc_large_retention_report skipped =
       nalloc_large_retention_reclaim(&runtime_, &policy, &cursor);
   EXPECT_EQ(skipped.outcome, NALLOC_RETENTION_NO_WORK);
@@ -392,12 +392,12 @@ TEST_F(LargeRetentionPlatform, ClaimedExtentIsSkippedWithoutWaiting) {
   const nalloc_large_retention_report reclaimed =
       nalloc_large_retention_reclaim(&runtime_, &policy, &cursor);
   EXPECT_EQ(reclaimed.outcome, NALLOC_RETENTION_OK);
-  EXPECT_EQ(reclaimed.reclaimed_pages, 64U);
+  EXPECT_EQ(reclaimed.reclaimed_pages, 8192U);
 }
 
 TEST_F(LargeRetentionPlatform, ConcurrentExactClaimsAreSkippedOrReclaimed) {
   require_runtime();
-  const nalloc_page_id anchor = retire_extent(64U);
+  const nalloc_page_id anchor = retire_extent(8192U);
   nalloc_large_partition_route route{};
   ASSERT_EQ(
       nalloc_large_partition_try_classify(
@@ -409,7 +409,7 @@ TEST_F(LargeRetentionPlatform, ConcurrentExactClaimsAreSkippedOrReclaimed) {
       pool.directory->zones[route.zone.value];
   const std::uint16_t global_group =
       static_cast<std::uint16_t>(span.first_group + route.group.value);
-  const nalloc_large_retention_policy policy{64U, 1U, 1U, 0U};
+  const nalloc_large_retention_policy policy{8192U, 1U, 1U, 0U};
 
   std::atomic_bool run{true};
   std::atomic_bool claimant_ok{true};
@@ -454,7 +454,7 @@ TEST_F(LargeRetentionPlatform, ConcurrentExactClaimsAreSkippedOrReclaimed) {
     ASSERT_TRUE(report.outcome == NALLOC_RETENTION_OK ||
                 report.outcome == NALLOC_RETENTION_NO_WORK ||
                 report.outcome == NALLOC_RETENTION_PARTIAL);
-    reclaimed = report.reclaimed_pages == 64U;
+    reclaimed = report.reclaimed_pages == 8192U;
   }
   run.store(false, std::memory_order_relaxed);
   claimant.join();
@@ -466,7 +466,7 @@ TEST_F(LargeRetentionPlatform, ConcurrentExactClaimsAreSkippedOrReclaimed) {
   nalloc_large_retention_cursor cursor{global_group, route.extent.value};
   const nalloc_large_retention_report settled =
       nalloc_large_retention_reclaim(&runtime_, &policy, &cursor);
-  EXPECT_TRUE(reclaimed || settled.reclaimed_pages == 64U);
+  EXPECT_TRUE(reclaimed || settled.reclaimed_pages == 8192U);
   EXPECT_TRUE(settled.outcome == NALLOC_RETENTION_OK ||
               settled.outcome == NALLOC_RETENTION_NO_WORK ||
               settled.outcome == NALLOC_RETENTION_PARTIAL);
@@ -474,7 +474,7 @@ TEST_F(LargeRetentionPlatform, ConcurrentExactClaimsAreSkippedOrReclaimed) {
 
 TEST_F(LargeRetentionPlatform, VmFailureStopsAndReportsQuarantine) {
   require_runtime();
-  static_cast<void>(retire_extent(64U));
+  static_cast<void>(retire_extent(8192U));
 
   LargeReclaimVm vm{backend_};
   vm.decommit_status = NALLOC_VM_OUT_OF_MEMORY;
@@ -482,7 +482,7 @@ TEST_F(LargeRetentionPlatform, VmFailureStopsAndReportsQuarantine) {
   const nalloc_large_runtime runtime{&layout_, &pool_, &wrapped};
   nalloc_large_retention_cursor cursor{};
   ASSERT_TRUE(nalloc_large_retention_cursor_initialize(&runtime, &cursor));
-  const nalloc_large_retention_policy policy{64U, UINT16_MAX, 8U, 0U};
+  const nalloc_large_retention_policy policy{8192U, UINT16_MAX, 8U, 0U};
   const nalloc_large_retention_report report =
       nalloc_large_retention_reclaim(&runtime, &policy, &cursor);
   EXPECT_EQ(report.outcome, NALLOC_RETENTION_QUARANTINED);
@@ -493,8 +493,8 @@ TEST_F(LargeRetentionPlatform, VmFailureStopsAndReportsQuarantine) {
   EXPECT_EQ(vm.decommit_calls, 1U);
   nalloc_large_retention_observation observation{};
   ASSERT_TRUE(nalloc_large_retention_observe(&runtime, &observation));
-  EXPECT_EQ(observation.retained_pages, 64U);
-  EXPECT_EQ(observation.protected_pages, 64U);
+  EXPECT_EQ(observation.retained_pages, 8192U);
+  EXPECT_EQ(observation.protected_pages, 8192U);
 }
 
 } // namespace
