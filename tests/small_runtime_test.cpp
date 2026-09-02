@@ -27,18 +27,18 @@ void expect_thread_equal(const nalloc_thread &actual,
               expected.small.reuse_tail[index].value);
   }
   EXPECT_EQ(actual.small.policy_word, expected.small.policy_word);
-  EXPECT_EQ(actual.large_active.cursor.next_slot.value,
-            expected.large_active.cursor.next_slot.value);
-  EXPECT_EQ(actual.large_active.cursor.available_slots,
-            expected.large_active.cursor.available_slots);
-  EXPECT_EQ(actual.large_active.container.value,
-            expected.large_active.container.value);
-  EXPECT_EQ(actual.large_active.candidate_head.value,
-            expected.large_active.candidate_head.value);
-  EXPECT_EQ(actual.large_active.candidate_tail.value,
-            expected.large_active.candidate_tail.value);
-  EXPECT_EQ(actual.large_active.local_return_count,
-            expected.large_active.local_return_count);
+  EXPECT_EQ(actual.page_slots.cursor.next_slot.value,
+            expected.page_slots.cursor.next_slot.value);
+  EXPECT_EQ(actual.page_slots.cursor.available_slots,
+            expected.page_slots.cursor.available_slots);
+  EXPECT_EQ(actual.page_slots.container.value,
+            expected.page_slots.container.value);
+  EXPECT_EQ(actual.page_slots.reuse_head.value,
+            expected.page_slots.reuse_head.value);
+  EXPECT_EQ(actual.page_slots.reuse_tail.value,
+            expected.page_slots.reuse_tail.value);
+  EXPECT_EQ(actual.page_slots.local_return_count,
+            expected.page_slots.local_return_count);
 
   const nalloc_page_arena &actual_arena = actual.domain.arena;
   const nalloc_page_arena &expected_arena = expected.domain.arena;
@@ -78,8 +78,8 @@ protected:
             {0U, runtime_group_count, runtime_first_slot, runtime_slot_count},
             &pool_)
                 .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY ||
-        nalloc_large_pool_bootstrap(backend_, &layout_, &large_pool_).outcome !=
-            NALLOC_LARGE_POOL_BOOTSTRAP_READY) {
+        nalloc_extent_pool_bootstrap(backend_, &layout_, &extent_pool_)
+                .outcome != NALLOC_EXTENT_POOL_BOOTSTRAP_PUBLISHED) {
       return;
     }
     for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
@@ -93,10 +93,15 @@ protected:
     if (!nalloc_node_pool_resolve(&pool_, &layout_, &node)) {
       return;
     }
-    large_ = {&layout_, &large_pool_, backend_};
-    runtime_ = {
-        &layout_, &pool_, node.maintenance, backend_, density_.data(), &large_,
-        2U,       0U};
+    page_slots_ = {&layout_, &extent_pool_, backend_};
+    runtime_ = {&layout_,
+                &pool_,
+                node.maintenance,
+                backend_,
+                density_.data(),
+                &page_slots_,
+                2U,
+                0U};
     ready_ = nalloc_thread_initialize(&thread_) &&
              nalloc_small_runtime_is_canonical(&runtime_);
   }
@@ -106,8 +111,8 @@ protected:
       EXPECT_EQ(nalloc_thread_close(&runtime_, &thread_).outcome,
                 NALLOC_SMALL_OK);
     }
-    if (nalloc_large_pool_has_reservation(&large_pool_)) {
-      EXPECT_EQ(nalloc_large_pool_release(backend_, &large_pool_),
+    if (nalloc_extent_pool_has_reservation(&extent_pool_)) {
+      EXPECT_EQ(nalloc_extent_pool_release(backend_, &extent_pool_),
                 NALLOC_VM_OK);
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
@@ -142,11 +147,11 @@ protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool pool_{};
-  nalloc_large_pool large_pool_{};
+  nalloc_extent_pool extent_pool_{};
   std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
       density_{};
   nalloc_small_runtime runtime_{};
-  nalloc_large_runtime large_{};
+  nalloc_page_slot_runtime page_slots_{};
   nalloc_thread thread_{};
   bool ready_{};
 };
@@ -157,7 +162,7 @@ TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
   EXPECT_EQ(sizeof(nalloc_small_reaper), NALLOC_SMALL_REAPER_BYTES);
   EXPECT_EQ(sizeof(nalloc_small_reaper), 88U);
   EXPECT_EQ(offsetof(nalloc_thread, small), 0U);
-  EXPECT_EQ(offsetof(nalloc_thread, large_active), 336U);
+  EXPECT_EQ(offsetof(nalloc_thread, page_slots), 336U);
   EXPECT_EQ(offsetof(nalloc_thread, domain), 360U);
   EXPECT_EQ(sizeof(nalloc_small_result), 2U);
   EXPECT_FALSE(nalloc_thread_initialize(nullptr));
@@ -171,11 +176,11 @@ TEST(SmallRuntime, FreezesCompactPointerFreeThreadLayout) {
     EXPECT_TRUE(nalloc_small_slabs_reuse_queue_is_empty(
         &thread.small, nalloc_class_id_make(value)));
   }
-  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread.large_active.container));
-  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread.large_active.candidate_head));
-  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread.large_active.candidate_tail));
-  EXPECT_EQ(thread.large_active.cursor.available_slots, 0U);
-  EXPECT_EQ(thread.large_active.local_return_count, 0U);
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread.page_slots.container));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread.page_slots.reuse_head));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread.page_slots.reuse_tail));
+  EXPECT_EQ(thread.page_slots.cursor.available_slots, 0U);
+  EXPECT_EQ(thread.page_slots.local_return_count, 0U);
 }
 
 TEST_F(SmallRuntimePlatform,
@@ -188,7 +193,7 @@ TEST_F(SmallRuntimePlatform,
   ASSERT_NE(address, 0U);
   EXPECT_EQ(address % 64U, 0U);
   EXPECT_EQ(thread_.domain.arena.chunk_count, 0U);
-  EXPECT_FALSE(nalloc_slab_ref_is_exhausted(thread_.large_active.container));
+  EXPECT_FALSE(nalloc_slab_ref_is_exhausted(thread_.page_slots.container));
   // Test code acts as the user and verifies allocator free leaves payload
   // untouched.
   // NOLINTNEXTLINE(performance-no-int-to-ptr)

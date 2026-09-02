@@ -38,7 +38,7 @@ bitmap. This removes the timing-dependent full-to-partial insertion used by the
 former chain.
 
 `nalloc_small_slabs` remains 336 bytes, `nalloc_thread` remains 448 bytes, and the
-preload TLS wrapper remains 472 bytes. No descriptor, local-record, remote-line,
+allocator TLS wrapper remains 472 bytes. No descriptor, local-record, remote-line,
 or payload byte was added.
 
 ## Prepare, consume, and transition

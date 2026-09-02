@@ -22,7 +22,7 @@ reservation.
 | descriptor | payload page | 8 |
 | owner-local slab control | payload page | 64 |
 | shared remote-return control | payload page | 64 |
-| slab/large head | payload page | 32 |
+| slab/extent head | payload page | 32 |
 | chunk page/control record | 512-page chunk | 128 |
 | chunk lifecycle | 512-page chunk | 8 |
 | owned-chunk manifest | owner-registry slot | 64 |
@@ -71,7 +71,7 @@ slab commit-state reservation.
 ## Guards and publication
 
 Each reservation contains an inaccessible leading and trailing guard. Metadata
-uses one native page as its leading guard. For the 4-KiB large-zone geometry,
+uses one native page as its leading guard. For the 4-KiB extent-class geometry,
 payload uses 1 GiB so the usable base supports every generated stride/alignment;
 other native page sizes use one 512-page chunk. Guards belong to the reservation
 handle but not the usable extent. This is inaccessible virtual slack, not

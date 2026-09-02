@@ -92,7 +92,7 @@ TEST(PageDescriptor, FreezesTheGeneratedNumericEncoding) {
   ASSERT_TRUE(nalloc_page_descriptor_make_slab(slab_fields, &descriptor));
   EXPECT_EQ(descriptor.bits, UINT64_C(0xb6d891a2b3c55671));
 
-  ASSERT_TRUE(nalloc_page_descriptor_make_large(
+  ASSERT_TRUE(nalloc_page_descriptor_make_extent(
       {nalloc_page_id_make(UINT32_C(0x12345678)), UINT8_C(0xa5)}, &descriptor));
   EXPECT_EQ(descriptor.bits, UINT64_C(0xa500000123456783));
 }
@@ -124,19 +124,20 @@ TEST(PageDescriptor, RejectsOutOfRangeSlabFieldsWithoutChangingOutput) {
   EXPECT_EQ(descriptor.bits, unchanged.bits);
 }
 
-TEST(PageDescriptor, EncodesExternalLargeRouting) {
+TEST(PageDescriptor, EncodesExternalExtentRouting) {
   constexpr std::array<std::uint32_t, 3> anchors{0U, UINT32_C(0x89abcdef),
                                                  UINT32_MAX - 1U};
   constexpr std::array<std::uint8_t, 3> flags{0U, 127U, 255U};
 
   for (const std::uint32_t anchor : anchors) {
     for (const std::uint8_t value_flags : flags) {
-      const nalloc_large_descriptor_fields large_fields{
+      const nalloc_extent_descriptor_fields extent_fields{
           nalloc_page_id_make(anchor), value_flags};
       nalloc_page_descriptor descriptor{};
-      EXPECT_TRUE(nalloc_page_descriptor_make_large(large_fields, &descriptor));
+      EXPECT_TRUE(
+          nalloc_page_descriptor_make_extent(extent_fields, &descriptor));
       EXPECT_EQ(nalloc_page_descriptor_kind(descriptor),
-                NALLOC_PAGE_KIND_LARGE);
+                NALLOC_PAGE_KIND_EXTENT);
       EXPECT_EQ(nalloc_page_descriptor_span_anchor(descriptor).value, anchor);
       EXPECT_EQ(nalloc_page_descriptor_span_page_count(descriptor), 0U);
       EXPECT_EQ(nalloc_page_descriptor_span_flags(descriptor), value_flags);
@@ -198,14 +199,14 @@ TEST(PageDescriptor, RejectsInvalidSlotRangesWithoutChangingOutput) {
   EXPECT_EQ(descriptor.bits, unchanged.bits);
 }
 
-TEST(PageDescriptor, RejectsInvalidLargeDescriptorsWithoutChangingOutput) {
+TEST(PageDescriptor, RejectsInvalidExtentDescriptorsWithoutChangingOutput) {
   const nalloc_page_descriptor unchanged =
       nalloc_page_descriptor_from_raw(UINT64_C(0x123456789abcdef0));
   nalloc_page_descriptor descriptor = unchanged;
-  const nalloc_large_descriptor_fields invalid_large{nalloc_page_id_invalid(),
-                                                     0U};
-  EXPECT_FALSE(nalloc_page_descriptor_make_large(invalid_large, &descriptor));
-  EXPECT_FALSE(nalloc_page_descriptor_make_large(invalid_large, nullptr));
+  const nalloc_extent_descriptor_fields invalid_extent{nalloc_page_id_invalid(),
+                                                       0U};
+  EXPECT_FALSE(nalloc_page_descriptor_make_extent(invalid_extent, &descriptor));
+  EXPECT_FALSE(nalloc_page_descriptor_make_extent(invalid_extent, nullptr));
   EXPECT_EQ(descriptor.bits, unchanged.bits);
 }
 
@@ -246,18 +247,18 @@ TEST(PageDescriptor, AcceptsOnlyCanonicalKindRepresentations) {
   EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
       nalloc_page_descriptor_from_raw(retired_run_encoding)));
 
-  const std::uint64_t invalid_large_anchor =
-      NALLOC_PAGE_KIND_LARGE | (static_cast<std::uint64_t>(UINT32_MAX)
-                                << NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT);
+  const std::uint64_t invalid_extent_anchor =
+      NALLOC_PAGE_KIND_EXTENT | (static_cast<std::uint64_t>(UINT32_MAX)
+                                 << NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT);
   EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
-      nalloc_page_descriptor_from_raw(invalid_large_anchor)));
+      nalloc_page_descriptor_from_raw(invalid_extent_anchor)));
 
-  const std::uint64_t nonzero_large_count =
-      NALLOC_PAGE_KIND_LARGE |
+  const std::uint64_t nonzero_extent_count =
+      NALLOC_PAGE_KIND_EXTENT |
       (UINT64_C(7) << NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT) |
       (UINT64_C(1) << NALLOC_DESCRIPTOR_SPAN_PAGE_COUNT_SHIFT);
   EXPECT_FALSE(nalloc_page_descriptor_is_canonical(
-      nalloc_page_descriptor_from_raw(nonzero_large_count)));
+      nalloc_page_descriptor_from_raw(nonzero_extent_count)));
 }
 
 TEST(PageDescriptor, RoundTripsDeterministicRandomSlabRoutingFields) {

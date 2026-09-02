@@ -104,7 +104,7 @@ the current pass cannot reclaim them.
 
 One separate 12-byte `nalloc_shared_retention` record carries 32-bit current
 and protected counts plus the same canonical eligibility bit. It is distinct
-because the complete G16 medium/large tail exceeds the 16-bit owner ceiling.
+because the complete G16 extent partition exceeds the 16-bit owner ceiling.
 The shared pages are counted once per node, never once per observing owner. An
 ineligible shared pool is charged at its complete observed count just like an
 ineligible owner.
@@ -118,9 +118,9 @@ chunks and owns exact VM work.
 The additional 32-bit shared output is a retained-page limit, matching the
 meaning of each owner policy target. The coordinator computes
 `max(0, observed shared pages - shared retained-page limit)` and uses that
-excess as `nalloc_large_retention_policy.page_goal`; scan and call bounds remain
+excess as `nalloc_extent_retention_policy.page_goal`; scan and call bounds remain
 separate caller policy. A zero excess suppresses the shared pass because a
-canonical large-retention page goal is nonzero. The planner does not scan shared
+canonical extent-retention page goal is nonzero. The planner does not scan shared
 metadata or perform VM work.
 
 The production API is:
@@ -298,14 +298,14 @@ implemented: it claims one known `AVAILABLE` extent, excludes activation,
 decommits the external-head physical prefix, and either publishes fresh state
 or quarantines the retained claim after VM uncertainty. It has independent
 failure/protected-payload tests and benchmarks in
-[large-runtime.md](large-runtime.md).
+[page-slot.md](page-slot.md).
 
-Shared-large policy now has an independent bounded pass. It excludes zones
+Shared-large policy now has an independent bounded pass. It excludes extent classes
 larger than a hard page goal, scans the remaining pool in descending size order
 with a caller-owned cursor, and calls the exact transaction under scan/page/call
 limits. A concurrently claimed extent is skipped without waiting, and the
 16-byte report returns exact progress. See
-[large-retention.md](large-retention.md).
+[extent-retention.md](extent-retention.md).
 
 The planner and scheduler compose through caller-owned arrays and the existing
 request generation, without a persistent coordinator object. The checked

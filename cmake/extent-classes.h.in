@@ -1,0 +1,20 @@
+#ifndef NALLOC_INTERNAL_GENERATED_EXTENT_CLASSES_H
+#define NALLOC_INTERNAL_GENERATED_EXTENT_CLASSES_H
+
+#include <stdint.h>
+
+#define NALLOC_EXTENT_CLASS_COUNT UINT8_C(@NALLOC_EXTENT_CLASS_COUNT@)
+#define NALLOC_EXTENT_PAGE_BYTES                                         \
+  UINT32_C(@NALLOC_EXTENT_PAGE_BYTES@)
+#define NALLOC_EXTENT_PAGE_SHIFT                                         \
+  UINT32_C(@NALLOC_EXTENT_PAGE_SHIFT@)
+#define NALLOC_EXTENT_CHUNK_PAGES                                        \
+  UINT16_C(@NALLOC_EXTENT_CHUNK_PAGES@)
+#define NALLOC_EXTENT_CLASS_MIN_BYTES                                          \
+  UINT32_C(@NALLOC_EXTENT_CLASS_MIN_BYTES@)
+#define NALLOC_EXTENT_MAX_BYTES                                          \
+  UINT32_C(@NALLOC_EXTENT_MAX_BYTES@)
+#define NALLOC_EXTENT_CLASS_RECORD_BYTES                                       \
+  UINT8_C(@NALLOC_EXTENT_CLASS_RECORD_BYTES@)
+
+#endif

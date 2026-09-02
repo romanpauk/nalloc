@@ -17,11 +17,11 @@ nalloc_node_maintenance_status nalloc_node_reclamation_step(
     nalloc_owner_registry_record *owners,
     uint16_t first_slot,
     uint16_t owner_count,
-    const nalloc_large_runtime *large,
+    const nalloc_page_slot_runtime *large,
     const nalloc_node_reclamation_policy *policy,
     nalloc_owner_retention *owner_observations,
     nalloc_retention_policy *owner_policies,
-    nalloc_large_retention_cursor *shared_cursor,
+    nalloc_extent_retention_cursor *shared_cursor,
     nalloc_node_reclamation_report *report);
 ```
 
@@ -90,7 +90,7 @@ The transport release-publishes `PUBLISHING`, complete policy/owner limits, and
 then the final request kind. Owners acquire-read a stable request at their
 already-cold allocation transition and release-publish only their isolated
 report word. The coordinator acquire-reads the request, report words, owner
-lifecycle snapshots, and large-head state/count publications. It never writes
+lifecycle snapshots, and extent-head state/count publications. It never writes
 owner-local arena metadata; owners invoke their exact owner-exclusive policy.
 Shared extent mutation remains owned by the existing atomic pool/head
 transaction.
@@ -173,7 +173,7 @@ The coordinator object contributes 892/1,124 GCC/Clang executable bytes and
 outlines the REPORT consumer. Across the coordinator, new coordinator request
 reader, generalized collection, and cursor validator, this slice adds
 1,372/1,596 executable bytes and 208/312 unwind bytes to the three affected
-core objects. The preload DSO and public malloc/free symbols were unchanged at
+core objects. The allocator DSO and public malloc/free symbols were unchanged at
 this mechanism checkpoint because explicit scheduling was not yet reachable
 from that ABI. The later manual entry point's complete linked reachability delta
 is accounted in [process-reclamation.md](process-reclamation.md).
@@ -187,7 +187,7 @@ Mechanism-level node scheduling and the current single-node process/manual
 invocation are complete. The adapter uses caller-stack scratch, one persistent
 shared cursor, and a non-waiting claim; see
 [process-reclamation.md](process-reclamation.md). Requested owner safe points
-now reconcile the complete live variable-container chain, drain external slab
+now reconcile the complete live page-container chain, drain external slab
 returns, and retire proved-empty logical units before reporting ordinary
 retention; see [owner-cache-retirement.md](owner-cache-retirement.md). Default
 retained-page targets, elapsed-time cadence, RSS/pressure classification,

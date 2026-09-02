@@ -206,13 +206,13 @@ Production slab policy references neither object, removing 1,024 aligned
 `.text` bytes from `libnalloc.so`; the production validating-free boundary remains.
 
 The biased-reference/cached-slot checkpoint had 336 policy bytes, 424
-explicit thread bytes, and 448 preload TLS bytes. Its 440 development, 439
+explicit thread bytes, and 448 allocator TLS bytes. Its 440 development, 439
 ASan+UBSan, and 439 TSan tests pass, as do formatting, dependency-aware tidy,
 dependency-free Release, and MinGW cross-build gates. Its allocator comparison
 and current footprint are recorded separately because they measure the public
 `malloc`/`free` path rather than reuse-queue policy in isolation. Later
 consolidation into the variable-page slab record produces the 448-byte thread
-and 472-byte preload TLS layouts without changing `nalloc_small_slabs`.
+and 472-byte allocator TLS layouts without changing `nalloc_small_slabs`.
 
 Pinned allocator comparisons at the complete-chain checkpoint still showed
 important gaps: nalloc won the narrow 64-byte/batch-1,024 cycle measurement,

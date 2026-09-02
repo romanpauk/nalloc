@@ -245,7 +245,7 @@ static bool nalloc_node_maintenance_request_is_canonical(
   }
   return request->kind == NALLOC_NODE_MAINTENANCE_REQUEST_RECLAIM &&
          request->shared_retained_page_limit <=
-             NALLOC_LARGE_RETENTION_PAGE_CAPACITY &&
+             NALLOC_EXTENT_RETENTION_PAGE_CAPACITY &&
          nalloc_retention_policy_is_canonical(&request->owner_policy);
 }
 
@@ -328,7 +328,7 @@ static nalloc_node_maintenance_status nalloc_node_maintenance_publish(
   if (maintenance == NULL || generation == NULL ||
       owner_count > NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX ||
       retained_page_limit > NALLOC_NODE_RETENTION_PAGE_CAPACITY ||
-      shared_retained_page_limit > NALLOC_LARGE_RETENTION_PAGE_CAPACITY ||
+      shared_retained_page_limit > NALLOC_EXTENT_RETENTION_PAGE_CAPACITY ||
       (owner_count != 0U && owners == NULL) ||
       (kind != NALLOC_NODE_MAINTENANCE_REQUEST_REPORT &&
        kind != NALLOC_NODE_MAINTENANCE_REQUEST_RECLAIM)) {
@@ -758,7 +758,7 @@ bool nalloc_node_maintenance_is_canonical(
   if (!nalloc_node_maintenance_request_unpack(request_raw, &control) ||
       (policy_raw & NALLOC_NODE_MAINTENANCE_POLICY_RESERVED_MASK) != 0U ||
       (shared_raw >> 32U) != 0U ||
-      shared_raw > NALLOC_LARGE_RETENTION_PAGE_CAPACITY) {
+      shared_raw > NALLOC_EXTENT_RETENTION_PAGE_CAPACITY) {
     return false;
   }
   if (control.kind == NALLOC_NODE_MAINTENANCE_REQUEST_REPORT &&

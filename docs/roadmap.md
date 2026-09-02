@@ -44,10 +44,10 @@ against the now-closed shared-container checkpoint. Do not expand above 1 GiB,
 add NUMA policy, or introduce another range representation before those results
 show the next production bottleneck.
 
-The variable-container reuse chain has an owner-only FIFO tail. The four-byte
+The page-container reuse chain has an owner-only FIFO tail. The four-byte
 field grows the standalone variable handle from 20 to 24 bytes but uses former
 structure padding, so the production thread remains 448 bytes. The later class
-cursors are adapter-only prepared state and bring preload TLS to 1,432 bytes.
+cursors are adapter-only prepared state and bring allocator TLS to 1,432 bytes.
 A deterministic 128-KiB FIFO test proves that
 repeated 512-object rounds stay within the first round's containers. In the
 corresponding Release workload nalloc records a 14.619-ns/pair median with zero
@@ -97,13 +97,13 @@ scaling, RSS, and lifetime-distribution gates remain the next boundary.
 The distinct small and variable-page fast paths now converge only after
 exhaustion. One dispatcher branches to the canonical-class small transition or
 selects the medium/large target before their shared variable-slot transition.
-The duplicate general preload transition and size-remapping small refill APIs
+The duplicate general allocator transition and size-remapping small refill APIs
 are removed. GNU/Clang Release section granularity plus Linux DSO dead-section
 removal reduces GCC `.text` from 92,636 to 67,132 bytes and Clang from 98,860 to
 70,668 without changing hot public symbol sizes, TLS, BSS, metadata, or
 synchronization. The static core retains independently used lifecycle,
 reclamation, diagnostic, and reference mechanisms. See
-[implementation/preload.md](implementation/preload.md).
+[implementation/allocator.md](implementation/allocator.md).
 
 The follow-up instruction trim makes class-or-page route formation a one-time
 transition operation. The public mapper accepts zero as class zero, deferring
@@ -111,7 +111,7 @@ its one-byte normalization until a true refill; GCC's 64-byte allocation hit is
 one instruction shorter and Clang is unchanged. Canonical slow routes are not
 revalidated. Relative to the preceding commit, GCC/Clang DSO `.text` falls a
 further 224/160 bytes with no metadata, TLS, BSS, synchronization, VM, or
-payload-access change. See [implementation/preload.md](implementation/preload.md).
+payload-access change. See [implementation/allocator.md](implementation/allocator.md).
 
 Consumable-slot exhaustion now enters one out-of-line bitmap transition without a
 caller-side preview of the same backing summary. The sole transition check
@@ -120,7 +120,7 @@ or transfers to remote drain/slab selection.
 The public hit is unchanged; GCC/Clang shrink the transition by 32/8 bytes, and
 a focused 2-KiB FIFO counter A/B retires fewer instructions and branches despite
 the additional call at true local exhaustion. See
-[implementation/preload.md](implementation/preload.md).
+[implementation/allocator.md](implementation/allocator.md).
 
 The production aligned-allocation APIs now validate their distinct ABI rules
 once and share one trusted allocation/return boundary. A direct address-or-zero
@@ -129,7 +129,7 @@ worse. GCC/Clang Release DSO `.text` falls another 256/416 bytes, aligned
 allocation/free retires about six fewer instructions, and POSIX allocation/free
 is instruction-neutral. Reusable explicit-context validation remains intact;
 tests and benchmarks now use production-API rather than preload terminology.
-See [implementation/preload.md](implementation/preload.md).
+See [implementation/allocator.md](implementation/allocator.md).
 
 Closed internal result paths now carry only fields that can vary. Candidate
 selection returns one outcome, exact mechanism prefixes copy directly, fixed
@@ -143,7 +143,7 @@ BSS, mutable metadata, synchronization, VM, and payload-access behavior are
 unchanged. Focused refill counters improve except for an upper-small remote
 drain trade of one instruction for three fewer branches. Forced outlining and
 global/selective IPO were rejected for measured transition or batch-throughput
-regressions. See [implementation/preload.md](implementation/preload.md).
+regressions. See [implementation/allocator.md](implementation/allocator.md).
 
 Implementation status: Phases 0 through 4 are complete.
 Phase 0A has initial
@@ -225,11 +225,11 @@ reaping now classifies `LIVE`, `RETURNING`, and `RETURNED` run heads, drains
 exact returned snapshots, republishes domains with live runs, and closes them
 after final return without accessing payload. Generated regime/alignment
 routing now selects the 32-KiB small boundary and carries both large-cutover
-candidates. A generated 25-record large-zone table and reusable lock-free
+candidates. A generated 25-record extent-class table and reusable lock-free
 whole-slot claim mechanism now map 256-KiB..1-GiB size/alignment classes and
 claim one complete chunk-rounded extent with one bit. The final one-eighth of
-each 4-KiB geometry profile is now immutably divided among those zones and
-excluded from ordinary node-pool claims. Large external heads, descriptors, and
+each 4-KiB geometry profile is now immutably divided among those extent classes and
+excluded from ordinary node-pool claims. Extent heads, descriptors, and
 VM composition now join in a 24-byte explicit-context runtime. It commits only
 growth above an exact retained prefix, publishes descriptors/head last, applies
 complete-subrange huge-page preference once per physical-prefix growth, and
@@ -245,7 +245,7 @@ normal-signature C symbols, implicit process bootstrap, and TLS have now entered
 the constrained Phase 7 checkpoint described below.
 Same-owner medium realloc uses a versioned external shape transaction to
 exact-claim or return an adjacent owner-local suffix without payload
-bookkeeping or metadata growth. Exact owner and global-large statistics now
+bookkeeping or metadata growth. Exact owner and extent statistics now
 derive live, remote-pending, retained, committed, quarantined, and unresolved
 state without persistent counters or payload access.
 Phase 6 now has its first physical-reclamation mechanism: an owner-exclusive
@@ -258,9 +258,9 @@ most eight exact transactions over at most 4,096 pages. It adds no persistent
 metadata or default automatic reclamation threshold.
 The explicit allocation runtime now provides a validating quiescent-owner hook
 over that policy. The requested registered-owner boundary additionally walks
-only its complete variable-container chain, drains external slab returns, and
+only its complete page-container chain, drains external slab returns, and
 retires proved-empty slabs before observing or reclaiming ordinary pages.
-Shared-large physical reclamation and scheduling remain separate mechanisms.
+Shared-extent physical reclamation and scheduling remain separate mechanisms.
 Initial real-runtime workloads now compare immediate retained and reclaimed
 reuse for one whole 2-MiB chunk and for 448 holes around a 256-KiB survivor.
 Whole reclaim refills with one huge-page fault; sparse reclaim saves 1.75 MiB
@@ -637,14 +637,14 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   native-page-aligned 2..512-page checkpoint, retained commit state, and
   abandoned-owner composition and three-regime internal dispatch are
   implemented; normal-signature public dispatch remains.
-- Size-segregated fixed-geometry large-extent zones with one-bit atomic claim
+- Size-segregated fixed-geometry extent classes with one-bit atomic claim
   per complete extent; no piecemeal multiword reservation. The generated table,
   arithmetic anchor mapping, and 256-extent lock-free leaf group are
   implemented. The generated fixed partition, compact route/group config, and
   ordinary-pool boundary are also implemented. A guarded external metadata pool
   now materializes every generated group behind a page-separated immutable
-  directory. A pointer-free 32-byte large head now provides lock-free shared
-  activation/retirement and retained physical-prefix state. Its shared-shadow
+  directory. A pointer-free 32-byte extent head now provides lock-free shared
+  claim/retirement and retained physical-prefix state. Its shared-shadow
   lazy plane and cross-chunk descriptors are implemented through 262,144 pages;
   a 24-byte explicit-context runtime now composes suffix-only payload commit,
   descriptor/head publication, retained logical free, huge-page advice, and
@@ -660,7 +660,7 @@ equivalent cache-to-cache event remains a portability rerun where supported.
   large extent resize remains deferred.
 - Prefixed usable-size/statistics test APIs. Metadata-only usable size is
   implemented for exact slab, medium, and large bases. Exact quiescent
-  owner/global-large snapshots derive state from existing metadata without
+  owner/extent snapshots derive state from existing metadata without
   allocation/free counters; RSS and pressure telemetry remain Phase 6.
 
 ### Verification
@@ -668,7 +668,7 @@ equivalent cache-to-cache event remains a portability rerun where supported.
 - Overflow, zero-size, alignment and realloc conformance.
 - All descriptor transitions and mixed-regime content model stress.
 - Large alignment without headers.
-- Large-zone size/alignment boundaries, claim contention, exhaustion, and
+- Extent-class size/alignment boundaries, claim contention, exhaustion, and
   internal/virtual-space fragmentation.
 - VM failure at each step.
 - Size/threshold sweeps, aligned/realloc, mixed realistic distributions,
@@ -692,24 +692,24 @@ logical reservation; retained reuse skips the OS call, while fresh/mixed reuse
 commits before publication. Medium descriptors now participate in
 abandoned-domain reaping. Generated routing selects the measured 32-KiB small
 boundary, proves compatible C40 alignment through one 4-KiB page, and retains
-explicit 256-KiB/1-MiB medium candidates. Generated large-zone records now
+explicit 256-KiB/1-MiB medium candidates. Generated extent-class records now
 cover 25 candidates from 256 KiB through 1 GiB, and one cache-line group
 atomically claims up to 256 complete extents using the same authoritative-leaf/
 advisory-summary mechanism as chunk claiming. The final one-eighth of every
-4-KiB geometry profile is now divided into immutable stride-aligned zone spans;
-compact arithmetic routes reconstruct zone/group/extent IDs, and node-pool
+4-KiB geometry profile is now divided into immutable stride-aligned extent class spans;
+compact arithmetic routes reconstruct extent class/group/extent IDs, and node-pool
 bootstrap cannot cross the ordinary prefix. A separately mapped guarded pool
 now eagerly commits the fixed 12--100-KiB metadata working set and materializes
-all profile groups. Its immutable 25-zone directory occupies its own page;
+all profile groups. Its immutable 25-extent class directory occupies its own page;
 every shared atomic group occupies an independent cache line. Circular claim
 selection is lock-free, scans at most 11/41/164 groups for G1/G4/G16, and never
-accesses payload. The separately testable large head now distinguishes logical
+accesses payload. The separately testable extent head now distinguishes logical
 lifetime from a retained committed prefix. Any freeing thread may claim
 `LIVE -> RETIRING` without an owner queue; exact rollback republishes
 `AVAILABLE`, while uncertain work quarantines the generation and keeps its
 extent claimed. Its 32-byte stride is compatible with the existing page-indexed
-allocation-head shadow, and large/ordinary metadata pages cannot mix at the
-chunk-aligned boundary. The large-only lazy adapter now enforces that type
+allocation-head shadow, and extent/ordinary metadata pages cannot mix at the
+chunk-aligned boundary. The extent-only lazy adapter now enforces that type
 boundary and reuses the existing three-level commit hierarchy. Cross-chunk
 descriptor preparation is bounded by 512 metadata pages; complete-range
 validation precedes publication or retirement, including at the 1-GiB ceiling.
@@ -727,7 +727,7 @@ to 256/320 and improving both GCC and Clang lifecycle time. Shared-group claim
 contention still scales poorly at one deliberately shared line, so public
 cursor policy must distribute groups. Both generated records remain available
 for experiments, but the generated default is frozen. See
-[implementation/large-runtime.md](implementation/large-runtime.md). The new
+[implementation/page-slot.md](implementation/page-slot.md). The new
 immutable 32-byte allocation runtime supplies that distribution policy from the
 stable owner token and composes all three mechanisms. Small active hits map
 once and remain inline; free uses one arithmetic descriptor load before regime
@@ -788,7 +788,7 @@ checkpoint but are not stable allocator-wide rankings. See
 The retired `medium_runtime.c`, its eight-byte TLS cursor, owner-isolated chunk
 policy, deallocation resolver, reconciliation, focused tests, and benchmark
 entry points are removed. `nalloc_thread` consequently shrinks from 456 to 448
-bytes, preload TLS from 480 to 472 bytes, the immutable allocation composition
+bytes, allocator TLS from 480 to 472 bytes, the immutable allocation composition
 from four pointers to three, and the process composition from 1,024 to 960
 bytes. Exact optimized `.text` deltas and hot assembly are acceptance evidence
 for this slice rather than inferred from the source deletion.
@@ -796,7 +796,7 @@ for this slice rather than inferred from the source deletion.
 The optimized GCC shared object records 91,100 `.text` bytes, 472 `.tbss`
 bytes, and 1,160 `.bss` bytes, versus 97,244/480/1,224 immediately before the
 consolidation. Public `malloc` shrinks from 660 to 468 bytes and has no
-medium/large branch before its shared active attempt; `free` remains 164 bytes.
+medium/large branch before its shared page-slot attempt; `free` remains 164 bytes.
 The bounded three-repetition Release diagnostic records medium mixed-FIFO,
 mixed-lifetime, and 2-MiB/batch-4 medians of 72.585, 254.206, and 57.421
 ns/pair, respectively. See
@@ -815,14 +815,14 @@ bytes and leaves public `malloc`, `free`, `.tbss`, and `.bss` unchanged. See
 The current measured policy uses one 2-MiB medium geometry, explicitly applies
 best-effort avoid-huge advice to the first container, and applies prefer-huge
 advice to later containers after exhaustion proves sustained demand. A first
-variable-container transition also
+page-container transition also
 uses the existing owner-maintenance and retention mechanisms to decommit only
 complete empty 2-MiB small chunks. It adds no state, fast-path instruction,
 atomic, or payload access. In 11 small-to-medium phase repetitions nalloc has a
 7.877-us/pair median, 681 minor faults, and 68,384-KiB peak RSS, beating the
 best available comparison on both median time and peak RSS. Post-free medium
 retention remains about 68.4 MiB and is still an open scheduling problem. See
-[implementation/large-runtime.md](implementation/large-runtime.md),
+[implementation/page-slot.md](implementation/page-slot.md),
 [implementation/small-runtime.md](implementation/small-runtime.md), and
 [implementation/preload-comparison.md](implementation/preload-comparison.md).
 
@@ -859,12 +859,12 @@ its first chunk stays sparse. The complete fresh-chunk transaction measures
 
 Counter-free statistics complete the Phase 5 inspection boundary. The
 96-byte owner output scans at most eight ordinary chunks and the 96-byte
-variable-slot output scans the fixed zone partition's generated extent
+variable-slot output scans the fixed extent partition's generated extent
 capacity. Remote returns are
 reported separately from live allocations; committed physical state is not
 guessed for quarantined or unresolved units. The current G1 one-chunk owner
 scan measures 1.28--1.34 microseconds and its complete 112-group/24,004-extent
-large scan measures 290--310 microseconds. No runtime or allocator metadata
+extent scan measures 290--310 microseconds. No runtime or allocator metadata
 layout grows. See
 [implementation/allocation-statistics.md](implementation/allocation-statistics.md).
 
@@ -933,13 +933,13 @@ layout grows. See
   are complete. See
   [implementation/node-maintenance.md](implementation/node-maintenance.md) and
   [implementation/node-reclamation.md](implementation/node-reclamation.md).
-- Exact shared variable-container reclamation. One selected empty extent is
+- Exact shared page-container reclamation. One selected empty extent is
   O(1) exact-claimed before a bounded external-descriptor scan and one payload
   decommit; success publishes a zero prefix before pool release, while uncertain
   VM work quarantines and retains the claim. Mechanism, failure injection,
   protected-payload tests, and Release benchmarks are complete. Its bounded
   shared policy is also complete: an eight-byte page/scan/call policy,
-  four-byte descending cursor, and 16-byte report exclude over-goal zones,
+  four-byte descending cursor, and 16-byte report exclude over-goal extent classes,
   skip races, and invoke exact decommit without a retained directory. One full
   external-metadata observation reads atomic head state/count words only in
   ever-searched groups, skips untouched metadata pages, and separates
@@ -947,8 +947,8 @@ layout grows. See
   summary reuses existing padding and reduces fresh G1 observation from about
   342 to 0.851 microseconds. Aggregate coordination and scheduling are complete;
   checked process/manual invocation is also complete. See
-  [implementation/large-retention.md](implementation/large-retention.md) and
-  [implementation/large-runtime.md](implementation/large-runtime.md), and
+  [implementation/extent-retention.md](implementation/extent-retention.md) and
+  [implementation/page-slot.md](implementation/page-slot.md), and
   [implementation/process-reclamation.md](implementation/process-reclamation.md).
 - Reserved/committed/retained-dirty/lazy-reclaimable/eagerly-discarded and
   resident-estimated payload/metadata telemetry.
@@ -984,7 +984,7 @@ whole-retained-chunk selection priority. Targeted pageout is not a true
 72-MiB high watermark under system malloc, while retained nalloc records 32
 high events and about 9.26 ms of full-pressure stall; an explicit zero-target
   purge recorded neither. The later portable transition policy now reclaims
-  complete empty small chunks before the first variable container and wins the
+  complete empty small chunks before the first page container and wins the
   same synthetic phase on both median time and peak RSS without consulting the
   cgroup or `/proc`. Broader phase distributions, cleanup retention,
   reuse/refault protection, TLB counters, and cross-platform runs remain before
@@ -1004,7 +1004,7 @@ malloc/free overhead.
 
 ## 10. Phase 7: interposition and C++
 
-Status: constrained Linux C preload and separate-process local, remote-free,
+Status: constrained Linux C allocator and separate-process local, remote-free,
 mixed-lifetime, and scaling workloads are implemented; measured C fast-path
 optimization is active before general interposition compatibility and C++.
 
@@ -1021,7 +1021,7 @@ plus owner drain across pthreads. This preview is for dedicated child-process
 measurements: automatic TLS teardown/reaping, bootstrap contention fallback,
 foreign-allocator forwarding, `fork()`, and arbitrary loader/unload order remain
 gates before general interposition. The contract and evidence are in
-[implementation/preload.md](implementation/preload.md).
+[implementation/allocator.md](implementation/allocator.md).
 
 The first measured fast-path pass is complete: public free reuses its derived
 page and loaded descriptor, while the one public malloc path inlines trusted
@@ -1080,22 +1080,22 @@ to the pre-change baseline. See
 The current code-size checkpoint preserves the distinct small and variable-page
 hit bodies but funnels exhaustion through one regime dispatcher. Medium and
 large differ only while selecting the target passed to their common transition;
-small consumes its already-classified class. Duplicate preload and small refill
+small consumes its already-classified class. Duplicate allocator and small refill
 wrappers are deleted. Release section granularity leaves the independently
 usable static core intact while omitting its unreachable sections from the
 Linux DSO. GCC/Clang `.text` falls by 27.5%/28.5% from the preceding commit with
 no hot-symbol, TLS, BSS, metadata, or synchronization growth. See
-[implementation/preload.md](implementation/preload.md).
+[implementation/allocator.md](implementation/allocator.md).
 
 The next trim preserves those fast-path boundaries while removing work inside
 them: zero-to-one normalization moves behind exhaustion, the transition packs
 the existing class or page geometry without general reclassification, and the
 slow dispatcher trusts the canonical route supplied by its production callers.
 GCC shortens the 64-byte allocation hit by one instruction; both compilers
-remove 120 bytes from the preload transition. Focused batch-one and
+remove 120 bytes from the allocator transition. Focused batch-one and
 transition-heavy probes retire fewer instructions, but the short unpinned time
 samples remain smoke evidence rather than an allocator-wide ranking. See
-[implementation/preload.md](implementation/preload.md).
+[implementation/allocator.md](implementation/allocator.md).
 
 The comparison workload now prepares single/mixed sizes and churn indices
 before timing, records timed faults plus initial/pre-timed/post-timed/cleanup
@@ -1266,17 +1266,17 @@ flags, allocator revision, affinity, page size, and THP state.
     variable-large comparisons. Exact adjacent-suffix claim,
     versioned descriptor/head replacement, same-owner grow/shrink, and realloc
     move fallback are complete without metadata growth.
-16. **Variable-slot large containers:** generated zones supply aligned backing
-    containers rather than allocation slots. One 24-byte owner state consumes
-    exact slot ranges from an active slab; segmented external bitmaps provide local
-    and one-OR remote return. A four-candidate scan removes inactive containers
-    from an owner FIFO reuse queue; deactivation and misses append in O(1),
-    and close/reaping discovers them through large slot slab-head markers. The
+16. **Page-slot containers:** generated extent classes supply aligned backing
+    containers rather than allocation slots. One 24-byte owner cursor consumes
+    exact page ranges from a bound container; segmented external bitmaps provide local
+    and one-OR remote return. A four-entry scan removes queued containers
+    from an owner FIFO reuse queue; unbinding and misses append in O(1),
+    and close/reaping discovers them through page-slot segment-head markers. The
     marker acquire now establishes one ownership/mapping boundary for
     rollover, removing repeated per-segment and per-return commitment-tree
     resolution while retaining semantic corruption checks. The focused
     batch-16 A/B reduces retired instructions by 60.3% and branches by 68.3%
-    with no metadata or public hot-path growth. The shared variable-unit drain
+    with no metadata or public hot-path growth. The shared page-slot drain
     now writes detached words directly, omits redundant popcounts, and uses a
     relaxed empty-word hint before acquire exchange; the next focused A/B
     removes another 30.3% of instructions and 28.8% of branches without DSO

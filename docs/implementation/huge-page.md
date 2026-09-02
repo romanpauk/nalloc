@@ -3,7 +3,7 @@
 Date: 2026-08-25
 
 Status: production mechanism, strict ordinary-chunk eligibility, and
-exhaustion-conditioned variable-container policy implemented; immediate and
+exhaustion-conditioned page-container policy implemented; immediate and
 delayed sparse-hole lifecycles measured
 
 ## Decision
@@ -94,7 +94,7 @@ complete retained/free state is published and before slab creation. The caller
 selects that exhaustion-only policy; the page-arena mechanism does not apply it
 to the first chunk. Variable-container preparation receives one compact caller-owned
 backing policy (`DEFAULT`, `PREFER_HUGE`, or `AVOID_HUGE`) and records successful
-preference in the existing large-head flags. Avoid advice is best-effort and
+preference in the existing extent-head flags. Avoid advice is best-effort and
 needs no persistent fact. The ordinary not-full rejection is an O(1)
 owner-local summary check. At the first full candidate, eligibility performs
 one bounded scan of 512 dense eight-byte descriptors, then at most one OS

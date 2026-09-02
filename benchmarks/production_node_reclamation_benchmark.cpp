@@ -18,8 +18,8 @@ public:
     if (backend_ == nullptr ||
         nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
                                          &layout_) != NALLOC_VM_OK ||
-        nalloc_large_pool_bootstrap(backend_, &layout_, &pool_).outcome !=
-            NALLOC_LARGE_POOL_BOOTSTRAP_READY ||
+        nalloc_extent_pool_bootstrap(backend_, &layout_, &pool_).outcome !=
+            NALLOC_EXTENT_POOL_BOOTSTRAP_PUBLISHED ||
         !nalloc_test_node_maintenance_reset(0U) ||
         (owner_count_ != 0U &&
          !nalloc_test_owner_registry_record_range_reset(0U, owner_count_))) {
@@ -37,8 +37,8 @@ public:
       policies_[index] = policy_.owner_policy;
     }
     ready_ = maintenance_ != nullptr &&
-             nalloc_large_runtime_is_canonical(&runtime_) &&
-             nalloc_large_retention_cursor_initialize(&runtime_, &cursor_);
+             nalloc_page_slot_runtime_is_canonical(&runtime_) &&
+             nalloc_extent_retention_cursor_initialize(&runtime_, &cursor_);
     if (!ready_) {
       return;
     }
@@ -48,8 +48,8 @@ public:
   }
 
   void TearDown(const benchmark::State &) override {
-    if (nalloc_large_pool_has_reservation(&pool_)) {
-      benchmark::DoNotOptimize(nalloc_large_pool_release(backend_, &pool_));
+    if (nalloc_extent_pool_has_reservation(&pool_)) {
+      benchmark::DoNotOptimize(nalloc_extent_pool_release(backend_, &pool_));
     }
     if (nalloc_geometry_layout_has_reservations(&layout_)) {
       benchmark::DoNotOptimize(
@@ -93,11 +93,11 @@ protected:
 
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
-  nalloc_large_pool pool_{};
-  nalloc_large_runtime runtime_{};
+  nalloc_extent_pool pool_{};
+  nalloc_page_slot_runtime runtime_{};
   nalloc_node_maintenance *maintenance_{};
   nalloc_owner_registry_record *owners_{};
-  nalloc_large_retention_cursor cursor_{};
+  nalloc_extent_retention_cursor cursor_{};
   std::array<nalloc_owner_token, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX>
       tokens_{};
   std::array<nalloc_owner_retention, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX>
@@ -107,7 +107,7 @@ protected:
   nalloc_node_reclamation_policy policy_{
       0U,
       nalloc_retention_policy{0U, 4096U, 16U, 8U, 0U},
-      nalloc_large_retention_policy{64U, UINT16_MAX, 8U, 0U},
+      nalloc_extent_retention_policy{64U, UINT16_MAX, 8U, 0U},
   };
   std::uint16_t owner_count_{};
   bool ready_{};

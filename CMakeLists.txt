@@ -15,7 +15,7 @@ include(cmake/allocation-policy.cmake)
 include(cmake/binary-analysis.cmake)
 include(cmake/dependencies.cmake)
 include(cmake/descriptor-layout.cmake)
-include(cmake/large-zones.cmake)
+include(cmake/extent-classes.cmake)
 include(cmake/quality.cmake)
 include(cmake/sanitizers.cmake)
 include(cmake/size-classes.cmake)
@@ -101,7 +101,7 @@ endif()
 set(nalloc_generated_include_dir ${CMAKE_CURRENT_BINARY_DIR}/generated)
 nalloc_generate_allocation_policy("${nalloc_generated_include_dir}")
 nalloc_generate_descriptor_layout("${nalloc_generated_include_dir}")
-nalloc_generate_large_zones("${nalloc_generated_include_dir}")
+nalloc_generate_extent_classes("${nalloc_generated_include_dir}")
 nalloc_generate_size_classes("${nalloc_generated_include_dir}")
 
 add_library(
@@ -126,14 +126,14 @@ add_library(
     include/nalloc/internal/geometry_bootstrap.h
     include/nalloc/internal/hierarchical_bitmap.h
     include/nalloc/internal/id.h
-    include/nalloc/internal/large_partition.h
-    include/nalloc/internal/large_head.h
-    include/nalloc/internal/large_descriptor.h
-    include/nalloc/internal/large_plane.h
-    include/nalloc/internal/large_pool.h
-    include/nalloc/internal/large_retention.h
-    include/nalloc/internal/large_runtime.h
-    include/nalloc/internal/large_zone.h
+    include/nalloc/internal/extent_partition.h
+    include/nalloc/internal/extent_head.h
+    include/nalloc/internal/extent_descriptor.h
+    include/nalloc/internal/extent_plane.h
+    include/nalloc/internal/extent_pool.h
+    include/nalloc/internal/extent_retention.h
+    include/nalloc/internal/page_slot.h
+    include/nalloc/internal/extent_class.h
     include/nalloc/internal/manifest_plane.h
     include/nalloc/internal/metadata_commit.h
     include/nalloc/internal/metadata_plane.h
@@ -182,14 +182,14 @@ add_library(
     src/geometry.c
     src/geometry_bootstrap.c
     src/hierarchical_bitmap.c
-    src/large_descriptor.c
-    src/large_partition.c
-    src/large_head.c
-    src/large_plane.c
-    src/large_pool.c
-    src/large_retention.c
-    src/large_runtime.c
-    src/large_zone.c
+    src/extent_descriptor.c
+    src/extent_partition.c
+    src/extent_head.c
+    src/extent_plane.c
+    src/extent_pool.c
+    src/extent_retention.c
+    src/page_slot.c
+    src/extent_class.c
     src/manifest_plane.c
     src/metadata_commit.c
     src/metadata_plane.c
@@ -235,7 +235,7 @@ target_include_directories(
     ${PROJECT_SOURCE_DIR}/include
 )
 target_link_libraries(nalloc_core PUBLIC nalloc_project_options_c)
-# Keep the reusable static core complete, but give the constrained preload DSO
+# Keep the reusable static core complete, but give the constrained allocator DSO
 # function/data granularity so its Release link retains only the production
 # reachability graph. Static tests and mechanism consumers remain unaffected.
 if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -253,7 +253,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     nalloc
     SHARED
       include/nalloc/nalloc.h
-      src/preload.c
+      src/allocator.c
   )
   add_library(nalloc::nalloc ALIAS nalloc)
   target_compile_definitions(nalloc PRIVATE NALLOC_BUILD_SHARED)
@@ -288,7 +288,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   )
 
   if(BUILD_TESTING)
-    add_library(nalloc_api_test_adapter STATIC src/preload.c)
+    add_library(nalloc_api_test_adapter STATIC src/allocator.c)
     target_compile_definitions(
       nalloc_api_test_adapter
       PRIVATE NALLOC_BUILD_SHARED NALLOC_NO_INTERPOSE
@@ -366,32 +366,32 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   )
 
   add_library(
-    nalloc_large_zone_fixture
+    nalloc_extent_class_fixture
     STATIC
-      test-support/large_zone_groups.c
-      test-support/large_zone_groups.h
+      test-support/extent_class_groups.c
+      test-support/extent_class_groups.h
   )
   target_include_directories(
-    nalloc_large_zone_fixture
+    nalloc_extent_class_fixture
     PUBLIC ${PROJECT_SOURCE_DIR}
   )
   target_link_libraries(
-    nalloc_large_zone_fixture
+    nalloc_extent_class_fixture
     PRIVATE nalloc_project_options_c nalloc_core
   )
 
   add_library(
-    nalloc_large_head_fixture
+    nalloc_extent_head_fixture
     STATIC
-      test-support/large_head_records.c
-      test-support/large_head_records.h
+      test-support/extent_head_records.c
+      test-support/extent_head_records.h
   )
   target_include_directories(
-    nalloc_large_head_fixture
+    nalloc_extent_head_fixture
     PUBLIC ${PROJECT_SOURCE_DIR}
   )
   target_link_libraries(
-    nalloc_large_head_fixture
+    nalloc_extent_head_fixture
     PRIVATE nalloc_project_options_c nalloc_core
   )
 

@@ -53,13 +53,13 @@ bool nalloc_page_descriptor_try_make_slot_range(
   return true;
 }
 
-bool nalloc_page_descriptor_make_large(nalloc_large_descriptor_fields fields,
-                                       nalloc_page_descriptor *descriptor) {
+bool nalloc_page_descriptor_make_extent(nalloc_extent_descriptor_fields fields,
+                                        nalloc_page_descriptor *descriptor) {
   if (descriptor == NULL || !nalloc_page_id_is_valid(fields.anchor)) {
     return false;
   }
   *descriptor = nalloc_page_descriptor_from_raw(
-      NALLOC_PAGE_KIND_LARGE |
+      NALLOC_PAGE_KIND_EXTENT |
       descriptor_field(fields.anchor.value,
                        NALLOC_DESCRIPTOR_SPAN_ANCHOR_SHIFT) |
       descriptor_field(fields.flags, NALLOC_DESCRIPTOR_SPAN_FLAGS_SHIFT));
@@ -81,7 +81,7 @@ bool nalloc_page_descriptor_is_canonical(nalloc_page_descriptor descriptor) {
                        NALLOC_PAGE_DESCRIPTOR_FLAG_ZEROED)) == 0U &&
            (nalloc_page_descriptor_slot_range_flags(descriptor) &
             NALLOC_PAGE_DESCRIPTOR_FLAG_COMMITTED) != 0U;
-  case NALLOC_PAGE_KIND_LARGE:
+  case NALLOC_PAGE_KIND_EXTENT:
     return nalloc_page_id_is_valid(
                nalloc_page_descriptor_span_anchor(descriptor)) &&
            nalloc_page_descriptor_span_page_count(descriptor) == 0U;

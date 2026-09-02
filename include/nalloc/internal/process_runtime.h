@@ -13,7 +13,7 @@ extern "C" {
 
 typedef uint8_t nalloc_process_outcome;
 
-#define NALLOC_PROCESS_BOOTSTRAP_READY UINT8_C(0)
+#define NALLOC_PROCESS_BOOTSTRAP_PUBLISHED UINT8_C(0)
 #define NALLOC_PROCESS_BOOTSTRAP_FAILED UINT8_C(1)
 #define NALLOC_PROCESS_BOOTSTRAP_CLEANUP_REQUIRED UINT8_C(2)
 #define NALLOC_PROCESS_BOOTSTRAP_INVALID UINT8_C(3)
@@ -26,14 +26,14 @@ typedef struct {
 /* Caller-owned, nonmovable composition root. Bootstrap and release require
  * exclusive access. Once release-published by a coordinator, every pointer in
  * the four immutable contexts refers back into this exact object. Mutable node
- * and large-pool metadata remains in separately guarded mappings. */
+ * and extent-pool metadata remains in separately guarded mappings. */
 typedef struct {
   NALLOC_ALIGNAS(64) nalloc_node_pool node_pool;
-  nalloc_large_pool large_pool;
+  nalloc_extent_pool extent_pool;
   nalloc_geometry_layout layout;
   nalloc_small_slab_density_policy density[NALLOC_SIZE_CLASS_COUNT];
   nalloc_small_runtime small;
-  nalloc_large_runtime large;
+  nalloc_page_slot_runtime page_slots;
   nalloc_allocation_runtime allocation;
   const nalloc_vm_backend *backend;
 } nalloc_process_runtime;
@@ -64,7 +64,7 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
                                  nalloc_process_runtime *runtime);
 
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_process_runtime_is_ready(const nalloc_process_runtime *runtime);
+nalloc_process_runtime_is_published(const nalloc_process_runtime *runtime);
 
 /* Checked cold composition over the one node currently published by process
  * bootstrap. Scratch arrays cover that node's immutable registry range and
@@ -76,7 +76,7 @@ nalloc_process_reclamation_step(const nalloc_process_runtime *runtime,
                                 const nalloc_node_reclamation_policy *policy,
                                 nalloc_owner_retention *owner_observations,
                                 nalloc_retention_policy *owner_policies,
-                                nalloc_large_retention_cursor *shared_cursor,
+                                nalloc_extent_retention_cursor *shared_cursor,
                                 nalloc_node_reclamation_report *report);
 
 /* Requires quiescence of every registered thread. All independent resources

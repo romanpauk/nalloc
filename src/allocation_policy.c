@@ -30,9 +30,9 @@ nalloc_allocation_route nalloc_allocation_policy_try_route(
     size_t size, size_t alignment) {
   if (!nalloc_allocation_policy_record_is_canonical(policy) ||
       page_size != NALLOC_ALLOCATION_POLICY_PAGE_BYTES || size == 0U ||
-      size > NALLOC_LARGE_ZONE_MAX_BYTES ||
+      size > NALLOC_EXTENT_MAX_BYTES ||
       !nalloc_size_is_power_of_two(alignment) ||
-      alignment > NALLOC_LARGE_ZONE_MAX_BYTES) {
+      alignment > NALLOC_EXTENT_MAX_BYTES) {
     return (nalloc_allocation_route){0U, nalloc_class_id_invalid(),
                                      NALLOC_ALLOCATION_INVALID, 0U};
   }

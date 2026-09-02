@@ -20,8 +20,8 @@ public:
             backend_, &layout_,
             {0U, 1U, 0U, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX}, &pool_)
                 .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY ||
-        nalloc_large_pool_bootstrap(backend_, &layout_, &large_pool_).outcome !=
-            NALLOC_LARGE_POOL_BOOTSTRAP_READY) {
+        nalloc_extent_pool_bootstrap(backend_, &layout_, &extent_pool_)
+                .outcome != NALLOC_EXTENT_POOL_BOOTSTRAP_PUBLISHED) {
       return;
     }
     for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
@@ -35,10 +35,15 @@ public:
     if (!nalloc_node_pool_resolve(&pool_, &layout_, &node)) {
       return;
     }
-    large_ = {&layout_, &large_pool_, backend_};
-    runtime_ = {
-        &layout_, &pool_, node.maintenance, backend_, density_.data(), &large_,
-        1U,       0U};
+    page_slots_ = {&layout_, &extent_pool_, backend_};
+    runtime_ = {&layout_,
+                &pool_,
+                node.maintenance,
+                backend_,
+                density_.data(),
+                &page_slots_,
+                1U,
+                0U};
     std::uintptr_t address = 0U;
     size_ = nalloc_size_class_size(nalloc_size_class_record_for(size_class_));
     ready_ = nalloc_thread_initialize(&thread_) &&
@@ -63,9 +68,9 @@ public:
     if (thread_.state == NALLOC_THREAD_REGISTERED) {
       benchmark::DoNotOptimize(nalloc_thread_close(&runtime_, &thread_));
     }
-    if (nalloc_large_pool_has_reservation(&large_pool_)) {
+    if (nalloc_extent_pool_has_reservation(&extent_pool_)) {
       benchmark::DoNotOptimize(
-          nalloc_large_pool_release(backend_, &large_pool_));
+          nalloc_extent_pool_release(backend_, &extent_pool_));
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
       benchmark::DoNotOptimize(nalloc_node_pool_release(backend_, &pool_));
@@ -80,11 +85,11 @@ protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool pool_{};
-  nalloc_large_pool large_pool_{};
+  nalloc_extent_pool extent_pool_{};
   std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
       density_{};
   nalloc_small_runtime runtime_{};
-  nalloc_large_runtime large_{};
+  nalloc_page_slot_runtime page_slots_{};
   nalloc_thread thread_{};
   nalloc_thread peer_{};
   nalloc_small_reaper reaper_{};

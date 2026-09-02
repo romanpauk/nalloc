@@ -1,7 +1,7 @@
 #ifndef NALLOC_INTERNAL_NODE_RETENTION_H
 #define NALLOC_INTERNAL_NODE_RETENTION_H
 
-#include "nalloc/internal/large_retention.h"
+#include "nalloc/internal/extent_retention.h"
 #include "nalloc/internal/owner_registry.h"
 #include "nalloc/internal/retention_policy.h"
 
@@ -16,7 +16,7 @@ extern "C" {
    (uint64_t)NALLOC_RETENTION_OWNER_PAGE_CAPACITY)
 #define NALLOC_NODE_RETENTION_PAGE_CAPACITY                                    \
   (NALLOC_NODE_OWNER_RETENTION_PAGE_CAPACITY +                                 \
-   (uint64_t)NALLOC_LARGE_RETENTION_PAGE_CAPACITY)
+   (uint64_t)NALLOC_EXTENT_RETENTION_PAGE_CAPACITY)
 
 /* Caller-owned cold observation. Array position is the stable registry slot;
  * no owner pointer or token is duplicated here. */
@@ -27,7 +27,7 @@ typedef struct {
   uint8_t reserved[3];
 } nalloc_owner_retention;
 
-/* Caller-owned observation of the shared medium/large pool. It is separate
+/* Caller-owned observation of the shared medium/extent pool. It is separate
  * from registry-slot records because its complete G16 page count exceeds the
  * 16-bit per-owner ceiling. */
 typedef struct {
@@ -60,7 +60,7 @@ _Static_assert(NALLOC_NODE_RETENTION_PAGE_CAPACITY == UINT64_C(553644032),
  * selected, but still consume the node limit. budget_shortfall_pages reports
  * max(0, ineligible + protected - node limit). Invalid input leaves every
  * output unchanged. The caller subtracts the shared limit from its observed
- * shared count to form a large-retention reclaim goal. Inputs and outputs are
+ * shared count to form a extent-retention reclaim goal. Inputs and outputs are
  * distinct caller storage. */
 NALLOC_NOINLINE NALLOC_COLD bool nalloc_node_retention_plan(
     const nalloc_owner_retention *owners, uint16_t owner_count,

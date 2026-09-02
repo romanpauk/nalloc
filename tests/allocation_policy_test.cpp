@@ -128,7 +128,7 @@ TEST(AllocationPolicy, ClassAndPageRoutesMatchDynamicRoutingExhaustively) {
   constexpr std::uint32_t first_non_small_page =
       NALLOC_SIZE_CLASS_SMALL_LIMIT / NALLOC_ALLOCATION_POLICY_PAGE_BYTES + 1U;
   constexpr std::uint32_t maximum_page =
-      NALLOC_LARGE_ZONE_MAX_BYTES / NALLOC_ALLOCATION_POLICY_PAGE_BYTES;
+      NALLOC_EXTENT_MAX_BYTES / NALLOC_ALLOCATION_POLICY_PAGE_BYTES;
   for (std::uint8_t policy_id = 0U; policy_id < NALLOC_ALLOCATION_POLICY_COUNT;
        ++policy_id) {
     const auto *policy = nalloc_allocation_policy_record_for(policy_id);
@@ -171,19 +171,17 @@ TEST(AllocationPolicy, TryBoundaryRejectsInvalidInputsAndRecords) {
   EXPECT_EQ(nalloc_allocation_policy_try_route(policy, 16384U, 1U, 16U).regime,
             NALLOC_ALLOCATION_INVALID);
   EXPECT_EQ(nalloc_allocation_policy_try_route(policy, 4096U,
-                                               NALLOC_LARGE_ZONE_MAX_BYTES, 16U)
+                                               NALLOC_EXTENT_MAX_BYTES, 16U)
                 .page_count,
-            NALLOC_LARGE_ZONE_MAX_BYTES / NALLOC_ALLOCATION_POLICY_PAGE_BYTES);
-  EXPECT_EQ(
-      nalloc_allocation_policy_try_route(
-          policy, 4096U, std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} + 1U, 16U)
-          .regime,
-      NALLOC_ALLOCATION_INVALID);
-  EXPECT_EQ(
-      nalloc_allocation_policy_try_route(
-          policy, 4096U, 1U, std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} * 2U)
-          .regime,
-      NALLOC_ALLOCATION_INVALID);
+            NALLOC_EXTENT_MAX_BYTES / NALLOC_ALLOCATION_POLICY_PAGE_BYTES);
+  EXPECT_EQ(nalloc_allocation_policy_try_route(
+                policy, 4096U, std::size_t{NALLOC_EXTENT_MAX_BYTES} + 1U, 16U)
+                .regime,
+            NALLOC_ALLOCATION_INVALID);
+  EXPECT_EQ(nalloc_allocation_policy_try_route(
+                policy, 4096U, 1U, std::size_t{NALLOC_EXTENT_MAX_BYTES} * 2U)
+                .regime,
+            NALLOC_ALLOCATION_INVALID);
   EXPECT_EQ(nalloc_allocation_policy_try_route(
                 policy, 4096U, std::numeric_limits<std::size_t>::max(), 16U)
                 .regime,

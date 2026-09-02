@@ -6,8 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include "nalloc/internal/extent_partition.h"
 #include "nalloc/internal/geometry_bootstrap.h"
-#include "nalloc/internal/large_partition.h"
 
 namespace {
 
@@ -176,7 +176,7 @@ TEST(GeometryBootstrap, ReservesEveryGuardedWindowAndOnlyCommitsRoot) {
   EXPECT_EQ(fake.commit_calls, 1U);
   EXPECT_EQ(live_region_count(fake), NALLOC_GEOMETRY_REGION_COUNT);
 
-  const std::size_t payload_alignment = NALLOC_LARGE_ZONE_MAX_BYTES;
+  const std::size_t payload_alignment = NALLOC_EXTENT_MAX_BYTES;
   for (std::uint8_t index = 0U; index < NALLOC_GEOMETRY_REGION_COUNT; ++index) {
     const std::size_t alignment = index == NALLOC_GEOMETRY_REGION_PAYLOAD
                                       ? payload_alignment
@@ -733,7 +733,7 @@ TEST(GeometryBootstrap, PlatformBackendCanCreateSmallestProfile) {
   }
   EXPECT_EQ(layout.geometry.profile, NALLOC_GEOMETRY_G1);
   EXPECT_EQ(layout.ordinary_chunk_count, 458752U);
-  EXPECT_EQ(layout.geometry.user_base % NALLOC_LARGE_ZONE_MAX_BYTES, 0U);
+  EXPECT_EQ(layout.geometry.user_base % NALLOC_EXTENT_MAX_BYTES, 0U);
   EXPECT_EQ(layout.geometry.user_base,
             layout.bases[NALLOC_GEOMETRY_REGION_PAYLOAD]);
   EXPECT_EQ(nalloc_geometry_layout_release(backend, &layout), NALLOC_VM_OK);

@@ -320,10 +320,10 @@ TEST_F(PageArenaPlatform, KeepsAllocationInsideExclusivelyOwnedChunks) {
   ASSERT_EQ(acquire(&arena, &first).outcome, NALLOC_PAGE_ARENA_OK);
   ASSERT_EQ(acquire(&arena, &second, 0U, 1U).outcome, NALLOC_PAGE_ARENA_OK);
 
-  nalloc_page_id large = nalloc_page_id_invalid();
-  ASSERT_TRUE(
-      nalloc_page_arena_allocate_range(&arena, &layout_, 0U, 500U, &large));
-  EXPECT_EQ(nalloc_geometry_chunk_id(large).value, first.value);
+  nalloc_page_id wide_range = nalloc_page_id_invalid();
+  ASSERT_TRUE(nalloc_page_arena_allocate_range(&arena, &layout_, 0U, 500U,
+                                               &wide_range));
+  EXPECT_EQ(nalloc_geometry_chunk_id(wide_range).value, first.value);
   nalloc_page_id next = nalloc_page_id_invalid();
   ASSERT_TRUE(
       nalloc_page_arena_allocate_range(&arena, &layout_, 0U, 20U, &next));
@@ -331,7 +331,7 @@ TEST_F(PageArenaPlatform, KeepsAllocationInsideExclusivelyOwnedChunks) {
   EXPECT_TRUE(nalloc_page_arena_is_canonical(&arena, &layout_));
 
   EXPECT_TRUE(
-      nalloc_page_arena_try_release_range(&arena, &layout_, large, 500U));
+      nalloc_page_arena_try_release_range(&arena, &layout_, wide_range, 500U));
   EXPECT_TRUE(nalloc_page_arena_try_release_range(&arena, &layout_, next, 20U));
   EXPECT_EQ(nalloc_page_arena_retire_empty(
                 &arena, 1U, nalloc_test_chunk_claim_directory(),

@@ -17,7 +17,7 @@ nalloc_node_maintenance_status nalloc_process_reclamation_step(
     const nalloc_node_reclamation_policy *policy,
     nalloc_owner_retention *owner_observations,
     nalloc_retention_policy *owner_policies,
-    nalloc_large_retention_cursor *shared_cursor,
+    nalloc_extent_retention_cursor *shared_cursor,
     nalloc_node_reclamation_report *report);
 ```
 
@@ -55,7 +55,7 @@ This is deliberately cooperative. A paused or absent owner is charged at the
 existing conservative 4,096-page bound and is never awaited. The manual call
 cannot force every live thread through cache retirement. Its registered calling
 owner, if any, services the request immediately: it reconciles its complete
-variable-container chain, drains its external remote slab returns, retires
+page-container chain, drains its external remote slab returns, retires
 proved-empty logical units, and only then reports or reclaims ordinary retained
 pages. Other owners perform the same ordering at a later exhausted-allocation
 safe point. A paused owner is still conservatively charged and can therefore

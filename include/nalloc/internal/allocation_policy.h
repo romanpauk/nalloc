@@ -6,8 +6,8 @@
 #include <stdint.h>
 
 #include "nalloc/internal/base.h"
+#include "nalloc/internal/extent_class.h"
 #include "nalloc/internal/generated/allocation_policy.h"
-#include "nalloc/internal/large_zone.h"
 #include "nalloc/internal/size_class.h"
 
 #ifdef __cplusplus

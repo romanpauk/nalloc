@@ -2,7 +2,7 @@
 #define NALLOC_INTERNAL_ALLOCATION_RUNTIME_H
 
 #include "nalloc/internal/allocation_policy.h"
-#include "nalloc/internal/large_runtime.h"
+#include "nalloc/internal/page_slot.h"
 #include "nalloc/internal/retention_policy.h"
 #include "nalloc/internal/small_runtime.h"
 
@@ -31,7 +31,7 @@ typedef struct {
  * and backend; small and medium also share one ordinary-chunk pool. */
 typedef struct {
   const nalloc_small_runtime *small;
-  const nalloc_large_runtime *large;
+  const nalloc_page_slot_runtime *page_slots;
   const nalloc_allocation_policy_record *policy;
 } nalloc_allocation_runtime;
 
@@ -52,7 +52,7 @@ NALLOC_NOINLINE NALLOC_COLD bool nalloc_allocation_runtime_is_canonical(
 
 /* Explicit owner-thread maintenance boundary. The caller has made the
  * registered thread quiescent and owns policy selection/scheduling. This does
- * not drain remote returns, retire slabs, or reclaim shared large extents. It
+ * not drain remote returns, retire slabs, or reclaim shared extents. It
  * validates the complete runtime/thread before applying the bounded ordinary-
  * page retention policy to the thread's stable owner arena. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_retention_result
@@ -83,7 +83,7 @@ nalloc_allocation_allocate_small_exhausted(
     nalloc_class_id size_class, uintptr_t *address);
 
 /* The caller supplied a canonical route classified once against
- * runtime->policy. This is the active route consumer shared by dynamic C
+ * runtime->policy. This route consumer shared by dynamic C
  * dispatch and fixed-class C++ integration. */
 static inline nalloc_allocation_result
 nalloc_allocation_allocate_route(const nalloc_allocation_runtime *runtime,
@@ -97,9 +97,8 @@ nalloc_allocation_allocate_route(const nalloc_allocation_runtime *runtime,
     return result;
   }
   if (route.regime != NALLOC_ALLOCATION_SMALL &&
-      nalloc_large_allocate_active(runtime->large, &thread->large_active,
-                                   route.page_count, size, alignment,
-                                   address)) {
+      nalloc_page_slot_allocate(runtime->page_slots, &thread->page_slots,
+                                route.page_count, size, alignment, address)) {
     const nalloc_allocation_result result = {NALLOC_DISPATCH_OK, NALLOC_VM_OK};
     return result;
   }

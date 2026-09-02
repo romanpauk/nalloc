@@ -28,7 +28,7 @@ nalloc_owner_retention_is_canonical(const nalloc_owner_retention *owner) {
 
 static NALLOC_ALWAYS_INLINE bool
 nalloc_shared_retention_is_canonical(const nalloc_shared_retention *shared) {
-  return shared->retained_pages <= NALLOC_LARGE_RETENTION_PAGE_CAPACITY &&
+  return shared->retained_pages <= NALLOC_EXTENT_RETENTION_PAGE_CAPACITY &&
          shared->protected_pages <= shared->retained_pages &&
          shared->eligible <= UINT8_C(1) && shared->reserved[0] == 0U &&
          shared->reserved[1] == 0U && shared->reserved[2] == 0U;

@@ -1,8 +1,8 @@
 #include "nalloc/internal/small_slab.h"
 
 #include "nalloc/internal/descriptor_span.h"
-#include "nalloc/internal/large_partition.h"
-#include "nalloc/internal/large_zone.h"
+#include "nalloc/internal/extent_class.h"
+#include "nalloc/internal/extent_partition.h"
 #include "nalloc/internal/metadata_plane.h"
 #include "nalloc/internal/page_container.h"
 
@@ -671,13 +671,13 @@ bool nalloc_small_slab_retire_empty(nalloc_page_arena *arena,
 bool nalloc_small_slab_page_container(const nalloc_geometry_layout *layout,
                                       nalloc_page_id anchor,
                                       nalloc_page_id *container) {
-  nalloc_large_partition_route route;
+  nalloc_extent_partition_route route;
   if (layout == NULL || container == NULL || !nalloc_page_id_is_valid(anchor) ||
       anchor.value >= layout->geometry.page_count ||
-      nalloc_large_partition_try_classify(
+      nalloc_extent_partition_try_classify(
           layout->geometry.profile, nalloc_geometry_chunk_id(anchor), &route) !=
-          NALLOC_LARGE_PARTITION_CHUNK_LARGE ||
-      nalloc_large_zone_record_for(route.zone)->usable_pages !=
+          NALLOC_EXTENT_PARTITION_CHUNK_EXTENT ||
+      nalloc_extent_class_record_for(route.extent_class)->usable_pages !=
           NALLOC_PAGE_CONTAINER_PAGES) {
     return false;
   }

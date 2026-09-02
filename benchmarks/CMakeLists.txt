@@ -14,14 +14,14 @@ add_executable(
   production_bitmap_benchmark.cpp
   discard_benchmark.cpp
   geometry_benchmark.cpp
-  production_large_metadata_benchmark.cpp
+  production_extent_metadata_benchmark.cpp
   production_manifest_plane_benchmark.cpp
-  production_large_head_benchmark.cpp
-  production_large_partition_benchmark.cpp
-  production_large_pool_benchmark.cpp
-  production_large_retention_benchmark.cpp
-  production_large_runtime_benchmark.cpp
-  production_large_zone_benchmark.cpp
+  production_extent_head_benchmark.cpp
+  production_extent_partition_benchmark.cpp
+  production_extent_pool_benchmark.cpp
+  production_extent_retention_benchmark.cpp
+  production_page_slot_benchmark.cpp
+  production_extent_class_benchmark.cpp
   production_metadata_commit_benchmark.cpp
   production_metadata_plane_benchmark.cpp
   production_node_pool_benchmark.cpp
@@ -57,8 +57,8 @@ target_link_libraries(
     nalloc_bitmap_record_fixture
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
-    nalloc_large_head_fixture
-    nalloc_large_zone_fixture
+    nalloc_extent_head_fixture
+    nalloc_extent_class_fixture
     nalloc_metadata_commit_fixture
     nalloc_owner_registry_fixture
     nalloc_core

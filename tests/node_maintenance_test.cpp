@@ -715,7 +715,7 @@ TEST(NodeMaintenance, PublishesAndCollectsAtTheCompleteOwnerCeiling) {
   ASSERT_EQ(nalloc_node_maintenance_publish_reclaim_request(
                 maintenance, owners, owner_count,
                 NALLOC_NODE_RETENTION_PAGE_CAPACITY, &owner_policy,
-                policies.data(), NALLOC_LARGE_RETENTION_PAGE_CAPACITY,
+                policies.data(), NALLOC_EXTENT_RETENTION_PAGE_CAPACITY,
                 &generation),
             NALLOC_NODE_MAINTENANCE_READY);
   for (const std::uint16_t index :
@@ -727,7 +727,7 @@ TEST(NodeMaintenance, PublishesAndCollectsAtTheCompleteOwnerCeiling) {
               NALLOC_NODE_MAINTENANCE_READY);
     EXPECT_EQ(request.owner_policy.retained_page_limit, 2048U);
     EXPECT_EQ(request.shared_retained_page_limit,
-              NALLOC_LARGE_RETENTION_PAGE_CAPACITY);
+              NALLOC_EXTENT_RETENTION_PAGE_CAPACITY);
   }
   EXPECT_TRUE(
       nalloc_node_maintenance_is_canonical(maintenance, owners, owner_count));

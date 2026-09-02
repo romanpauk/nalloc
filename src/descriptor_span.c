@@ -246,7 +246,7 @@ static uint8_t nalloc_descriptor_live_flags(nalloc_page_descriptor descriptor) {
   switch (nalloc_page_descriptor_kind(descriptor)) {
   case NALLOC_PAGE_KIND_SLAB:
     return nalloc_page_descriptor_slab_flags(descriptor);
-  case NALLOC_PAGE_KIND_LARGE:
+  case NALLOC_PAGE_KIND_EXTENT:
     return nalloc_page_descriptor_span_flags(descriptor);
   case NALLOC_PAGE_KIND_SLOT_RANGE:
     return nalloc_page_descriptor_slot_range_flags(descriptor);

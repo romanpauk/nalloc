@@ -119,4 +119,4 @@ variability, assembly notes, and final verification are in
 
 Generated regime/alignment routing and its threshold evidence are recorded in
 [allocation-policy.md](allocation-policy.md). Implement fixed-geometry large
-extent zones next, then compare the two generated medium/large cutovers.
+extent classes next, then compare the two generated medium/large cutovers.

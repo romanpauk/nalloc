@@ -9,12 +9,12 @@
 #include "nalloc/internal/node_reclamation.h"
 #include "test-support/node_maintenance_records.h"
 #include "test-support/owner_registry_records.h"
-#include "tests/large_reclaim_vm.h"
+#include "tests/extent_reclaim_vm.h"
 
 namespace {
 
-using nalloc_test::large_reclaim_backend;
-using nalloc_test::LargeReclaimVm;
+using nalloc_test::extent_reclaim_backend;
+using nalloc_test::ExtentReclaimVm;
 
 constexpr nalloc_retention_policy owner_policy{0U, 4096U, 16U, 8U, 0U};
 
@@ -25,21 +25,21 @@ protected:
     if (backend_ == nullptr ||
         nalloc_geometry_layout_bootstrap(backend_, NALLOC_GEOMETRY_G1,
                                          &layout_) != NALLOC_VM_OK ||
-        nalloc_large_pool_bootstrap(backend_, &layout_, &pool_).outcome !=
-            NALLOC_LARGE_POOL_BOOTSTRAP_READY ||
+        nalloc_extent_pool_bootstrap(backend_, &layout_, &pool_).outcome !=
+            NALLOC_EXTENT_POOL_BOOTSTRAP_PUBLISHED ||
         !nalloc_test_node_maintenance_reset(0U)) {
       return;
     }
     runtime_ = {&layout_, &pool_, backend_};
     maintenance_ = nalloc_test_node_maintenance(0U);
-    ready_ = nalloc_large_runtime_is_canonical(&runtime_) &&
+    ready_ = nalloc_page_slot_runtime_is_canonical(&runtime_) &&
              maintenance_ != nullptr &&
-             nalloc_large_retention_cursor_initialize(&runtime_, &cursor_);
+             nalloc_extent_retention_cursor_initialize(&runtime_, &cursor_);
   }
 
   void TearDown() override {
-    if (nalloc_large_pool_has_reservation(&pool_)) {
-      EXPECT_EQ(nalloc_large_pool_release(backend_, &pool_), NALLOC_VM_OK);
+    if (nalloc_extent_pool_has_reservation(&pool_)) {
+      EXPECT_EQ(nalloc_extent_pool_release(backend_, &pool_), NALLOC_VM_OK);
     }
     if (nalloc_geometry_layout_has_reservations(&layout_)) {
       EXPECT_EQ(nalloc_geometry_layout_release(backend_, &layout_),
@@ -57,12 +57,12 @@ protected:
     return nalloc_node_reclamation_policy{
         retained_pages,
         owner_policy,
-        nalloc_large_retention_policy{8192U, UINT16_MAX, 8U, 0U},
+        nalloc_extent_retention_policy{8192U, UINT16_MAX, 8U, 0U},
     };
   }
 
   nalloc_node_maintenance_status
-  step(const nalloc_large_runtime *runtime,
+  step(const nalloc_page_slot_runtime *runtime,
        const nalloc_node_reclamation_policy &selected,
        nalloc_owner_registry_record *owners, std::uint16_t owner_count,
        nalloc_owner_retention *observations, nalloc_retention_policy *policies,
@@ -73,28 +73,28 @@ protected:
   }
 
   nalloc_page_id retire_extent() {
-    nalloc_large_active slab{};
-    EXPECT_TRUE(nalloc_large_active_initialize(&slab));
+    nalloc_page_slot_cursor slab{};
+    EXPECT_TRUE(nalloc_page_slot_cursor_initialize(&slab));
     constexpr std::uint32_t pages = 8192U;
     const std::size_t target_bytes = pages * layout_.page_size;
     const std::size_t size = target_bytes - 1U;
     std::uintptr_t address = 0U;
-    EXPECT_EQ(nalloc_large_allocate_transition(
+    EXPECT_EQ(nalloc_page_slot_transition(
                   &runtime_, nalloc_owner_token_make(1U), &slab, target_bytes,
-                  NALLOC_LARGE_BACKING_PREFER_HUGE, pages, size,
+                  NALLOC_PAGE_BACKING_PREFER_HUGE, pages, size,
                   layout_.page_size, &address)
                   .outcome,
-              NALLOC_LARGE_OK);
+              NALLOC_PAGE_SLOT_OK);
     const nalloc_page_id anchor = nalloc_slab_ref_page(slab.container);
-    EXPECT_EQ(nalloc_large_try_deallocate(&runtime_,
-                                          nalloc_owner_token_make(1U), address)
+    EXPECT_EQ(nalloc_page_slot_try_deallocate(
+                  &runtime_, nalloc_owner_token_make(1U), address)
                   .outcome,
-              NALLOC_LARGE_OK);
+              NALLOC_PAGE_SLOT_OK);
     bool has_live = true;
-    EXPECT_EQ(nalloc_large_reconcile_owner(
+    EXPECT_EQ(nalloc_page_slot_reconcile_owner(
                   &runtime_, nalloc_owner_token_make(1U), &slab, &has_live)
                   .outcome,
-              NALLOC_LARGE_OK);
+              NALLOC_PAGE_SLOT_OK);
     EXPECT_FALSE(has_live);
     EXPECT_EQ(nalloc_vm_protect(
                   backend_,
@@ -106,10 +106,10 @@ protected:
 
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
-  nalloc_large_pool pool_{};
-  nalloc_large_runtime runtime_{};
+  nalloc_extent_pool pool_{};
+  nalloc_page_slot_runtime runtime_{};
   nalloc_node_maintenance *maintenance_{};
-  nalloc_large_retention_cursor cursor_{};
+  nalloc_extent_retention_cursor cursor_{};
   bool ready_{};
 };
 
@@ -256,10 +256,10 @@ TEST_F(NodeReclamationPlatform, SharedExtentIsReclaimedInOneBoundedPass) {
 TEST_F(NodeReclamationPlatform, SharedQuarantineBecomesAProtectedShortfall) {
   require_runtime();
   ASSERT_TRUE(nalloc_page_id_is_valid(retire_extent()));
-  LargeReclaimVm vm{backend_};
+  ExtentReclaimVm vm{backend_};
   vm.decommit_status = NALLOC_VM_OUT_OF_MEMORY;
-  const nalloc_vm_backend wrapped = large_reclaim_backend(vm);
-  const nalloc_large_runtime runtime{&layout_, &pool_, &wrapped};
+  const nalloc_vm_backend wrapped = extent_reclaim_backend(vm);
+  const nalloc_page_slot_runtime runtime{&layout_, &pool_, &wrapped};
   const nalloc_node_reclamation_policy selected = policy(0U);
   nalloc_node_reclamation_report report{};
 
@@ -345,8 +345,8 @@ TEST_F(NodeReclamationPlatform, InvalidInputDoesNotMutateOutput) {
   nalloc_node_reclamation_report report{
       11U,
       12U,
-      nalloc_large_retention_report{1U, 2U, 3U, 4U, NALLOC_RETENTION_PARTIAL,
-                                    NALLOC_VM_OK, 0U},
+      nalloc_extent_retention_report{1U, 2U, 3U, 4U, NALLOC_RETENTION_PARTIAL,
+                                     NALLOC_VM_OK, 0U},
       13U,
       14U,
       15U,

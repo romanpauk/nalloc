@@ -129,7 +129,7 @@ nalloc_slab_return_slot_remote_inline(nalloc_remote_bitmap *remote,
   (void)nalloc_remote_bitmap_return_slot_inline(remote, slot.value);
 }
 
-/* Shared fixed-stride specialization used by large-zone slabs. Its atomic
+/* Shared fixed-stride specialization used by extent-class slabs. Its atomic
  * claim protocol is intentionally distinct from owner-local consumption. */
 static inline bool nalloc_slab_claim_shared_slot(
     nalloc_atomic_slot_claim_word

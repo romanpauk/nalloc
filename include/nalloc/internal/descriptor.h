@@ -17,7 +17,7 @@ typedef uint8_t nalloc_page_kind;
 
 #define NALLOC_PAGE_KIND_UNUSED UINT8_C(0)
 #define NALLOC_PAGE_KIND_SLAB UINT8_C(1)
-#define NALLOC_PAGE_KIND_LARGE UINT8_C(3)
+#define NALLOC_PAGE_KIND_EXTENT UINT8_C(3)
 #define NALLOC_PAGE_KIND_INTERNAL_GUARD UINT8_C(4)
 #define NALLOC_PAGE_KIND_RETAINED UINT8_C(5)
 #define NALLOC_PAGE_KIND_QUARANTINED UINT8_C(6)
@@ -49,7 +49,7 @@ typedef struct {
 typedef struct {
   nalloc_page_id anchor;
   uint8_t flags;
-} nalloc_large_descriptor_fields;
+} nalloc_extent_descriptor_fields;
 
 typedef struct {
   uint64_t requested_size;
@@ -147,8 +147,8 @@ bool nalloc_page_descriptor_make_slab(
 bool nalloc_page_descriptor_try_make_slot_range(
     nalloc_slot_range_descriptor_fields fields,
     nalloc_page_descriptor *descriptor);
-bool nalloc_page_descriptor_make_large(nalloc_large_descriptor_fields fields,
-                                       nalloc_page_descriptor *descriptor);
+bool nalloc_page_descriptor_make_extent(nalloc_extent_descriptor_fields fields,
+                                        nalloc_page_descriptor *descriptor);
 bool nalloc_page_descriptor_is_canonical(nalloc_page_descriptor descriptor);
 
 static inline nalloc_page_descriptor

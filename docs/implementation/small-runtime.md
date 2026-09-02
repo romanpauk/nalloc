@@ -9,7 +9,7 @@ Status: production C40 fixed-slot path backed by shared 16-MiB page containers
 `nalloc_small_runtime` composes immutable geometry, owner registration,
 maintenance, density policy, VM operations, and the variable-page runtime used
 as the production slab page provider. It owns no process singleton or TLS;
-`preload.c` supplies those process-facing choices.
+`allocator.c` supplies those process-facing choices.
 
 Each registered thread exclusively owns 448 bytes:
 
@@ -34,7 +34,7 @@ registration, maintenance, and reference mechanisms share that type. The
 production allocation path keeps its chunk count zero and does not acquire
 ordinary small chunks. Every production slab range comes from the shared
 16-MiB provider documented in
-[large-runtime.md](large-runtime.md) and
+[page-slot.md](page-slot.md) and
 [shared-page-containers.md](shared-page-containers.md).
 
 All slab descriptors, owner-local bitmaps, isolated remote bitmaps, queue links,
@@ -123,7 +123,7 @@ returns `NOT_EMPTY` without losing ownership.
 
 Abandonment publishes external owner state so a reaper can adopt it without
 consulting the dead thread's TLS. The reaper uses the existing owner registry,
-slab descriptors, and variable-container head markers. Remote writers continue
+slab descriptors, and page-container head markers. Remote writers continue
 to target only stable external remote lines. Ownership transfer never waits for
 the abandoned thread.
 

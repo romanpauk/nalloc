@@ -14,7 +14,7 @@ parallel with `slab`.
 The baseline medium and large adapters deliberately prove complete allocation
 transactions. A retained medium reuse still reserves an arbitrary page run,
 resolves and validates its head, republishes its descriptor span, and reverses
-those operations on free. A retained large reuse still maps a zone, atomically
+those operations on free. A retained large reuse still maps a extent class, atomically
 claims a global extent, validates its head and descriptor range, publishes a
 new generation, retires that complete range, and atomically releases the
 extent. Those are correct transition mechanisms, but they are not suitable as
@@ -44,8 +44,8 @@ Mechanism and policy owner:
 - Medium policy prepares the first exact `(requested_size, page_count)` shape
   used by a registered thread inside one ordinary 512-page chunk. All
   supported medium alignments normalize to the native page alignment.
-- Large policy chooses a generated zone and claims a bounded contiguous slot
-  segment from one existing zone group.
+- Large policy chooses a generated extent class and claims a bounded contiguous slot
+  segment from one existing extent class group.
 - Baseline arbitrary medium runs and individual large-extent transactions
   remain transition/fallback mechanisms. Promotion, active-group count,
   capacity, density, retention, and decommit thresholds remain policy.
@@ -77,7 +77,7 @@ Input dimensions and production ceilings:
 - A medium group stays inside one 512-page chunk. Its capacity is
   `floor(512 / page_count)`, capped at 64; the unused suffix is explicit
   shape fragmentation.
-- A large group stays inside one generated zone group and uses that zone's
+- A large group stays inside one generated extent class group and uses that extent class's
   immutable extent stride. Policy may cap slot count below 64 to bound retained
   committed bytes and physical sparsity.
 - Page IDs, group anchors, and active references remain 32-bit compact IDs.
@@ -96,7 +96,7 @@ Common-path atomics, locks, OS calls, and payload accesses:
 Worst-case time and metadata/code-size budget:
 
 - A consume operation is constant time. One transition handles at most 64
-  slots and one medium chunk or one bounded large-zone segment.
+  slots and one medium chunk or one bounded extent-class segment.
 - The implemented mechanism fits the existing dense descriptor, 32-byte
   allocation-head, 64-byte local, and 64-byte remote shadow budgets at the
   group anchor. It adds no payload metadata and no new virtual region. The
@@ -154,7 +154,7 @@ payload pages
     slot 0: page_count user pages
     slot 1: page_count user pages
     ...
-    optional unused suffix or zone stride gaps
+    optional unused suffix or extent class stride gaps
 
 external metadata at group anchor
   immutable/versioned 32-byte group head
@@ -175,7 +175,7 @@ locally cached free run remains an ordinary live run.
 ```text
 prepare
   classify exact shape
-  claim one medium chunk range or bounded large-zone segment
+  claim one medium chunk range or bounded extent-class segment
   commit/initialize external group metadata
   commit required payload ranges without touching them
   publish immutable descriptors last
@@ -324,13 +324,13 @@ promotion policy. Its one-group capacity limit is measured below.
 
 ## Large integration
 
-Large zones already provide equal-stride extents and compact arithmetic routes.
+Extent classes already provide equal-stride extents and compact arithmetic routes.
 Preparation batch-claims a bounded contiguous subset from one existing atomic
-zone group, then transfers those slots to stable thread ownership. Per-slot
+extent class group, then transfers those slots to stable thread ownership. Per-slot
 allocation/free uses the prepared local/remote bitmaps; the original shared
-zone bits are touched again only when the complete prepared group retires.
+extent class bits are touched again only when the complete prepared group retires.
 
-The capacity policy is byte-budgeted. A 1-GiB zone must not retain 64 slots per
+The capacity policy is byte-budgeted. A 1-GiB extent class must not retain 64 slots per
 thread merely because the bitmap can represent them. Initial experiments must
 compare capacities 1, 2, 4, and a bounded byte budget against throughput,
 committed bytes, RSS, faults, and cross-thread reuse. Stable NUMA ownership and
@@ -351,7 +351,7 @@ first touch follow naturally.
 4. **Measured:** compare exact medium sizes and batches before changing
    active-group count or promotion policy. One group wins within capacity but
    the baseline spill is too expensive beyond capacity.
-5. Adapt large-zone batch claim/release to the same group mechanism and repeat
+5. Adapt extent-class batch claim/release to the same group mechanism and repeat
    lifecycle/concurrency coverage.
 6. Continue shrinking/inlining only the route/consume wrappers justified by
    assembly and `.text` evidence. The first medium public hit is already inline.
@@ -414,7 +414,7 @@ Publication transition results and its separate footprint report are in
 ## Integrated medium evidence
 
 The production checkpoint adds eight bytes to `nalloc_thread` (432 bytes) and
-therefore to preload TLS (456 bytes). It adds no process BSS, payload metadata,
+therefore to allocator TLS (456 bytes). It adds no process BSS, payload metadata,
 virtual region, per-slot head, or per-operation counter. On the GCC Release
 build, the complete DSO `.text` is 100,156 bytes: 7,808 bytes above the
 92,348-byte descriptor-publication checkpoint. This narrowly satisfies the

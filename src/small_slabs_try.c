@@ -3,8 +3,8 @@
 #include <string.h>
 
 /* Cold validating allocation boundaries are separate from the production
- * preload object's trusted refill path. Tests and untrusted internal callers
- * link this archive object; libnalloc.so does not need it. */
+ * allocator entry layer's trusted refill path. Tests and untrusted internal
+ * callers link this archive object; libnalloc.so does not need it. */
 
 static nalloc_page_id
 nalloc_small_slabs_try_link(const nalloc_geometry_layout *layout,

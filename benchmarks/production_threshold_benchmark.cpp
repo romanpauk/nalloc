@@ -38,7 +38,7 @@ public:
     ready_ = false;
     owner_ = {};
     node_pool_ = {};
-    large_pool_ = {};
+    extent_pool_ = {};
     layout_ = {};
     backend_ = nalloc_vm_platform_backend();
     const auto policy_id = static_cast<nalloc_allocation_policy_id>(
@@ -51,8 +51,8 @@ public:
             backend_, &layout_,
             {0U, 1U, 0U, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX}, &node_pool_)
                 .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY ||
-        nalloc_large_pool_bootstrap(backend_, &layout_, &large_pool_).outcome !=
-            NALLOC_LARGE_POOL_BOOTSTRAP_READY) {
+        nalloc_extent_pool_bootstrap(backend_, &layout_, &extent_pool_)
+                .outcome != NALLOC_EXTENT_POOL_BOOTSTRAP_PUBLISHED) {
       return;
     }
     for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
@@ -70,11 +70,11 @@ public:
                       node.maintenance,
                       backend_,
                       density_.data(),
-                      &large_runtime_,
+                      &page_slots_,
                       1U,
                       0U};
-    large_runtime_ = {&layout_, &large_pool_, backend_};
-    allocation_runtime_ = {&small_runtime_, &large_runtime_, policy_};
+    page_slots_ = {&layout_, &extent_pool_, backend_};
+    allocation_runtime_ = {&small_runtime_, &page_slots_, policy_};
     ready_ = nalloc_thread_initialize(&owner_) &&
              nalloc_thread_register(&small_runtime_, 0U, &owner_).outcome ==
                  NALLOC_SMALL_OK &&
@@ -85,9 +85,9 @@ public:
     if (owner_.state == NALLOC_THREAD_REGISTERED) {
       benchmark::DoNotOptimize(nalloc_thread_close(&small_runtime_, &owner_));
     }
-    if (nalloc_large_pool_has_reservation(&large_pool_)) {
+    if (nalloc_extent_pool_has_reservation(&extent_pool_)) {
       benchmark::DoNotOptimize(
-          nalloc_large_pool_release(backend_, &large_pool_));
+          nalloc_extent_pool_release(backend_, &extent_pool_));
     }
     if (nalloc_node_pool_has_reservation(&node_pool_)) {
       benchmark::DoNotOptimize(nalloc_node_pool_release(backend_, &node_pool_));
@@ -166,11 +166,11 @@ protected:
   const nalloc_allocation_policy_record *policy_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool node_pool_{};
-  nalloc_large_pool large_pool_{};
+  nalloc_extent_pool extent_pool_{};
   std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
       density_{};
   nalloc_small_runtime small_runtime_{};
-  nalloc_large_runtime large_runtime_{};
+  nalloc_page_slot_runtime page_slots_{};
   nalloc_allocation_runtime allocation_runtime_{};
   nalloc_thread owner_{};
   std::array<AddressRange, maximum_observations> ranges_{};
@@ -192,13 +192,13 @@ private:
         nalloc_page_id_make(chunk.value << NALLOC_CHUNK_PAGE_SHIFT));
     std::size_t pages = NALLOC_CHUNK_PAGES;
     if (allocation.regime == NALLOC_ALLOCATION_LARGE) {
-      nalloc_large_zone_id zone = nalloc_large_zone_id_invalid();
-      if (!nalloc_large_zone_try_map(allocation.bytes, layout_.page_size,
-                                     &zone)) {
+      nalloc_extent_class_id extent_class = nalloc_extent_class_id_invalid();
+      if (!nalloc_extent_class_try_map(allocation.bytes, layout_.page_size,
+                                       &extent_class)) {
         return;
       }
       pages = static_cast<std::size_t>(
-                  nalloc_large_zone_record_for(zone)->stride_chunks) *
+                  nalloc_extent_class_record_for(extent_class)->stride_chunks) *
               NALLOC_CHUNK_PAGES;
     }
     for (std::size_t index = 0U; index < slot_count_; ++index) {

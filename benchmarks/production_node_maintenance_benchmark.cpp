@@ -69,7 +69,7 @@ void publish_reclaim_request(benchmark::State &state) {
         nalloc_node_maintenance_publish_reclaim_request(
             maintenance, owners, owner_count,
             NALLOC_NODE_RETENTION_PAGE_CAPACITY / 2U, &owner_policy,
-            policies.data(), NALLOC_LARGE_RETENTION_PAGE_CAPACITY / 2U,
+            policies.data(), NALLOC_EXTENT_RETENTION_PAGE_CAPACITY / 2U,
             &generation);
     if (status != NALLOC_NODE_MAINTENANCE_READY) {
       state.SkipWithError("reclaim request publication failed");
@@ -90,7 +90,7 @@ void owner_reclaim_request_read(benchmark::State &state) {
   std::uint32_t generation = 0U;
   if (nalloc_node_maintenance_publish_reclaim_request(
           maintenance, owner, 1U, NALLOC_NODE_RETENTION_PAGE_CAPACITY / 2U,
-          &owner_policy, &policy, NALLOC_LARGE_RETENTION_PAGE_CAPACITY / 2U,
+          &owner_policy, &policy, NALLOC_EXTENT_RETENTION_PAGE_CAPACITY / 2U,
           &generation) != NALLOC_NODE_MAINTENANCE_READY) {
     state.SkipWithError("request preparation failed");
     return;

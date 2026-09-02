@@ -55,7 +55,7 @@ repeated prepared allocation or any free path.
 
 After accepting a request and before observing ordinary retained pages, the
 owner now consumes its already-established complete allocation state. It walks
-only its variable-container chain, drains external slab remote words, and
+only its page-container chain, drains external slab remote words, and
 linearly retires consecutive empty current/queue-head slabs. After a live
 current it retires at most one empty interior slab for that class, avoiding a
 repeated prefix scan. It does not reconstruct a live owner from the shared
@@ -90,7 +90,7 @@ The checked `nalloc_allocation_try_reclaim_owner` mechanism remains a narrow
 physical transaction over already-`RETAINED` ordinary pages. The requested
 owner-maintenance composition now explicitly orders logical cache retirement
 before calling that physical policy. It drains variable and slab returns and
-retires empty logical units, but it still does not reclaim shared large-zone
+retires empty logical units, but it still does not reclaim shared extent-class
 extents, choose a default retention target, or schedule itself. Shared extent
 reclamation remains the coordinator's separate exact transaction.
 
@@ -194,11 +194,11 @@ and checked process/manual invocation are implemented. Allocation transitions
 consume owner requests; the Linux public boundary advances one generation and
 never waits for a paused owner or another purge caller. See
 [process-reclamation.md](process-reclamation.md). Owner safe points now walk
-the complete live variable-container chain, drain external slab returns, and
+the complete live page-container chain, drain external slab returns, and
 retire proved-empty logical units before observation; see
 [owner-cache-retirement.md](owner-cache-retirement.md). Default retained
 targets, invocation cadence, multi-node publication, and platform pressure
-adapters remain later policy layers. Unified medium/large variable containers
+adapters remain later policy layers. Unified medium/large page containers
 retain their separate exact available-extent transaction and bounded physical
 policy; neither is hidden inside this ordinary owner hook. See
-[large-retention.md](large-retention.md).
+[extent-retention.md](extent-retention.md).

@@ -139,13 +139,13 @@ chunk preserves exactly 2 MiB and saves one refill fault. A process-wide trigger
 must remain nonblocking for allocator threads. Large retained-prefix shrink now
 has a separate exact shared-head transaction and bounded scan policy; aggregate
 scheduling still remains outside this owner policy. See
-[large-retention.md](large-retention.md).
+[extent-retention.md](extent-retention.md).
 
 The safe mapping-scoped reclamation consequences are now measured in
 [targeted-pageout.md](../experiments/targeted-pageout.md). The stateless
 aggregate apportionment and no-wait coordination contract are frozen in
 [node-retention-budget.md](node-retention-budget.md); its pure planner now
-apportions ordinary owners and the shared medium/large pool exactly once. A
+apportions ordinary owners and the shared extent pool exactly once. A
 generation-tagged maintenance signal and bounded coordinator are implemented.
 The experiment-only cgroup-v2 input boundary is in
 [cgroup-pressure.md](../experiments/cgroup-pressure.md). Its first bounded

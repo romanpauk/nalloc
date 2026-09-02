@@ -1,8 +1,8 @@
 #ifndef NALLOC_INTERNAL_SMALL_RUNTIME_H
 #define NALLOC_INTERNAL_SMALL_RUNTIME_H
 
-#include "nalloc/internal/large_runtime.h"
 #include "nalloc/internal/owner_domain.h"
+#include "nalloc/internal/page_slot.h"
 #include "nalloc/internal/slab.h"
 #include "nalloc/internal/small_slabs.h"
 
@@ -51,7 +51,7 @@ typedef struct {
   nalloc_node_maintenance *maintenance;
   const nalloc_vm_backend *backend;
   const nalloc_small_slab_density_policy *density;
-  const nalloc_large_runtime *large;
+  const nalloc_page_slot_runtime *page_slots;
   uint32_t claim_attempt_budget;
   uint32_t reserved;
 } nalloc_small_runtime;
@@ -60,7 +60,7 @@ typedef struct {
  * at offset zero for the eventual TLS wrapper. */
 typedef struct {
   nalloc_small_slabs small;
-  nalloc_large_active large_active;
+  nalloc_page_slot_cursor page_slots;
   nalloc_owner_domain domain;
   uint32_t next_group;
   uint16_t next_local;
@@ -205,7 +205,7 @@ NALLOC_NOINLINE NALLOC_COLD bool
 nalloc_small_try_deallocate(const nalloc_small_runtime *runtime,
                             nalloc_thread *thread, uintptr_t address);
 
-/* Trusted registered-owner safe point. Reconciles current variable containers,
+/* Trusted registered-owner safe point. Reconciles page-slot containers,
  * drains external slab return bitmaps, and retires at most one proved-empty
  * slab per class while preserving live allocations and stable ownership. */
 NALLOC_NOINLINE NALLOC_COLD nalloc_small_result nalloc_thread_retire_empty(

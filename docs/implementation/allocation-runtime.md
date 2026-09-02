@@ -56,7 +56,7 @@ on a platform pressure source.
 
 Before entering variable policy, the allocation transition drains and retires
 empty small slabs so their exact page ranges are selectable. Before the first
-small refill of an epoch, the large runtime owns one bounded FIFO pass composed
+small refill of an epoch, the page-slot mechanism owns one bounded FIFO pass composed
 from existing remote drain, complete-empty proof, and retained-extent
 reclamation. Allocation policy supplies these limits:
 
@@ -101,7 +101,7 @@ policy/small-slabs machinery. The validating allocator validates context once an
 then calls the same symbol. This is an explicit code-size choice, not an added
 policy layer.
 
-All page-range requests use generated zones only when the shared cursor
+All page-range requests use generated extent classes only when the shared cursor
 exhausts. Medium policy retains its 2-MiB target input and large policy supplies
 16 MiB, but the common shared-provider minimum is 16 MiB. Only exhaustion
 derives and claims another extent. Shared claim contention is therefore outside
@@ -138,7 +138,7 @@ Usable-size lookup is a validating, metadata-only operation:
 - slabs return the generated class stride after exact slot-start validation;
 - medium slot slab and large runs return their exact page-rounded span after
   exact-base and slot-range descriptor validation; the large check additionally
-  proves large-partition membership.
+  proves extent-partition membership.
 
 The caller must synchronize allocation lifetime with usable-size inspection,
 as required for any valid live-pointer query. Output remains unchanged on
@@ -216,7 +216,7 @@ unchanged.
 
 Power-of-two alignment through one native page uses the generated compatible
 C40 class or medium page range. Larger alignment uses a large active slab
-whose cold zone selection and hot cursor adjustment preserve the requested
+whose cold extent class selection and hot cursor adjustment preserve the requested
 alignment. No prefix header or payload metadata is added.
 Trusted wrappers validate the public semantic dimensions and tail-call the one
 shared registered allocator. Checked wrappers first validate complete runtime
@@ -257,7 +257,7 @@ The measurement paragraphs below record the earlier explicit-context
 integration checkpoints. Exact-run medium resize and its mechanism-size delta
 are historical because that production path was removed. Current slot-based
 medium and large measurements and code-size evidence are owned by
-[slab.md](slab.md) and [large-runtime.md](large-runtime.md), with raw
+[slab.md](slab.md) and [page-slot.md](page-slot.md), with raw
 historical fixed-slot fixed-slot large evidence in
 [`2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt`](../../benchmark-results/2026-08-26-prepared-large-unit-slab-wsl2-aarch64.txt).
 Current variable-large Release footprint and assembly evidence are in

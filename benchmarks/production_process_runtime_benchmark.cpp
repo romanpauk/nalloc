@@ -14,7 +14,7 @@ void ProcessRuntimeBootstrapRelease(benchmark::State &state) {
     nalloc_process_runtime runtime{};
     const nalloc_process_result result =
         nalloc_process_runtime_bootstrap(backend, NALLOC_GEOMETRY_G1, &runtime);
-    if (result.outcome != NALLOC_PROCESS_BOOTSTRAP_READY) {
+    if (result.outcome != NALLOC_PROCESS_BOOTSTRAP_PUBLISHED) {
       if (runtime.backend != nullptr) {
         static_cast<void>(nalloc_process_runtime_release(&runtime));
       }
@@ -36,9 +36,9 @@ public:
   void SetUp(const benchmark::State &) override {
     const nalloc_process_result bootstrapped = nalloc_process_runtime_bootstrap(
         nalloc_vm_platform_backend(), NALLOC_GEOMETRY_G1, &runtime_);
-    ready_ =
-        bootstrapped.outcome == NALLOC_PROCESS_BOOTSTRAP_READY &&
-        nalloc_large_retention_cursor_initialize(&runtime_.large, &cursor_);
+    ready_ = bootstrapped.outcome == NALLOC_PROCESS_BOOTSTRAP_PUBLISHED &&
+             nalloc_extent_retention_cursor_initialize(&runtime_.page_slots,
+                                                       &cursor_);
     if (ready_) {
       ready_ = step() == NALLOC_NODE_MAINTENANCE_READY &&
                report_.request_kind == NALLOC_NODE_MAINTENANCE_REQUEST_REPORT;
@@ -63,14 +63,14 @@ protected:
       observations_{};
   std::array<nalloc_retention_policy, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX>
       policies_{};
-  nalloc_large_retention_cursor cursor_{};
+  nalloc_extent_retention_cursor cursor_{};
   nalloc_node_reclamation_report report_{};
   nalloc_node_reclamation_policy policy_{
       0U,
       nalloc_retention_policy{0U, NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
                               NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U},
-      nalloc_large_retention_policy{NALLOC_LARGE_RETENTION_PAGE_CAPACITY,
-                                    UINT16_MAX, UINT8_MAX, 0U},
+      nalloc_extent_retention_policy{NALLOC_EXTENT_RETENTION_PAGE_CAPACITY,
+                                     UINT16_MAX, UINT8_MAX, 0U},
   };
   bool ready_{};
 };

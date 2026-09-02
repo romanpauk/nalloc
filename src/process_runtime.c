@@ -12,15 +12,15 @@ nalloc_process_runtime_has_resources(const nalloc_process_runtime *runtime) {
   return runtime != NULL &&
          (nalloc_geometry_layout_has_reservations(&runtime->layout) ||
           nalloc_node_pool_has_reservation(&runtime->node_pool) ||
-          nalloc_large_pool_has_reservation(&runtime->large_pool));
+          nalloc_extent_pool_has_reservation(&runtime->extent_pool));
 }
 
 static nalloc_vm_status
 nalloc_process_release_resources(nalloc_process_runtime *runtime) {
   nalloc_vm_status first_failure = NALLOC_VM_OK;
-  if (nalloc_large_pool_has_reservation(&runtime->large_pool)) {
+  if (nalloc_extent_pool_has_reservation(&runtime->extent_pool)) {
     const nalloc_vm_status status =
-        nalloc_large_pool_release(runtime->backend, &runtime->large_pool);
+        nalloc_extent_pool_release(runtime->backend, &runtime->extent_pool);
     if (status != NALLOC_VM_OK) {
       first_failure = status;
     }
@@ -66,18 +66,18 @@ static bool nalloc_process_bind_contexts(nalloc_process_runtime *runtime) {
       node.maintenance,
       runtime->backend,
       runtime->density,
-      &runtime->large,
+      &runtime->page_slots,
       NALLOC_PROCESS_CLAIM_ATTEMPT_BUDGET,
       0U,
   };
-  runtime->large = (nalloc_large_runtime){
+  runtime->page_slots = (nalloc_page_slot_runtime){
       &runtime->layout,
-      &runtime->large_pool,
+      &runtime->extent_pool,
       runtime->backend,
   };
   runtime->allocation = (nalloc_allocation_runtime){
       &runtime->small,
-      &runtime->large,
+      &runtime->page_slots,
       nalloc_allocation_policy_default(),
   };
   return true;
@@ -120,10 +120,11 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
   if (node.outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY) {
     return nalloc_process_bootstrap_failed(runtime, node.operation_status);
   }
-  const nalloc_large_pool_result large = nalloc_large_pool_bootstrap(
-      backend, &runtime->layout, &runtime->large_pool);
-  if (large.outcome != NALLOC_LARGE_POOL_BOOTSTRAP_READY) {
-    return nalloc_process_bootstrap_failed(runtime, large.operation_status);
+  const nalloc_extent_pool_status pool_status = nalloc_extent_pool_bootstrap(
+      backend, &runtime->layout, &runtime->extent_pool);
+  if (pool_status.outcome != NALLOC_EXTENT_POOL_BOOTSTRAP_PUBLISHED) {
+    return nalloc_process_bootstrap_failed(runtime,
+                                           pool_status.operation_status);
   }
 
   for (uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
@@ -139,20 +140,21 @@ nalloc_process_runtime_bootstrap(const nalloc_vm_backend *backend,
     };
   }
   if (!nalloc_process_bind_contexts(runtime) ||
-      !nalloc_process_runtime_is_ready(runtime)) {
+      !nalloc_process_runtime_is_published(runtime)) {
     return nalloc_process_bootstrap_failed(runtime, NALLOC_VM_UNSUPPORTED);
   }
-  return nalloc_process_pack(NALLOC_PROCESS_BOOTSTRAP_READY, NALLOC_VM_OK);
+  return nalloc_process_pack(NALLOC_PROCESS_BOOTSTRAP_PUBLISHED, NALLOC_VM_OK);
 }
 
-bool nalloc_process_runtime_is_ready(const nalloc_process_runtime *runtime) {
+bool nalloc_process_runtime_is_published(
+    const nalloc_process_runtime *runtime) {
   if (runtime == NULL || runtime->backend == NULL ||
       runtime->small.layout != &runtime->layout ||
       runtime->small.pool != &runtime->node_pool ||
-      runtime->large.layout != &runtime->layout ||
-      runtime->large.pool != &runtime->large_pool ||
+      runtime->page_slots.layout != &runtime->layout ||
+      runtime->page_slots.pool != &runtime->extent_pool ||
       runtime->allocation.small != &runtime->small ||
-      runtime->allocation.large != &runtime->large ||
+      runtime->allocation.page_slots != &runtime->page_slots ||
       runtime->node_pool.first_group != 0U ||
       runtime->node_pool.first_slot != 0U ||
       runtime->node_pool.slot_count != NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX ||
@@ -168,16 +170,16 @@ nalloc_process_reclamation_step(const nalloc_process_runtime *runtime,
                                 const nalloc_node_reclamation_policy *policy,
                                 nalloc_owner_retention *owner_observations,
                                 nalloc_retention_policy *owner_policies,
-                                nalloc_large_retention_cursor *shared_cursor,
+                                nalloc_extent_retention_cursor *shared_cursor,
                                 nalloc_node_reclamation_report *report) {
   nalloc_node_pool_components node;
-  if (!nalloc_process_runtime_is_ready(runtime) ||
+  if (!nalloc_process_runtime_is_published(runtime) ||
       !nalloc_node_pool_resolve(&runtime->node_pool, &runtime->layout, &node)) {
     return NALLOC_NODE_MAINTENANCE_INVALID;
   }
   return nalloc_node_reclamation_step(
       node.maintenance, node.registry_records, node.first_slot, node.slot_count,
-      &runtime->large, policy, owner_observations, owner_policies,
+      &runtime->page_slots, policy, owner_observations, owner_policies,
       shared_cursor, report);
 }
 

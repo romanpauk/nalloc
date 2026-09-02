@@ -1,7 +1,7 @@
 # Slab mechanism
 
 Status: production small plus variable-slot medium and large adapters
-implemented; variable containers use owner-local FIFO reuse, 2026-08-31
+implemented; page containers use owner-local FIFO reuse, 2026-08-31
 
 ## Decision
 
@@ -28,7 +28,7 @@ same prepare/consume/transition lifecycle:
 | Medium | 1--512 contiguous page slots | compare requested slots with available slots, advance page-ID cursor | owner LIFO rewind or returned-start OR; remote release OR; descriptor supplies slot count |
 | Large | 1--262144 contiguous page slots | align, compare requested slots with available slots, and advance a 32-bit page cursor | owner LIFO rewind or segmented returned-start OR; remote release OR; descriptor supplies slot count |
 
-The large transition atomically claims one zone extent as a backing container,
+The large transition atomically claims one extent class extent as a backing container,
 prepares its physical prefix and one returned-start segment per geometry chunk,
 and publishes the container last. VM commitment reserves accessibility but
 does not touch payload pages; application first touch still controls residency.
@@ -77,7 +77,7 @@ Input dimensions and production ceilings:
 - Medium: 1--512 page slots, eight local and eight remote return words, and one
   isolated ordinary chunk. Production allocation policy currently routes
   9--256-page requests here, while the mechanism admits 1--512.
-- Large: 1--262,144 page slots in one generated-zone backing container. The
+- Large: 1--262,144 page slots in one generated extent-class backing container. The
   default target is 16 MiB; a request may select a larger container through the
   1-GiB public ceiling. One 24-byte owner state holds the current cursor and
   container, FIFO reuse-queue head and tail, and live estimate. A transition
@@ -119,7 +119,7 @@ Worst-case time and metadata/code-size budget:
   one 64-byte remote line per governed chunk: 160 bytes per 2 MiB at 4 KiB
   pages, or about 0.0076%. It reuses the existing 128-byte page bitmap and
   dense eight-byte page descriptors.
-- TLS contains one eight-byte medium cursor and one 24-byte variable-container
+- TLS contains one eight-byte medium cursor and one 24-byte page-container
   record. Each 512-page large segment adds one 32-byte immutable slab head, one
   64-byte owner line, and one 64-byte remote line; each container adds one
   isolated 64-byte owner-policy record. Large physical heads and dense
@@ -143,7 +143,7 @@ Publication, failure atomicity, and rollback owner:
 - Medium retirement removes the active tail, acquire-drains returned starts,
   restores slot-range descriptors and bitmap ranges, proves the full group
   empty, removes the head, then clears isolation.
-- Large claims one generated-zone extent as a container. One transaction
+- Large claims one generated extent-class extent as a container. One transaction
   prepares its retained physical prefix, commits only a missing suffix,
   publishes every segment head/local/remote record, initializes the isolated
   container policy, then release-publishes an `OWNED` marker before exposing

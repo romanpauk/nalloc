@@ -174,7 +174,7 @@ possibly understated report. The optional caller output is written only after
 the report release-store succeeds.
 
 Before either observation operation, the registered owner first consumes its
-complete allocation state: it walks only its live variable-container chain,
+complete allocation state: it walks only its live page-container chain,
 drains external slab remote-return words, and retires at most one proved-empty
 slab per class. This owner-exclusive transition is described in
 [owner-cache-retirement.md](owner-cache-retirement.md). It adds no transport
@@ -266,7 +266,7 @@ The [bounded node coordinator](node-reclamation.md) now composes this transport
 without adding persistent state.
 
 The shared observation is supplied by one independent bounded scan of the
-large-head atomic state/count words. It adds no node transport field and does
+extent-head atomic state/count words. It adds no node transport field and does
 not make every owner report the same shared pool. The coordinator converts its
 eight-byte result into the planner's one 12-byte shared participant, with
 quarantined or transitional pages as the protected floor. Shared measurement
@@ -337,7 +337,7 @@ The complete maintenance object now contains 3,700/3,960 bytes of GCC/Clang
 executable sections plus 592/832 bytes of unwind data after adding the
 coordinator snapshot and generalized reclaim collection. Release section garbage
 collection retains only the node-pool-reachable initialization/canonical
-subset in the preload DSO at this checkpoint: DSO `.text` grows by 128 GCC
+subset in the allocator DSO at this checkpoint: DSO `.text` grows by 128 GCC
 bytes and 64 Clang bytes, while `.tbss` and `.bss` remain unchanged. Existing
 allocation and free symbols are unchanged. Raw commands, variability,
 footprint, and assembly notes are in

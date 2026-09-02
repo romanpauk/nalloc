@@ -298,7 +298,7 @@ TEST(NodeRetention, RejectsInvalidInputBeforeWritingOutput) {
                                           &shared_page_limit, &shortfall));
   unchanged();
 
-  shared = shared_retention(NALLOC_LARGE_RETENTION_PAGE_CAPACITY + UINT32_C(1),
+  shared = shared_retention(NALLOC_EXTENT_RETENTION_PAGE_CAPACITY + UINT32_C(1),
                             0U, true);
   EXPECT_FALSE(nalloc_node_retention_plan(&owner, 1U, &shared, 64U,
                                           &pass_policy, &policy,
@@ -452,7 +452,7 @@ TEST(NodeRetention, HandlesTheCombinedProductionCeiling) {
       policies{};
   owners.fill(owner_retention(NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 0U, true));
   const nalloc_shared_retention shared =
-      shared_retention(NALLOC_LARGE_RETENTION_PAGE_CAPACITY, 0U, true);
+      shared_retention(NALLOC_EXTENT_RETENTION_PAGE_CAPACITY, 0U, true);
   const std::uint64_t node_limit = NALLOC_NODE_RETENTION_PAGE_CAPACITY / 2U;
   std::uint32_t shared_page_limit = UINT32_MAX;
   std::uint64_t shortfall = UINT64_MAX;

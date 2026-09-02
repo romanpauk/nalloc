@@ -29,7 +29,7 @@ void node_retention_plan(benchmark::State &state, bool mixed,
     retained_pages += retained;
   }
   const std::uint32_t shared_retained_pages =
-      include_shared ? NALLOC_LARGE_RETENTION_PAGE_CAPACITY : 0U;
+      include_shared ? NALLOC_EXTENT_RETENTION_PAGE_CAPACITY : 0U;
   const nalloc_shared_retention shared{
       shared_retained_pages,
       mixed ? shared_retained_pages / 8U : 0U,

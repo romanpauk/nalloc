@@ -1,8 +1,8 @@
 #include "nalloc/internal/small_slabs.h"
 
 /* Exact owner-arena scan retained as a diagnostic, test oracle, and benchmark.
- * Keeping it in a separate archive object prevents production preload users of
- * small-slabs policy from linking this superseded selection mechanism. */
+ * Keeping it in a separate archive object prevents production allocator users
+ * of small-slabs policy from linking this superseded selection mechanism. */
 
 static nalloc_small_slabs_density nalloc_small_slabs_no_density(void) {
   return (nalloc_small_slabs_density){

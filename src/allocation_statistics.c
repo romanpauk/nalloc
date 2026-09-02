@@ -3,7 +3,7 @@
 #include <limits.h>
 
 #include "nalloc/internal/descriptor_span.h"
-#include "nalloc/internal/large_plane.h"
+#include "nalloc/internal/extent_plane.h"
 #include "nalloc/internal/metadata_plane.h"
 
 static bool nalloc_statistics_add(uint64_t *total, uint64_t value) {
@@ -159,8 +159,8 @@ bool nalloc_allocation_try_owner_statistics_snapshot(
       !nalloc_owner_domain_is_registered(owner)) {
     return false;
   }
-  nalloc_allocation_owner_statistics candidate = {0};
-  candidate.chunk_count = owner->arena.chunk_count;
+  nalloc_allocation_owner_statistics collected = {0};
+  collected.chunk_count = owner->arena.chunk_count;
   for (uint8_t entry = 0U; entry < owner->arena.chunk_count; ++entry) {
     uintptr_t bitmap_address = 0U;
     if (!nalloc_geometry_layout_try_chunk_record(
@@ -174,7 +174,7 @@ bool nalloc_allocation_try_owner_statistics_snapshot(
         (const nalloc_chunk_page_bitmap *)bitmap_address;
     // NOLINTEND(performance-no-int-to-ptr)
     const uint16_t available = nalloc_chunk_page_bitmap_available(bitmap);
-    if (!nalloc_statistics_add(&candidate.ordinary_available_pages,
+    if (!nalloc_statistics_add(&collected.ordinary_available_pages,
                                available)) {
       return false;
     }
@@ -185,23 +185,23 @@ bool nalloc_allocation_try_owner_statistics_snapshot(
                              (uint8_t)(UINT8_C(1) << entry)) != 0U;
       if (isolated || !nalloc_statistics_add_described_chunk(
                           runtime, owner, bitmap,
-                          owner->arena.entries[entry].chunk, &candidate)) {
+                          owner->arena.entries[entry].chunk, &collected)) {
         return false;
       }
     } else if (!nalloc_statistics_add(
-                   &candidate.ordinary_unresolved_pages,
+                   &collected.ordinary_unresolved_pages,
                    (uint64_t)(bitmap->valid_page_count - available))) {
       return false;
     }
   }
-  *statistics = candidate;
+  *statistics = collected;
   return true;
 }
 
 static bool
-nalloc_statistics_large_anchor(const nalloc_geometry_layout *layout,
-                               const nalloc_large_zone_snapshot *group,
-                               uint16_t extent, nalloc_page_id *anchor) {
+nalloc_statistics_extent_anchor(const nalloc_geometry_layout *layout,
+                                const nalloc_extent_class_snapshot *group,
+                                uint16_t extent, nalloc_page_id *anchor) {
   const uint64_t chunk = (uint64_t)group->first_chunk.value +
                          (uint64_t)extent * group->stride_chunks;
   const uint64_t page = chunk << NALLOC_CHUNK_PAGE_SHIFT;
@@ -213,13 +213,14 @@ nalloc_statistics_large_anchor(const nalloc_geometry_layout *layout,
   return true;
 }
 
-static bool nalloc_statistics_large_extent_is_available(
-    const nalloc_large_zone_snapshot *group, uint16_t extent) {
+static bool
+nalloc_statistics_extent_is_available(const nalloc_extent_class_snapshot *group,
+                                      uint16_t extent) {
   return (group->available_words[extent / UINT16_C(64)] &
           (UINT64_C(1) << (extent % UINT16_C(64)))) != 0U;
 }
 
-static bool nalloc_statistics_large_start_is_returned(
+static bool nalloc_statistics_page_slot_is_returned(
     const nalloc_allocation_runtime *runtime, nalloc_owner_token owner,
     uint32_t generation, nalloc_page_id page, bool *returned) {
   if (returned == NULL) {
@@ -230,7 +231,8 @@ static bool nalloc_statistics_large_start_is_returned(
       (chunk.value << NALLOC_CHUNK_PAGE_SHIFT) + UINT32_C(1));
   nalloc_slab_plane_records records;
   const uint16_t slot = nalloc_geometry_page_in_chunk(page).value;
-  if (!nalloc_slab_plane_resolve(runtime->large->layout, control, &records) ||
+  if (!nalloc_slab_plane_resolve(runtime->page_slots->layout, control,
+                                 &records) ||
       records.head->reserved8 != NALLOC_SLAB_SHAPE_CONTIGUOUS ||
       !nalloc_owner_token_equal(records.head->owner, owner) ||
       records.head->generation != generation ||
@@ -245,30 +247,30 @@ static bool nalloc_statistics_large_start_is_returned(
   return true;
 }
 
-static const nalloc_large_container_policy *
-nalloc_statistics_large_policy(const nalloc_allocation_runtime *runtime,
-                               nalloc_page_id container) {
+static const nalloc_page_container_policy *
+nalloc_statistics_container_policy(const nalloc_allocation_runtime *runtime,
+                                   nalloc_page_id container) {
   const uintptr_t address =
-      runtime->large->layout->bases[NALLOC_GEOMETRY_REGION_LOCAL] +
+      runtime->page_slots->layout->bases[NALLOC_GEOMETRY_REGION_LOCAL] +
       (uintptr_t)(container.value + UINT32_C(2)) *
           NALLOC_GEOMETRY_LOCAL_RECORD_BYTES;
   // NOLINTNEXTLINE(performance-no-int-to-ptr)
-  return (const nalloc_large_container_policy *)address;
+  return (const nalloc_page_container_policy *)address;
 }
 
-static bool nalloc_statistics_add_large_variable_owned(
+static bool nalloc_statistics_add_owned_container(
     const nalloc_allocation_runtime *runtime,
-    const nalloc_large_zone_snapshot *group, nalloc_page_id first,
-    const nalloc_large_head_record *marker_head,
-    nalloc_large_head_snapshot marker_snapshot,
-    nalloc_allocation_large_statistics *statistics) {
-  nalloc_large_head_owned_fields marker;
+    const nalloc_extent_class_snapshot *group, nalloc_page_id first,
+    const nalloc_extent_head_record *marker_head,
+    nalloc_extent_head_snapshot marker_snapshot,
+    nalloc_allocation_extent_statistics *statistics) {
+  nalloc_extent_head_owned_fields marker;
   nalloc_slab_plane_records first_segment;
-  if (!nalloc_large_head_owned_fields_read(marker_head, marker_snapshot,
-                                           &marker) ||
-      marker.zone.value != group->zone.value ||
+  if (!nalloc_extent_head_owned_fields_read(marker_head, marker_snapshot,
+                                            &marker) ||
+      marker.extent_class.value != group->extent_class.value ||
       marker.control.value != first.value + UINT32_C(1) ||
-      !nalloc_slab_plane_resolve(runtime->large->layout, marker.control,
+      !nalloc_slab_plane_resolve(runtime->page_slots->layout, marker.control,
                                  &first_segment) ||
       first_segment.head->reserved8 != NALLOC_SLAB_SHAPE_CONTIGUOUS ||
       !nalloc_owner_token_equal(first_segment.head->owner, marker.owner) ||
@@ -276,16 +278,16 @@ static bool nalloc_statistics_add_large_variable_owned(
     return false;
   }
   const uint32_t extent_pages =
-      nalloc_large_zone_record_for(group->zone)->usable_pages;
-  const nalloc_large_container_policy *const policy =
-      nalloc_statistics_large_policy(runtime, first);
+      nalloc_extent_class_record_for(group->extent_class)->usable_pages;
+  const nalloc_page_container_policy *const policy =
+      nalloc_statistics_container_policy(runtime, first);
   const uint32_t container_pages = policy->page_count;
   if (policy->generation != marker_snapshot.generation ||
       policy->shared > UINT8_C(1) || container_pages == 0U ||
       container_pages > extent_pages ||
       marker.committed_pages < container_pages ||
       container_pages >
-          runtime->large->layout->geometry.page_count - first.value) {
+          runtime->page_slots->layout->geometry.page_count - first.value) {
     return false;
   }
 
@@ -297,9 +299,9 @@ static bool nalloc_statistics_add_large_variable_owned(
   while (offset < container_pages) {
     const nalloc_page_id page = nalloc_page_id_make(first.value + offset);
     uintptr_t descriptor_address = 0U;
-    if (!nalloc_geometry_try_descriptor(&runtime->large->layout->geometry, page,
-                                        &descriptor_address) ||
-        !nalloc_metadata_page_is_ready(runtime->large->layout,
+    if (!nalloc_geometry_try_descriptor(&runtime->page_slots->layout->geometry,
+                                        page, &descriptor_address) ||
+        !nalloc_metadata_page_is_ready(runtime->page_slots->layout,
                                        NALLOC_GEOMETRY_REGION_DESCRIPTOR,
                                        descriptor_address)) {
       return false;
@@ -328,7 +330,7 @@ static bool nalloc_statistics_add_large_variable_owned(
       continue;
     }
     nalloc_page_descriptor descriptor;
-    if (!nalloc_slot_range_descriptor_resolve(runtime->large->layout, page,
+    if (!nalloc_slot_range_descriptor_resolve(runtime->page_slots->layout, page,
                                               &descriptor)) {
       return false;
     }
@@ -339,14 +341,14 @@ static bool nalloc_statistics_add_large_variable_owned(
       return false;
     }
     bool returned = false;
-    if (!nalloc_statistics_large_start_is_returned(runtime, marker.owner,
-                                                   marker_snapshot.generation,
-                                                   page, &returned)) {
+    if (!nalloc_statistics_page_slot_is_returned(runtime, marker.owner,
+                                                 marker_snapshot.generation,
+                                                 page, &returned)) {
       return false;
     }
     if (!returned) {
       const uint64_t usable =
-          (uint64_t)pages * runtime->large->layout->page_size;
+          (uint64_t)pages * runtime->page_slots->layout->page_size;
       if (!nalloc_statistics_add(&live_runs, UINT64_C(1)) ||
           !nalloc_statistics_add(&live_pages, pages) ||
           !nalloc_statistics_add(
@@ -375,98 +377,98 @@ static bool nalloc_statistics_add_large_variable_owned(
   return true;
 }
 
-static bool nalloc_statistics_add_large_owned(
+static bool nalloc_statistics_add_owned_extent(
     const nalloc_allocation_runtime *runtime,
-    const nalloc_large_zone_snapshot *group, uint16_t first_extent,
-    nalloc_page_id first, const nalloc_large_head_record *marker_head,
-    nalloc_large_head_snapshot marker_snapshot,
-    nalloc_allocation_large_statistics *statistics, uint16_t *extent_count) {
+    const nalloc_extent_class_snapshot *group, uint16_t first_extent,
+    nalloc_page_id first, const nalloc_extent_head_record *marker_head,
+    nalloc_extent_head_snapshot marker_snapshot,
+    nalloc_allocation_extent_statistics *statistics, uint16_t *extent_count) {
   (void)first_extent;
   if (extent_count == NULL) {
     return false;
   }
   *extent_count = UINT16_C(1);
-  return nalloc_statistics_add_large_variable_owned(
+  return nalloc_statistics_add_owned_container(
       runtime, group, first, marker_head, marker_snapshot, statistics);
 }
 
-bool nalloc_allocation_try_large_statistics_snapshot(
+bool nalloc_allocation_try_extent_statistics_snapshot(
     const nalloc_allocation_runtime *runtime,
-    nalloc_allocation_large_statistics *statistics) {
+    nalloc_allocation_extent_statistics *statistics) {
   if (statistics == NULL || !nalloc_allocation_runtime_is_canonical(runtime) ||
-      !nalloc_large_pool_is_canonical(runtime->large->pool)) {
+      !nalloc_extent_pool_is_canonical(runtime->page_slots->pool)) {
     return false;
   }
-  nalloc_large_pool_components components;
-  if (!nalloc_large_pool_resolve(runtime->large->pool, &components)) {
+  nalloc_extent_pool_components components;
+  if (!nalloc_extent_pool_resolve(runtime->page_slots->pool, &components)) {
     return false;
   }
-  nalloc_allocation_large_statistics candidate = {0};
-  candidate.group_count = components.group_count;
+  nalloc_allocation_extent_statistics collected = {0};
+  collected.group_count = components.group_count;
   for (uint16_t group_index = 0U; group_index < components.group_count;
        ++group_index) {
-    nalloc_large_zone_snapshot group;
-    if (!nalloc_large_zone_group_snapshot_read(&components.groups[group_index],
-                                               &group) ||
-        !nalloc_statistics_add(&candidate.extent_capacity,
+    nalloc_extent_class_snapshot group;
+    if (!nalloc_extent_class_group_snapshot_read(
+            &components.groups[group_index], &group) ||
+        !nalloc_statistics_add(&collected.extent_capacity,
                                group.extent_count) ||
-        !nalloc_statistics_add(&candidate.available_extents,
+        !nalloc_statistics_add(&collected.available_extents,
                                group.available_count)) {
       return false;
     }
     for (uint16_t extent = 0U; extent < group.extent_count; ++extent) {
       const bool available =
-          nalloc_statistics_large_extent_is_available(&group, extent);
+          nalloc_statistics_extent_is_available(&group, extent);
       nalloc_page_id anchor = nalloc_page_id_invalid();
-      nalloc_large_head_record *head = NULL;
-      if (!nalloc_statistics_large_anchor(runtime->small->layout, &group,
-                                          extent, &anchor)) {
+      nalloc_extent_head_record *head = NULL;
+      if (!nalloc_statistics_extent_anchor(runtime->small->layout, &group,
+                                           extent, &anchor)) {
         return false;
       }
-      if (!nalloc_large_plane_resolve(runtime->small->layout, anchor, &head)) {
-        if (!available && !nalloc_statistics_add(&candidate.unresolved_extents,
+      if (!nalloc_extent_plane_resolve(runtime->small->layout, anchor, &head)) {
+        if (!available && !nalloc_statistics_add(&collected.unresolved_extents,
                                                  UINT64_C(1))) {
           return false;
         }
         continue;
       }
-      nalloc_large_head_snapshot snapshot;
-      if (!nalloc_large_head_snapshot_read(head, &snapshot)) {
+      nalloc_extent_head_snapshot snapshot;
+      if (!nalloc_extent_head_snapshot_read(head, &snapshot)) {
         return false;
       }
       if (available) {
-        if (snapshot.state == NALLOC_LARGE_HEAD_UNINITIALIZED) {
+        if (snapshot.state == NALLOC_EXTENT_HEAD_UNINITIALIZED) {
           continue;
         }
-        nalloc_large_head_physical physical;
-        if (!nalloc_large_head_physical_read(head, snapshot, &physical)) {
+        nalloc_extent_head_physical physical;
+        if (!nalloc_extent_head_physical_read(head, snapshot, &physical)) {
           return false;
         }
         if (physical.committed_pages != 0U &&
-            (!nalloc_statistics_add(&candidate.retained_extents, UINT64_C(1)) ||
-             !nalloc_statistics_add(&candidate.retained_payload_pages,
+            (!nalloc_statistics_add(&collected.retained_extents, UINT64_C(1)) ||
+             !nalloc_statistics_add(&collected.retained_payload_pages,
                                     physical.committed_pages) ||
-             !nalloc_statistics_add(&candidate.committed_payload_pages,
+             !nalloc_statistics_add(&collected.committed_payload_pages,
                                     physical.committed_pages))) {
           return false;
         }
         continue;
       }
-      if (snapshot.state == NALLOC_LARGE_HEAD_OWNED) {
+      if (snapshot.state == NALLOC_EXTENT_HEAD_OWNED) {
         uint16_t slot_count = 0U;
-        if (!nalloc_statistics_add_large_owned(runtime, &group, extent, anchor,
-                                               head, snapshot, &candidate,
-                                               &slot_count)) {
+        if (!nalloc_statistics_add_owned_extent(runtime, &group, extent, anchor,
+                                                head, snapshot, &collected,
+                                                &slot_count)) {
           return false;
         }
         extent = (uint16_t)(extent + slot_count - UINT16_C(1));
-      } else if (snapshot.state == NALLOC_LARGE_HEAD_QUARANTINED) {
-        if (!nalloc_statistics_add(&candidate.quarantined_extents,
+      } else if (snapshot.state == NALLOC_EXTENT_HEAD_QUARANTINED) {
+        if (!nalloc_statistics_add(&collected.quarantined_extents,
                                    UINT64_C(1))) {
           return false;
         }
-      } else if (snapshot.state == NALLOC_LARGE_HEAD_UNINITIALIZED) {
-        if (!nalloc_statistics_add(&candidate.unresolved_extents,
+      } else if (snapshot.state == NALLOC_EXTENT_HEAD_UNINITIALIZED) {
+        if (!nalloc_statistics_add(&collected.unresolved_extents,
                                    UINT64_C(1))) {
           return false;
         }
@@ -475,6 +477,6 @@ bool nalloc_allocation_try_large_statistics_snapshot(
       }
     }
   }
-  *statistics = candidate;
+  *statistics = collected;
   return true;
 }

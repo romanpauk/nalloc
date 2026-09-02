@@ -10,7 +10,7 @@
 #include "nalloc/internal/allocation_runtime.h"
 #include "nalloc/internal/allocation_statistics.h"
 #include "nalloc/internal/descriptor_span.h"
-#include "nalloc/internal/large_plane.h"
+#include "nalloc/internal/extent_plane.h"
 #include "nalloc/internal/metadata_plane.h"
 
 namespace {
@@ -28,8 +28,8 @@ protected:
         nalloc_node_pool_bootstrap(backend_, &layout_,
                                    {0U, group_count, 0U, slot_count}, &pool_)
                 .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY ||
-        nalloc_large_pool_bootstrap(backend_, &layout_, &large_pool_).outcome !=
-            NALLOC_LARGE_POOL_BOOTSTRAP_READY) {
+        nalloc_extent_pool_bootstrap(backend_, &layout_, &extent_pool_)
+                .outcome != NALLOC_EXTENT_POOL_BOOTSTRAP_PUBLISHED) {
       return;
     }
     for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
@@ -44,11 +44,16 @@ protected:
     if (!nalloc_node_pool_resolve(&pool_, &layout_, &node)) {
       return;
     }
-    small_ = {
-        &layout_, &pool_, node.maintenance, backend_, density_.data(), &large_,
-        2U,       0U};
-    large_ = {&layout_, &large_pool_, backend_};
-    runtime_ = {&small_, &large_, nalloc_allocation_policy_default()};
+    small_ = {&layout_,
+              &pool_,
+              node.maintenance,
+              backend_,
+              density_.data(),
+              &page_slots_,
+              2U,
+              0U};
+    page_slots_ = {&layout_, &extent_pool_, backend_};
+    runtime_ = {&small_, &page_slots_, nalloc_allocation_policy_default()};
     ready_ = nalloc_thread_initialize(&thread_) &&
              nalloc_thread_initialize(&peer_) &&
              nalloc_allocation_runtime_is_canonical(&runtime_);
@@ -62,8 +67,8 @@ protected:
       EXPECT_EQ(nalloc_thread_close(&small_, &thread_).outcome,
                 NALLOC_SMALL_OK);
     }
-    if (nalloc_large_pool_has_reservation(&large_pool_)) {
-      EXPECT_EQ(nalloc_large_pool_release(backend_, &large_pool_),
+    if (nalloc_extent_pool_has_reservation(&extent_pool_)) {
+      EXPECT_EQ(nalloc_extent_pool_release(backend_, &extent_pool_),
                 NALLOC_VM_OK);
     }
     if (nalloc_node_pool_has_reservation(&pool_)) {
@@ -112,10 +117,10 @@ protected:
   std::uint32_t container_of(std::uintptr_t address) const {
     const nalloc_chunk_id chunk = nalloc_geometry_chunk_id(
         nalloc_geometry_page_id(&layout_.geometry, address));
-    nalloc_large_partition_route route{};
-    EXPECT_EQ(nalloc_large_partition_try_classify(layout_.geometry.profile,
-                                                  chunk, &route),
-              NALLOC_LARGE_PARTITION_CHUNK_LARGE);
+    nalloc_extent_partition_route route{};
+    EXPECT_EQ(nalloc_extent_partition_try_classify(layout_.geometry.profile,
+                                                   chunk, &route),
+              NALLOC_EXTENT_PARTITION_CHUNK_EXTENT);
     return chunk.value - route.chunk_offset;
   }
 
@@ -143,11 +148,11 @@ protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool pool_{};
-  nalloc_large_pool large_pool_{};
+  nalloc_extent_pool extent_pool_{};
   std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
       density_{};
   nalloc_small_runtime small_{};
-  nalloc_large_runtime large_{};
+  nalloc_page_slot_runtime page_slots_{};
   nalloc_allocation_runtime runtime_{};
   nalloc_thread thread_{};
   nalloc_thread peer_{};
@@ -163,18 +168,18 @@ TEST(AllocationRuntime, FreezesCompactCompositionAndOutcomes) {
 TEST(AllocationStatistics, UsesOnlyCallerOwnedColdOutput) {
   EXPECT_EQ(sizeof(nalloc_allocation_owner_statistics),
             NALLOC_ALLOCATION_OWNER_STATISTICS_BYTES);
-  EXPECT_EQ(sizeof(nalloc_allocation_large_statistics),
-            NALLOC_ALLOCATION_LARGE_STATISTICS_BYTES);
+  EXPECT_EQ(sizeof(nalloc_allocation_extent_statistics),
+            NALLOC_ALLOCATION_EXTENT_STATISTICS_BYTES);
   nalloc_allocation_owner_statistics owner{};
-  nalloc_allocation_large_statistics large{};
+  nalloc_allocation_extent_statistics extents{};
   owner.chunk_count = 1U;
-  large.group_count = 1U;
+  extents.group_count = 1U;
   EXPECT_FALSE(nalloc_allocation_try_owner_statistics_snapshot(nullptr, nullptr,
                                                                &owner));
   EXPECT_FALSE(
-      nalloc_allocation_try_large_statistics_snapshot(nullptr, &large));
+      nalloc_allocation_try_extent_statistics_snapshot(nullptr, &extents));
   EXPECT_EQ(owner.chunk_count, 1U);
-  EXPECT_EQ(large.group_count, 1U);
+  EXPECT_EQ(extents.group_count, 1U);
 }
 
 TEST_F(AllocationRuntimePlatform, OwnerReclamationRejectsInactiveThread) {
@@ -413,10 +418,10 @@ TEST_F(AllocationRuntimePlatform,
       NALLOC_DISPATCH_OK);
   ASSERT_EQ(nalloc_vm_protect(backend_, object, usable, NALLOC_VM_ACCESS_NONE),
             NALLOC_VM_OK);
-  nalloc_allocation_large_statistics before{};
+  nalloc_allocation_extent_statistics before{};
   ASSERT_TRUE(
-      nalloc_allocation_try_large_statistics_snapshot(&runtime_, &before));
-  ASSERT_FALSE(nalloc_slab_ref_is_exhausted(thread_.large_active.container));
+      nalloc_allocation_try_extent_statistics_snapshot(&runtime_, &before));
+  ASSERT_FALSE(nalloc_slab_ref_is_exhausted(thread_.page_slots.container));
 
   nalloc_node_pool_components node{};
   ASSERT_TRUE(nalloc_node_pool_resolve(&pool_, &layout_, &node));
@@ -427,16 +432,14 @@ TEST_F(AllocationRuntimePlatform,
   ASSERT_EQ(nalloc_allocation_owner_maintenance(&runtime_, &thread_, nullptr),
             NALLOC_NODE_MAINTENANCE_READY);
 
-  nalloc_allocation_large_statistics after{};
+  nalloc_allocation_extent_statistics after{};
   ASSERT_TRUE(
-      nalloc_allocation_try_large_statistics_snapshot(&runtime_, &after));
-  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread_.large_active.container));
-  EXPECT_TRUE(
-      nalloc_slab_ref_is_exhausted(thread_.large_active.candidate_head));
-  EXPECT_TRUE(
-      nalloc_slab_ref_is_exhausted(thread_.large_active.candidate_tail));
-  EXPECT_EQ(thread_.large_active.cursor.available_slots, 0U);
-  EXPECT_EQ(thread_.large_active.local_return_count, 0U);
+      nalloc_allocation_try_extent_statistics_snapshot(&runtime_, &after));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread_.page_slots.container));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread_.page_slots.reuse_head));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread_.page_slots.reuse_tail));
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots, 0U);
+  EXPECT_EQ(thread_.page_slots.local_return_count, 0U);
   EXPECT_EQ(after.available_extents, before.available_extents + 1U);
   EXPECT_EQ(after.retained_extents, before.retained_extents);
   EXPECT_GE(after.retained_payload_pages, usable / layout_.page_size);
@@ -455,7 +458,7 @@ TEST_F(AllocationRuntimePlatform,
   require_runtime();
   const std::uintptr_t variable = allocate(layout_.page_size * 64U - 1U);
   const nalloc_page_id container =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
   ASSERT_EQ(
       nalloc_allocation_try_deallocate(&runtime_, &thread_, variable).outcome,
       NALLOC_DISPATCH_OK);
@@ -489,16 +492,16 @@ TEST_F(AllocationRuntimePlatform,
   const std::uintptr_t medium = allocate(std::size_t{128U} * 1024U);
   const nalloc_page_id medium_page =
       nalloc_geometry_page_id(&layout_.geometry, medium);
-  nalloc_large_partition_route small_route{};
-  nalloc_large_partition_route medium_route{};
-  ASSERT_EQ(nalloc_large_partition_try_classify(
+  nalloc_extent_partition_route small_route{};
+  nalloc_extent_partition_route medium_route{};
+  ASSERT_EQ(nalloc_extent_partition_try_classify(
                 layout_.geometry.profile, nalloc_geometry_chunk_id(small_page),
                 &small_route),
-            NALLOC_LARGE_PARTITION_CHUNK_LARGE);
-  ASSERT_EQ(nalloc_large_partition_try_classify(
+            NALLOC_EXTENT_PARTITION_CHUNK_EXTENT);
+  ASSERT_EQ(nalloc_extent_partition_try_classify(
                 layout_.geometry.profile, nalloc_geometry_chunk_id(medium_page),
                 &medium_route),
-            NALLOC_LARGE_PARTITION_CHUNK_LARGE);
+            NALLOC_EXTENT_PARTITION_CHUNK_EXTENT);
   EXPECT_EQ(
       nalloc_geometry_chunk_id(small_page).value - small_route.chunk_offset,
       nalloc_geometry_chunk_id(medium_page).value - medium_route.chunk_offset);
@@ -539,7 +542,7 @@ TEST_F(AllocationRuntimePlatform,
       nalloc_geometry_page_id(&layout_.geometry, first);
   const std::uintptr_t second = variables.back();
   const nalloc_page_id second_container =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
   for (const std::uintptr_t variable : variables) {
     ASSERT_EQ(
         nalloc_allocation_try_deallocate(&runtime_, &thread_, variable).outcome,
@@ -548,26 +551,25 @@ TEST_F(AllocationRuntimePlatform,
   ASSERT_EQ(nalloc_vm_protect(backend_,
                               nalloc_geometry_page_address(&layout_.geometry,
                                                            first_container),
-                              NALLOC_MEDIUM_CONTAINER_MIN_BYTES,
+                              NALLOC_PAGE_SLOT_MEDIUM_CONTAINER_BYTES,
                               NALLOC_VM_ACCESS_NONE),
             NALLOC_VM_OK);
   ASSERT_EQ(nalloc_vm_protect(backend_,
                               nalloc_geometry_page_address(&layout_.geometry,
                                                            second_container),
-                              NALLOC_MEDIUM_CONTAINER_MIN_BYTES,
+                              NALLOC_PAGE_SLOT_MEDIUM_CONTAINER_BYTES,
                               NALLOC_VM_ACCESS_NONE),
             NALLOC_VM_OK);
 
   const std::uintptr_t small = allocate(64U);
-  EXPECT_FALSE(nalloc_slab_ref_is_exhausted(thread_.large_active.container));
-  EXPECT_TRUE(
-      nalloc_slab_ref_is_exhausted(thread_.large_active.candidate_head));
+  EXPECT_FALSE(nalloc_slab_ref_is_exhausted(thread_.page_slots.container));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread_.page_slots.reuse_head));
   EXPECT_EQ(kind_of(first), NALLOC_PAGE_KIND_RETAINED);
   EXPECT_EQ(kind_of(second), NALLOC_PAGE_KIND_RETAINED);
 
-  nalloc_allocation_large_statistics statistics{};
+  nalloc_allocation_extent_statistics statistics{};
   ASSERT_TRUE(
-      nalloc_allocation_try_large_statistics_snapshot(&runtime_, &statistics));
+      nalloc_allocation_try_extent_statistics_snapshot(&runtime_, &statistics));
   EXPECT_EQ(statistics.retained_payload_pages,
             NALLOC_PAGE_CONTAINER_PAGES - 4U);
   EXPECT_EQ(
@@ -584,18 +586,18 @@ TEST_F(AllocationRuntimePlatform,
   const std::uintptr_t small_payload =
       nalloc_geometry_page_address(&layout_.geometry, small_page);
 
-  /* Establish the first variable-container epoch while the small chunk is
+  /* Establish the first page-container epoch while the small chunk is
    * live. The portable phase boundary must not consume the retained chunk this
    * test creates below for the explicit owner-reclamation assertion. */
   const std::size_t large_size =
       nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U;
-  const std::uintptr_t large = allocate(large_size);
+  const std::uintptr_t large_address = allocate(large_size);
   std::size_t large_usable = 0U;
-  ASSERT_TRUE(
-      nalloc_allocation_try_usable_size(&runtime_, large, &large_usable));
-  ASSERT_EQ(
-      nalloc_allocation_try_deallocate(&runtime_, &thread_, large).outcome,
-      NALLOC_DISPATCH_OK);
+  ASSERT_TRUE(nalloc_allocation_try_usable_size(&runtime_, large_address,
+                                                &large_usable));
+  ASSERT_EQ(nalloc_allocation_try_deallocate(&runtime_, &thread_, large_address)
+                .outcome,
+            NALLOC_DISPATCH_OK);
 
   nalloc_node_pool_components components{};
   ASSERT_TRUE(nalloc_node_pool_resolve(&pool_, &layout_, &components));
@@ -633,20 +635,20 @@ TEST_F(AllocationRuntimePlatform,
   ASSERT_EQ(nalloc_vm_protect(backend_, retained_payload, whole_chunk_bytes,
                               NALLOC_VM_ACCESS_NONE),
             NALLOC_VM_OK);
-  ASSERT_EQ(
-      nalloc_vm_protect(backend_, large, large_usable, NALLOC_VM_ACCESS_NONE),
-      NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_vm_protect(backend_, large_address, large_usable,
+                              NALLOC_VM_ACCESS_NONE),
+            NALLOC_VM_OK);
 
   nalloc_allocation_owner_statistics owner_before{};
-  nalloc_allocation_large_statistics large_before{};
+  nalloc_allocation_extent_statistics page_slots_before{};
   ASSERT_TRUE(nalloc_allocation_try_owner_statistics_snapshot(
       &runtime_, &thread_.domain, &owner_before));
-  ASSERT_TRUE(nalloc_allocation_try_large_statistics_snapshot(&runtime_,
-                                                              &large_before));
+  ASSERT_TRUE(nalloc_allocation_try_extent_statistics_snapshot(
+      &runtime_, &page_slots_before));
   ASSERT_EQ(owner_before.ordinary_retained_pages, NALLOC_CHUNK_PAGES);
-  const nalloc_slab_ref large_reference = thread_.large_active.container;
-  ASSERT_FALSE(nalloc_slab_ref_is_exhausted(large_reference));
-  EXPECT_EQ(large_before.live_extents, 0U);
+  const nalloc_slab_ref page_slots_reference = thread_.page_slots.container;
+  ASSERT_FALSE(nalloc_slab_ref_is_exhausted(page_slots_reference));
+  EXPECT_EQ(page_slots_before.live_extents, 0U);
 
   const nalloc_retention_policy policy{0U, NALLOC_CHUNK_PAGES,
                                        NALLOC_CHUNK_PAGES, 1U, 0U};
@@ -659,16 +661,17 @@ TEST_F(AllocationRuntimePlatform,
   EXPECT_EQ(kind_of(retained_payload), NALLOC_PAGE_KIND_UNUSED);
 
   nalloc_allocation_owner_statistics owner_after{};
-  nalloc_allocation_large_statistics large_after{};
+  nalloc_allocation_extent_statistics page_slots_after{};
   ASSERT_TRUE(nalloc_allocation_try_owner_statistics_snapshot(
       &runtime_, &thread_.domain, &owner_after));
-  ASSERT_TRUE(
-      nalloc_allocation_try_large_statistics_snapshot(&runtime_, &large_after));
+  ASSERT_TRUE(nalloc_allocation_try_extent_statistics_snapshot(
+      &runtime_, &page_slots_after));
   EXPECT_EQ(owner_after.ordinary_retained_pages, 0U);
   EXPECT_EQ(owner_after.small_live_objects, 0U);
-  EXPECT_EQ(large_after.retained_extents, large_before.retained_extents);
-  EXPECT_EQ(large_after.retained_payload_pages,
-            large_before.retained_payload_pages);
+  EXPECT_EQ(page_slots_after.retained_extents,
+            page_slots_before.retained_extents);
+  EXPECT_EQ(page_slots_after.retained_payload_pages,
+            page_slots_before.retained_payload_pages);
 
   EXPECT_EQ(
       nalloc_allocation_try_deallocate(&runtime_, &thread_, small).outcome,
@@ -711,13 +714,13 @@ TEST_F(AllocationRuntimePlatform,
   ASSERT_EQ(kind_of(first), NALLOC_PAGE_KIND_SLOT_RANGE);
   ASSERT_EQ(kind_of(second), NALLOC_PAGE_KIND_SLOT_RANGE);
   EXPECT_EQ(first - second, layout_.page_size * 9U);
-  EXPECT_EQ(thread_.large_active.cursor.available_slots,
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots,
             NALLOC_PAGE_CONTAINER_PAGES - 18U);
 
   const std::uintptr_t mismatch = allocate(layout_.page_size * 10U - 1U);
   EXPECT_EQ(kind_of(mismatch), NALLOC_PAGE_KIND_SLOT_RANGE);
   EXPECT_EQ(second - mismatch, layout_.page_size * 10U);
-  EXPECT_EQ(thread_.large_active.cursor.available_slots,
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots,
             NALLOC_PAGE_CONTAINER_PAGES - 28U);
 
   EXPECT_EQ(
@@ -741,7 +744,7 @@ TEST_F(AllocationRuntimePlatform,
   require_runtime();
   const std::uintptr_t medium = allocate(layout_.page_size * 32U);
   const nalloc_page_id container =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
   constexpr std::array<nalloc_geometry_region_kind, 2U> bitmap_regions{
       static_cast<nalloc_geometry_region_kind>(NALLOC_GEOMETRY_REGION_LOCAL),
       static_cast<nalloc_geometry_region_kind>(NALLOC_GEOMETRY_REGION_REMOTE)};
@@ -772,7 +775,7 @@ TEST_F(AllocationRuntimePlatform,
     object = allocate(NALLOC_SIZE_CLASS_SMALL_LIMIT);
   }
   const nalloc_page_id container =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
   const std::uint32_t slab_count = thread_.small.shared_slab_count;
   ASSERT_EQ(slab_count, 32U);
   for (const std::uintptr_t object : objects) {
@@ -783,7 +786,7 @@ TEST_F(AllocationRuntimePlatform,
   const std::uintptr_t smaller = allocate(64U);
   const nalloc_page_id smaller_page =
       nalloc_geometry_page_id(&layout_.geometry, smaller);
-  EXPECT_EQ(nalloc_slab_ref_page(thread_.large_active.container).value,
+  EXPECT_EQ(nalloc_slab_ref_page(thread_.page_slots.container).value,
             container.value);
   EXPECT_LT(smaller_page.value - container.value, NALLOC_PAGE_CONTAINER_PAGES);
   EXPECT_EQ(thread_.small.shared_slab_count, slab_count);
@@ -796,21 +799,21 @@ TEST_F(AllocationRuntimePlatform,
   require_runtime();
   const std::size_t size = layout_.page_size * 256U - 1U;
   const std::uintptr_t first = allocate(size);
-  const nalloc_slab_cursor after_allocate = thread_.large_active.cursor;
+  const nalloc_slab_cursor after_allocate = thread_.page_slots.cursor;
   ASSERT_EQ(kind_of(first), NALLOC_PAGE_KIND_SLOT_RANGE);
   ASSERT_EQ(nalloc_allocation_deallocate(&runtime_, &thread_, first).outcome,
             NALLOC_DISPATCH_OK);
   EXPECT_EQ(kind_of(first), NALLOC_PAGE_KIND_RETAINED);
-  EXPECT_EQ(thread_.large_active.cursor.next_slot.value,
+  EXPECT_EQ(thread_.page_slots.cursor.next_slot.value,
             after_allocate.next_slot.value + 256U);
-  EXPECT_EQ(thread_.large_active.cursor.available_slots,
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots,
             after_allocate.available_slots + 256U);
 
   const std::uintptr_t reused = allocate(size);
   EXPECT_EQ(reused, first);
-  EXPECT_EQ(thread_.large_active.cursor.next_slot.value,
+  EXPECT_EQ(thread_.page_slots.cursor.next_slot.value,
             after_allocate.next_slot.value);
-  EXPECT_EQ(thread_.large_active.cursor.available_slots,
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots,
             after_allocate.available_slots);
   EXPECT_EQ(nalloc_allocation_deallocate(&runtime_, &thread_, reused).outcome,
             NALLOC_DISPATCH_OK);
@@ -827,21 +830,21 @@ TEST_F(AllocationRuntimePlatform,
     address = allocate(size);
   }
   const nalloc_page_id container =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
 
   for (std::size_t index = 0U; index < first.size(); ++index) {
     ASSERT_EQ(
         nalloc_allocation_deallocate(&runtime_, &thread_, first[index]).outcome,
         NALLOC_DISPATCH_OK);
-    EXPECT_EQ(thread_.large_active.local_return_count,
+    EXPECT_EQ(thread_.page_slots.local_return_count,
               index + 1U == first.size()
                   ? 0U
                   : static_cast<std::uint32_t>(index + 1U));
   }
 
-  EXPECT_EQ(thread_.large_active.cursor.next_slot.value,
+  EXPECT_EQ(thread_.page_slots.cursor.next_slot.value,
             container.value + NALLOC_PAGE_CONTAINER_PAGES);
-  EXPECT_EQ(thread_.large_active.cursor.available_slots,
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots,
             NALLOC_PAGE_CONTAINER_PAGES);
   for (const std::uintptr_t address : first) {
     EXPECT_EQ(kind_of(address), NALLOC_PAGE_KIND_RETAINED);
@@ -867,33 +870,33 @@ TEST_F(AllocationRuntimePlatform, MediumPolicyKeepsUsingTheSharedContainer) {
   addresses[0] = allocate(size);
 
   const nalloc_page_id first_container =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
   const nalloc_slab_head *const first_head = nalloc_slab_head_record(
       &layout_, nalloc_page_id_make(first_container.value + 1U));
   EXPECT_EQ(first_head->slot_count,
-            NALLOC_MEDIUM_CONTAINER_MIN_BYTES / layout_.page_size);
-  nalloc_large_head_record *first_marker = nullptr;
+            NALLOC_PAGE_SLOT_MEDIUM_CONTAINER_BYTES / layout_.page_size);
+  nalloc_extent_head_record *first_marker = nullptr;
   ASSERT_TRUE(
-      nalloc_large_plane_resolve(&layout_, first_container, &first_marker));
-  nalloc_large_head_snapshot first_snapshot{};
-  ASSERT_TRUE(nalloc_large_head_snapshot_read(first_marker, &first_snapshot));
-  nalloc_large_head_owned_fields first_fields{};
-  ASSERT_TRUE(nalloc_large_head_owned_fields_read(first_marker, first_snapshot,
-                                                  &first_fields));
-  EXPECT_EQ(first_fields.flags & NALLOC_LARGE_HEAD_FLAG_HUGE_PREFERRED, 0U);
+      nalloc_extent_plane_resolve(&layout_, first_container, &first_marker));
+  nalloc_extent_head_snapshot first_snapshot{};
+  ASSERT_TRUE(nalloc_extent_head_snapshot_read(first_marker, &first_snapshot));
+  nalloc_extent_head_owned_fields first_fields{};
+  ASSERT_TRUE(nalloc_extent_head_owned_fields_read(first_marker, first_snapshot,
+                                                   &first_fields));
+  EXPECT_EQ(first_fields.flags & NALLOC_EXTENT_HEAD_FLAG_HUGE_PREFERRED, 0U);
 
   for (std::size_t index = 1U; index < addresses.size(); ++index) {
     addresses[index] = allocate(size);
   }
 
   const nalloc_page_id container =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
   EXPECT_EQ(container.value, first_container.value);
   const nalloc_slab_head *const head = nalloc_slab_head_record(
       &layout_, nalloc_page_id_make(container.value + 1U));
   EXPECT_EQ(head->slot_count,
-            NALLOC_MEDIUM_CONTAINER_MIN_BYTES / layout_.page_size);
-  EXPECT_EQ(first_fields.flags & NALLOC_LARGE_HEAD_FLAG_HUGE_PREFERRED, 0U);
+            NALLOC_PAGE_SLOT_MEDIUM_CONTAINER_BYTES / layout_.page_size);
+  EXPECT_EQ(first_fields.flags & NALLOC_EXTENT_HEAD_FLAG_HUGE_PREFERRED, 0U);
 
   for (const std::uintptr_t address : addresses) {
     EXPECT_EQ(
@@ -914,7 +917,7 @@ TEST_F(AllocationRuntimePlatform,
 
   EXPECT_EQ(thread_.domain.arena.chunk_count, 0U);
   const nalloc_page_id container =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
   for (const std::uintptr_t address : addresses) {
     const nalloc_page_id page =
         nalloc_geometry_page_id(&layout_.geometry, address);
@@ -963,8 +966,8 @@ TEST_F(AllocationRuntimePlatform,
   }
   EXPECT_LE(container_count, 5U);
   std::size_t owned_count =
-      nalloc_slab_ref_is_exhausted(thread_.large_active.container) ? 0U : 1U;
-  nalloc_slab_ref reference = thread_.large_active.candidate_head;
+      nalloc_slab_ref_is_exhausted(thread_.page_slots.container) ? 0U : 1U;
+  nalloc_slab_ref reference = thread_.page_slots.reuse_head;
   while (!nalloc_slab_ref_is_exhausted(reference)) {
     ASSERT_LT(owned_count, 8U);
     ++owned_count;
@@ -976,14 +979,14 @@ TEST_F(AllocationRuntimePlatform,
     // Test follows the owner-only candidate link in external metadata.
     // NOLINTBEGIN(performance-no-int-to-ptr)
     const auto *const policy =
-        reinterpret_cast<const nalloc_large_container_policy *>(policy_address);
+        reinterpret_cast<const nalloc_page_container_policy *>(policy_address);
     // NOLINTEND(performance-no-int-to-ptr)
-    reference = policy->next_candidate;
+    reference = policy->next_reuse;
   }
   EXPECT_LE(owned_count, 5U);
-  nalloc_allocation_large_statistics statistics{};
+  nalloc_allocation_extent_statistics statistics{};
   ASSERT_TRUE(
-      nalloc_allocation_try_large_statistics_snapshot(&runtime_, &statistics));
+      nalloc_allocation_try_extent_statistics_snapshot(&runtime_, &statistics));
   EXPECT_LE(statistics.committed_payload_pages,
             5U * NALLOC_PAGE_CONTAINER_PAGES);
   EXPECT_EQ(
@@ -1062,12 +1065,12 @@ TEST_F(AllocationRuntimePlatform,
   std::array<std::uintptr_t, NALLOC_SLAB_MAX_SLOTS> slots{};
   slots[0] = allocate(size);
   const nalloc_page_id anchor =
-      nalloc_slab_ref_page(thread_.large_active.container);
+      nalloc_slab_ref_page(thread_.page_slots.container);
   const nalloc_page_id control = nalloc_page_id_make(anchor.value + 1U);
   const nalloc_slab_head *const head =
       nalloc_slab_head_record(&layout_, control);
   ASSERT_EQ(head->slot_count,
-            NALLOC_MEDIUM_CONTAINER_MIN_BYTES / layout_.page_size);
+            NALLOC_PAGE_SLOT_MEDIUM_CONTAINER_BYTES / layout_.page_size);
   const std::uint16_t allocation_count =
       static_cast<std::uint16_t>(NALLOC_PAGE_CONTAINER_PAGES / 9U);
   for (std::uint16_t slot = 1U; slot < allocation_count; ++slot) {
@@ -1104,7 +1107,7 @@ TEST_F(AllocationRuntimePlatform,
   const std::uintptr_t address = allocate(size);
   EXPECT_EQ(nalloc_thread_close(&small_, &thread_).outcome,
             NALLOC_SMALL_NOT_EMPTY);
-  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread_.large_active.container));
+  EXPECT_TRUE(nalloc_slab_ref_is_exhausted(thread_.page_slots.container));
   ASSERT_EQ(
       nalloc_allocation_try_deallocate(&runtime_, &thread_, address).outcome,
       NALLOC_DISPATCH_OK);
@@ -1129,13 +1132,14 @@ TEST_F(AllocationRuntimePlatform,
   EXPECT_EQ(kind_of(address), NALLOC_PAGE_KIND_RETAINED);
 }
 
-TEST_F(AllocationRuntimePlatform, LargeConsumesDifferentSlotRangesFromOneSlab) {
+TEST_F(AllocationRuntimePlatform,
+       LargePolicyConsumesDifferentPageSlotsFromOneContainer) {
   require_runtime();
   const std::size_t first_size =
       nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U;
   const std::size_t second_size = first_size + layout_.page_size * 7U;
   const std::uintptr_t first = allocate(first_size);
-  const nalloc_slab_ref reference = thread_.large_active.container;
+  const nalloc_slab_ref reference = thread_.page_slots.container;
   ASSERT_FALSE(nalloc_slab_ref_is_exhausted(reference));
   ASSERT_EQ(kind_of(first), NALLOC_PAGE_KIND_SLOT_RANGE);
 
@@ -1147,15 +1151,15 @@ TEST_F(AllocationRuntimePlatform, LargeConsumesDifferentSlotRangesFromOneSlab) {
       (second_size + layout_.page_size - 1U) / layout_.page_size);
   static_cast<void>(first_pages);
   EXPECT_NE(second, first);
-  EXPECT_EQ(thread_.large_active.container.value, reference.value);
+  EXPECT_EQ(thread_.page_slots.container.value, reference.value);
   EXPECT_EQ(kind_of(second), NALLOC_PAGE_KIND_SLOT_RANGE);
 
-  const nalloc_slab_cursor before_return = thread_.large_active.cursor;
+  const nalloc_slab_cursor before_return = thread_.page_slots.cursor;
   ASSERT_EQ(nalloc_allocation_deallocate(&runtime_, &thread_, second).outcome,
             NALLOC_DISPATCH_OK);
-  EXPECT_EQ(thread_.large_active.cursor.next_slot.value,
+  EXPECT_EQ(thread_.page_slots.cursor.next_slot.value,
             before_return.next_slot.value + second_pages);
-  EXPECT_EQ(thread_.large_active.cursor.available_slots,
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots,
             before_return.available_slots + second_pages);
   EXPECT_EQ(kind_of(second), NALLOC_PAGE_KIND_RETAINED);
 
@@ -1169,7 +1173,7 @@ TEST_F(AllocationRuntimePlatform, LargeConsumesDifferentSlotRangesFromOneSlab) {
 }
 
 TEST_F(AllocationRuntimePlatform,
-       LargeSlotsExhaustionDrainsRemoteWithoutPayloadAccess) {
+       PageSlotExhaustionDrainsRemoteWithoutPayloadAccess) {
   require_runtime(true);
   const std::size_t size = layout_.page_size * NALLOC_CHUNK_PAGES;
   constexpr std::size_t slot_count = 8U;
@@ -1177,9 +1181,9 @@ TEST_F(AllocationRuntimePlatform,
   for (std::uintptr_t &slot : slots) {
     slot = allocate(size);
   }
-  const nalloc_slab_ref reference = thread_.large_active.container;
+  const nalloc_slab_ref reference = thread_.page_slots.container;
   ASSERT_FALSE(nalloc_slab_ref_is_exhausted(reference));
-  EXPECT_EQ(thread_.large_active.cursor.available_slots, 0U);
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots, 0U);
   ASSERT_EQ(nalloc_vm_protect(backend_, slots[0], size, NALLOC_VM_ACCESS_NONE),
             NALLOC_VM_OK);
   for (const std::uintptr_t slot : slots) {
@@ -1195,20 +1199,19 @@ TEST_F(AllocationRuntimePlatform,
       NALLOC_DISPATCH_OK);
 }
 
-TEST_F(AllocationRuntimePlatform,
-       LargeSlotsNonLifoReturnDoesNotRewindActiveCursor) {
+TEST_F(AllocationRuntimePlatform, PageSlotNonLifoReturnDoesNotRewindCursor) {
   require_runtime();
   const std::size_t size =
       nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U;
   const std::uintptr_t first = allocate(size);
   const std::uintptr_t second = allocate(size);
-  const nalloc_slab_cursor before_return = thread_.large_active.cursor;
+  const nalloc_slab_cursor before_return = thread_.page_slots.cursor;
 
   ASSERT_EQ(nalloc_allocation_deallocate(&runtime_, &thread_, first).outcome,
             NALLOC_DISPATCH_OK);
-  EXPECT_EQ(thread_.large_active.cursor.next_slot.value,
+  EXPECT_EQ(thread_.page_slots.cursor.next_slot.value,
             before_return.next_slot.value);
-  EXPECT_EQ(thread_.large_active.cursor.available_slots,
+  EXPECT_EQ(thread_.page_slots.cursor.available_slots,
             before_return.available_slots);
   EXPECT_EQ(kind_of(first), NALLOC_PAGE_KIND_SLOT_RANGE);
 
@@ -1218,7 +1221,7 @@ TEST_F(AllocationRuntimePlatform,
 }
 
 TEST_F(AllocationRuntimePlatform,
-       LargeSlotsConsumesActiveTailBeforeInspectingReturnedStarts) {
+       PageSlotConsumesCursorTailBeforeInspectingReturnedStarts) {
   require_runtime(true);
   const std::size_t size =
       nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U;
@@ -1228,13 +1231,13 @@ TEST_F(AllocationRuntimePlatform,
   for (std::uintptr_t &address : first) {
     address = allocate(size);
   }
-  nalloc_allocation_large_statistics first_live{};
+  nalloc_allocation_extent_statistics first_live{};
   ASSERT_TRUE(
-      nalloc_allocation_try_large_statistics_snapshot(&runtime_, &first_live));
+      nalloc_allocation_try_extent_statistics_snapshot(&runtime_, &first_live));
   const std::size_t page_count =
       (size + layout_.page_size - 1U) / layout_.page_size;
   const std::size_t tail_allocations =
-      thread_.large_active.cursor.available_slots / page_count;
+      thread_.page_slots.cursor.available_slots / page_count;
   ASSERT_LT(tail_allocations, continued.size());
   for (const std::uintptr_t address : first) {
     ASSERT_EQ(
@@ -1244,9 +1247,9 @@ TEST_F(AllocationRuntimePlatform,
   for (std::uintptr_t &address : continued) {
     address = allocate(size);
   }
-  nalloc_allocation_large_statistics second_live{};
-  ASSERT_TRUE(
-      nalloc_allocation_try_large_statistics_snapshot(&runtime_, &second_live));
+  nalloc_allocation_extent_statistics second_live{};
+  ASSERT_TRUE(nalloc_allocation_try_extent_statistics_snapshot(&runtime_,
+                                                               &second_live));
   EXPECT_EQ(second_live.available_extents, first_live.available_extents);
   for (std::size_t index = 0U; index < continued.size(); ++index) {
     const std::uintptr_t address = continued[index];
@@ -1262,7 +1265,7 @@ TEST_F(AllocationRuntimePlatform,
 }
 
 TEST_F(AllocationRuntimePlatform,
-       AbandonedLargeSlotsSlabIsReapedAfterRemoteReturn) {
+       AbandonedPageSlotContainerIsReapedAfterRemoteReturn) {
   require_runtime(true);
   const std::size_t size =
       nalloc_allocation_policy_medium_limit(runtime_.policy) + 1U;
@@ -1290,7 +1293,7 @@ TEST_F(AllocationRuntimePlatform,
   const std::uintptr_t small_live = allocate(small_size);
   const std::uintptr_t small_returned = allocate(small_size);
   const std::uintptr_t medium = allocate(medium_size);
-  const std::uintptr_t large = allocate(large_size);
+  const std::uintptr_t large_address = allocate(large_size);
   ASSERT_EQ(nalloc_allocation_try_deallocate(&runtime_, &peer_, small_returned)
                 .outcome,
             NALLOC_DISPATCH_OK);
@@ -1314,17 +1317,17 @@ TEST_F(AllocationRuntimePlatform,
       nalloc_geometry_page_address(&layout_.geometry, small_anchor);
   const std::size_t small_span = nalloc_size_class_slab_bytes(small_record);
   std::size_t large_usable = 0U;
-  ASSERT_TRUE(
-      nalloc_allocation_try_usable_size(&runtime_, large, &large_usable));
+  ASSERT_TRUE(nalloc_allocation_try_usable_size(&runtime_, large_address,
+                                                &large_usable));
   ASSERT_EQ(nalloc_vm_protect(backend_, small_payload, small_span,
                               NALLOC_VM_ACCESS_NONE),
             NALLOC_VM_OK);
   ASSERT_EQ(nalloc_vm_protect(backend_, medium, layout_.page_size * 9U,
                               NALLOC_VM_ACCESS_NONE),
             NALLOC_VM_OK);
-  ASSERT_EQ(
-      nalloc_vm_protect(backend_, large, large_usable, NALLOC_VM_ACCESS_NONE),
-      NALLOC_VM_OK);
+  ASSERT_EQ(nalloc_vm_protect(backend_, large_address, large_usable,
+                              NALLOC_VM_ACCESS_NONE),
+            NALLOC_VM_OK);
 
   nalloc_allocation_owner_statistics owner{};
   ASSERT_TRUE(nalloc_allocation_try_owner_statistics_snapshot(
@@ -1343,33 +1346,34 @@ TEST_F(AllocationRuntimePlatform,
   EXPECT_EQ(owner.ordinary_quarantined_pages, 0U);
   EXPECT_EQ(owner.ordinary_unresolved_pages, 0U);
 
-  nalloc_allocation_large_statistics large_statistics{};
-  ASSERT_TRUE(nalloc_allocation_try_large_statistics_snapshot(
-      &runtime_, &large_statistics));
-  EXPECT_EQ(large_statistics.live_extents, 2U);
-  EXPECT_EQ(large_statistics.live_requested_bytes, medium_size + large_size);
-  EXPECT_EQ(large_statistics.live_usable_bytes,
+  nalloc_allocation_extent_statistics page_slots_statistics{};
+  ASSERT_TRUE(nalloc_allocation_try_extent_statistics_snapshot(
+      &runtime_, &page_slots_statistics));
+  EXPECT_EQ(page_slots_statistics.live_extents, 2U);
+  EXPECT_EQ(page_slots_statistics.live_requested_bytes,
+            medium_size + large_size);
+  EXPECT_EQ(page_slots_statistics.live_usable_bytes,
             layout_.page_size * 9U + large_usable);
-  const nalloc_slab_ref large_reference = thread_.large_active.container;
-  ASSERT_FALSE(nalloc_slab_ref_is_exhausted(large_reference));
-  EXPECT_EQ(large_statistics.described_payload_pages,
+  const nalloc_slab_ref page_slots_reference = thread_.page_slots.container;
+  ASSERT_FALSE(nalloc_slab_ref_is_exhausted(page_slots_reference));
+  EXPECT_EQ(page_slots_statistics.described_payload_pages,
             small_record->slab_pages + 9U + large_usable / layout_.page_size);
-  EXPECT_EQ(large_statistics.committed_payload_pages,
+  EXPECT_EQ(page_slots_statistics.committed_payload_pages,
             NALLOC_PAGE_CONTAINER_PAGES);
   EXPECT_EQ(
-      large_statistics.retained_payload_pages,
-      large_statistics.committed_payload_pages -
+      page_slots_statistics.retained_payload_pages,
+      page_slots_statistics.committed_payload_pages -
           (small_record->slab_pages + 9U + large_usable / layout_.page_size));
-  EXPECT_EQ(large_statistics.available_extents + 1U,
-            large_statistics.extent_capacity);
+  EXPECT_EQ(page_slots_statistics.available_extents + 1U,
+            page_slots_statistics.extent_capacity);
 
   ASSERT_EQ(nalloc_allocation_try_deallocate(&runtime_, &peer_, medium).outcome,
             NALLOC_DISPATCH_OK);
-  ASSERT_TRUE(nalloc_allocation_try_large_statistics_snapshot(
-      &runtime_, &large_statistics));
-  EXPECT_EQ(large_statistics.live_extents, 1U);
-  EXPECT_EQ(large_statistics.live_requested_bytes, large_size);
-  EXPECT_EQ(large_statistics.live_usable_bytes, large_usable);
+  ASSERT_TRUE(nalloc_allocation_try_extent_statistics_snapshot(
+      &runtime_, &page_slots_statistics));
+  EXPECT_EQ(page_slots_statistics.live_extents, 1U);
+  EXPECT_EQ(page_slots_statistics.live_requested_bytes, large_size);
+  EXPECT_EQ(page_slots_statistics.live_usable_bytes, large_usable);
 
   ASSERT_EQ(nalloc_vm_protect(backend_, small_payload, small_span,
                               NALLOC_VM_ACCESS_READ_WRITE),
@@ -1377,26 +1381,26 @@ TEST_F(AllocationRuntimePlatform,
   ASSERT_EQ(nalloc_vm_protect(backend_, medium, layout_.page_size * 9U,
                               NALLOC_VM_ACCESS_READ_WRITE),
             NALLOC_VM_OK);
-  ASSERT_EQ(nalloc_vm_protect(backend_, large, large_usable,
+  ASSERT_EQ(nalloc_vm_protect(backend_, large_address, large_usable,
                               NALLOC_VM_ACCESS_READ_WRITE),
             NALLOC_VM_OK);
   EXPECT_EQ(
       nalloc_allocation_try_deallocate(&runtime_, &thread_, small_live).outcome,
       NALLOC_DISPATCH_OK);
-  EXPECT_EQ(
-      nalloc_allocation_try_deallocate(&runtime_, &thread_, large).outcome,
-      NALLOC_DISPATCH_OK);
+  EXPECT_EQ(nalloc_allocation_try_deallocate(&runtime_, &thread_, large_address)
+                .outcome,
+            NALLOC_DISPATCH_OK);
 
-  ASSERT_TRUE(nalloc_allocation_try_large_statistics_snapshot(
-      &runtime_, &large_statistics));
-  EXPECT_EQ(large_statistics.live_extents, 0U);
-  EXPECT_EQ(large_statistics.retained_extents, 0U);
-  EXPECT_EQ(large_statistics.retained_payload_pages,
+  ASSERT_TRUE(nalloc_allocation_try_extent_statistics_snapshot(
+      &runtime_, &page_slots_statistics));
+  EXPECT_EQ(page_slots_statistics.live_extents, 0U);
+  EXPECT_EQ(page_slots_statistics.retained_extents, 0U);
+  EXPECT_EQ(page_slots_statistics.retained_payload_pages,
             NALLOC_PAGE_CONTAINER_PAGES - small_record->slab_pages);
-  EXPECT_EQ(large_statistics.committed_payload_pages,
+  EXPECT_EQ(page_slots_statistics.committed_payload_pages,
             NALLOC_PAGE_CONTAINER_PAGES);
-  EXPECT_EQ(large_statistics.available_extents + 1U,
-            large_statistics.extent_capacity);
+  EXPECT_EQ(page_slots_statistics.available_extents + 1U,
+            page_slots_statistics.extent_capacity);
 }
 
 TEST_F(AllocationRuntimePlatform,
@@ -1413,9 +1417,9 @@ TEST_F(AllocationRuntimePlatform,
         NALLOC_VM_OK);
   }
 
-  nalloc_allocation_large_statistics statistics{};
+  nalloc_allocation_extent_statistics statistics{};
   ASSERT_TRUE(
-      nalloc_allocation_try_large_statistics_snapshot(&runtime_, &statistics));
+      nalloc_allocation_try_extent_statistics_snapshot(&runtime_, &statistics));
   EXPECT_EQ(statistics.live_extents, run_count);
   EXPECT_EQ(statistics.live_requested_bytes, run_count * run_bytes);
   EXPECT_EQ(statistics.live_usable_bytes, run_count * run_bytes);
@@ -1493,10 +1497,10 @@ TEST_F(AllocationRuntimePlatform,
 
   std::uintptr_t ceiling = 0U;
   ASSERT_EQ(nalloc_allocation_try_aligned_alloc(
-                &runtime_, &thread_, NALLOC_LARGE_ZONE_MAX_BYTES, 0U, &ceiling)
+                &runtime_, &thread_, NALLOC_EXTENT_MAX_BYTES, 0U, &ceiling)
                 .outcome,
             NALLOC_DISPATCH_OK);
-  EXPECT_EQ(ceiling % NALLOC_LARGE_ZONE_MAX_BYTES, 0U);
+  EXPECT_EQ(ceiling % NALLOC_EXTENT_MAX_BYTES, 0U);
   EXPECT_EQ(kind_of(ceiling), NALLOC_PAGE_KIND_SLOT_RANGE);
   EXPECT_EQ(
       nalloc_allocation_try_deallocate(&runtime_, &thread_, ceiling).outcome,
@@ -1577,12 +1581,12 @@ TEST_F(AllocationRuntimePlatform,
 
   EXPECT_EQ(nalloc_allocation_try_aligned_alloc(
                 &runtime_, &thread_, 16U,
-                (std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} + 16U), &unchanged)
+                (std::size_t{NALLOC_EXTENT_MAX_BYTES} + 16U), &unchanged)
                 .outcome,
             NALLOC_DISPATCH_UNSUPPORTED);
   EXPECT_EQ(nalloc_allocation_try_posix_memalign(
                 &runtime_, &thread_, sizeof(void *),
-                std::size_t{NALLOC_LARGE_ZONE_MAX_BYTES} + 1U, &unchanged)
+                std::size_t{NALLOC_EXTENT_MAX_BYTES} + 1U, &unchanged)
                 .outcome,
             NALLOC_DISPATCH_UNSUPPORTED);
   EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
@@ -1606,8 +1610,8 @@ TEST_F(AllocationRuntimePlatform, RejectsMalformedAndInteriorPointers) {
       NALLOC_DISPATCH_INVALID);
   EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
   EXPECT_EQ(nalloc_allocation_try_allocate(&runtime_, &thread_,
-                                           NALLOC_LARGE_ZONE_MAX_BYTES + 1U,
-                                           16U, &unchanged)
+                                           NALLOC_EXTENT_MAX_BYTES + 1U, 16U,
+                                           &unchanged)
                 .outcome,
             NALLOC_DISPATCH_UNSUPPORTED);
   EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
@@ -1706,7 +1710,7 @@ TEST_F(AllocationRuntimePlatform, CallocChecksOverflowAndZeroesEveryRegime) {
             NALLOC_DISPATCH_UNSUPPORTED);
   EXPECT_EQ(unchanged, std::uintptr_t{0x1234});
   EXPECT_EQ(nalloc_allocation_try_calloc(&runtime_, &thread_, 1U,
-                                         NALLOC_LARGE_ZONE_MAX_BYTES + 1U,
+                                         NALLOC_EXTENT_MAX_BYTES + 1U,
                                          &unchanged)
                 .outcome,
             NALLOC_DISPATCH_UNSUPPORTED);
@@ -1828,7 +1832,7 @@ TEST_F(AllocationRuntimePlatform, ReallocFailurePreservesOldObjectAndOutput) {
   fill(original, 64U, UINT8_C(0xc3));
   std::uintptr_t unchanged = std::uintptr_t{0x1234};
   EXPECT_EQ(nalloc_allocation_try_reallocate(&runtime_, &thread_, original,
-                                             NALLOC_LARGE_ZONE_MAX_BYTES + 1U,
+                                             NALLOC_EXTENT_MAX_BYTES + 1U,
                                              &unchanged)
                 .outcome,
             NALLOC_DISPATCH_UNSUPPORTED);

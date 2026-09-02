@@ -400,7 +400,7 @@ The touched batch-one difference from mimalloc is 0.383 ns and within the
 same-host run spread; nalloc does not claim a lead for that row. It retains the
 lowest instruction-only batch-one median and the clear mixed-workload lead.
 
-At the first variable-container transition, a portable owner-only policy now
+At the first page-container transition, a portable owner-only policy now
 retires proved-empty small slabs and decommits only complete retained 2-MiB
 chunks before preparing medium backing. In 11 fresh small-to-medium phase
 processes, nalloc records a 7.877-us/pair median, 681 minor faults, and
@@ -438,7 +438,7 @@ falls to 69,880 KiB and cleanup RSS falls from 920,764 to 86,844 KiB. The timed
 it first-touches 16 MiB of small-region payload. System and mimalloc take eight
 faults on this host, consistent with 2-MiB fault granularity. Avoiding that gap
 requires an explicit pre-touch commit/huge-page policy tradeoff; it is not
-attributed to variable-container search.
+attributed to page-container search.
 
 The direct non-touching 128-KiB FIFO case measures the repeated mechanism after
 warmup:
@@ -459,7 +459,7 @@ and
 
 ## Portable variable-to-small handoff
 
-A small consume miss now invokes one bounded owner-only variable-container
+A small consume miss now invokes one bounded owner-only page-container
 pass before preparing another small slab. The pass inspects at most four FIFO
 entries, drains at most 4,096 pages of external return metadata, preserves one
 reuse container, and retires/decommits other proved-empty containers through

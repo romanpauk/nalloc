@@ -6,7 +6,7 @@ static bool nalloc_node_reclamation_policy_is_canonical(
          policy->retained_page_limit <= NALLOC_NODE_RETENTION_PAGE_CAPACITY &&
          policy->owner_policy.retained_page_limit == 0U &&
          nalloc_retention_policy_is_canonical(&policy->owner_policy) &&
-         nalloc_large_retention_policy_is_canonical(&policy->shared_policy);
+         nalloc_extent_retention_policy_is_canonical(&policy->shared_policy);
 }
 
 static bool nalloc_node_reclamation_inputs_are_canonical(
@@ -41,9 +41,9 @@ static bool nalloc_node_reclamation_observed_pages(
   return true;
 }
 
-static nalloc_large_retention_report
+static nalloc_extent_retention_report
 nalloc_node_reclamation_no_shared_work(void) {
-  return (nalloc_large_retention_report){
+  return (nalloc_extent_retention_report){
       .outcome = NALLOC_RETENTION_NO_WORK,
       .operation_status = NALLOC_VM_OK,
   };
@@ -86,12 +86,12 @@ static nalloc_node_maintenance_status nalloc_node_reclamation_publish_report(
 static nalloc_node_maintenance_status nalloc_node_reclamation_consume_report(
     nalloc_node_maintenance *maintenance, nalloc_owner_registry_record *owners,
     uint16_t first_slot, uint16_t owner_count,
-    const nalloc_large_runtime *large,
+    const nalloc_page_slot_runtime *page_slots,
     const nalloc_node_maintenance_request *request,
     const nalloc_node_reclamation_policy *policy,
     nalloc_owner_retention *owner_observations,
     nalloc_retention_policy *owner_policies,
-    nalloc_large_retention_cursor *shared_cursor,
+    nalloc_extent_retention_cursor *shared_cursor,
     nalloc_node_reclamation_report *report) {
   const nalloc_node_maintenance_status collected =
       nalloc_node_maintenance_collect_owner_reports(
@@ -101,8 +101,8 @@ static nalloc_node_maintenance_status nalloc_node_reclamation_consume_report(
     return collected;
   }
 
-  nalloc_large_retention_observation shared_observation;
-  if (!nalloc_large_retention_observe(large, &shared_observation)) {
+  nalloc_extent_retention_observation shared_observation;
+  if (!nalloc_extent_retention_observe(page_slots, &shared_observation)) {
     return NALLOC_NODE_MAINTENANCE_INVALID;
   }
   nalloc_node_reclamation_report scheduled = {
@@ -159,12 +159,12 @@ static nalloc_node_maintenance_status nalloc_node_reclamation_consume_report(
                 scheduled.shared_retained_page_limit
           : 0U;
   if (shared_excess != 0U) {
-    nalloc_large_retention_policy shared_policy = policy->shared_policy;
+    nalloc_extent_retention_policy shared_policy = policy->shared_policy;
     if (shared_policy.page_goal > shared_excess) {
       shared_policy.page_goal = shared_excess;
     }
-    scheduled.shared_reclamation =
-        nalloc_large_retention_reclaim(large, &shared_policy, shared_cursor);
+    scheduled.shared_reclamation = nalloc_extent_retention_reclaim(
+        page_slots, &shared_policy, shared_cursor);
   }
   *report = scheduled;
   return NALLOC_NODE_MAINTENANCE_READY;
@@ -174,11 +174,11 @@ nalloc_node_maintenance_status
 nalloc_node_reclamation_step(nalloc_node_maintenance *maintenance,
                              nalloc_owner_registry_record *owners,
                              uint16_t first_slot, uint16_t owner_count,
-                             const nalloc_large_runtime *large,
+                             const nalloc_page_slot_runtime *page_slots,
                              const nalloc_node_reclamation_policy *policy,
                              nalloc_owner_retention *owner_observations,
                              nalloc_retention_policy *owner_policies,
-                             nalloc_large_retention_cursor *shared_cursor,
+                             nalloc_extent_retention_cursor *shared_cursor,
                              nalloc_node_reclamation_report *report) {
   if (!nalloc_node_reclamation_inputs_are_canonical(
           maintenance, owners, first_slot, owner_count, policy,
@@ -200,12 +200,13 @@ nalloc_node_reclamation_step(nalloc_node_maintenance *maintenance,
         maintenance, policy->retained_page_limit, &transitioned, report);
   }
   if (request.kind == NALLOC_NODE_MAINTENANCE_REQUEST_REPORT) {
-    if (!nalloc_large_retention_cursor_is_canonical(large, shared_cursor)) {
+    if (!nalloc_extent_retention_cursor_is_canonical(page_slots,
+                                                     shared_cursor)) {
       return NALLOC_NODE_MAINTENANCE_INVALID;
     }
     return nalloc_node_reclamation_consume_report(
-        maintenance, owners, first_slot, owner_count, large, &request, policy,
-        owner_observations, owner_policies, shared_cursor, report);
+        maintenance, owners, first_slot, owner_count, page_slots, &request,
+        policy, owner_observations, owner_policies, shared_cursor, report);
   }
 
   const nalloc_node_maintenance_status collected =

@@ -31,7 +31,7 @@ and a 16 MiB container after a large-route exhaustion. The separate generated
 1 MiB ceiling classifies requests as medium versus large; it is not the backing
 container target. The mechanism takes the target as transition input and raises
 it to the request size when necessary.
-Generated zones round the target to an available container geometry. An
+Generated extent classes round the target to an available container geometry. An
 already active larger container may serve either policy route without another
 transition.
 
@@ -39,11 +39,11 @@ transition.
 
 Mechanism and policy owner:
 
-- `large_runtime.c` is currently the single variable page-slot mechanism. Its
+- `page_slot.c` is currently the single variable page-slot mechanism. Its
   name is historical; medium dispatch no longer owns a second runtime.
 - Allocation policy owns the 32 KiB small boundary, the 1 MiB medium request
   ceiling, and the independently tuned 2 MiB medium transition target.
-- Generated zone and large-pool code owns lock-free whole-container claims.
+- Generated extent class and extent-pool code owns lock-free whole-container claims.
 - Density/reclamation policy owns future target tuning, sparse-container
   retirement, retention, and discard. None changes active consumption.
 
@@ -72,7 +72,7 @@ Input dimensions and ceilings:
   Deactivation appends at the reuse tail, inspection removes from the head, and
   misses append at the tail, so a wide allocation batch cannot hide older
   reusable containers behind the containers it just consumed.
-- Container sizes come from 25 generated zones spanning 256 KiB through 1 GiB.
+- Container sizes come from 25 generated extent classes spanning 256 KiB through 1 GiB.
 - Returned-range insertion, coalescing, and best-fit selection inspect at most
   six owner-only records. Overflow remains one bounded flag and never allocates
   auxiliary metadata.
@@ -96,7 +96,7 @@ Common-path cost:
 Worst-case transition and storage cost:
 
 - One transition deactivates at most one current container and inspects at most
-  four inactive candidates before claiming another generated-zone extent.
+  four inactive candidates before claiming another generated extent-class extent.
 - Draining an inspected container visits its bounded segment count and only
   set returned-start bits; exact lengths come from immutable external start
   descriptors.
@@ -106,7 +106,7 @@ Worst-case transition and storage cost:
   The owner cache coalesces adjacency and retains the six largest ranges on
   overflow. Selection is O(6); complete empty recovery is O(1).
 - The shared variable-slot state is 24 bytes. Its four-byte tail consumes the
-  former end padding: `nalloc_thread` remains 448 bytes and preload TLS remains
+  former end padding: `nalloc_thread` remains 448 bytes and allocator TLS remains
   472 bytes.
 - Per governed 2 MiB segment, logical slot metadata is 160 bytes plus existing
   dense eight-byte page descriptors. An inactive container adds one 64-byte
@@ -115,7 +115,7 @@ Worst-case transition and storage cost:
 
 Publication, failure atomicity, and rollback:
 
-- Transition claims one authoritative zone bit, prepares every required
+- Transition claims one authoritative extent class bit, prepares every required
   external metadata page, commits the retained payload prefix/growth, prepares
   segment records, initializes the owner policy, and publishes the owned head
   last.
@@ -130,7 +130,7 @@ Publication, failure atomicity, and rollback:
   return is observed by the current exchange or remains authoritative for the
   next drain.
 - Empty reconciliation restores all segment records and retires the owned head
-  before returning the authoritative zone claim.
+  before returning the authoritative extent class claim.
 
 ## Why the ordinary-chunk medium engine was removed
 

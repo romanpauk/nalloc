@@ -19,14 +19,14 @@ add_executable(
   core_geometry_test.cpp
   geometry_arithmetic_test.cpp
   id_test.cpp
-  large_descriptor_test.cpp
-  large_head_test.cpp
-  large_plane_test.cpp
-  large_partition_test.cpp
-  large_pool_test.cpp
-  large_retention_test.cpp
-  large_runtime_test.cpp
-  large_zone_test.cpp
+  extent_descriptor_test.cpp
+  extent_head_test.cpp
+  extent_plane_test.cpp
+  extent_partition_test.cpp
+  extent_pool_test.cpp
+  extent_retention_test.cpp
+  page_slot_test.cpp
+  extent_class_test.cpp
   manifest_plane_test.cpp
   metadata_commit_test.cpp
   metadata_transaction_test.cpp
@@ -67,8 +67,8 @@ target_link_libraries(
     nalloc_bitmap_record_fixture
     nalloc_chunk_claim_fixture
     nalloc_chunk_lifecycle_fixture
-    nalloc_large_head_fixture
-    nalloc_large_zone_fixture
+    nalloc_extent_head_fixture
+    nalloc_extent_class_fixture
     nalloc_metadata_commit_fixture
     nalloc_owner_registry_fixture
     nalloc_core

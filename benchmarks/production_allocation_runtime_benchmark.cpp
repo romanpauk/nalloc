@@ -21,8 +21,8 @@ public:
             backend_, &layout_,
             {0U, 1U, 0U, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX}, &node_pool_)
                 .outcome != NALLOC_NODE_POOL_BOOTSTRAP_READY ||
-        nalloc_large_pool_bootstrap(backend_, &layout_, &large_pool_).outcome !=
-            NALLOC_LARGE_POOL_BOOTSTRAP_READY) {
+        nalloc_extent_pool_bootstrap(backend_, &layout_, &extent_pool_)
+                .outcome != NALLOC_EXTENT_POOL_BOOTSTRAP_PUBLISHED) {
       return;
     }
     for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
@@ -42,11 +42,11 @@ public:
               node.maintenance,
               backend_,
               density_.data(),
-              &large_,
+              &page_slots_,
               1U,
               0U};
-    large_ = {&layout_, &large_pool_, backend_};
-    runtime_ = {&small_, &large_, nalloc_allocation_policy_default()};
+    page_slots_ = {&layout_, &extent_pool_, backend_};
+    runtime_ = {&small_, &page_slots_, nalloc_allocation_policy_default()};
     std::uintptr_t warm = 0U;
     ready_ =
         nalloc_thread_initialize(&thread_) &&
@@ -66,9 +66,9 @@ public:
     if (thread_.state == NALLOC_THREAD_REGISTERED) {
       benchmark::DoNotOptimize(nalloc_thread_close(&small_, &thread_));
     }
-    if (nalloc_large_pool_has_reservation(&large_pool_)) {
+    if (nalloc_extent_pool_has_reservation(&extent_pool_)) {
       benchmark::DoNotOptimize(
-          nalloc_large_pool_release(backend_, &large_pool_));
+          nalloc_extent_pool_release(backend_, &extent_pool_));
     }
     if (nalloc_node_pool_has_reservation(&node_pool_)) {
       benchmark::DoNotOptimize(nalloc_node_pool_release(backend_, &node_pool_));
@@ -83,11 +83,11 @@ protected:
   const nalloc_vm_backend *backend_{};
   nalloc_geometry_layout layout_{};
   nalloc_node_pool node_pool_{};
-  nalloc_large_pool large_pool_{};
+  nalloc_extent_pool extent_pool_{};
   std::array<nalloc_small_slab_density_policy, NALLOC_SIZE_CLASS_COUNT>
       density_{};
   nalloc_small_runtime small_{};
-  nalloc_large_runtime large_{};
+  nalloc_page_slot_runtime page_slots_{};
   nalloc_allocation_runtime runtime_{};
   nalloc_thread thread_{};
   std::size_t size_{};
@@ -155,11 +155,11 @@ BENCHMARK_REGISTER_F(AllocationRuntimeFixture, medium_slots_allocate_free)
     ->Arg((1 << 19) + 1)
     ->Arg((1 << 20) - 1);
 
-BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_slots_allocate_free)
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, page_slots_slots_allocate_free)
 (benchmark::State &state) {
   if (!ready_ ||
       size_ <= nalloc_allocation_policy_medium_limit(runtime_.policy)) {
-    state.SkipWithError("allocation-runtime large-slots setup failed");
+    state.SkipWithError("allocation-runtime page-slots setup failed");
     return;
   }
   for (auto iteration : state) {
@@ -172,25 +172,26 @@ BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_slots_allocate_free)
         nalloc_allocation_deallocate(&runtime_, &thread_, address);
     if (allocated.outcome != NALLOC_DISPATCH_OK ||
         freed.outcome != NALLOC_DISPATCH_OK) {
-      state.SkipWithError("large slots lifecycle failed");
+      state.SkipWithError("page slots lifecycle failed");
       break;
     }
   }
   state.SetItemsProcessed(state.iterations());
 }
 
-BENCHMARK_REGISTER_F(AllocationRuntimeFixture, large_slots_allocate_free)
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, page_slots_slots_allocate_free)
     ->Arg((1 << 20) + 1)
     ->Arg(2 << 20)
     ->Arg(4 << 20)
     ->Arg(16 << 20);
 
-BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_slots_batch_allocate_free)
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture,
+                   page_slots_slots_batch_allocate_free)
 (benchmark::State &state) {
   constexpr std::size_t batch_size = 16U;
   if (!ready_ ||
       size_ <= nalloc_allocation_policy_medium_limit(runtime_.policy)) {
-    state.SkipWithError("allocation-runtime large-slots batch setup failed");
+    state.SkipWithError("allocation-runtime page-slots batch setup failed");
     return;
   }
   std::array<std::uintptr_t, batch_size> addresses{};
@@ -214,7 +215,7 @@ BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_slots_batch_allocate_free)
       freed_all = freed_all && freed.outcome == NALLOC_DISPATCH_OK;
     }
     if (!allocated_all || !freed_all) {
-      state.SkipWithError("large slots batch lifecycle failed");
+      state.SkipWithError("page slots batch lifecycle failed");
       break;
     }
   }
@@ -222,7 +223,8 @@ BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_slots_batch_allocate_free)
                           static_cast<std::int64_t>(batch_size));
 }
 
-BENCHMARK_REGISTER_F(AllocationRuntimeFixture, large_slots_batch_allocate_free)
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture,
+                     page_slots_slots_batch_allocate_free)
     ->Arg((1 << 20) + 1);
 
 BENCHMARK_DEFINE_F(AllocationRuntimeFixture, usable_size_metadata_only)
@@ -419,21 +421,21 @@ BENCHMARK_REGISTER_F(AllocationRuntimeFixture,
                      owner_maintenance_retire_remote_empty)
     ->Arg(64);
 
-BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_statistics_snapshot)
+BENCHMARK_DEFINE_F(AllocationRuntimeFixture, page_slots_statistics_snapshot)
 (benchmark::State &state) {
   if (!ready_ ||
       size_ <= nalloc_allocation_policy_medium_limit(runtime_.policy)) {
-    state.SkipWithError("allocation large-statistics setup failed");
+    state.SkipWithError("allocation extent-statistics setup failed");
     return;
   }
-  nalloc_allocation_large_statistics statistics{};
+  nalloc_allocation_extent_statistics statistics{};
   for (auto iteration : state) {
     static_cast<void>(iteration);
-    const bool captured =
-        nalloc_allocation_try_large_statistics_snapshot(&runtime_, &statistics);
+    const bool captured = nalloc_allocation_try_extent_statistics_snapshot(
+        &runtime_, &statistics);
     benchmark::DoNotOptimize(statistics);
     if (!captured) {
-      state.SkipWithError("allocation large-statistics snapshot failed");
+      state.SkipWithError("allocation extent-statistics snapshot failed");
       break;
     }
   }
@@ -442,7 +444,7 @@ BENCHMARK_DEFINE_F(AllocationRuntimeFixture, large_statistics_snapshot)
   state.SetItemsProcessed(state.iterations());
 }
 
-BENCHMARK_REGISTER_F(AllocationRuntimeFixture, large_statistics_snapshot)
+BENCHMARK_REGISTER_F(AllocationRuntimeFixture, page_slots_statistics_snapshot)
     ->Arg((1 << 20) + 1);
 
 BENCHMARK_DEFINE_F(AllocationRuntimeFixture, calloc_retained_lifecycle)

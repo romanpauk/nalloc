@@ -8,7 +8,7 @@ extern "C" {
 #endif
 
 #define NALLOC_ALLOCATION_OWNER_STATISTICS_BYTES ((size_t)UINT8_C(96))
-#define NALLOC_ALLOCATION_LARGE_STATISTICS_BYTES ((size_t)UINT8_C(96))
+#define NALLOC_ALLOCATION_EXTENT_STATISTICS_BYTES ((size_t)UINT8_C(96))
 
 /* Derived from one quiescent registered owner's ordinary chunks. Small
  * requested bytes are deliberately unavailable because payload allocations
@@ -28,8 +28,8 @@ typedef struct {
   uint64_t reserved;
 } nalloc_allocation_owner_statistics;
 
-/* Derived from the complete fixed large backing partition under global
- * large-operation quiescence. live_extents counts exact live variable runs;
+/* Derived from the complete fixed extent partition under global page-slot
+ * quiescence. live_extents counts exact live variable ranges;
  * available/retained/quarantined/unresolved extents describe backing-container
  * lifecycle. Retained payload pages include unused container tails and returned
  * runs. Exact requested/usable bytes come from external run-start descriptors.
@@ -48,20 +48,20 @@ typedef struct {
   uint64_t described_payload_pages;
   uint64_t committed_payload_pages;
   uint64_t retained_payload_pages;
-} nalloc_allocation_large_statistics;
+} nalloc_allocation_extent_statistics;
 
 #if defined(__cplusplus)
 static_assert(sizeof(nalloc_allocation_owner_statistics) ==
               NALLOC_ALLOCATION_OWNER_STATISTICS_BYTES);
-static_assert(sizeof(nalloc_allocation_large_statistics) ==
-              NALLOC_ALLOCATION_LARGE_STATISTICS_BYTES);
+static_assert(sizeof(nalloc_allocation_extent_statistics) ==
+              NALLOC_ALLOCATION_EXTENT_STATISTICS_BYTES);
 #else
 _Static_assert(sizeof(nalloc_allocation_owner_statistics) ==
                    NALLOC_ALLOCATION_OWNER_STATISTICS_BYTES,
                "owner statistics remain caller-owned cold output");
-_Static_assert(sizeof(nalloc_allocation_large_statistics) ==
-                   NALLOC_ALLOCATION_LARGE_STATISTICS_BYTES,
-               "large statistics remain caller-owned cold output");
+_Static_assert(sizeof(nalloc_allocation_extent_statistics) ==
+                   NALLOC_ALLOCATION_EXTENT_STATISTICS_BYTES,
+               "extent statistics remain caller-owned cold output");
 #endif
 
 /* Exact snapshots require the documented scope to be quiescent. Both calls are
@@ -72,9 +72,9 @@ nalloc_allocation_try_owner_statistics_snapshot(
     const nalloc_allocation_runtime *runtime, const nalloc_owner_domain *owner,
     nalloc_allocation_owner_statistics *statistics);
 NALLOC_NOINLINE NALLOC_COLD bool
-nalloc_allocation_try_large_statistics_snapshot(
+nalloc_allocation_try_extent_statistics_snapshot(
     const nalloc_allocation_runtime *runtime,
-    nalloc_allocation_large_statistics *statistics);
+    nalloc_allocation_extent_statistics *statistics);
 
 #ifdef __cplusplus
 } // extern "C"

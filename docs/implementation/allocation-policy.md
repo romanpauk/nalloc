@@ -4,7 +4,7 @@ Date: 2026-08-25
 
 Status: 32-KiB small and provisional 1-MiB medium request ceilings selected for
 the 4-KiB profile; medium exhaustion independently prepares a 2-MiB shared
-variable container
+page container
 
 ## Boundary
 
@@ -22,7 +22,7 @@ uint16_t reserved
 ```
 
 Small routes carry a class ID. Medium and large routes both carry the exact
-page-rounded run length; backing-zone selection remains a cold large-container
+page-rounded run length; backing-extent class selection remains a cold large-container
 policy decision. Invalid inputs have a distinct route.
 
 The generated immutable policy record contains only a 16-bit medium-page
@@ -57,7 +57,7 @@ Two narrower constructors consume work already completed by a trusted caller.
 One accepts a canonical C40 class; the other accepts a non-small native-page
 count and a canonical medium-page ceiling. They only pack the eight-byte route
 and never repeat size alignment, C40 mapping, page rounding, or policy-record
-validation. The Linux preload transition uses the generated default ceiling as
+validation. The Linux allocator transition uses the generated default ceiling as
 a compile-time scalar, while the generic runtime retains the replaceable policy
 record. Exhaustive tests compare the narrow constructors with the general
 mapper for all 40 classes, both policy records, and every non-small page count
@@ -92,7 +92,7 @@ state grows. Selecting the default adds no table byte, instruction, mutable
 state, or archive text; it is a generated constant and inline record address.
 
 At the later preload instruction-trim checkpoint, direct construction removes
-120 bytes from both GCC and Clang preload transitions. The isolated route
+120 bytes from both GCC and Clang allocator transitions. The isolated route
 benchmarks are about 1.3 ns on the measurement host, but their loop/barrier
 overhead dominates such small value construction; allocator-level retired
 instructions and assembly are the acceptance evidence. See
@@ -168,7 +168,7 @@ The immutable dispatcher in
 [`allocation-runtime.md`](allocation-runtime.md) composes all three regimes and
 keeps this generated request decision out of runtime mechanisms. The current
 2-MiB medium backing target is separately selected by sparse and sustained
-preload measurements in [`large-runtime.md`](large-runtime.md). The next
+preload measurements in [`page-slot.md`](page-slot.md). The next
 cutover gate must compare the 256-KiB and 1-MiB request boundaries with that
 same shared variable mechanism; until then the 1-MiB cutover remains
 provisional rather than a current apples-to-apples result.

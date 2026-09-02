@@ -90,7 +90,7 @@ protected:
   void SetUp() override {
     const nalloc_process_result result = nalloc_process_runtime_bootstrap(
         nalloc_vm_platform_backend(), NALLOC_GEOMETRY_G1, &runtime_);
-    ready_ = result.outcome == NALLOC_PROCESS_BOOTSTRAP_READY;
+    ready_ = result.outcome == NALLOC_PROCESS_BOOTSTRAP_PUBLISHED;
   }
 
   void TearDown() override {
@@ -116,7 +116,7 @@ protected:
 
 TEST_F(ProcessRuntimePlatform, ComposesAndReleasesEveryAllocationRegime) {
   require_runtime();
-  ASSERT_TRUE(nalloc_process_runtime_is_ready(&runtime_));
+  ASSERT_TRUE(nalloc_process_runtime_is_published(&runtime_));
   for (std::uint8_t value = 0U; value < NALLOC_SIZE_CLASS_COUNT; ++value) {
     const nalloc_small_slab_density_policy policy = runtime_.density[value];
     EXPECT_TRUE(policy.allow_sparse_fallback);
@@ -159,7 +159,7 @@ TEST_F(ProcessRuntimePlatform, RejectsBootstrapOverPublishedRuntime) {
                                              NALLOC_GEOMETRY_G1, &runtime_)
                 .outcome,
             NALLOC_PROCESS_BOOTSTRAP_INVALID);
-  EXPECT_TRUE(nalloc_process_runtime_is_ready(&runtime_));
+  EXPECT_TRUE(nalloc_process_runtime_is_published(&runtime_));
 }
 
 TEST_F(ProcessRuntimePlatform,
@@ -187,15 +187,15 @@ TEST_F(ProcessRuntimePlatform,
       observations{};
   std::array<nalloc_retention_policy, NALLOC_OWNER_REGISTRY_SLOT_COUNT_MAX>
       policies{};
-  nalloc_large_retention_cursor cursor{};
+  nalloc_extent_retention_cursor cursor{};
   ASSERT_TRUE(
-      nalloc_large_retention_cursor_initialize(&runtime_.large, &cursor));
+      nalloc_extent_retention_cursor_initialize(&runtime_.page_slots, &cursor));
   const nalloc_node_reclamation_policy policy{
       0U,
       nalloc_retention_policy{0U, NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
                               NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U},
-      nalloc_large_retention_policy{NALLOC_LARGE_RETENTION_PAGE_CAPACITY,
-                                    UINT16_MAX, UINT8_MAX, 0U},
+      nalloc_extent_retention_policy{NALLOC_EXTENT_RETENTION_PAGE_CAPACITY,
+                                     UINT16_MAX, UINT8_MAX, 0U},
   };
   nalloc_node_reclamation_report report{};
 
@@ -228,15 +228,15 @@ TEST_F(ProcessRuntimePlatform,
 
 TEST_F(ProcessRuntimePlatform, InvalidReclamationScratchPreservesOutput) {
   require_runtime();
-  nalloc_large_retention_cursor cursor{};
+  nalloc_extent_retention_cursor cursor{};
   ASSERT_TRUE(
-      nalloc_large_retention_cursor_initialize(&runtime_.large, &cursor));
+      nalloc_extent_retention_cursor_initialize(&runtime_.page_slots, &cursor));
   const nalloc_node_reclamation_policy policy{
       0U,
       nalloc_retention_policy{0U, NALLOC_RETENTION_OWNER_PAGE_CAPACITY, 1U,
                               NALLOC_PAGE_ARENA_CHUNK_CAPACITY, 0U},
-      nalloc_large_retention_policy{NALLOC_LARGE_RETENTION_PAGE_CAPACITY,
-                                    UINT16_MAX, UINT8_MAX, 0U},
+      nalloc_extent_retention_policy{NALLOC_EXTENT_RETENTION_PAGE_CAPACITY,
+                                     UINT16_MAX, UINT8_MAX, 0U},
   };
   nalloc_node_reclamation_report report{};
   report.generation = 73U;
@@ -249,7 +249,7 @@ TEST_F(ProcessRuntimePlatform, InvalidReclamationScratchPreservesOutput) {
   EXPECT_EQ(report.request_kind, NALLOC_NODE_MAINTENANCE_REQUEST_RECLAIM);
 }
 
-TEST(ProcessRuntime, RollsBackNestedPoolsWhenLargeReserveFails) {
+TEST(ProcessRuntime, RollsBackNestedPoolsWhenExtentPoolReserveFails) {
   FailingPlatformVm vm;
   vm.failed_reserve_call = NALLOC_GEOMETRY_REGION_COUNT + 2U;
   const nalloc_vm_backend backend = vm.backend();
@@ -263,7 +263,7 @@ TEST(ProcessRuntime, RollsBackNestedPoolsWhenLargeReserveFails) {
   EXPECT_EQ(runtime.backend, nullptr);
   EXPECT_FALSE(nalloc_geometry_layout_has_reservations(&runtime.layout));
   EXPECT_FALSE(nalloc_node_pool_has_reservation(&runtime.node_pool));
-  EXPECT_FALSE(nalloc_large_pool_has_reservation(&runtime.large_pool));
+  EXPECT_FALSE(nalloc_extent_pool_has_reservation(&runtime.extent_pool));
 }
 
 TEST(ProcessRuntime, AccountsExactG1BootstrapMetadataCommitment) {
@@ -274,7 +274,7 @@ TEST(ProcessRuntime, AccountsExactG1BootstrapMetadataCommitment) {
   const nalloc_process_result result =
       nalloc_process_runtime_bootstrap(&backend, NALLOC_GEOMETRY_G1, &runtime);
 
-  ASSERT_EQ(result.outcome, NALLOC_PROCESS_BOOTSTRAP_READY);
+  ASSERT_EQ(result.outcome, NALLOC_PROCESS_BOOTSTRAP_PUBLISHED);
   EXPECT_EQ(vm.commit_calls, 68U);
   EXPECT_EQ(vm.committed_bytes, std::size_t{404U} * 1024U);
   EXPECT_EQ(nalloc_process_runtime_release(&runtime), NALLOC_VM_OK);

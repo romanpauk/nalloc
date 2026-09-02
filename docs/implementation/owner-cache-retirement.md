@@ -13,7 +13,7 @@ it reports or physically reclaims ordinary retained pages:
 
 ```text
 read one generation-tagged request
-  -> reconcile the owner's complete variable-container chain
+  -> reconcile the owner's complete page-container chain
   -> drain external remote slab bitmaps
   -> retire each consecutive empty current/queue-head slab
   -> if the current slab is live, retire at most one empty interior slab
@@ -22,7 +22,7 @@ read one generation-tagged request
 ```
 
 This order matters. Variable-container retirement first returns empty extents to
-the shared generated-zone pool. Small-slab retirement changes exact slab
+the shared generated extent-class pool. Small-slab retirement changes exact slab
 descriptors to `RETAINED` and returns their ordinary page bits. A REPORT then
 counts those pages; a RECLAIM can decommit them in the same safe point. No
 payload page is needed for any bookkeeping step.
@@ -113,7 +113,7 @@ be lost around retirement.
 The live owner first deactivates its current container, which prepends it to the
 existing owner-local chain and preserves cleanup ownership even if later
 validation fails. A structural preflight follows at most
-`NALLOC_LARGE_CONTAINER_CHAIN_CAPACITY` links (386,560, the G16 pool ceiling),
+`NALLOC_PAGE_CONTAINER_REUSE_CAPACITY` links (386,560, the G16 pool ceiling),
 checking exact owner/generation markers, link state, live-count bounds, and the
 six-entry free-range cache.
 
@@ -152,7 +152,7 @@ ordinary pages / queued one-page slabs      4,096
 consecutive current/head retirements/pass    4,096 pages total
 interior retirements after one live current       1 per class
 variable free ranges per container              6
-variable container chain, G16 ceiling      386,560
+page container chain, G16 ceiling      386,560
 new persistent metadata                          0 bytes
 new per-thread state                              0 bytes
 ```
@@ -173,7 +173,7 @@ Focused tests cover:
 - one interior queued retirement after a live current and preserved topology;
 - a live current followed by an empty queue, then a fully empty promoted chain;
 - current-slab retirement followed by same-safe-point physical decommit;
-- variable-container publication back to shared retention;
+- page-container publication back to shared retention;
 - inaccessible payload throughout local/remote bookkeeping;
 - concurrent final remote returns racing owner drain/retirement;
 - corrupt owner-chain rejection without a global fallback;
@@ -194,7 +194,7 @@ Seven-repetition optimized medians on the WSL2 AArch64 host are:
 | Complete owner REPORT plus one retirement | 1.80 us | 1.98 us |
 
 The 4,096-slab ceiling used five repetitions. The rejected global live-owner
-resolver measured 18.6/10.2 microseconds even with no owned variable container;
+resolver measured 18.6/10.2 microseconds even with no owned page container;
 the final empty live-owner chain costs about five nanoseconds. Full commands,
 variability, rejected intermediate data, assembly, and section accounting are
 in

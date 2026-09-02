@@ -3,7 +3,7 @@
 Date: 2026-08-24
 
 Status: implemented production leaf mechanism, now backed by the reusable
-atomic-slot claim core shared with large zones; top-level advisory selection and
+atomic-slot claim core shared with extent classes; top-level advisory selection and
 the owner-local page arena are implemented separately; no NUMA placement policy
 
 ## Scope and ownership
@@ -121,11 +121,11 @@ distribution. The stale-summary measurement includes its leaf-only release
 preparation inside timing.
 
 At that checkpoint the production object contributed 2,032 bytes of `.text`
-with GCC and 2,244 bytes with Clang. The Phase 5 large-zone checkpoint factors
+with GCC and 2,244 bytes with Clang. The Phase 5 extent-class checkpoint factors
 the protocol into a shared core and retains a tail branch from the chunk
 wrapper. Its current 9.25/10.2-ns GCC/Clang claim+release regression check and
 combined footprint are recorded in
-[large-zone.md](large-zone.md). Claim/release and validation remain cold. Generic
+[extent-class.md](extent-class.md). Claim/release and validation remain cold. Generic
 AArch64 uses its standard outlined acquire-CAS and release-OR helpers; no
 sequentially consistent instruction is emitted.
 

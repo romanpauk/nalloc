@@ -5,7 +5,7 @@ ranges share the generated 16-MiB container provider, 2026-09-02
 
 ## Decision
 
-Use the existing variable-container representation as one common cold page
+Use the existing page-container representation as one common cold page
 provider for fixed-slot slabs and variable allocations.
 
 The existing geometry already reserves one external 128-byte
@@ -35,7 +35,7 @@ There are no `SMALL`, `VARIABLE`, `EXTENT`, or `TRANSITION` container states.
 
 The first production boundary uses the current 16-MiB generated container on a
 4-KiB-page profile. It contains eight 2-MiB geometry chunks and 4,096 native
-pages. A request larger than 16 MiB keeps the generated-zone claim mechanism
+pages. A request larger than 16 MiB keeps the generated extent-class claim mechanism
 but owns that claim as one dedicated variable allocation; unused suffix pages
 remain uncommitted rather than entering a second range allocator. This retains
 support through 1 GiB without retaining the six-range cache. Requests above the
@@ -58,7 +58,7 @@ Mechanism and policy owner:
   return, drain, and slab-empty detection.
 - Existing variable allocation code owns its current range/cursor and
   local/remote allocation return.
-- Existing generated zones and the large-pool claimant remain the initial cold
+- Existing generated extent classes and the extent-pool claimant remain the initial cold
   source of complete containers.
 - Policy chooses range search direction, the 16-MiB initial container target,
   retention, discard, and huge-page advice.
@@ -152,7 +152,7 @@ Worst-case time and metadata/code-size budget:
 
 Publication, failure atomicity, and rollback owner:
 
-- Complete container activation stays under the existing large-pool/head
+- Complete container activation stays under the existing extent-pool/head
   transaction. The container is not selectable until its head and segment
   records are initialized.
 - Range reservation is owner-only. It first finds and validates one exact
@@ -176,7 +176,7 @@ Publication, failure atomicity, and rollback owner:
   retired, and the complete range state is available. Existing head and extent
   release ordering then applies.
 - Thread abandonment and adoption continue through the existing owner registry
-  and variable-container chain. A new root manifest is forbidden.
+  and page-container chain. A new root manifest is forbidden.
 
 Focused correctness, scaling, assembly, and footprint evidence:
 
@@ -202,7 +202,7 @@ Focused correctness, scaling, assembly, and footprint evidence:
 
 The production variable path already has the needed container mechanics:
 
-- a generated-zone extent claim supplies one complete backing container;
+- a generated extent-class extent claim supplies one complete backing container;
 - one external owned head identifies the container and its owner;
 - one external segment record per 2-MiB chunk already supplies separate
   owner-local and atomic start-return lines;
@@ -220,7 +220,7 @@ need child-range availability, and their unused virtual suffix is not physical
 fragmentation. This is a policy constraint, not a second container mechanism.
 
 The implementation must extract the page reservation boundary from this code.
-It must not copy the large runtime and rename the copy.
+It must not copy the page-slot mechanism and rename the copy.
 
 The segment return bitmaps keep their current meaning and fast paths. The owner
 alone expands each drained start into an available page range in the existing
@@ -358,7 +358,7 @@ exhausted frontier is page ID zero, which can never be a live payload page, so
 that comparison replaces a separate state check.
 
 This follow-up changes no mapped container metadata and keeps the registered
-owner at 448 bytes. Linux preload TLS is 1,432 bytes. Final GCC/AArch64 sections
+owner at 448 bytes. Linux allocator TLS is 1,432 bytes. Final GCC/AArch64 sections
 are 84,172 bytes `.text`, 1,878 bytes `.rodata`, 1,432 bytes `.tbss`, and 1,224
 bytes `.bss`; Clang 22 records 89,932/1,856/1,432/1,224 bytes. Both compilers'
 repeated cursor-hit and exact-frontier paths contain no call or atomic

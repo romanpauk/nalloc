@@ -84,9 +84,9 @@ uncertain commit quarantines only that exact metadata unit. Output remains
 unchanged unless all three levels report `READY`.
 
 The adapter now accepts only page IDs below the layout's ordinary-chunk
-boundary. The [large-plane adapter](large-metadata.md) uses the same geometry
+boundary. The [extent-plane adapter](extent-metadata.md) uses the same geometry
 and hierarchy above that chunk-aligned boundary but initializes complete target
-pages as `nalloc_large_head_record`. The two adapters therefore cannot create
+pages as `nalloc_extent_head_record`. The two adapters therefore cannot create
 conflicting C object types in one native metadata page.
 
 `nalloc_run_plane_resolve` is non-mutating. It acquire-checks top, root, and

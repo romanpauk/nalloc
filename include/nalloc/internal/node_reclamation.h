@@ -16,7 +16,7 @@ extern "C" {
 typedef struct {
   uint64_t retained_page_limit;
   nalloc_retention_policy owner_policy;
-  nalloc_large_retention_policy shared_policy;
+  nalloc_extent_retention_policy shared_policy;
 } nalloc_node_reclamation_policy;
 
 /* One completed stateless transition. request_kind and generation identify the
@@ -26,7 +26,7 @@ typedef struct {
 typedef struct {
   uint64_t observed_retained_pages;
   uint64_t budget_shortfall_pages;
-  nalloc_large_retention_report shared_reclamation;
+  nalloc_extent_retention_report shared_reclamation;
   uint32_t generation;
   uint32_t shared_retained_pages;
   uint32_t shared_retained_page_limit;
@@ -59,11 +59,11 @@ NALLOC_NOINLINE NALLOC_COLD nalloc_node_maintenance_status
 nalloc_node_reclamation_step(nalloc_node_maintenance *maintenance,
                              nalloc_owner_registry_record *owners,
                              uint16_t first_slot, uint16_t owner_count,
-                             const nalloc_large_runtime *large,
+                             const nalloc_page_slot_runtime *page_slots,
                              const nalloc_node_reclamation_policy *policy,
                              nalloc_owner_retention *owner_observations,
                              nalloc_retention_policy *owner_policies,
-                             nalloc_large_retention_cursor *shared_cursor,
+                             nalloc_extent_retention_cursor *shared_cursor,
                              nalloc_node_reclamation_report *report);
 
 #ifdef __cplusplus

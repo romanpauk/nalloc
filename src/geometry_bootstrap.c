@@ -1,6 +1,6 @@
 #include "nalloc/internal/geometry_bootstrap.h"
 
-#include "nalloc/internal/large_partition.h"
+#include "nalloc/internal/extent_partition.h"
 
 _Static_assert(NALLOC_GEOMETRY_LOCAL_RECORD_BYTES ==
                    NALLOC_GEOMETRY_REMOTE_RECORD_BYTES,
@@ -727,10 +727,9 @@ nalloc_geometry_layout_try_profile(const nalloc_vm_backend *backend,
                                 &chunk_alignment)) {
     return NALLOC_VM_UNSUPPORTED;
   }
-  const size_t payload_alignment =
-      info.page_size == NALLOC_LARGE_ZONE_PAGE_BYTES
-          ? (size_t)NALLOC_LARGE_ZONE_MAX_BYTES
-          : chunk_alignment;
+  const size_t payload_alignment = info.page_size == NALLOC_EXTENT_PAGE_BYTES
+                                       ? (size_t)NALLOC_EXTENT_MAX_BYTES
+                                       : chunk_alignment;
   if (!nalloc_size_is_power_of_two(payload_alignment) ||
       payload_alignment < chunk_alignment ||
       payload_alignment % chunk_alignment != 0U) {
@@ -762,13 +761,14 @@ nalloc_geometry_layout_try_profile(const nalloc_vm_backend *backend,
   }
   if (operation_status == NALLOC_VM_OK) {
     layout->ordinary_chunk_count = layout->geometry.chunk_count;
-    if (info.page_size == NALLOC_LARGE_ZONE_PAGE_BYTES) {
-      const nalloc_large_partition_record *const partition =
-          nalloc_large_partition_try_record(profile);
+    if (info.page_size == NALLOC_EXTENT_PAGE_BYTES) {
+      const nalloc_extent_partition_record *const partition =
+          nalloc_extent_partition_try_record(profile);
       if (partition == NULL ||
           partition->chunk_count != layout->geometry.chunk_count ||
-          !nalloc_large_partition_is_canonical(
-              profile, partition, nalloc_large_partition_zone_spans[profile])) {
+          !nalloc_extent_partition_is_canonical(
+              profile, partition,
+              nalloc_extent_partition_class_spans[profile])) {
         operation_status = NALLOC_VM_SYSTEM_ERROR;
       } else {
         layout->ordinary_chunk_count = partition->ordinary_chunk_count;
