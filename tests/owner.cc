@@ -75,7 +75,8 @@ TEST_F(Owner, Geometry) {
   ASSERT_TRUE(na_pages_init(&pool, false));
   na_owner owner = {&pool, {}};
   EXPECT_EQ(na_owner_adopt(&owner), nullptr);
-  EXPECT_EQ(na_owner_open(&owner, 1, (uint32_t)pool.page + 1U, false), nullptr);
+  EXPECT_EQ(na_owner_open(&owner, 1, (uint32_t)pool.page + 1U, false, 1),
+            nullptr);
   EXPECT_TRUE(errno == EINVAL && owner.blocks == nullptr);
   EXPECT_TRUE(atomic_load(&pool.roots) == nullptr &&
               atomic_load(&pool.index) == nullptr);
@@ -84,7 +85,7 @@ TEST_F(Owner, Geometry) {
   uint32_t pages[] = {1, 3, 16, 65};
   for (size_t i = 0; i < sizeof(strides) / sizeof(strides[0]); ++i) {
     for (size_t j = 0; j < sizeof(pages) / sizeof(pages[0]); ++j) {
-      na_block *block = na_owner_open(&owner, pages[j], strides[i], false);
+      na_block *block = na_owner_open(&owner, pages[j], strides[i], false, 1);
       ASSERT_NE(block, nullptr);
       unsigned char *pointer =
           static_cast<unsigned char *>(na_block_take(block, 1, 1));
@@ -98,7 +99,7 @@ TEST_F(Owner, Geometry) {
       EXPECT_EQ(owner.blocks, nullptr);
     }
   }
-  na_block *variable = na_owner_open(&owner, 16, 128, true);
+  na_block *variable = na_owner_open(&owner, 16, 128, true, 1);
   ASSERT_NE(variable, nullptr);
   void *pointer = static_cast<unsigned char *>(na_block_take(variable, 17, 1));
   ASSERT_NE(pointer, nullptr);
@@ -123,14 +124,15 @@ static void prepare(na_owner *owner, job *work) {
     uint32_t pages = i == 0 ? 1U : (i == 1 ? 16U : 65U);
     uint32_t stride =
         i == 0 ? 16U : (i == 1 ? 128U : (uint32_t)work->pool->page);
-    na_block *block = na_owner_open(owner, pages, stride, i != 0);
+    na_block *block = na_owner_open(owner, pages, stride, i != 0, 1);
     ASSERT_NE(block, nullptr);
     work->pointer[i] = static_cast<unsigned char *>(
         na_block_take(block, i == 0 ? 1U : 17U, 1));
     ASSERT_NE(work->pointer[i], nullptr);
     work->pointer[i][0] = (unsigned char)(73U + i);
   }
-  ASSERT_NE(na_owner_open(owner, 1, 32, false), nullptr); /* Empty at exit. */
+  ASSERT_NE(na_owner_open(owner, 1, 32, false, 1),
+            nullptr); /* Empty at exit. */
 }
 
 static void exit_work(void *argument) {
@@ -192,7 +194,7 @@ TEST_F(Owner, Publication) {
       na_owner_collect(&peer);
       EXPECT_EQ(peer.blocks, nullptr);
     }
-    na_block *fresh = na_owner_open(&peer, 1, 16, false);
+    na_block *fresh = na_owner_open(&peer, 1, 16, false, 1);
     ASSERT_NE(fresh, nullptr);
     unsigned char *pointer =
         static_cast<unsigned char *>(na_block_take(fresh, 1, 1));
@@ -229,7 +231,7 @@ TEST_F(Owner, Claimed) {
   na_pool pool;
   ASSERT_TRUE(na_pages_init(&pool, false));
   na_owner owner = {&pool, {}};
-  na_block *block = na_owner_open(&owner, 1, 16, false);
+  na_block *block = na_owner_open(&owner, 1, 16, false, 1);
   ASSERT_NE(block, nullptr);
   unsigned char *pointer =
       static_cast<unsigned char *>(na_block_take(block, 1, 1));
@@ -244,7 +246,7 @@ TEST_F(Owner, Claimed) {
   EXPECT_EQ(na_owner_adopt(&owner), nullptr);
   (void)na_pages_trim(&pool);
   EXPECT_TRUE(pointer[0] == 91 && pointer[15] == 91);
-  na_block *peer = na_owner_open(&owner, 1, 32, false);
+  na_block *peer = na_owner_open(&owner, 1, 32, false, 1);
   ASSERT_TRUE(peer != nullptr && peer->data != pointer);
   na_block_post(&pool, pointer);
   atomic_store(&proceed, true);
@@ -273,7 +275,7 @@ TEST_F(Owner, Contention) {
   ASSERT_TRUE(na_pages_init(&pool, false));
   na_owner owner = {&pool, {}};
   for (unsigned i = 0; i < SPANS; ++i) {
-    na_block *block = na_owner_open(&owner, 1, 16, false);
+    na_block *block = na_owner_open(&owner, 1, 16, false, 1);
     ASSERT_NE(block, nullptr);
     void *pointer = static_cast<unsigned char *>(na_block_take(block, 1, 1));
     ASSERT_NE(pointer, nullptr);
@@ -300,7 +302,7 @@ static void churn_work(void *argument) {
   for (unsigned trial = 0; trial < 2000; ++trial) {
     bool variable = trial % 2U != 0;
     na_block *block = na_owner_open(&owner, variable ? 16U : 1U,
-                                    variable ? 128U : 16U, variable);
+                                    variable ? 128U : 16U, variable, 1);
     ASSERT_NE(block, nullptr);
     size_t bytes = variable ? 17U * 128U : 16U;
     unsigned char *pointer = static_cast<unsigned char *>(

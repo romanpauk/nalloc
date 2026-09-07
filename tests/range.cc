@@ -28,12 +28,16 @@ static void initialize(fixture *f, uint32_t capacity, bool fixed) {
 
 /* Independent, deliberately slow oracle: inspect individual units. */
 static uint32_t reference(const uint64_t *used, uint32_t capacity,
-                          uint32_t count, uint32_t alignment) {
+                          uint32_t count, uint32_t alignment,
+                          uint32_t origin = 0) {
   if (count == 0 || count > capacity || alignment == 0 ||
       (alignment & (alignment - 1U)) != 0) {
     return capacity;
   }
-  for (uint64_t first = 0; first <= capacity - count; first += alignment) {
+  for (uint64_t first = 0; first <= capacity - count; ++first) {
+    if ((first + origin) % alignment != 0) {
+      continue;
+    }
     uint32_t offset = 0;
     while (offset < count && (used[(first + offset) / 64U] &
                               (UINT64_C(1) << ((first + offset) % 64U))) == 0) {
@@ -46,13 +50,15 @@ static uint32_t reference(const uint64_t *used, uint32_t capacity,
   return capacity;
 }
 
-static void compare(fixture *f, uint32_t count, uint32_t alignment) {
+static void compare(fixture *f, uint32_t count, uint32_t alignment,
+                    uint32_t origin = 0) {
   /* These synthetic maps bypass give(), so invalidate the cached prefix. */
   f->span.hint = 0;
   uint64_t before[WORDS];
   memcpy(before, f->used, sizeof(before));
-  uint32_t expected = reference(before, f->span.capacity, count, alignment);
-  uint32_t first = na_take(&f->span, count, alignment);
+  uint32_t expected =
+      reference(before, f->span.capacity, count, alignment, origin);
+  uint32_t first = na_take(&f->span, count, alignment, origin);
   EXPECT_EQ(first, expected);
   uint64_t after[WORDS];
   memcpy(after, before, sizeof(after));
@@ -115,33 +121,62 @@ TEST(Range, Boundaries) {
   }
   initialize(&f, CAPACITY, false);
   f.used[0] = UINT64_MAX >> 4;
-  EXPECT_EQ(na_take(&f.span, 130, 1), 60); /* Cross three word boundaries. */
-  EXPECT_EQ(na_take(&f.span, 4, 1), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, 130, 1, 0), 60); /* Cross three word boundaries. */
+  EXPECT_EQ(na_take(&f.span, 4, 1, 0), CAPACITY);
   na_post(&f.span, 60);
-  EXPECT_EQ(na_take(&f.span, 130, 1),
+  EXPECT_EQ(na_take(&f.span, 130, 1, 0),
             CAPACITY); /* Not reusable before drain. */
   EXPECT_EQ(na_collect(&f.span), 1);
-  EXPECT_EQ(na_take(&f.span, 130, 1), 60);
+  EXPECT_EQ(na_take(&f.span, 130, 1, 0), 60);
   na_give(&f.span, 60);
   EXPECT_EQ(f.used[0], UINT64_MAX >> 4);
   EXPECT_TRUE(f.used[1] == 0 && f.used[2] == 0 && f.used[3] == 0);
 }
 
+TEST(Range, AddressOrigin) {
+  fixture f;
+  initialize(&f, 8, false);
+  for (uint64_t occupied = 0; occupied < 256; ++occupied) {
+    f.used[0] = occupied;
+    for (uint32_t alignment = 1; alignment <= 16; alignment *= 2) {
+      for (uint32_t origin = 0; origin < alignment; ++origin) {
+        for (uint32_t count = 1; count <= 9; ++count) {
+          compare(&f, count, alignment, origin);
+        }
+      }
+    }
+  }
+  initialize(&f, CAPACITY, false);
+  uint32_t seed = 91;
+  for (unsigned trial = 0; trial < 10000; ++trial) {
+    for (uint64_t &word : f.used) {
+      word = (uint64_t)random_number(&seed) << 32U | random_number(&seed);
+    }
+    compare(&f, 1U + random_number(&seed) % 130U,
+            1U << (random_number(&seed) % 32U), random_number(&seed));
+  }
+  initialize(&f, CAPACITY, false);
+  compare(&f, 130, 128, UINT32_MAX - 59U); // Cross words from unit 60.
+  EXPECT_EQ(na_take(&f.span, 64, 128, 1), 127U);
+  EXPECT_EQ(na_take(&f.span, 64, 128, 1), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, 64, 1, 0), 0U); // Alignment misses preserve holes.
+}
+
 TEST(Range, FixedSlots) {
   fixture f;
   initialize(&f, CAPACITY, true);
-  EXPECT_EQ(na_take(&f.span, 2, 1), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, 2, 1, 0), CAPACITY);
   for (uint32_t i = 0; i < CAPACITY; ++i) {
-    EXPECT_EQ(na_take(&f.span, 1, 1), i);
+    EXPECT_EQ(na_take(&f.span, 1, 1, 0), i);
   }
-  EXPECT_EQ(na_take(&f.span, 1, 1), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, 1, 1, 0), CAPACITY);
   for (uint32_t i = 0; i < CAPACITY; ++i) {
     na_post(&f.span, i);
   }
   EXPECT_EQ(na_collect(&f.span), CAPACITY);
   EXPECT_EQ(na_collect(&f.span), 0);
   for (uint32_t i = 0; i < CAPACITY; ++i) {
-    EXPECT_EQ(na_take(&f.span, 1, 1), 0);
+    EXPECT_EQ(na_take(&f.span, 1, 1, 0), 0);
     na_give(&f.span, 0);
   }
 }
@@ -155,7 +190,7 @@ typedef struct {
 
 static void model_take(model *m, uint32_t count, uint32_t alignment) {
   uint32_t first = reference(m->used, CAPACITY, count, alignment);
-  EXPECT_EQ(na_take(&m->f.span, count, alignment), first);
+  EXPECT_EQ(na_take(&m->f.span, count, alignment, 0), first);
   if (first == CAPACITY) {
     return;
   }
@@ -216,22 +251,24 @@ TEST(Range, EarlierHoles) {
   fixture f;
   initialize(&f, CAPACITY, false);
   for (uint32_t i = 0; i < CAPACITY; ++i) {
-    EXPECT_EQ(na_take(&f.span, 1, 1), i);
+    EXPECT_EQ(na_take(&f.span, 1, 1, 0), i);
   }
-  EXPECT_EQ(na_take(&f.span, 1, 1), CAPACITY); /* Partial final word is full. */
+  EXPECT_EQ(na_take(&f.span, 1, 1, 0),
+            CAPACITY); /* Partial final word is full. */
   for (uint32_t i = 10; i < 18; ++i) {
     na_give(&f.span, i);
   }
   for (uint32_t i = 130; i < 170; ++i) {
     na_give(&f.span, i);
   }
-  EXPECT_EQ(na_take(&f.span, 64, 1), CAPACITY);
-  EXPECT_EQ(na_take(&f.span, 32, 1), 130);
-  EXPECT_EQ(na_take(&f.span, 8, 1),
+  EXPECT_EQ(na_take(&f.span, 64, 1, 0), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, 32, 1, 0), 130);
+  EXPECT_EQ(na_take(&f.span, 8, 1, 0),
             10); /* Larger searches must preserve this hole. */
   na_post(&f.span, 3);
   EXPECT_EQ(na_collect(&f.span), 1);
-  EXPECT_EQ(na_take(&f.span, 1, 1), 3); /* Remote drain rewinds the hint too. */
+  EXPECT_EQ(na_take(&f.span, 1, 1, 0),
+            3); /* Remote drain rewinds the hint too. */
 }
 
 typedef struct {
@@ -284,7 +321,7 @@ static void concurrent(bool fixed) {
         continue;
       }
       uint32_t count = fixed ? 1U : 1U + sent % 70U;
-      uint32_t first = na_take(&f.span, count, 1U << (sent % 4U));
+      uint32_t first = na_take(&f.span, count, 1U << (sent % 4U), 0);
       if (first == CAPACITY) {
         continue;
       }

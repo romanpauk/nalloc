@@ -47,14 +47,17 @@ protected:
 TEST_F(Block, Geometry) {
   na_pool pool;
   ASSERT_TRUE(na_pages_init(&pool, false));
-  EXPECT_TRUE(na_block_open(&pool, 0, 16, false) == nullptr && errno == EINVAL);
-  EXPECT_TRUE(na_block_open(&pool, 1, 0, false) == nullptr && errno == EINVAL);
-  EXPECT_TRUE(na_block_open(&pool, 1, 16, true) == nullptr && errno == EINVAL);
-  EXPECT_TRUE(na_block_open(&pool, UINT32_MAX, 16, false) == nullptr &&
+  EXPECT_TRUE(na_block_open(&pool, 0, 16, false, 1) == nullptr &&
+              errno == EINVAL);
+  EXPECT_TRUE(na_block_open(&pool, 1, 0, false, 1) == nullptr &&
+              errno == EINVAL);
+  EXPECT_TRUE(na_block_open(&pool, 1, 16, true, 1) == nullptr &&
+              errno == EINVAL);
+  EXPECT_TRUE(na_block_open(&pool, UINT32_MAX, 16, false, 1) == nullptr &&
               errno == EINVAL);
   EXPECT_TRUE(atomic_load(&pool.roots) == nullptr &&
               atomic_load(&pool.index) == nullptr);
-  na_block *medium = na_block_open(&pool, 16, 128, true);
+  na_block *medium = na_block_open(&pool, 16, 128, true, 1);
   ASSERT_TRUE(medium != nullptr && medium->live == 0);
   na_root *root = medium->root;
   unsigned char *base = medium->data;
@@ -88,7 +91,7 @@ TEST_F(Block, Geometry) {
             nullptr); /* Quiescent route inspection. */
   na_block *small[16];
   for (unsigned i = 0; i < 16; ++i) {
-    small[i] = na_block_open(&pool, 1, 16U * (1U + i % 8U), false);
+    small[i] = na_block_open(&pool, 1, 16U * (1U + i % 8U), false, 1);
     ASSERT_TRUE(small[i] != nullptr && small[i]->root == root);
     EXPECT_EQ(small[i]->data, base + (size_t)i * pool.page);
     void *pointer = static_cast<unsigned char *>(na_block_take(small[i], 1, 1));
@@ -99,7 +102,7 @@ TEST_F(Block, Geometry) {
   for (unsigned i = 0; i < 16; ++i) {
     EXPECT_TRUE(na_block_close(small[i])); /* Drains its final remote return. */
   }
-  medium = na_block_open(&pool, 16, 128, true);
+  medium = na_block_open(&pool, 16, 128, true, 1);
   ASSERT_TRUE(medium != nullptr && medium->data == base &&
               medium->span.hint == 0);
   a = static_cast<unsigned char *>(
@@ -180,7 +183,7 @@ TEST_F(Block, Lifetime) {
   na_pool pool;
   ASSERT_TRUE(na_pages_init(&pool, false));
   for (int point = BEFORE_POST; point <= AFTER_POST; ++point) {
-    na_block *block = na_block_open(&pool, 16, 128, true);
+    na_block *block = na_block_open(&pool, 16, 128, true, 1);
     ASSERT_NE(block, nullptr);
     unsigned char *base = block->data;
     job work = {&pool,
@@ -199,7 +202,7 @@ TEST_F(Block, Lifetime) {
       EXPECT_EQ(pthread_join(thread, nullptr), 0);
     }
     EXPECT_TRUE(na_block_close(block));
-    na_block *fresh = na_block_open(&pool, 1, 16, false);
+    na_block *fresh = na_block_open(&pool, 1, 16, false, 1);
     ASSERT_TRUE(fresh != nullptr && fresh->data == base);
     unsigned char *pointer =
         static_cast<unsigned char *>(na_block_take(fresh, 1, 1));
@@ -219,7 +222,7 @@ TEST_F(Block, Lifetime) {
 
 static void open_work(void *argument) {
   job *work = static_cast<job *>(argument);
-  work->block = na_block_open(work->pool, 1, 16, false);
+  work->block = na_block_open(work->pool, 1, 16, false, 1);
   return;
 }
 
@@ -232,7 +235,7 @@ TEST_F(Block, IndexRace) {
   EXPECT_EQ(pthread_create(&thread, nullptr, run_thread<open_work>, &work), 0);
   while (!atomic_load(&entered)) {
   }
-  na_block *peer = na_block_open(&pool, 1, 32, false);
+  na_block *peer = na_block_open(&pool, 1, 32, false, 1);
   ASSERT_NE(peer, nullptr);
   atomic_store(&proceed, true);
   EXPECT_EQ(pthread_join(thread, nullptr), 0);
@@ -253,7 +256,7 @@ static void churn_work(void *argument) {
   for (unsigned trial = 0; trial < 2000; ++trial) {
     bool variable = trial % 2U != 0;
     na_block *block = na_block_open(pool, variable ? 16U : 1U,
-                                    variable ? 128U : 16U, variable);
+                                    variable ? 128U : 16U, variable, 1);
     ASSERT_NE(block, nullptr);
     uint32_t count = variable ? 17U : 1U;
     unsigned char *pointer =

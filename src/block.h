@@ -8,7 +8,10 @@
  * Find accepts pointers within live objects. It does not pin a stale pointer.
  * Closing may reuse this descriptor immediately: no block access after success.
  * stride is 16..native_page bytes. This makes the backing run recoverable from
- * capacity and stride without storing a second size. No public malloc ABI. */
+ * capacity and stride without storing a second size. Open alignment is in
+ * native pages. Take alignment is in units: fixed slots align relative to
+ * the span start; variable units align in the address space (their stride
+ * must be a power of two). No public malloc ABI. */
 typedef struct na_block {
   na_span span;
   na_root *root;
@@ -19,7 +22,7 @@ typedef struct na_block {
 } na_block;
 
 na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
-                        bool variable);
+                        bool variable, uint32_t alignment);
 void *na_block_take(na_block *block, uint32_t count, uint32_t alignment);
 void na_block_give(na_block *block, void *pointer);
 na_block *na_block_find(const na_pool *pool, const void *pointer);

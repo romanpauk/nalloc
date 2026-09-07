@@ -1,6 +1,7 @@
 #include "heap_workload.h"
 #include "heap.h"
 #include <stdlib.h>
+#include <string.h>
 
 struct na_heap_work {
   na_heap heap;
@@ -120,4 +121,31 @@ void na_heap_work_retain(na_heap_work *work, size_t bytes) {
 }
 size_t na_heap_work_cached(const na_heap_work *work) {
   return atomic_load(&work->heap.pool.retained) * work->heap.pool.page;
+}
+
+int na_heap_work_api(na_heap_work *work, enum na_heap_operation operation,
+                     size_t argument) {
+  for (uint32_t i = 0; i < work->batch; ++i) {
+    void *pointer =
+        operation == NA_HEAP_CALLOC ? na_heap_calloc(&work->heap, 1, work->size)
+        : operation == NA_HEAP_ALIGNED
+            ? na_heap_aligned_alloc(&work->heap, argument, work->size)
+            : na_heap_alloc(&work->heap, work->size);
+    work->items[i] = pointer;
+    if (pointer != NULL && work->touch != 0) {
+      memset(pointer, 91, work->size);
+    }
+    if (pointer != NULL && operation == NA_HEAP_REALLOC) {
+      pointer = na_heap_realloc(&work->heap, pointer, argument);
+      if (pointer != NULL) {
+        work->items[i] = pointer;
+      }
+    }
+    if (pointer == NULL) {
+      release_batch(work);
+      return 0;
+    }
+  }
+  release_batch(work);
+  return 1;
 }

@@ -11,19 +11,24 @@ static na_block *slot(na_root *root, uint32_t first) {
 }
 
 na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
-                        bool variable) {
+                        bool variable, uint32_t alignment) {
   size_t capacity = stride == 0 ? 0 : (size_t)pages * pool->page / stride;
   size_t words = (capacity + 63U) / 64U;
   size_t map_bytes = na_round(words * sizeof(uint64_t), 64);
-  size_t needed = sizeof(na_block) + 2U * map_bytes +
-                  (variable ? capacity * sizeof(uint32_t) : 0);
-  if (stride < 16 || stride > pool->page || capacity == 0 ||
+  size_t length_bytes = variable ? capacity * sizeof(uint32_t) : 0;
+  /* Short lengths fit in local padding. Keep bitmaps adjacent so large spans
+   * do not fault at both ends of an otherwise untouched length reservation. */
+  bool packed = words * sizeof(uint64_t) + length_bytes <= map_bytes;
+  size_t needed =
+      sizeof(na_block) + 2U * map_bytes + (packed ? 0 : length_bytes);
+  if (stride < 16 || stride > pool->page ||
+      (variable && (stride & (stride - 1U)) != 0) || capacity == 0 ||
       capacity > UINT32_MAX ||
       needed > (size_t)pages * na_slot_size(pool->page)) {
     errno = EINVAL;
     return NULL;
   }
-  na_pages run = na_pages_take(pool, pages, 1);
+  na_pages run = na_pages_take(pool, pages, alignment);
   if (run.root == NULL) {
     return NULL;
   }
@@ -32,7 +37,10 @@ na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
   _Atomic uint64_t *returned =
       (_Atomic uint64_t *)((unsigned char *)used + map_bytes);
   uint32_t *length =
-      variable ? (uint32_t *)((unsigned char *)returned + map_bytes) : NULL;
+      variable
+          ? (uint32_t *)((unsigned char *)used +
+                         (packed ? words * sizeof(uint64_t) : 2U * map_bytes))
+          : NULL;
   for (size_t word = 0; word < words; ++word) {
     used[word] = 0;
     atomic_init(&returned[word], 0);
@@ -53,7 +61,11 @@ na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
 }
 
 void *na_block_take(na_block *block, uint32_t count, uint32_t alignment) {
-  uint32_t first = na_take(&block->span, count, alignment);
+  uint32_t first =
+      na_take(&block->span, count, alignment,
+              alignment == 1 || block->span.length == NULL
+                  ? 0
+                  : (uint32_t)((uintptr_t)block->data / block->stride));
   if (first == block->span.capacity) {
     return NULL;
   }

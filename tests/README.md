@@ -74,3 +74,22 @@ A paused warm search is trimmed before its claim to verify stale hints cannot
 subtract nonexistent credits. Four allocating threads run alongside force trim
 with a finite budget. Heap collection tests keep live hints and payload intact,
 and prove a free-only collector needs no TLS registration.
+
+Allocation API tests cover checked calloc overflow and dirty reuse without
+zeroing slot padding, zero-size rules, usable-capacity reads, fitting and moving
+realloc, preserved data after real mapping failures, and normalized resource
+errors. Alignment tests keep peers live across every power of two through
+4 MiB and simulated native-page sizes from the host's size through 64 KiB.
+They reuse aligned gaps inside a span with an unaligned base, then fill the
+remaining space through the ordinary allocator. A cross-thread resize runs
+while the owner allocates and collects. A mincore check proves that allocation,
+capacity queries, and fitting resize leave cold payload untouched; one-byte
+calloc makes exactly one native payload page resident.
+A separate 32-MiB allocation on the 4-KiB host activates only one span-metadata
+page: unused length pages remain cold. That regression test fails with two
+resident pages against the initial metadata layout saved with the measurement.
+
+The range oracle checks origin-adjusted alignment against individual candidate
+indices: all 256 occupancy maps of eight units, all origins for alignments
+1..16, counts 1..9, plus random multiword maps and full-width origins. The
+original zero-origin exhaustive and concurrency tests remain enabled.

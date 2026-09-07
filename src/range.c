@@ -44,8 +44,8 @@ static uint64_t free_bits(na_span *span) {
 }
 
 uint32_t na_find(const uint64_t *used, uint32_t capacity, uint32_t count,
-                 uint32_t alignment, uint32_t first) {
-  uint32_t padding = (0U - first) & (alignment - 1U);
+                 uint32_t alignment, uint32_t first, uint32_t origin) {
+  uint32_t padding = (0U - first - origin) & (alignment - 1U);
   if (padding > capacity - first) {
     return capacity;
   }
@@ -59,7 +59,7 @@ uint32_t na_find(const uint64_t *used, uint32_t capacity, uint32_t count,
       if (busy != 0) {
         /* Every candidate through the last occupied unit would overlap it. */
         first = (offset / 64U) * 64U + 64U - (uint32_t)__builtin_clzll(busy);
-        uint32_t padding = (0U - first) & (alignment - 1U);
+        uint32_t padding = (0U - first - origin) & (alignment - 1U);
         if (padding > capacity - first) {
           return capacity;
         }
@@ -76,7 +76,8 @@ uint32_t na_find(const uint64_t *used, uint32_t capacity, uint32_t count,
   return capacity;
 }
 
-static uint32_t take_run(na_span *span, uint32_t count, uint32_t alignment) {
+static uint32_t take_run(na_span *span, uint32_t count, uint32_t alignment,
+                         uint32_t origin) {
   if (count == 0 || count > span->capacity || alignment == 0 ||
       (alignment & (alignment - 1U)) != 0 ||
       (span->length == NULL && count != 1)) {
@@ -88,7 +89,8 @@ static uint32_t take_run(na_span *span, uint32_t count, uint32_t alignment) {
   }
   uint32_t first = span->hint * 64U + (uint32_t)__builtin_ctzll(bits);
   if (first < span->capacity) {
-    first = na_find(span->used, span->capacity, count, alignment, first);
+    first =
+        na_find(span->used, span->capacity, count, alignment, first, origin);
   }
   if (first < span->capacity) {
     mark(span, first, count, true);
@@ -99,9 +101,10 @@ static uint32_t take_run(na_span *span, uint32_t count, uint32_t alignment) {
   return first < span->capacity ? first : span->capacity;
 }
 
-uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment) {
+uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment,
+                 uint32_t origin) {
   if (count != 1 || alignment != 1 || span->capacity == 0) {
-    return take_run(span, count, alignment);
+    return take_run(span, count, alignment, origin);
   }
   uint64_t bits = free_bits(span);
   if (bits == 0) {
@@ -156,8 +159,8 @@ uint32_t na_reserve(_Atomic uint64_t *word, uint32_t count, uint32_t alignment,
   uint64_t used = atomic_load_explicit(word, memory_order_relaxed);
   while ((used | ~allowed) != UINT64_MAX) {
     uint64_t busy = used | ~allowed;
-    uint32_t bit =
-        na_find(&busy, 64, count, alignment, (uint32_t)__builtin_ctzll(~busy));
+    uint32_t bit = na_find(&busy, 64, count, alignment,
+                           (uint32_t)__builtin_ctzll(~busy), 0);
     if (bit == 64) {
       break;
     }

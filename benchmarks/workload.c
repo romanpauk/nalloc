@@ -44,7 +44,7 @@ static int populate(na_workload *work) {
     limit -= work->batch;
   }
   for (uint32_t i = 0; i < limit; i += count) {
-    if (na_take(&work->span, count, 1) != i) {
+    if (na_take(&work->span, count, 1, 0) != i) {
       return 0;
     }
   }
@@ -103,7 +103,7 @@ na_workload *na_workload_create(enum na_pattern pattern, uint32_t capacity,
 int na_workload_run(na_workload *work) {
   if (work->pattern == NA_MISS) {
     for (uint32_t i = 0; i < work->batch; ++i) {
-      if (na_take(&work->span, work->count, work->alignment) !=
+      if (na_take(&work->span, work->count, work->alignment, 0) !=
           work->span.capacity) {
         return 0;
       }
@@ -113,7 +113,7 @@ int na_workload_run(na_workload *work) {
   for (uint32_t i = 0; i < work->batch; ++i) {
     uint32_t count =
         work->pattern == NA_MIXED ? 4U * (1U + i % 3U) : work->count;
-    work->starts[i] = na_take(&work->span, count, work->alignment);
+    work->starts[i] = na_take(&work->span, count, work->alignment, 0);
     if (work->starts[i] == work->span.capacity) {
       return 0;
     }

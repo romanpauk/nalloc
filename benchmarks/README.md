@@ -298,3 +298,21 @@ a snapshot patch for the uncommitted prior stage and before/after measurements
 using the identical prior heap driver, compiled against each core. New retention
 cases use the extended driver separately, avoiding its extra branch in the
 comparison. The existing page-provider driver is unchanged.
+
+## Allocation operations
+
+`heap_bench --benchmark_filter='api/'` runs calloc, aligned allocation, and
+realloc through the explicit heap. Arguments are initial requested bytes,
+batch count, operation argument, and touch flag. The operation argument is
+alignment for aligned allocation, replacement size for realloc, and unused
+for calloc. Timing is per complete allocation/free sequence, including resize
+when present. A touch flag of one writes every requested input byte: calloc
+then returns dirty objects for the next iteration, and realloc copies initialized
+input. Fitting and moving resize cases are paired at capacity boundaries on a
+4-KiB host. Setup and teardown are outside timing; backing is retained and THP
+advice is disabled.
+
+The [API measurement](../measurements/2026-09-07-api/README.md) compares the
+preceding commit against this core using the identical earlier heap driver.
+The separate API cases use the extended driver. Source, compiled size, raw
+repetitions, and reproduction commands are recorded together.

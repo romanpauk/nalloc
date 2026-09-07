@@ -68,7 +68,7 @@ static int owner_work(na_block_work *work) {
   uint32_t made = 0;
   for (; made < work->batch; ++made) {
     na_block *block = na_owner_open(&work->owner, work->pages, work->stride,
-                                    work->pages != 1);
+                                    work->pages != 1, 1);
     if (block == NULL || na_block_take(block, work->count, 1) == NULL) {
       break;
     }
@@ -103,8 +103,8 @@ int na_block_work_run(na_block_work *work) {
     return lookup_work(work);
   }
   if (work->pattern == NA_BLOCK_CYCLE) {
-    work->block =
-        na_block_open(&work->pool, work->pages, work->stride, work->pages != 1);
+    work->block = na_block_open(&work->pool, work->pages, work->stride,
+                                work->pages != 1, 1);
     if (work->block == NULL) {
       return 0;
     }
@@ -162,7 +162,7 @@ na_block_work *na_block_work_create(enum na_block_pattern pattern,
     for (uint32_t i = 0; i < batch; ++i) {
       na_block *block =
           na_block_open(&work->pool, root_pages < 64 ? 64 : root_pages,
-                        (uint32_t)work->pool.page, false);
+                        (uint32_t)work->pool.page, false, 1);
       work->entries[i].block = block;
       if (block == NULL) {
         na_block_work_destroy(work);
@@ -171,7 +171,7 @@ na_block_work *na_block_work_create(enum na_block_pattern pattern,
       work->entries[i].pointer = na_block_take(block, 1, 1);
     }
   } else {
-    work->block = na_block_open(&work->pool, pages, stride, pages != 1);
+    work->block = na_block_open(&work->pool, pages, stride, pages != 1, 1);
     if (work->block == NULL) {
       na_block_work_destroy(work);
       return NULL;

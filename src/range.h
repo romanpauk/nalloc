@@ -14,6 +14,8 @@
  * hint starts at zero. Every word before it is full; only the owner changes it.
  * Reset hint when replacing the maps or rebuilding the span geometry.
  * The caller initializes the atomic words and verifies they are lock-free.
+ * origin is the base address in units, modulo alignment. Aligned search
+ * chooses first such that (origin + first) % alignment == 0.
  */
 typedef struct {
   uint64_t *used;
@@ -23,17 +25,19 @@ typedef struct {
   uint32_t hint;
 } na_span;
 
-uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment);
+uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment,
+                 uint32_t origin);
 void na_give(na_span *span, uint32_t first);
 void na_post(const na_span *span, uint32_t first);
 uint32_t na_collect(na_span *span);
 
 /* Shared read-only search. Caller validates nonzero count/alignment, power-of-2
  * alignment, count <= capacity, and first <= capacity. Returns capacity on
- * miss. first need not be aligned. The map is stable for the duration of this
+ * miss. first need not be aligned; origin has the same meaning as in take.
+ * The map is stable for the duration of this
  * call. */
 uint32_t na_find(const uint64_t *used, uint32_t capacity, uint32_t count,
-                 uint32_t alignment, uint32_t first);
+                 uint32_t alignment, uint32_t first, uint32_t origin);
 
 /* Acquire a run within allowed bits. Returns 64 on miss or invalid geometry.
  * Release-clear the reserved bits after their last use. */

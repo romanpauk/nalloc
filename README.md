@@ -5,7 +5,7 @@ one unit; variable allocations take a run. Metadata stays outside payload, and
 retained pages can be reused across allocation shapes.
 
 Read the [design proposal](DESIGN.md). The Linux implementation now includes
-size selection, pointer-only returns, and automatic thread exit/adoption through
+size selection, calloc/realloc, aligned allocation, pointer-only returns, and automatic thread exit/adoption through
 an internal [heap API](src/heap.h). It is **not a malloc replacement** yet.
 Metadata is guarded and activated lazily; payload and span metadata can be
 retained or explicitly trimmed. The provider supports optional THP advice.
@@ -90,6 +90,8 @@ zero faults while retyping retained small allocations into a large allocation,
 including the new guarded thread records in metadata residency.
 The [retention measurement](measurements/2026-09-07-retention/README.md) adds
 budget/refault curves and the cost of retained-page accounting.
+The [allocation API measurement](measurements/2026-09-07-api/README.md) adds
+zeroing, resizing, alignment, and their cost on the existing heap workloads.
 Size is tracked as an engineering cost, without an arbitrary ceiling.
 
 Retention is explicit and opt-in: `na_heap_retain(&heap, bytes)` configures it

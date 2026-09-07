@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <string.h>
+#include <sys/mman.h>
 
 static _Atomic int fail_key, fail_set, fail_map, mappings;
 static _Atomic bool pause_claim, entered, proceed;
@@ -192,7 +193,9 @@ TEST_F(Heap, ReuseAcrossClassesAndHeapSwitching) {
       }
       EXPECT_EQ(block->root, root);
       EXPECT_EQ(root->next, nullptr);
-      na_heap_free(&heap, first);
+      errno = ERANGE;
+      na_heap_free(&heap, first); // The other heap owns the TLS cache here.
+      EXPECT_EQ(errno, ERANGE);
       na_heap_free(&other, second);
     }
   }
@@ -466,5 +469,273 @@ TEST_F(Heap, FreeOnlyCollectionDoesNotRegister) {
   for (na_root *root = atomic_load(&heap.pool.roots); root != nullptr;
        root = root->next) {
     EXPECT_EQ(atomic_load(&root->refs), 0U);
+  }
+}
+
+TEST_F(Heap, CallocChecksOverflowAndZerosOnlyRequestedBytes) {
+  EXPECT_EQ(na_heap_calloc(&heap, SIZE_MAX, 2), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  EXPECT_EQ(na_heap_calloc(&heap, SIZE_MAX / 3U + 1U, 3), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  EXPECT_EQ(atomic_load(&mappings), 0);
+  EXPECT_EQ(pthread_getspecific(heap.key), nullptr);
+  for (size_t size : {1U, 17U, 2048U, 2049U, 8193U, 65537U, 2097152U}) {
+    auto *dirty = static_cast<unsigned char *>(na_heap_alloc(&heap, size));
+    ASSERT_NE(dirty, nullptr);
+    size_t capacity = na_heap_usable_size(&heap, dirty);
+    ASSERT_GE(capacity, size);
+    memset(dirty, 0xa7, capacity);
+    na_heap_free(&heap, dirty);
+    auto *zero = static_cast<unsigned char *>(na_heap_calloc(&heap, 1, size));
+    ASSERT_EQ(zero,
+              dirty); // Exercise retained dirty storage, including padding.
+    std::vector<unsigned char> expected(size, 0);
+    EXPECT_EQ(memcmp(zero, expected.data(), size), 0);
+    for (size_t i = size; i < capacity; ++i) {
+      EXPECT_EQ(zero[i], 0xa7);
+    }
+    na_heap_free(&heap, zero);
+  }
+  void *zero_count = na_heap_calloc(&heap, 0, SIZE_MAX);
+  void *zero_size = na_heap_calloc(&heap, SIZE_MAX, 0);
+  ASSERT_NE(zero_count, nullptr);
+  ASSERT_NE(zero_size, nullptr);
+  EXPECT_NE(zero_count, zero_size);
+  na_heap_free(&heap, zero_count);
+  na_heap_free(&heap, zero_size);
+}
+
+TEST_F(Heap, ReallocPreservesContentsAndCapacityWithoutOwnerMutation) {
+  EXPECT_EQ(na_heap_usable_size(&heap, nullptr), 0U);
+  void *zero = na_heap_realloc(&heap, nullptr, 0);
+  ASSERT_NE(zero, nullptr);
+  na_heap_free(&heap, zero);
+  for (size_t size : {17U, 2048U, 2049U, 65536U, 65537U, 2097152U}) {
+    void *pointer = na_heap_realloc(&heap, nullptr, size);
+    ASSERT_NE(pointer, nullptr);
+    size_t capacity = na_heap_usable_size(&heap, pointer);
+    std::vector<unsigned char> expected(capacity, 0x5d);
+    memcpy(pointer, expected.data(), capacity);
+    EXPECT_EQ(na_heap_realloc(&heap, pointer, 1), pointer);
+    EXPECT_EQ(na_heap_usable_size(&heap, pointer), capacity);
+    EXPECT_EQ(na_heap_realloc(&heap, pointer, capacity), pointer);
+    void *grown = na_heap_realloc(&heap, pointer, capacity + 1U);
+    ASSERT_NE(grown, nullptr);
+    EXPECT_NE(grown, pointer);
+    EXPECT_GE(na_heap_usable_size(&heap, grown), capacity + 1U);
+    EXPECT_EQ(memcmp(grown, expected.data(), capacity), 0);
+    errno = EDOM;
+    EXPECT_EQ(na_heap_realloc(&heap, grown, 0), nullptr);
+    EXPECT_EQ(errno, EDOM);
+  }
+  errno = ERANGE;
+  na_heap_free(&heap, nullptr);
+  EXPECT_EQ(errno, ERANGE);
+}
+
+TEST_F(Heap, AllocationFailuresPreserveLiveData) {
+  auto *pointer = static_cast<unsigned char *>(na_heap_alloc(&heap, 257));
+  ASSERT_NE(pointer, nullptr);
+  memset(pointer, 0x37, 257);
+  EXPECT_EQ(na_heap_realloc(&heap, pointer, SIZE_MAX), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  atomic_store(&fail_map, atomic_load(&mappings) + 1);
+  EXPECT_EQ(na_heap_realloc(&heap, pointer, 4U * 1024U * 1024U), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  std::vector<unsigned char> expected(257, 0x37);
+  EXPECT_EQ(memcmp(pointer, expected.data(), 257), 0);
+  atomic_store(&fail_map, atomic_load(&mappings) + 1);
+  EXPECT_EQ(na_heap_calloc(&heap, 4U * 1024U, 1024), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  atomic_store(&fail_map, atomic_load(&mappings) + 1);
+  EXPECT_EQ(
+      na_heap_aligned_alloc(&heap, 4U * 1024U * 1024U, 4U * 1024U * 1024U),
+      nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  atomic_store(&fail_map, 0);
+  void *replacement = na_heap_realloc(&heap, pointer, 8193);
+  ASSERT_NE(replacement, nullptr);
+  EXPECT_EQ(memcmp(replacement, expected.data(), 257), 0);
+  na_heap_free(&heap, replacement);
+  ASSERT_TRUE(na_heap_detach(&heap));
+  atomic_store(&fail_set, EAGAIN);
+  EXPECT_EQ(na_heap_alloc(&heap, 16), nullptr);
+  EXPECT_EQ(errno, ENOMEM); // Allocation API normalizes resource failures.
+}
+
+TEST_F(Heap, AlignmentValidationIsLazy) {
+  for (size_t alignment : {0U, 3U, 24U, 4095U}) {
+    EXPECT_EQ(na_heap_aligned_alloc(&heap, alignment, 0), nullptr);
+    EXPECT_EQ(errno, EINVAL);
+  }
+  EXPECT_EQ(na_heap_aligned_alloc(&heap, (size_t)1U << 63U, 16), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  EXPECT_EQ(na_heap_aligned_alloc(&heap, 64, SIZE_MAX), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  EXPECT_EQ(atomic_load(&mappings), 0);
+  EXPECT_EQ(pthread_getspecific(heap.key), nullptr);
+}
+
+TEST_F(Heap, AlignedObjectsAcrossClassesAndPageGeometries) {
+  const size_t sizes[] = {0, 1, 17, 129, 1025, 2048, 2049, 4097, 65536, 65537};
+  for (size_t page = heap.pool.page; page <= 65536; page *= 2) {
+    na_heap other;
+    ASSERT_TRUE(na_heap_init(&other, false));
+    other.pool.page = page;
+    std::vector<void *> pointers;
+    std::vector<size_t> lengths;
+    for (size_t alignment = 1; alignment <= 4U * 1024U * 1024U;
+         alignment *= 2) {
+      for (size_t size : sizes) {
+        // Keep peers live: alignment must hold beyond a freshly opened span.
+        for (unsigned peer = 0; peer < 3; ++peer) {
+          void *pointer = na_heap_aligned_alloc(&other, alignment, size);
+          ASSERT_NE(pointer, nullptr)
+              << page << ':' << alignment << ':' << size;
+          EXPECT_EQ((uintptr_t)pointer % alignment, 0U);
+          EXPECT_EQ((uintptr_t)pointer % 16U, 0U);
+          EXPECT_GE(na_heap_usable_size(&other, pointer),
+                    size == 0 ? 1U : size);
+          memset(pointer, 0x65, size == 0 ? 1U : size);
+          pointers.push_back(pointer);
+          lengths.push_back(size == 0 ? 1U : size);
+        }
+      }
+    }
+    for (size_t i = 0; i < pointers.size(); ++i) {
+      std::vector<unsigned char> expected(lengths[i], 0x65);
+      EXPECT_EQ(memcmp(pointers[i], expected.data(), lengths[i]), 0);
+      na_heap_free(&other, pointers[i]);
+    }
+    EXPECT_TRUE(na_heap_detach(&other));
+    EXPECT_TRUE(na_heap_destroy(&other));
+  }
+}
+
+TEST_F(Heap, AlignedGapsRemainAvailableToOrdinaryRequests) {
+  void *prefix =
+      na_heap_alloc(&heap, 16); // Shift the following span by one page.
+  void *large = na_heap_alloc(&heap, 131073);
+  ASSERT_NE(prefix, nullptr);
+  ASSERT_NE(large, nullptr);
+  na_block *block = na_block_find(&heap.pool, large);
+  ASSERT_NE((uintptr_t)block->data % (2U * heap.pool.page), 0U);
+  na_heap_free(&heap, large);
+  void *aligned = na_heap_aligned_alloc(&heap, 2U * heap.pool.page, 1);
+  ASSERT_NE(aligned, nullptr);
+  EXPECT_EQ(na_block_find(&heap.pool, aligned), block);
+  EXPECT_EQ(aligned, block->data + heap.pool.page);
+  void *ordinary = na_heap_alloc(&heap, 65537);
+  ASSERT_NE(ordinary, nullptr);
+  EXPECT_EQ(na_block_find(&heap.pool, ordinary), block);
+  EXPECT_EQ(ordinary, block->data + 2U * heap.pool.page);
+  na_heap_free(&heap, ordinary);
+  na_heap_free(&heap, aligned);
+  na_heap_free(&heap, prefix);
+  na_heap_collect(&heap);
+  EXPECT_EQ(atomic_load(&heap.pool.roots)->next, nullptr);
+}
+
+TEST_F(Heap, AllocationAndCapacityQueriesLeavePayloadCold) {
+  void *aligned = na_heap_aligned_alloc(&heap, 4U * 1024U * 1024U, 17);
+  ASSERT_NE(aligned, nullptr);
+  EXPECT_EQ(
+      na_heap_realloc(&heap, aligned, na_heap_usable_size(&heap, aligned)),
+      aligned);
+  void *empty = na_heap_calloc(&heap, 0, SIZE_MAX);
+  ASSERT_NE(empty, nullptr);
+  na_root *root = atomic_load(&heap.pool.roots);
+  ASSERT_EQ(root->next, nullptr);
+  std::vector<unsigned char> resident(root->capacity);
+  ASSERT_EQ(mincore(root->data, root->capacity * root->page, resident.data()),
+            0);
+  for (unsigned char page : resident) {
+    EXPECT_EQ(page & 1U, 0U);
+  }
+  void *zero = na_heap_calloc(&heap, 1, 1);
+  ASSERT_NE(zero, nullptr);
+  ASSERT_EQ(mincore(root->data, root->capacity * root->page, resident.data()),
+            0);
+  size_t touched = 0;
+  for (unsigned char page : resident) {
+    touched += page & 1U;
+  }
+  EXPECT_EQ(touched, 1U);
+  na_heap_free(&heap, zero);
+  na_heap_free(&heap, empty);
+  na_heap_free(&heap, aligned);
+}
+
+TEST_F(Heap, LargeAllocationDoesNotFaultUnusedLengthPages) {
+  void *pointer = na_heap_alloc(&heap, 8192U * heap.pool.page);
+  ASSERT_NE(pointer, nullptr);
+  na_block *block = na_block_find(&heap.pool, pointer);
+  size_t words = (block->span.capacity + 63U) / 64U;
+  uintptr_t end =
+      std::max((uintptr_t)(block->span.length + block->span.capacity),
+               (uintptr_t)(block->span.returned + words));
+  size_t bytes = na_round(end - (uintptr_t)block, heap.pool.page);
+  std::vector<unsigned char> resident(bytes / heap.pool.page);
+  ASSERT_EQ(mincore(block, bytes, resident.data()), 0);
+  size_t touched = 0;
+  for (unsigned char page : resident) {
+    touched += page & 1U;
+  }
+  EXPECT_EQ(touched, 1U); // Two 1-KiB bitmaps and one length fit a native page.
+  na_heap_free(&heap, pointer);
+}
+
+typedef struct {
+  na_heap *heap;
+  void *items[32];
+  _Atomic bool done;
+} resize_handoff;
+
+static void resize_remote(void *argument) {
+  auto *work = static_cast<resize_handoff *>(argument);
+  EXPECT_EQ(pthread_getspecific(work->heap->key), nullptr);
+  for (void *&pointer : work->items) {
+    size_t capacity = na_heap_usable_size(work->heap, pointer);
+    EXPECT_EQ(na_heap_realloc(work->heap, pointer, capacity), pointer);
+    EXPECT_EQ(pthread_getspecific(work->heap->key), nullptr);
+  }
+  for (void *&pointer : work->items) {
+    size_t capacity = na_heap_usable_size(work->heap, pointer);
+    void *grown = na_heap_realloc(work->heap, pointer, capacity + 17U);
+    EXPECT_NE(grown, nullptr);
+    if (grown != nullptr) {
+      std::vector<unsigned char> expected(capacity, 0x29);
+      EXPECT_EQ(memcmp(grown, expected.data(), capacity), 0);
+      pointer = grown;
+    }
+  }
+  atomic_store(&work->done, true);
+}
+
+TEST_F(Heap, CrossThreadReallocWhileOwnerAllocatesAndCollects) {
+  resize_handoff work{};
+  work.heap = &heap;
+  size_t size = 17;
+  for (void *&pointer : work.items) {
+    pointer = na_heap_aligned_alloc(&heap, 64, size);
+    ASSERT_NE(pointer, nullptr);
+    memset(pointer, 0x29, na_heap_usable_size(&heap, pointer));
+    size = size == 17 ? 2177 : size == 2177 ? 65537 : 17;
+  }
+  pthread_t thread;
+  ASSERT_EQ(pthread_create(&thread, nullptr, run_thread<resize_remote>, &work),
+            0);
+  while (!atomic_load(&work.done)) {
+    void *pointer = na_heap_calloc(&heap, 1, 2177);
+    EXPECT_NE(pointer, nullptr);
+    na_heap_free(&heap, pointer);
+    na_heap_collect(&heap);
+  }
+  EXPECT_EQ(pthread_join(thread, nullptr), 0);
+  for (void *pointer : work.items) {
+    EXPECT_EQ(static_cast<unsigned char *>(pointer)[0], 0x29);
+    errno = ERANGE;
+    na_heap_free(&heap, pointer);
+    EXPECT_EQ(errno, ERANGE);
   }
 }

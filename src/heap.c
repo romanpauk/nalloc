@@ -3,6 +3,7 @@
 #include "vm.h"
 
 #include <errno.h>
+#include <string.h>
 
 typedef struct {
   _Alignas(64) na_owner owner;
@@ -48,9 +49,13 @@ bool na_heap_init(na_heap *heap, bool huge) {
 }
 
 static na_local *current(na_heap *heap) {
-  return cache.heap == heap && cache.local != NULL
-             ? cache.local
-             : pthread_getspecific(heap->key);
+  if (cache.heap == heap && cache.local != NULL) {
+    return cache.local;
+  }
+  int saved = errno;
+  na_local *local = pthread_getspecific(heap->key);
+  errno = saved;
+  return local;
 }
 
 static na_local *enter(na_heap *heap) {
@@ -104,13 +109,14 @@ static uint32_t block_class(const na_block *block) {
 
 /* Visit one owned span. Close only after invalidating its private hint, and
  * never keep a cursor inside recycled metadata. No other owner can see it. */
-static void *inspect(na_local *local, uint32_t key, uint32_t count) {
+static void *inspect(na_local *local, uint32_t key, uint32_t count,
+                     uint32_t alignment) {
   na_block *block = *local->scan;
   na_block *next = block->next;
   uint32_t kind = block_class(block);
   (void)na_block_collect(block);
   void *pointer =
-      kind == key && key < 26 ? na_block_take(block, count, 1) : NULL;
+      kind == key && key < 26 ? na_block_take(block, count, alignment) : NULL;
   if (pointer != NULL) {
     local->hot[key] = block;
   }
@@ -127,7 +133,7 @@ static void *inspect(na_local *local, uint32_t key, uint32_t count) {
 }
 
 static void *refill(na_local *local, uint32_t key, uint32_t pages,
-                    uint32_t stride, uint32_t count) {
+                    uint32_t stride, uint32_t count, uint32_t alignment) {
   na_block *block = local->hot[key];
   void *pointer = NULL;
   uint32_t budget = pages;
@@ -136,14 +142,14 @@ static void *refill(na_local *local, uint32_t key, uint32_t pages,
     budget = UINT32_MAX;
   }
   while (pointer == NULL && budget-- != 0 && *local->scan != NULL) {
-    pointer = inspect(local, key, count);
+    pointer = inspect(local, key, count, alignment);
   }
   if (pointer != NULL) {
     return pointer;
   }
   while (pointer == NULL && (block = na_owner_adopt(&local->owner)) != NULL) {
     if (block_class(block) == key) {
-      pointer = na_block_take(block, count, 1);
+      pointer = na_block_take(block, count, alignment);
     }
     if (block->live == 0) {
       local->owner.blocks = block->next;
@@ -151,8 +157,10 @@ static void *refill(na_local *local, uint32_t key, uint32_t pages,
     }
   }
   if (pointer == NULL) {
-    block = na_owner_open(&local->owner, pages, stride, key >= 24);
-    pointer = block == NULL ? NULL : na_block_take(block, count, 1);
+    size_t align = (size_t)alignment * stride / local->owner.pool->page;
+    block = na_owner_open(&local->owner, pages, stride, key >= 24,
+                          align == 0 ? 1 : (uint32_t)align);
+    pointer = block == NULL ? NULL : na_block_take(block, count, alignment);
   }
   if (pointer != NULL && block != NULL) {
     local->hot[key] = block;
@@ -169,23 +177,23 @@ static uint32_t class_stride(uint32_t key, size_t page) {
                      : (uint32_t)page;
 }
 
-void *na_heap_alloc(na_heap *heap, size_t size) {
-  size = size == 0 ? 1 : size;
+static void *allocate(na_heap *heap, size_t size, uint32_t key,
+                      size_t alignment) {
   size_t page = heap->pool.page;
-  size_t pages = size <= 2048    ? 1
-                 : size <= 65536 ? 65536U / page
-                                 : (size - 1U) / page + 1U;
+  size_t pages = key < 24    ? 1
+                 : key == 24 ? 65536U / page
+                             : (size - 1U) / page + 1U;
   if (pages > UINT32_MAX - 63U) {
     errno = ENOMEM;
     return NULL;
   }
-  uint32_t key = size <= 2048    ? small_class((uint32_t)size)
-                 : size <= 65536 ? 24U
-                                 : 25U;
   uint32_t stride = class_stride(key, page);
   uint32_t count = key < 24 ? 1 : (uint32_t)((size - 1U) / stride + 1U);
+  uint32_t units =
+      key < 24 || alignment <= stride ? 1 : (uint32_t)(alignment / stride);
   na_local *local = current(heap);
   if (local == NULL && (local = enter(heap)) == NULL) {
+    errno = ENOMEM;
     return NULL;
   }
   cache.heap = heap;
@@ -194,19 +202,98 @@ void *na_heap_alloc(na_heap *heap, size_t size) {
     local->scan = &local->owner.blocks;
   }
   if (++local->epoch % 256U == 0 && *local->scan != NULL) {
-    (void)inspect(local, 26, 0);
+    (void)inspect(local, 26, 0, 1);
   }
   na_block *block = local->hot[key];
-  void *pointer = block == NULL ? NULL : na_block_take(block, count, 1);
+  void *pointer = block == NULL ? NULL : na_block_take(block, count, units);
   if (pointer == NULL && block != NULL) {
     (void)na_block_collect(block);
-    pointer = na_block_take(block, count, 1);
+    pointer = na_block_take(block, count, units);
   }
-  return pointer != NULL ? pointer
-                         : refill(local, key, (uint32_t)pages, stride, count);
+  if (pointer == NULL) {
+    pointer = refill(local, key, (uint32_t)pages, stride, count, units);
+  }
+  if (pointer == NULL) {
+    errno = ENOMEM;
+  }
+  return pointer;
+}
+
+void *na_heap_alloc(na_heap *heap, size_t size) {
+  size = size == 0 ? 1 : size;
+  uint32_t key = size <= 2048    ? small_class((uint32_t)size)
+                 : size <= 65536 ? 24U
+                                 : 25U;
+  return allocate(heap, size, key, 1);
+}
+
+void *na_heap_aligned_alloc(na_heap *heap, size_t alignment, size_t size) {
+  if (alignment == 0 || (alignment & (alignment - 1U)) != 0) {
+    errno = EINVAL;
+    return NULL;
+  }
+  if (alignment / heap->pool.page > UINT32_MAX) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  if (alignment <= 16) {
+    return na_heap_alloc(heap, size);
+  }
+  size = size == 0 ? 1 : size;
+  if (size <= 2048 && alignment <= 2048) {
+    return na_heap_alloc(heap, na_round(size, alignment));
+  }
+  return allocate(heap, size,
+                  size > 65536 || alignment > heap->pool.page ? 25U : 24U,
+                  alignment);
+}
+
+void *na_heap_calloc(na_heap *heap, size_t count, size_t size) {
+  size_t bytes;
+  if (__builtin_mul_overflow(count, size, &bytes)) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  void *pointer = na_heap_alloc(heap, bytes);
+  if (pointer != NULL) {
+    memset(pointer, 0, bytes);
+  }
+  return pointer;
+}
+
+size_t na_heap_usable_size(const na_heap *heap, const void *pointer) {
+  if (pointer == NULL) {
+    return 0;
+  }
+  na_block *block = na_block_find(&heap->pool, pointer);
+  size_t first =
+      (size_t)((const unsigned char *)pointer - block->data) / block->stride;
+  return (size_t)block->stride *
+         (block->span.length == NULL ? 1U : block->span.length[first]);
+}
+
+void *na_heap_realloc(na_heap *heap, void *pointer, size_t size) {
+  if (pointer == NULL) {
+    return na_heap_alloc(heap, size);
+  }
+  if (size == 0) {
+    na_heap_free(heap, pointer);
+    return NULL;
+  }
+  size_t capacity = na_heap_usable_size(heap, pointer);
+  if (size <= capacity) {
+    return pointer;
+  }
+  void *replacement = na_heap_alloc(heap, size);
+  if (replacement != NULL) {
+    memcpy(replacement, pointer, capacity);
+    na_heap_free(heap, pointer);
+  }
+  return replacement;
 }
 
 void na_heap_free(na_heap *heap, void *pointer) {
+  /* Only current's libc lookup can change errno, and it preserves it. */
   if (pointer != NULL) {
     na_block *block = na_block_find(&heap->pool, pointer);
     na_local *local = current(heap);
@@ -231,7 +318,7 @@ void na_heap_collect(na_heap *heap) {
   } else {
     local->scan = &owner->blocks;
     while (*local->scan != NULL) {
-      (void)inspect(local, 26, 0);
+      (void)inspect(local, 26, 0, 1);
     }
   }
 }

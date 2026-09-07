@@ -35,6 +35,45 @@ BENCHMARK_CAPTURE(heap, local, NA_HEAP_LOCAL)
     ->Args({16, 64, 1})
     ->Args({2176, 16, 1})
     ->Args({65537, 16, 1});
+
+static void api(benchmark::State &state, na_heap_operation operation) {
+  auto batch = static_cast<uint32_t>(state.range(1));
+  na_heap_work *work =
+      na_heap_work_create(NA_HEAP_LOCAL, static_cast<size_t>(state.range(0)),
+                          batch, static_cast<int>(state.range(3)));
+  if (work == nullptr) {
+    state.SkipWithError("heap fixture setup failed");
+    return;
+  }
+  while (state.KeepRunningBatch(batch)) {
+    if (!na_heap_work_api(work, operation,
+                          static_cast<size_t>(state.range(2)))) {
+      state.SkipWithError("heap API workload failed");
+      break;
+    }
+  }
+  state.SetItemsProcessed(state.iterations());
+  state.counters["roots"] = na_heap_work_roots(work);
+  na_heap_work_destroy(work);
+}
+
+BENCHMARK_CAPTURE(api, calloc, NA_HEAP_CALLOC)
+    ->Args({16, 64, 0, 1})
+    ->Args({2176, 16, 0, 1})
+    ->Args({65537, 16, 0, 1})
+    ->Args({2097152, 1, 0, 1});
+BENCHMARK_CAPTURE(api, aligned, NA_HEAP_ALIGNED)
+    ->Args({17, 64, 64, 0})
+    ->Args({2177, 16, 4096, 0})
+    ->Args({17, 64, 8192, 0})
+    ->Args({17, 16, 4194304, 0});
+BENCHMARK_CAPTURE(api, realloc, NA_HEAP_REALLOC)
+    ->Args({17, 64, 31, 1})
+    ->Args({17, 64, 33, 1})
+    ->Args({2177, 16, 2304, 1})
+    ->Args({2177, 16, 2305, 1})
+    ->Args({65537, 16, 69632, 1})
+    ->Args({65537, 16, 69633, 1});
 BENCHMARK_CAPTURE(heap, refill, NA_HEAP_LOCAL)
     ->Args({2048, 64, 0})
     ->Args({2048, 512, 0})

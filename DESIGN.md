@@ -52,7 +52,9 @@ walk, free-list construction, full-arena memset, or prefaulting. Initialization
 of the few control words that make publication safe is necessary. Zero work at
 first allocation is not possible; zero speculative payload work is.
 
-`take(n, alignment)` finds an aligned free run and marks it occupied. `give(i)`
+`take(n, alignment, origin)` finds an aligned free run and marks it occupied.
+The origin is the span address in units, modulo alignment; a candidate must
+satisfy `(origin + first) % alignment == 0`. `give(i)`
 clears either one bit or the run described by `length[i]`. Adjacent free runs
 coalesce implicitly because there are no free-block headers to merge. Fixed
 allocation specializes `n=1`; it need not write a length. Use the same mask and
@@ -249,13 +251,18 @@ All metadata and payload mappings use the same [guarded VM helper](src/vm.c).
 
 [Span activation](src/block.c) claims a payload run, then places its 64-byte
 descriptor at the start of the corresponding combined metadata slices. It
-clears only actual local and remote bitmap words, places those arrays on
-separate cache lines, and reserves an optional length table without clearing
-it. Geometry must fit the owned slices. This supports a one-page fixed span
+clears only actual local and remote bitmap words, keeping the maps adjacent
+on separate cache-line boundaries. A short length table fits in the local bitmap's
+padding; larger tables follow both maps. This keeps sparse large allocations
+from faulting at opposite ends of an untouched length reservation. Length
+entries are reserved without clearing them.
+Geometry must fit the owned slices. This supports a one-page fixed span
 with 16-byte stride and a 16-page variable span with 128-byte stride. It also
-supports page-stride spans for large runs through the same code. Alignment
-arguments here are in units; the heap selects sizes and guarantees 16-byte
-alignment. Arbitrary public byte alignment remains future work. The owner release-publishes routes after initializing geometry.
+supports page-stride spans through the same code, including a one-page variable
+span using 136 bytes within its 192-byte slice. Open alignment is in native
+pages. Take alignment is in units: fixed indices are relative to the span,
+while variable strides must be powers of two and use the actual address origin.
+The owner release-publishes routes after initializing geometry.
 
 A remote return takes only the pool and a valid allocation-start pointer. Its
 live allocation keeps the page run occupied while lookup acquire-loads the
@@ -292,11 +299,46 @@ objects use variable page units. Local take/give retain their cached data base.
 
 ## Size selection and thread records
 
-The internal [heap API](src/heap.h) provides `na_heap_alloc(heap, size)` and
-`na_heap_free(heap, pointer)`. Zero requests receive a minimum slot; unrepresentable
-page counts fail with ENOMEM before registration. The caller initializes a stable heap
-handle before use. This is not yet the malloc ABI: calloc, realloc, explicit
-alignment, errno preservation, interposition, and fork handling are unfinished.
+The internal [heap API](src/heap.h) provides allocation, calloc, realloc,
+aligned allocation, usable capacity, and pointer-only free. Zero allocation
+requests receive a minimum slot; unrepresentable page counts fail with ENOMEM
+before registration. The caller initializes a stable heap handle before use.
+Process-wide initialization, malloc interposition, reentrancy, and fork handling
+remain unfinished.
+
+`na_heap_calloc` checks multiplication overflow before registration and zeros
+exactly the requested bytes, including when backing is retained and dirty.
+It currently zeros fresh storage too: the warm bitmap tracks potential backing,
+not a proof that a particular object is zero. No extra per-object state is added.
+
+`na_heap_usable_size` reads the fixed stride or the length at the variable
+allocation's start. A live pointer protects that entry, so queries require no
+owner registration or mutation. `na_heap_realloc` keeps the pointer whenever
+the new size fits that capacity. Otherwise it allocates, copies the old usable
+capacity, and frees only after success. This also works on another thread's
+live allocation; ordinary return/adoption handles ownership. Copying capacity
+may read padding beyond the old requested size, but never a neighboring object.
+Shrinking retains capacity and its backing; adjacent-unit growth and shrink
+release are not implemented. Moving an aligned object guarantees 16-byte
+alignment, so callers needing stronger alignment must request it again.
+
+The explicit zero-size policy follows Linux malloc behavior: realloc(NULL, 0)
+allocates a minimum slot, while realloc(live, 0) frees and returns NULL without
+changing errno. Allocation resource failures report ENOMEM; free preserves
+errno. These are documented choices for this API, not a claim that zero-size
+realloc is portable across C editions. See [Linux malloc semantics](https://man7.org/linux/man-pages/man3/malloc.3.html).
+
+`na_heap_aligned_alloc` accepts any size and a nonzero power-of-two byte
+alignment, returning EINVAL for invalid alignment, consistent with the
+[Linux aligned-allocation interface](https://man7.org/linux/man-pages/man3/aligned_alloc.3.html).
+Small requests aligned through 2,048 bytes round to an existing fixed class
+whose stride is a multiple of alignment. Larger alignment within a native page
+uses medium variable spans; alignment beyond a page uses page-stride spans.
+The common range search adjusts for each span's address, so an aligned request
+can reuse existing gaps without a payload header or an overallocated object.
+New spans pass page alignment directly to the existing provider. Alignment
+beyond UINT32_MAX native pages fails with ENOMEM; representation checks precede
+registration. Ordinary requests and all returns share the same paths.
 
 The [heap](src/heap.c) adds only a 16-byte TLS cache: heap and current record
 pointers. Active state is separate guarded metadata. Each 256-byte record holds
@@ -503,8 +545,9 @@ allocation keeps metadata at 12 KiB instead of reactivating all 104 KiB.
 
 Next implementation gates, in order:
 
-1. Complete the public allocation ABI: checked calloc overflow, realloc preservation and copying,
-   aligned allocation, errno/zero-size semantics; only then interposition.
+1. Finish process-wide startup, reentrancy, thread-lifecycle/fork behavior, and
+   ABI adapters (including POSIX aligned-allocation error conventions); only
+   then malloc interposition. The explicit heap operations are implemented.
 2. Verified bindings for glibc, jemalloc, mimalloc, Google TCMalloc and separately
    gperftools; pinned versions/configurations and fresh-process repetitions.
 3. Equal-work cold/warm, touched/untouched, phase-change, mixed-lifetime,

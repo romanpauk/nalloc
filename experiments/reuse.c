@@ -49,7 +49,7 @@ static unsigned resident(void *data, size_t bytes) {
 static void variable(na_span *span, unsigned char *data, size_t page) {
   span->capacity = PAGES;
   for (uint32_t i = 0; i < PAGES; i += 4) {
-    require(na_take(span, 4, 1) == i, "variable allocation");
+    require(na_take(span, 4, 1, 0) == i, "variable allocation");
     for (uint32_t j = i; j < i + 4; ++j) {
       data[(size_t)j * page] = 1;
     }
@@ -64,7 +64,7 @@ static void fixed(na_span *span, unsigned char *data, size_t bytes, int touch) {
   uint32_t *length = span->length;
   span->length = NULL;
   for (uint32_t i = 0; i < span->capacity; ++i) {
-    require(na_take(span, 1, 1) == i, "fixed allocation");
+    require(na_take(span, 1, 1, 0) == i, "fixed allocation");
     if (touch) {
       data[(size_t)i * STRIDE] = 2;
     }
