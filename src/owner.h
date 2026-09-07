@@ -4,10 +4,10 @@
 
 /* One thread at a time owns this record, initialized as { .pool = &pool }.
  * Open/adopt attach spans; only collect/exit may close or detach them.
- * Open/collect invalidate empty span handles. Live allocations protect theirs.
+ * Collect invalidates empty span handles. Live allocations protect theirs.
  * Call exit before the record's lifetime ends, including thread cleanup.
  * Exit closes empty spans and abandons live ones without retaining this record.
- * No TLS registration, automatic destructor, or size selection is provided. */
+ * This low-level record does not register TLS or select sizes. */
 typedef struct {
   na_pool *pool;
   na_block *blocks;

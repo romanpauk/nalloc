@@ -14,21 +14,21 @@ int main(int argc, char **argv) {
   printf("page_bytes=%zu slot_bytes=%zu huge_advice=%u\n", pool.page,
          na_slot_size(pool.page), (unsigned)pool.huge);
   puts("stage,minor_faults,payload_resident_pages,metadata_resident_pages,"
-       "payload_rss_kib,anon_huge_kib");
+       "payload_rss_kib,anon_huge_kib,retained_free_pages");
   long before = faults();
   blocks[0] = na_block_open(&pool, 1, 16, false);
   require(blocks[0] != NULL);
   na_root *root = blocks[0]->root;
   uint32_t pages = root->capacity;
   require(pages <= 512);
-  report("first_span_untouched", before, &pool, root);
+  report("first_span_untouched", before, &pool, root, 0);
 
   before = faults();
   for (uint32_t i = 1; i < pages; ++i) {
     blocks[i] = na_block_open(&pool, 1, 16, false);
     require(blocks[i] != NULL && blocks[i]->root == root);
   }
-  report("all_fixed_metadata", before, &pool, root);
+  report("all_fixed_metadata", before, &pool, root, 0);
   require(resident(root->data, pages * pool.page, pool.page) == 0);
 
   before = faults();
@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
             na_block_find(&pool, objects[i]) == blocks[i]);
     *(unsigned char *)objects[i] = 73;
   }
-  report("fixed_payload_touch", before, &pool, root);
+  report("fixed_payload_touch", before, &pool, root, 0);
   na_block *survivor = blocks[17];
   void *survivor_pointer = objects[17];
 
@@ -63,11 +63,11 @@ int main(int argc, char **argv) {
     require(na_block_close(blocks[i]));
   }
   require(*(unsigned char *)survivor_pointer == 73);
-  report("variable_reuse_with_survivor", before, &pool, root);
+  report("variable_reuse_with_survivor", before, &pool, root, 0);
 
   before = faults();
   require(na_pages_trim(&pool) == pages - 1U);
-  report("trim_with_survivor", before, &pool, root);
+  report("trim_with_survivor", before, &pool, root, 0);
   require(*(unsigned char *)survivor_pointer == 73);
   if (!pool.huge) {
     require(resident(root->data, pages * pool.page, pool.page) == 1);
@@ -85,7 +85,7 @@ int main(int argc, char **argv) {
     na_block_post(&pool, objects[i]);
     require(na_block_close(blocks[i]));
   }
-  report("fixed_refault_after_trim", before, &pool, root);
+  report("fixed_refault_after_trim", before, &pool, root, 0);
   require(*(unsigned char *)survivor_pointer == 73);
   na_block_post(&pool, survivor_pointer);
   require(na_block_close(survivor));

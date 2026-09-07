@@ -7,6 +7,7 @@
 extern "C" {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc99-extensions"
+#include "heap.h"
 #include "index.h"
 #include "owner.h"
 #include "vm.h"

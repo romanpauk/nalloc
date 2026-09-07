@@ -28,8 +28,8 @@ extern "C" void *__real_mmap(void *, size_t, int, int, int, off_t);
 extern "C" int __real_mprotect(void *, size_t, int);
 extern "C" int __real_munmap(void *, size_t);
 extern "C" int __real_madvise(void *, size_t, int);
-extern "C" uint32_t __real_na_find(const uint64_t *, uint32_t, uint32_t,
-                                   uint32_t, uint32_t);
+extern "C" uint32_t __real_na_reserve(_Atomic uint64_t *, uint32_t, uint32_t,
+                                      uint64_t);
 
 static bool fail(int operation) {
   if (atomic_load(&mode) == operation &&
@@ -83,21 +83,23 @@ extern "C" int __wrap_madvise(void *address, size_t bytes, int advice) {
   return fail(ADVISE) ? -1 : __real_madvise(address, bytes, advice);
 }
 
-extern "C" uint32_t __wrap_na_find(const uint64_t *used, uint32_t capacity,
-                                   uint32_t count, uint32_t alignment,
-                                   uint32_t first) {
+extern "C" uint32_t __wrap_na_reserve(_Atomic uint64_t *word, uint32_t count,
+                                      uint32_t alignment, uint64_t allowed) {
   pause_at(FIND_PAUSE);
-  return __real_na_find(used, capacity, count, alignment, first);
+  return __real_na_reserve(word, count, alignment, allowed);
 }
 
 static void empty(const na_pool *pool) {
+  size_t warm = 0;
   for (na_root *root = atomic_load(&pool->roots); root != nullptr;
        root = root->next) {
     EXPECT_EQ(atomic_load(&root->refs), 0);
     for (uint32_t word = 0; word < root->capacity / 64U; ++word) {
       EXPECT_EQ(atomic_load(&root->used[word]), 0);
+      warm += (size_t)__builtin_popcountll(atomic_load(&na_warm(root)[word]));
     }
   }
+  EXPECT_EQ(atomic_load(&pool->retained), warm);
 }
 
 class Pages : public testing::Test {
@@ -408,9 +410,11 @@ static void trim_work(void *argument) {
   return;
 }
 
-TEST_F(Pages, ConcurrentTrim) {
+static void concurrent(size_t budget_pages) {
   na_pool pool;
   ASSERT_TRUE(na_pages_init(&pool, false));
+  na_pages_retain(&pool, budget_pages == SIZE_MAX ? SIZE_MAX
+                                                  : budget_pages * pool.page);
   pthread_t workers[4], trimmer;
   EXPECT_EQ(pthread_create(&trimmer, nullptr, run_thread<trim_work>, &pool), 0);
   for (unsigned i = 0; i < 4; ++i) {
@@ -429,3 +433,149 @@ TEST_F(Pages, ConcurrentTrim) {
 
 TEST_F(Pages, NativeGeometry) { geometry(false); }
 TEST_F(Pages, HugeGeometry) { geometry(true); }
+
+TEST_F(Pages, ConcurrentTrim) { concurrent(SIZE_MAX); }
+TEST_F(Pages, ConcurrentBudget) { concurrent(17); }
+
+TEST_F(Pages, RetentionBudgetAndWarmPreference) {
+  na_pool pool;
+  ASSERT_TRUE(na_pages_init(&pool, false));
+  na_pages_retain(&pool, 8U * pool.page + pool.page - 1U);
+  EXPECT_EQ(pool.retain_limit, 8U);
+  EXPECT_EQ(atomic_load(&pool.roots), nullptr);
+  na_pages whole = na_pages_take(&pool, 512, 1);
+  ASSERT_NE(whole.root, nullptr);
+  paint(whole, 53, false);
+  na_pages newest = na_pages_take(&pool, 1, 1);
+  ASSERT_NE(newest.root, nullptr);
+  ASSERT_NE(newest.root, whole.root);
+  na_pages_give(whole);
+  EXPECT_EQ(atomic_load(&pool.retained), 8U);
+  // Prefer warm pages in the older root over virgin holes in the newest root.
+  na_pages reused = na_pages_take(&pool, 8, 8);
+  ASSERT_EQ(reused.root, whole.root);
+  EXPECT_EQ(reused.first, whole.first);
+  paint(reused, 53, true);
+  EXPECT_EQ(atomic_load(&pool.retained), 0U);
+  na_pages_give(reused);
+  na_pages_give(newest);
+  empty(&pool);
+  EXPECT_EQ(atomic_load(&pool.retained), 8U);
+  na_pages_retain(&pool, 0);
+  EXPECT_EQ(atomic_load(&pool.retained), 0U);
+  atomic_store(&mode, ADVISE);
+  atomic_store(&calls, 0);
+  na_pages_retain(&pool, 0);
+  EXPECT_EQ(atomic_load(&calls),
+            0U); // Already discarded pages need no new advice.
+  atomic_store(&mode, NORMAL);
+  ASSERT_TRUE(na_pages_destroy(&pool));
+  EXPECT_EQ(atomic_load(&pool.retained), 0U);
+}
+
+TEST_F(Pages, PartialRetentionAndLargeClaims) {
+  na_pool pool;
+  ASSERT_TRUE(na_pages_init(&pool, false));
+  na_pages_retain(&pool, 65U * pool.page);
+  na_pages run = na_pages_take(&pool, 129, 1);
+  ASSERT_NE(run.root, nullptr);
+  paint(run, 93, false);
+  na_root *root = run.root;
+  na_pages_give(run);
+  EXPECT_EQ(atomic_load(&pool.retained), 65U);
+  run = na_pages_take(&pool, 65, 1);
+  ASSERT_EQ(run.root, root);
+  paint(run, 93, true);
+  EXPECT_EQ(atomic_load(&pool.retained), 0U);
+  na_pages_give(run);
+  run = na_pages_take(&pool, 129,
+                      1); // Partially warm run uses the fallback pass.
+  ASSERT_EQ(run.root, root);
+  EXPECT_EQ(atomic_load(&pool.retained), 0U);
+  EXPECT_EQ(static_cast<unsigned char *>(na_pages_data(run))[65U * pool.page],
+            0);
+  na_pages_give(run);
+  na_pages_retain(&pool, SIZE_MAX);
+  EXPECT_EQ(atomic_load(&pool.retained), 65U);
+  empty(&pool);
+  EXPECT_TRUE(na_pages_destroy(&pool));
+}
+
+TEST_F(Pages, RetentionAdviceFailureCanBeRetried) {
+  na_pool pool;
+  ASSERT_TRUE(na_pages_init(&pool, false));
+  na_pages_retain(&pool, 0);
+  na_pages run = na_pages_take(&pool, 128, 1);
+  ASSERT_NE(run.root, nullptr);
+  atomic_store(&mode, ADVISE);
+  atomic_store(&calls, 0);
+  fail_at = 0;
+  na_pages_give(run);
+  EXPECT_EQ(atomic_load(&pool.retained), 128U);
+  empty(&pool);
+  atomic_store(&mode, NORMAL);
+  na_pages_retain(&pool, 0);
+  EXPECT_EQ(atomic_load(&pool.retained), 0U);
+  empty(&pool);
+  EXPECT_TRUE(na_pages_destroy(&pool));
+}
+
+static void give_now(void *argument) {
+  na_pages_give(*static_cast<na_pages *>(argument));
+}
+
+TEST_F(Pages, PausedDiscardKeepsReturnExclusive) {
+  na_pool pool;
+  ASSERT_TRUE(na_pages_init(&pool, false));
+  na_pages_retain(&pool, 4U * pool.page);
+  na_pages run = na_pages_take(&pool, 8, 1);
+  ASSERT_NE(run.root, nullptr);
+  atomic_store(&mode, TRIM_PAUSE);
+  pthread_t worker;
+  ASSERT_EQ(pthread_create(&worker, nullptr, run_thread<give_now>, &run), 0);
+  while (!atomic_load(&entered)) {
+  }
+  EXPECT_EQ(atomic_load(&pool.retained),
+            4U); // Credits precede page publication.
+  na_pages peer = na_pages_take(&pool, 1, 1);
+  EXPECT_EQ(peer.root, run.root);
+  EXPECT_GE(peer.first, 8U);
+  if (peer.root != nullptr) {
+    paint(peer, 73, false);
+  }
+  atomic_store(&proceed, true);
+  EXPECT_EQ(pthread_join(worker, nullptr), 0);
+  atomic_store(&mode, NORMAL);
+  if (peer.root != nullptr) {
+    paint(peer, 73, true);
+    na_pages_give(peer);
+  }
+  EXPECT_EQ(atomic_load(&pool.retained), 4U);
+  empty(&pool);
+  EXPECT_TRUE(na_pages_destroy(&pool));
+}
+
+TEST_F(Pages, WarmHintMayBecomeColdBeforeClaim) {
+  na_pool pool;
+  ASSERT_TRUE(na_pages_init(&pool, false));
+  na_pages run = na_pages_take(&pool, 65, 1);
+  ASSERT_NE(run.root, nullptr);
+  na_pages_give(run);
+  atomic_store(&mode, FIND_PAUSE);
+  paused work = {&pool, {}};
+  pthread_t worker;
+  ASSERT_EQ(pthread_create(&worker, nullptr, run_thread<paused_work>, &work),
+            0);
+  while (!atomic_load(&entered)) {
+  }
+  EXPECT_EQ(na_pages_trim(&pool), run.root->capacity);
+  EXPECT_EQ(atomic_load(&pool.retained), 0U);
+  atomic_store(&proceed, true);
+  EXPECT_EQ(pthread_join(worker, nullptr), 0);
+  atomic_store(&mode, NORMAL);
+  ASSERT_EQ(work.run.root, run.root);
+  EXPECT_EQ(atomic_load(&pool.retained), 0U);
+  na_pages_give(work.run);
+  empty(&pool);
+  EXPECT_TRUE(na_pages_destroy(&pool));
+}

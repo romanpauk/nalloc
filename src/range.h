@@ -35,4 +35,9 @@ uint32_t na_collect(na_span *span);
 uint32_t na_find(const uint64_t *used, uint32_t capacity, uint32_t count,
                  uint32_t alignment, uint32_t first);
 
+/* Acquire a run within allowed bits. Returns 64 on miss or invalid geometry.
+ * Release-clear the reserved bits after their last use. */
+uint32_t na_reserve(_Atomic uint64_t *word, uint32_t count, uint32_t alignment,
+                    uint64_t allowed);
+
 #endif

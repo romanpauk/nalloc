@@ -4,13 +4,14 @@ A minimal C allocator design built around one range engine: fixed slots take
 one unit; variable allocations take a run. Metadata stays outside payload, and
 retained pages can be reused across allocation shapes.
 
-Read the [design proposal](DESIGN.md). This repository currently contains a
-range engine, a Linux shared page provider, and spans with pointer lookup and
-explicit owner cleanup and adoption, **not a malloc replacement**. Metadata is
-guarded and activated lazily; payload and span metadata can be retained or explicitly
-trimmed. The provider supports optional THP advice. Automatic thread
-registration, size selection, retention budget, public ABI, and comparative
-benchmarks remain to be implemented.
+Read the [design proposal](DESIGN.md). The Linux implementation now includes
+size selection, pointer-only returns, and automatic thread exit/adoption through
+an internal [heap API](src/heap.h). It is **not a malloc replacement** yet.
+Metadata is guarded and activated lazily; payload and span metadata can be
+retained or explicitly trimmed. The provider supports optional THP advice.
+A configurable budget limits reusable payload backing; it prefers retained
+pages and discards excess before publishing them free. A complete public ABI
+and verified comparisons with other allocators remain to be implemented.
 Existing `benchmark-results/` and old build artifacts belong to the
 previous allocator; new presets use `build/nano-*`.
 
@@ -35,6 +36,7 @@ build/nano-release/pages_probe --huge
 build/nano-release/block_probe
 build/nano-release/block_probe --huge
 build/nano-release/owner_probe
+build/nano-release/heap_probe
 ```
 
 For a C-only library build without either fetched dependency:
@@ -46,9 +48,11 @@ cmake --build build/nano-library
 ```
 
 `format` applies clang-format; `check` checks formatting, runs clang-tidy against
-the compilation database, and reports/enforces size. `size-report` also runs in
-normal builds. Budgets: 1,200 core physical lines including headers/comments and
-16 KiB of unsanitized Release .text. Separate `sanitize` (ASan/UBSan) and `tsan`
+the compilation database, and reports size. `size-report` also runs in normal
+builds: source lines per module, growth from HEAD when Git is available, and
+compiled sections including TLS. There are no hard size limits. Review each
+addition against its functionality and opportunities to share or remove code.
+Separate `sanitize` (ASan/UBSan) and `tsan`
 presets use the same configure/build/test commands. Instrumented builds are
 correctness checks, never performance evidence.
 
@@ -62,6 +66,7 @@ cmake --build --preset benchmark --target check
 taskset -c 2 build/nano-benchmark/range_bench --benchmark_filter='run/fixed/'
 taskset -c 2 build/nano-benchmark/pages_bench --benchmark_filter='threads:1$'
 taskset -c 2 build/nano-benchmark/block_bench --benchmark_filter='block/local/'
+taskset -c 2 build/nano-benchmark/heap_bench --benchmark_filter='heap/(local|refill)/'
 ```
 
 Choose available CPUs on your host. See [benchmark instructions](benchmarks/README.md)
@@ -79,5 +84,17 @@ The [span integration measurement](measurements/2026-09-07-block/README.md)
 adds actual pointer operations, directory collision costs, and metadata
 activation/trim faults. The [ownership measurement](measurements/2026-09-07-owner/README.md)
 extends this with exit/adoption, cross-thread handoff, and reuse after exit.
-The core is 897 formatted lines and 6,432 bytes of optimized AArch64 `.text`,
-within the unchanged budgets.
+The [heap measurement](measurements/2026-09-07-heap/README.md) adds size-based
+allocation, thread registration, and mixed/refill/phase workloads. It records
+zero faults while retyping retained small allocations into a large allocation,
+including the new guarded thread records in metadata residency.
+The [retention measurement](measurements/2026-09-07-retention/README.md) adds
+budget/refault curves and the cost of retained-page accounting.
+Size is tracked as an engineering cost, without an arbitrary ceiling.
+
+Retention is explicit and opt-in: `na_heap_retain(&heap, bytes)` configures it
+while allocator calls are quiescent; the default retains all backing.
+`na_heap_collect(&heap)` releases this thread's empty spans and drains abandoned
+returns without registering a free-only thread. The budget counts potentially
+resident reusable payload, excluding live spans, metadata, and platform costs.
+`build/nano-benchmark/heap_probe --retain 1048576` measures a 1-MiB budget.

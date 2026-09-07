@@ -17,7 +17,7 @@ static inline size_t na_links_count(const na_root *root) {
   return ((size_t)root->capacity * root->page) >> NA_ROOT_SHIFT;
 }
 static inline na_link *na_links(na_root *root) {
-  return (na_link *)(na_abandoned(root) + root->capacity / 64U);
+  return (na_link *)(na_warm(root) + root->capacity / 64U);
 }
 bool na_index_add(na_pool *pool, na_root *root);
 na_root *na_root_find(const na_pool *pool, const void *pointer);

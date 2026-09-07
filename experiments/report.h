@@ -33,7 +33,7 @@ static unsigned resident(void *data, size_t bytes, size_t page) {
 }
 
 static void report(const char *stage, long before, const na_pool *pool,
-                   na_root *root) {
+                   na_root *root, unsigned extra_metadata) {
   long delta = faults() - before;
   FILE *maps = fopen("/proc/self/smaps", "r");
   require(maps != NULL);
@@ -56,12 +56,12 @@ static void report(const char *stage, long before, const na_pool *pool,
                                    root->capacity * na_slot_size(root->page),
                                root->page);
   unsigned metadata =
-      resident(root, meta_bytes, root->page) +
+      extra_metadata + resident(root, meta_bytes, root->page) +
       resident(atomic_load(&pool->index),
                na_round(sizeof(na_index), pool->page), pool->page);
-  printf("%s,%ld,%u,%u,%zu,%zu\n", stage, delta,
+  printf("%s,%ld,%u,%u,%zu,%zu,%zu\n", stage, delta,
          resident(root->data, root->capacity * root->page, root->page),
-         metadata, rss, huge);
+         metadata, rss, huge, atomic_load(&pool->retained));
 }
 
 #endif

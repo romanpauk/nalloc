@@ -27,17 +27,17 @@ int main(int argc, char **argv) {
   printf("page_bytes=%zu pages=%u huge_advice=%u\n", pool.page, count,
          (unsigned)pool.huge);
   puts("stage,minor_faults,payload_resident_pages,metadata_resident_pages,"
-       "payload_rss_kib,anon_huge_kib");
+       "payload_rss_kib,anon_huge_kib,retained_free_pages");
   long before = faults();
   na_pages large = na_pages_take(&pool, count, 1);
   require(large.root != NULL && large.root->capacity == count);
-  report("untouched", before, &pool, large.root);
+  report("untouched", before, &pool, large.root, 0);
   require(resident(large.root->data, count * pool.page, pool.page) == 0);
 
   before = faults();
   touch(large, 1);
   na_pages_give(large);
-  report("large_touch", before, &pool, large.root);
+  report("large_touch", before, &pool, large.root, 0);
 
   before = faults();
   for (uint32_t i = 0; i < count; ++i) {
@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
       na_pages_give(runs[i]);
     }
   }
-  report("single_page_reuse", before, &pool, large.root);
+  report("single_page_reuse", before, &pool, large.root, 0);
   na_pages survivor = runs[17];
 
   before = faults();
@@ -62,11 +62,11 @@ int main(int argc, char **argv) {
   for (uint32_t i = 0; i < count / 32U; ++i) {
     na_pages_give(runs[i]);
   }
-  report("variable_reuse_with_survivor", before, &pool, large.root);
+  report("variable_reuse_with_survivor", before, &pool, large.root, 0);
 
   before = faults();
   require(na_pages_trim(&pool) == count - 1U);
-  report("trim_with_survivor", before, &pool, large.root);
+  report("trim_with_survivor", before, &pool, large.root, 0);
   require(*(unsigned char *)na_pages_data(survivor) == 73);
   /* THP may retain a larger resident unit around the surviving native page. */
   if (!pool.huge) {
@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
   for (uint32_t i = 0; i < count - 1U; ++i) {
     na_pages_give(runs[i]);
   }
-  report("refault_after_trim", before, &pool, large.root);
+  report("refault_after_trim", before, &pool, large.root, 0);
   require(*(unsigned char *)na_pages_data(survivor) == 73);
   na_pages_give(survivor);
   require(na_pages_destroy(&pool));

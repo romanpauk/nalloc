@@ -13,10 +13,10 @@ build/nano-dev/range_test --gtest_filter='Range.Remote*'
 build/nano-dev/owner_test --gtest_shuffle --gtest_repeat=3
 ```
 
-CTest discovers 26 cases individually: seven range, eight provider, five
-span/lookup, and six ownership cases. Four Linux footprint probes bring the
-Debug total to 30 checks. The benchmark preset adds three Google Benchmark
-smoke tests, making 33 checks. Fixtures reset the pause, failure-injection, and
+CTest discovers 46 cases individually: seven range, fourteen provider, five
+span/lookup, six ownership, and fourteen heap cases. Five Linux footprint probes
+bring the Debug total to 51 checks. The benchmark preset adds four Google
+Benchmark smoke tests, making 55 checks. Fixtures reset the pause, failure-injection, and
 contention counters before each case so shuffled/repeated execution works in
 one process. Release builds retain all assertions.
 
@@ -51,3 +51,26 @@ checker. The previous runner-specific analyzer exception has been removed.
 
 Set `BUILD_TESTING=OFF` and `NALLOC_BUILD_BENCHMARKS=OFF` for a C-only allocator
 build without either Google dependency or the test compiler requirements.
+
+Heap tests cover every small size, variable boundaries, overflow, simulated wide
+native pages, heap switching, record reuse, mapping/registration failures,
+80 simultaneously registered threads, ordinary return and pthread_exit,
+finite destructor reentry, a paused record claim, mixed lifetimes, concurrent
+returns/trim, and repeated refill without unbounded backing growth.
+Two pthread-key fault wrappers use Clang's `disable_sanitizer_instrumentation`:
+TSan itself calls them before its tracing state exists. Their failure controls
+remain atomic; the allocator and all other wrappers stay instrumented.
+
+The 80-thread record-group test parks registered workers on a C++20 latch.
+Busy polling a shared byte caused starvation inside TSan's atomic-store
+interceptor during repeated runs; captured stacks put every worker in the test
+wait loop, with allocation already complete. Allocation/record claims still race
+before the latch wait. The paused-claim progress test remains independent.
+
+Retention tests reconcile the retained counter with free warm bits, check byte
+rounding and warm preference across roots, reuse partially warm large runs,
+retry failed discard, and exercise a paused return before page publication.
+A paused warm search is trimmed before its claim to verify stale hints cannot
+subtract nonexistent credits. Four allocating threads run alongside force trim
+with a finite budget. Heap collection tests keep live hints and payload intact,
+and prove a free-only collector needs no TLS registration.

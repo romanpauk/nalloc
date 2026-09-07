@@ -26,7 +26,6 @@ static void sweep(na_owner *owner, bool exiting) {
 
 na_block *na_owner_open(na_owner *owner, uint32_t pages, uint32_t stride,
                         bool variable) {
-  na_owner_collect(owner);
   return attach(owner, na_block_open(owner->pool, pages, stride, variable));
 }
 

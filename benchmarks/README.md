@@ -1,4 +1,4 @@
-# Range, page-provider, and integrated span benchmarks
+# Allocator benchmarks
 
 Google Benchmark 1.9.5 is optional (`NALLOC_BUILD_BENCHMARKS=ON`) and fetched by
 archive SHA-256. Only its driver is C++; the timed workloads and kernel are C.
@@ -204,8 +204,9 @@ batches 1/16 and variable spans with batch 16. Each span holds exactly one
 object, at its first unit. The worker acquires client access through the queue,
 then adopts spans and gives their objects locally. This includes provider
 claims/returns and activation on every cycle; it is not just the adoption CAS
-or steady-state object allocation. Producer open scans its current owner list,
-so repeated refill over a large live list is deliberately visible in the cost.
+or steady-state object allocation. Low-level producer open no longer scans its owner list implicitly; selection
+and collection are the heap caller's responsibility. Historical ownership
+measurements retain the earlier behavior and identify their source revision.
 Fixture/thread creation is excluded and payload remains untouched. The same
 batch normalization and CPU mask rules as the earlier cases apply.
 
@@ -224,3 +225,76 @@ residency/fault reporting as `block_probe`. Trim before adoption cannot reclaim
 those pages: posted returns have not yet released their span's page claim.
 [Recorded results](../measurements/2026-09-07-owner/README.md) include comparisons
 with the preceding commit and fresh-process probe repetitions.
+
+## Size-based heap
+
+`heap_bench` uses the internal size allocation and pointer-only free API. Names
+end in `size/batch/touch`; mixed/phase use a placeholder size of zero. Each
+iteration is an allocation/free pair, including pointer storage, selection,
+routing, refill, and maintenance. Touch mode writes one byte per native page
+and the final requested byte, not every payload byte. Roots stay retained.
+Heap/array setup, worker creation, final root counting, and destruction are
+outside timing; first allocation/registration and refills happen inside it.
+Warmup and repeated loops make these steady-state measurements, not cold latency.
+
+| Pattern | Work |
+|---|---|
+| local | batch allocations of one requested size, then pointer returns |
+| refill | 2,048-B objects in batches of 64, 512, or 4,096, exercising many spans |
+| mixed | cycle sizes 16/80/176/2,048/2,176/8,193/65,537 within each batch |
+| phase | cycle those sizes between batches |
+| remote | persistent worker returns each batch; wall time includes the handoff |
+| detach | release the current thread record after every batch; next batch re-registers |
+
+`roots` counts payload roots after each run, exposing capacity growth. It does
+not measure RSS. CPU nanoseconds per pair are used locally; remote runs use
+wall nanoseconds and also report total process CPU time. Detach does not time
+pthread creation/termination. Real thread exit is covered by GoogleTest.
+
+```sh
+taskset -c 2 build/nano-benchmark/heap_bench --benchmark_filter='heap/(local|refill|mixed|phase|detach)/'
+taskset -c 2,3 build/nano-benchmark/heap_bench --benchmark_filter='heap/remote/'
+build/nano-benchmark/heap_probe
+build/nano-benchmark/heap_probe --huge
+```
+
+`heap_probe` fills a 2-MiB root through real 2,048-byte requests, first without
+payload touches, then touches every native page and frees all objects. It reuses
+the root for one 2-MiB object, detaches, explicitly trims, and refills. Metadata
+residency includes the guarded thread-record group along with root/directory
+metadata. It excludes libc's TSD storage and the 16-byte TLS cache. Unlike older
+probes, heap stage fault deltas also include the warmed `/proc/self/maps` parsing
+used to find the thread-group mapping's size. Payload RSS and AnonHugePages
+still describe just the payload mapping, not whole-process memory.
+[Recorded results](../measurements/2026-09-07-heap/README.md) include the retention
+failure found in the first refill policy and the same-code-size correction.
+
+## Retention budgets
+
+`heap/retention/size/batch/touch/budget` uses the same C heap workload with
+explicit collection after every batch. Both sizes touch a total of 2 MiB:
+1,024 allocations of 2,048 B, or one 2-MiB allocation. Budgets are 0, 64 KiB,
+512 KiB, 1 MiB, and 2 MiB. Timing includes collection, discard, metadata
+activation, and subsequent payload refaults. `retained_bytes` reports charged
+reusable payload capacity after the loop; it is not measured RSS. Times are
+per pair, so multiply the small-object result by 1,024 to compare burst cost.
+
+```sh
+taskset -c 2 build/nano-benchmark/heap_bench --benchmark_filter='heap/retention/'
+build/nano-benchmark/heap_probe --retain 1048576
+build/nano-benchmark/heap_probe --retain 1048576 --huge
+```
+
+The heap probe now holds one 2,048-B survivor during collection, reports its
+pinned native page separately from the retained-free page count, then returns
+it before retyping the whole root. Metadata residency still includes the thread
+record group. The shared probe CSV adds `retained_free_pages`; this accounts
+potentially resident payload, not actual application touches. Limits apply only
+after spans return their backing. Individual small-span returns may retain
+metadata slice fragments until a larger return or explicit trim.
+
+[Results and reproduction](../measurements/2026-09-07-retention/README.md) include
+a snapshot patch for the uncommitted prior stage and before/after measurements
+using the identical prior heap driver, compiled against each core. New retention
+cases use the extended driver separately, avoiding its extra branch in the
+comparison. The existing page-provider driver is unchanged.

@@ -146,3 +146,26 @@ uint32_t na_collect(na_span *span) {
   }
   return count;
 }
+
+uint32_t na_reserve(_Atomic uint64_t *word, uint32_t count, uint32_t alignment,
+                    uint64_t allowed) {
+  if (count == 0 || count > 64 || alignment == 0 || alignment > 64 ||
+      (alignment & (alignment - 1U)) != 0) {
+    return 64;
+  }
+  uint64_t used = atomic_load_explicit(word, memory_order_relaxed);
+  while ((used | ~allowed) != UINT64_MAX) {
+    uint64_t busy = used | ~allowed;
+    uint32_t bit =
+        na_find(&busy, 64, count, alignment, (uint32_t)__builtin_ctzll(~busy));
+    if (bit == 64) {
+      break;
+    }
+    if (atomic_compare_exchange_weak_explicit(
+            word, &used, used | (mask(count) << bit), memory_order_acquire,
+            memory_order_relaxed)) {
+      return bit;
+    }
+  }
+  return 64;
+}

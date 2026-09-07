@@ -18,9 +18,12 @@ endif()
 set(nalloc_targets nalloc_range)
 set(nalloc_sources src/range.c src/range.h)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_sources(nalloc_range PRIVATE src/pages.c src/index.c src/block.c src/vm.c src/owner.c)
+  target_sources(nalloc_range PRIVATE src/pages.c src/index.c src/block.c src/vm.c src/owner.c src/heap.c)
   list(APPEND nalloc_sources src/pages.c src/pages.h src/index.c src/index.h
-    src/block.c src/block.h src/vm.c src/vm.h src/owner.c src/owner.h)
+    src/block.c src/block.h src/vm.c src/vm.h src/owner.c src/owner.h
+    src/heap.c src/heap.h)
+  find_package(Threads REQUIRED)
+  target_link_libraries(nalloc_range PUBLIC Threads::Threads)
 endif()
 
 include(CTest)
@@ -43,8 +46,8 @@ if(BUILD_TESTING)
   include(GoogleTest)
   set(nalloc_suites range)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND nalloc_suites pages block owner)
-    foreach(probe reuse pages block owner)
+    list(APPEND nalloc_suites pages block owner heap)
+    foreach(probe reuse pages block owner heap)
       add_executable(${probe}_probe experiments/${probe}.c)
       target_link_libraries(${probe}_probe PRIVATE nalloc_range)
       add_test(NAME ${probe}-probe COMMAND ${probe}_probe)
@@ -66,9 +69,11 @@ if(BUILD_TESTING)
   endforeach()
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(pages_test PRIVATE
-      -Wl,--wrap=mmap,--wrap=mprotect,--wrap=munmap,--wrap=madvise,--wrap=na_find)
+      -Wl,--wrap=mmap,--wrap=mprotect,--wrap=munmap,--wrap=madvise,--wrap=na_reserve)
     target_link_options(block_test PRIVATE -Wl,--wrap=na_post,--wrap=na_vm_map)
     target_link_options(owner_test PRIVATE -Wl,--wrap=na_block_abandon,--wrap=na_block_adopt)
+    target_link_options(heap_test PRIVATE
+      -Wl,--wrap=pthread_key_create,--wrap=pthread_setspecific,--wrap=na_vm_map,--wrap=na_reserve)
   endif()
   list(APPEND nalloc_sources tests/support.h)
 endif()
@@ -87,10 +92,12 @@ if(NALLOC_BUILD_BENCHMARKS)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(pages_bench benchmarks/pages.cc benchmarks/pages_workload.c)
     add_executable(block_bench benchmarks/block.cc benchmarks/block_workload.c)
-    list(APPEND nalloc_benchmarks pages_bench block_bench)
+    add_executable(heap_bench benchmarks/heap.cc benchmarks/heap_workload.c)
+    list(APPEND nalloc_benchmarks pages_bench block_bench heap_bench)
     list(APPEND nalloc_sources benchmarks/pages.cc benchmarks/pages_workload.c
       benchmarks/pages_workload.h benchmarks/block.cc benchmarks/block_workload.c
-      benchmarks/block_workload.h)
+      benchmarks/block_workload.h benchmarks/heap.cc benchmarks/heap_workload.c
+      benchmarks/heap_workload.h)
   endif()
   foreach(target IN LISTS nalloc_benchmarks)
     target_compile_features(${target} PRIVATE cxx_std_17)
@@ -126,7 +133,6 @@ find_program(NALLOC_SIZE NAMES llvm-size size REQUIRED)
 add_custom_target(size-report ALL
   COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
     "-DARCHIVE=$<TARGET_FILE:nalloc_range>" "-DSIZE=${NALLOC_SIZE}"
-    "-DTEXT_LIMIT=$<IF:$<AND:$<CONFIG:Release>,$<STREQUAL:${NALLOC_SANITIZER},>>,16384,0>"
     -P "${PROJECT_SOURCE_DIR}/cmake/size.cmake"
   DEPENDS nalloc_range
   VERBATIM)

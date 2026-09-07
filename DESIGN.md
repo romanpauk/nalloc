@@ -1,7 +1,7 @@
 # Nano allocator proposal
 
 2026-09-07. Proposed architecture, with a range engine, shared page provider,
-guarded address lookup, span activation, and explicit owner exit/adoption.
+guarded address lookup, span activation, size selection, and automatic thread cleanup.
 There is no malloc replacement yet. Neither universal superiority nor research
 novelty is established. The target is a small C allocator that wins useful
 workloads on time, resident memory, and faults together.
@@ -58,7 +58,7 @@ coalesce implicitly because there are no free-block headers to merge. Fixed
 allocation specializes `n=1`; it need not write a length. Use the same mask and
 run-search helpers for both. Specialize hot arithmetic, not metadata or policy.
 
-Initial geometry to evaluate on 4-KiB native pages:
+Implemented initial geometry on 4-KiB native pages:
 
 | Requests | Span geometry | Rounding |
 |---|---|---|
@@ -94,8 +94,8 @@ bit-scan/bit-clear specialization. The available word stays in a register so
 claiming its lowest free bit needs no second bitmap load. General runs start
 from the same hinted word and retain exact first-fit behavior. Fragmented
 searches remain linear in capacity; the hint does not cache a largest-run tree.
-The future heap layer will cache one span pointer per class and one medium
-pointer; these add no free-object cache beyond the authoritative span maps.
+The heap caches one span pointer per small class and per variable stride; these
+add no free-object cache beyond the authoritative span maps.
 
 A remote free derives the span and start index, then release-ORs **one start
 bit**, even for a run crossing several bitmap words. This RMW is its final
@@ -125,11 +125,11 @@ Budget and measure that cost explicitly. It is not immediate global reuse.
 The implemented [owner record](src/owner.h) is a pool pointer and a span-list
 head: 16 B, with no separately allocated thread record. Open and adoption attach
 spans to this private list. Collect drains returns and closes empty spans;
-open collects before acquiring new backing. Explicit exit uses the same sweep,
+open attaches new spans without an implicit scan. Explicit exit uses the same sweep,
 closing empty spans and publishing live ones as abandoned. It snapshots the
 next link before closing or publishing a descriptor. The application must call
 exit before the record's lifetime ends; a pthread cleanup handler is exercised
-by the tests. Automatic TLS registration/destruction is future work.
+by the tests. The heap layer provides automatic thread registration/destruction.
 
 Each root has a second atomic bitmap, one bit per native payload page, next to
 its occupancy map. A set bit marks the first page of an abandoned span. The
@@ -146,14 +146,14 @@ published again while a scanner is paused; successful acquire still claims the
 current publication. There is no stale descriptor or next-link read before the
 claim, so this ABA needs no generation counter. No thread identity is stored or
 reused: ownership is private list membership or one published bit. Never access
-another running owner's local state. An unsized local-free policy will still
-need to distinguish local and remote returns or post all pointer-only returns.
+another running owner's local state. The heap uses private current-span membership to distinguish local returns,
+as described below.
 
 A stopped publisher or adopter can strand its particular spans, but peers can
 claim other published spans or acquire other pages. Adoption scans all roots
-and is not constant-time. It is explicit at this stage; even fully returned
-abandoned spans retain backing until someone adopts and drains them. The idle
-pool does not yet perform automatic maintenance.
+and is not constant-time. Heap refill performs adoption; even fully returned abandoned spans retain
+backing until someone adopts and drains them. An idle heap has no background
+maintenance. Quiescent heap destruction also drains abandoned spans.
 
 ## Shared backing without a multiword CAS algorithm
 
@@ -239,7 +239,7 @@ linear in the number of roots. Measure this before adding a resize protocol.
 
 Within a root, a four-byte atomic entry per native payload page identifies its
 span's first page, plus one; zero means no span. The control prefix contains the
-64-byte root descriptor, occupancy/abandonment bitmaps, directory links, and
+64-byte root descriptor, occupancy/abandonment/warm bitmaps, directory links, and
 these routes. It is
 rounded to a native-page boundary. Following it, each payload page reserves a
 metadata slice of `64 + 2*max(64, native_page/128)` bytes: 192 B on a 4-KiB host,
@@ -254,8 +254,8 @@ separate cache lines, and reserves an optional length table without clearing
 it. Geometry must fit the owned slices. This supports a one-page fixed span
 with 16-byte stride and a 16-page variable span with 128-byte stride. It also
 supports page-stride spans for large runs through the same code. Alignment
-arguments here are in units; public byte alignment and size selection remain
-future work. The owner release-publishes routes after initializing geometry.
+arguments here are in units; the heap selects sizes and guarantees 16-byte
+alignment. Arbitrary public byte alignment remains future work. The owner release-publishes routes after initializing geometry.
 
 A remote return takes only the pool and a valid allocation-start pointer. Its
 live allocation keeps the page run occupied while lookup acquire-loads the
@@ -290,55 +290,140 @@ is the rounded product of unit capacity and stride. Restricting stride to
 recovers the exact original run, including non-dividing fixed strides. Large
 objects use variable page units. Local take/give retain their cached data base.
 
-TLS target remains at most 256 B (24 small hints, a medium hint, owner/list
-state). The 16-byte explicit owner record is implemented; TLS and selection
-hints are not.
+## Size selection and thread records
+
+The internal [heap API](src/heap.h) provides `na_heap_alloc(heap, size)` and
+`na_heap_free(heap, pointer)`. Zero requests receive a minimum slot; unrepresentable
+page counts fail with ENOMEM before registration. The caller initializes a stable heap
+handle before use. This is not yet the malloc ABI: calloc, realloc, explicit
+alignment, errno preservation, interposition, and fork handling are unfinished.
+
+The [heap](src/heap.c) adds only a 16-byte TLS cache: heap and current record
+pointers. Active state is separate guarded metadata. Each 256-byte record holds
+an explicit owner, 26 current-span pointers, a rotating list cursor, its parent,
+and a maintenance counter. One guarded group holds 63 records and a stable
+atomic occupancy word; on a 4-KiB host its body reserves 16 KiB. Only its header
+and actually claimed records are initialized. The first group costs one resident
+page in the probe; unused record pages remain untouched. A free-only thread
+registers nothing. Per-heap pthread keys and libc's own thread-specific storage
+are additional platform costs, outside these metadata mappings.
+
+Record claims reuse `na_reserve`, the same acquire-CAS word reservation used by
+the page provider. A release-cleared record bit permits reuse only after owner
+exit and the last access to that record. Group controls remain stable until
+quiescent heap destruction. Racing creators may publish redundant groups, and
+old groups retain their high-water resident pages until destruction. No peer
+waits for a claimed record. Registration and pthread/VM calls are not covered by
+a strict lock-free guarantee for the complete heap API.
+
+A pthread-key destructor clears the TLS cache, closes empty spans, publishes
+live ones, and finally releases its record. `na_heap_detach` does this explicitly
+for the current thread. Other pthread destructors may allocate again; finite
+reentry is tested. The platform limits destructor passes, so endless allocation
+from late destructors is not supported. The
+[Linux pthread documentation](https://man7.org/linux/man-pages/man3/pthread_key_create.3.html)
+describes clearing values before callbacks and the destructor iteration limit.
+Destroy requires quiescence and no registered records; EBUSY keeps live
+allocations and the heap usable. It drains abandoned returns before unmapping.
+
+Ordinary allocation tries its current span, collecting its returns on a miss.
+Refill rotates through older owned spans, with a visit budget equal to the
+requested native-page count. A class with no current span can make one full pass,
+which releases empty spans of other shapes. Every 256 allocations also visits
+one span. A matching span is reused directly, including when empty; an empty
+span of another geometry is closed. Before closing, invalidate its private
+hint and unlink it without leaving the cursor in recycled metadata. Refill
+then tries abandoned spans before opening new backing. Opening a low-level
+owner span no longer implicitly scans the owner list; callers request collection
+explicitly. Cold-class passes, adoption, and provider root searches remain
+linear; this is a first selection policy, not a constant-time refill claim.
+
+Free looks up the span and its immutable geometry. Only a span equal to this
+thread's current hint receives a local give. All other pointers, including this
+thread's older spans, post one return bit. This avoids owner IDs, generation
+counters, and reading another thread's record. Live allocations protect lookup;
+private hint invalidation before close prevents false local ownership after
+metadata recycling. A release post remains the final descriptor access.
+
+Medium spans remain 64 KiB on larger native-page geometries. Their variable
+stride is 256 B on 8/16-KiB pages and 512 B on 32/64-KiB pages, so bitmap/length
+metadata fits the existing combined page slices. Tests simulate these layouts;
+only the actual 4-KiB host has been measured. Large spans use native-page units
+and exactly the page count requested on opening; compatible holes can be reused.
+
 
 ## Retention and huge pages
 
-Returning a span to the common page map must not discard its payload. Prefer
-recently used roots with suitable holes before opening cold capacity. Reuse
-across size classes and threads then costs only metadata work when the pages
-are still resident. "Retained" means not explicitly discarded, not guaranteed
-resident: the kernel can reclaim or swap pages independently.
+Retained backing is preferred because retyping resident pages avoids payload
+faults. Retained means not explicitly discarded; the kernel can still reclaim
+or swap pages. The budget is potentially resident **free payload capacity**,
+not a process RSS cap. Live spans, retained thread-record/control metadata,
+libc state, and huge-page backing outside allocated native pages are excluded.
 
-The provider currently retains all returned backing until explicit trim.
-`na_pages_trim` claims all free bits in one word with a CAS, discards their
-contiguous runs, then release-clears only those claimed bits. Previously live
-bits may change concurrently; trim's release mask preserves them. The root
-reference excludes reconstruction throughout the OS calls. Advice failure
-returns ownership without increasing the successfully advised page count.
-Trim includes unused pages in partial roots and never touches a live payload.
+`na_heap_retain(heap, bytes)` collects this thread's empty spans and abandoned
+returns, then configures the shared page provider. Configuration requires
+quiescent allocator calls; bytes round down to native pages. The default is
+retain-all (`SIZE_MAX`), keeping policy choice explicit. `na_heap_collect` can
+run concurrently with other allocator operations and does not register a
+free-only thread. It preserves live current-span hints and never collects
+another active owner's private list. Those owners maintain their own spans;
+idle heaps have no background collector.
 
-While those free payload pages are exclusively claimed, trim also discards
-whole native metadata pages wholly contained in their combined slice. It
-rounds the slice boundaries inward, never including root controls or a live
-span's metadata. No separate metadata occupancy map is needed. Metadata advice
-is best effort; the returned count still describes successfully advised payload
-pages. Slice fragments at live neighbors or bitmap-word boundaries can retain
-metadata pages. Publication of the page bits follows both advice operations.
+A third atomic bitmap marks pages allocated since their last successful
+payload discard. These pages may be resident even if the allocator cannot tell
+whether the application wrote them. The map costs 64 B per nominal 2-MiB root
+on this host, inside the already resident control prefix. A root-to-pool pointer
+uses the descriptor's last eight padding bytes; the descriptor stays 64 B.
+The pool adds a page budget and atomic retained-page count, growing from 32 to
+48 B; the heap handle grows from 48 to 64 B. TLS and active record sizes stay
+16 and 256 B. Unallocated child metadata and payload remain untouched.
 
-Payload and metadata reservations remain mapped until quiescent destroy. New
-roots are searched first; there is no recency or resident-page index. A
-high-water root list increases scan cost and retains control metadata, even
-when child metadata is discarded. These are explicit limitations of this
-stage, not a completed retention policy.
+Allocation first tries warm free runs across roots, then falls back to any
+available run. `na_reserve` accepts an allowed-bit mask, sharing the same CAS
+search for warm runs, unrestricted runs, and thread records. A warm hint can
+become stale before the claim; it affects preference only. Once page ownership
+is acquired, the allocator marks its actual warm bits and subtracts only the
+previously charged bits. Large allocations still require an empty root and
+prefer a completely warm requested run before the fallback pass. There is no
+LRU or optimal partially-warm large-run selection.
 
-Next add one explicit retained-byte budget, using measured retained/refault
-curves. Trim only pages
-exclusively claimed for discard: never publish them free and then call madvise,
-which could erase another thread's new allocation. Release ownership after the
-OS operation. Include unused pages in partially occupied roots, with the same
-claim protocol, so a small survivor cannot pin every previously touched page.
-Ordinary page return may decide to discard before publishing when over budget.
-Budget charging occurs at page-provider transitions, not every object operation.
+Return reserves as many retained-page credits as fit through a pool CAS. The
+kept prefix is charged **before** its page bits become free. Excess pages are
+still owned while the shared discard helper advises their payload and whole
+metadata pages inside their slices. Successful payload advice clears warm bits;
+failed advice leaves them set and charges those pages above budget. Only then
+are page bits release-cleared, followed by the final root-reference release.
+Acquire claim observes prior credits/discard before accessing payload. The
+counter includes credited returns awaiting publication, preventing another
+return from spending the same budget. A paused return can hold its own pages
+and credits; peers can still claim other backing.
 
-Sweep the budget rather than guessing an automatic decay policy. Lower RSS and
-fewer refaults cannot both be independently minimized when future demand is
-unknown. [MADV_DONTNEED](https://www.man7.org/linux/man-pages/man2/madvise.2.html)
-loses anonymous-page contents; later accesses fault zeroed pages back in.
-MADV_FREE may retain old bytes and discard them under pressure; neither prompt
-RSS reduction nor zero-filled backing can be assumed. Defer it initially.
+Explicit `na_pages_trim` keeps its force-discard behavior, including never-used
+free pages. Budget configuration instead selects only excess warm free bits;
+already discarded payload needs no new advice. Both paths reserve selected
+bits before discard, temporarily remove their credits, restore credits for
+failed advice, and publish only those claimed bits afterward. Previously live
+bits can change concurrently; clearing only the claim mask preserves them.
+No page scan, shared credit operation, or VM call is added to ordinary span
+allocation/return. Accounting is at page-provider transitions, where the
+benchmarks measure its synchronization and search overhead.
+
+Discard remains best effort. Budget adjustment retries earlier payload-advice
+failures. The shared helper also discards whole native metadata pages wholly
+contained within an exclusively owned slice. Individual one-page small spans
+have slices too short to reclaim a metadata page; their payload can reach a
+zero budget while metadata stays resident. Returning a larger combined span or
+explicit force trim reclaims those metadata pages. This avoids another dirty
+map or speculative reclamation of neighbors' metadata. Root controls, directory,
+thread groups, and mapping reservations remain until quiescent destruction.
+
+[Measured curves](measurements/2026-09-07-retention/README.md) sweep zero through
+2 MiB. Lower RSS and fewer refaults cannot both be independently minimized when
+future demand is unknown. [MADV_DONTNEED](https://man7.org/linux/man-pages/man2/madvise.2.html)
+drops anonymous contents; later access faults zero-filled pages back in.
+MADV_FREE defers reclamation and does not guarantee prompt RSS reduction; it
+remains deferred. No decay timer, background thread, or adaptive default is
+introduced without a workload supporting that extra policy.
 
 The provider supports opt-in THP advice on aligned payload ranges through the
 same VM path; failed huge-page advice does not fail allocation. Native mode and
@@ -352,21 +437,28 @@ documented by the [Linux kernel](https://www.kernel.org/doc/html/latest/admin-gu
 Explicit hugetlb pools are deferred because their reservation and release
 granularity would expand this first implementation.
 
-## Code budget and evidence
+## Minimal code and evidence
 
-Keep core C and headers under **1,200 formatted physical lines**, and optimized
-core .text under **16 KiB** on the reference build. These are initial ceilings,
-not claims that a complete competitive allocator fits yet. Count blank lines
-and comments; do not compress formatting. CMake enforces both on every normal
-Release build and reports sections including read-only data. Report tests,
-experiments, and tooling separately. A new mechanism must fit by removing or
-reusing code, or come with a measured argument to change the budget.
+Keep the smallest clear implementation required for the supported functionality.
+There is no fixed line or binary-size ceiling. CMake reports formatted physical
+lines per module, their change from HEAD when Git is available, compiled sections
+including TLS, and separate totals for tests, experiments, and tooling. Count
+headers, blanks, and comments; preserve readable formatting.
+
+For each feature, record the source/text growth and explain the behavior it buys.
+Check whether the existing range/span/provider mechanisms can express it, remove
+superseded paths, and use measured costs to decide whether a specialization is
+worth maintaining. Share code when it removes a real second implementation;
+avoid generic interfaces or indirection added solely to reduce a line count.
+Necessary correctness and functionality can increase size. Compare performance,
+resident metadata, faults, and code cost together before choosing the design.
 On AArch64 compile the kernel with inline atomics so its size does not exclude
 outlined atomic helpers or their CPU-dispatch initialization. Compiler/ISA
 settings are part of every size result.
 
-The core consists of range, pages, index, block, owner, and VM modules:
-**897 formatted physical lines and 6,432 bytes of optimized AArch64 .text**.
+The core consists of range, pages, index, block, owner, heap, and VM modules.
+The current size and TLS sections are recorded in the
+[retention measurement](measurements/2026-09-07-retention/README.md).
 CMake quality/size targets were inspired by Latte/Minimap. Native C++20
 GoogleTest cases directly inspect C structures using Clang's C atomic extension;
 the allocator stays C17. Google Benchmark uses C++17 drivers around C workloads. Neither dependency is needed for a library-only build. See the
@@ -411,13 +503,11 @@ allocation keeps metadata at 12 KiB instead of reactivating all 104 KiB.
 
 Next implementation gates, in order:
 
-1. Local span selection and automatic thread cleanup; then a measured retention
-   budget on the implemented shared provider.
-2. Unsized malloc/free, checked calloc overflow, realloc preservation and copying,
+1. Complete the public allocation ABI: checked calloc overflow, realloc preservation and copying,
    aligned allocation, errno/zero-size semantics; only then interposition.
-3. Verified bindings for glibc, jemalloc, mimalloc, Google TCMalloc and separately
+2. Verified bindings for glibc, jemalloc, mimalloc, Google TCMalloc and separately
    gperftools; pinned versions/configurations and fresh-process repetitions.
-4. Equal-work cold/warm, touched/untouched, phase-change, mixed-lifetime,
+3. Equal-work cold/warm, touched/untouched, phase-change, mixed-lifetime,
    producer/consumer, thread-churn, large-hole and THP cases. Report elapsed and
    CPU time, tail latency, current/peak RSS, live requested bytes, allocator
    capacity, metadata RSS, minor/major faults, and retained/refault curves.

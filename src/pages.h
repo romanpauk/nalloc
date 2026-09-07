@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Internal Linux page provider, not an unsized allocation API. Root addresses,
+/* Internal Linux provider: keep the pool at a stable address. Root addresses,
  * geometry and links stay stable until quiescent destroy. refs counts both live
  * runs and in-flight operations; UINT64_MAX means exclusive. No peer waits on
  * exclusivity. Only the provider may modify these fields after initialization.
@@ -19,6 +19,7 @@ typedef struct na_root {
   _Atomic uint64_t refs;
   _Atomic uint32_t *route;
   unsigned char *slots;
+  struct na_pool *pool;
   _Alignas(64) _Atomic uint64_t used[];
 } na_root;
 
@@ -28,11 +29,19 @@ static inline _Atomic uint64_t *na_abandoned(na_root *root) {
   return root->used + root->capacity / 64U;
 }
 
-typedef struct {
+static inline _Atomic uint64_t *na_warm(na_root *root) {
+  return na_abandoned(root) + root->capacity / 64U;
+}
+
+typedef struct na_pool {
   _Atomic(na_root *) roots;
   _Atomic(struct na_index *) index;
   size_t page;
   bool huge;
+  /* Native-page budget; configure only with allocator quiescent. */
+  size_t retain_limit;
+  /* Free warm pages plus credits awaiting publication. */
+  _Atomic size_t retained;
 } na_pool;
 
 /* Tokens may be transferred to another thread with client synchronization.
@@ -56,8 +65,13 @@ void *na_pages_data(na_pages run);
 void na_pages_give(na_pages run);
 /* Trim claims free pages before discarding them, including in partial roots.
  * Returns pages successfully advised, not bytes that were previously resident.
- * Returns retain payload without discard. There is no automatic budget yet. */
+ * Force trim includes untouched free pages. Metadata discard is best effort. */
 size_t na_pages_trim(na_pool *pool);
+/* Quiescent configuration: floor bytes to native pages; SIZE_MAX retains all.
+ * Give keeps backing within this budget, discarding excess before publication.
+ * Counts potentially resident free payload, not RSS or pages in live spans.
+ * Advice failure retains backing above budget; calling again retries it. */
+void na_pages_retain(na_pool *pool, size_t bytes);
 /* No concurrent calls allowed. EBUSY leaves the pool intact if runs are live.
  */
 bool na_pages_destroy(na_pool *pool);
