@@ -2,6 +2,7 @@
 #include "pages.h"
 #include "check.h"
 #include "range.h"
+#include "vm.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -110,7 +111,7 @@ static void failures(void) {
   CHECK(na_pages_take(&pool, 1, 0).root == NULL && errno == EINVAL);
   CHECK(na_pages_take(&pool, 1, 3).root == NULL && errno == EINVAL);
   for (int operation = MAP; operation <= UNMAP; ++operation) {
-    for (fail_at = 0; fail_at < 2; ++fail_at) {
+    for (fail_at = 0; fail_at < 3; ++fail_at) {
       atomic_store(&calls, 0);
       atomic_store(&mode, operation);
       CHECK(na_pages_take(&pool, 1, 1).root == NULL);
@@ -135,7 +136,7 @@ static void failures(void) {
   atomic_store(&calls, 0);
   fail_at = 1; /* THP advice may fail without failing the allocation. */
   run = na_pages_take(&pool, 1, 1);
-  CHECK(run.root != NULL && atomic_load(&calls) == 2);
+  CHECK(run.root != NULL && atomic_load(&calls) == 3);
   atomic_store(&mode, NORMAL);
   na_pages_give(run);
   CHECK(na_pages_destroy(&pool) && atomic_load(&mapped) == 0);
@@ -176,11 +177,11 @@ static void geometry(bool huge) {
   empty(&pool);
   for (na_root *root = atomic_load(&pool.roots); root != NULL;
        root = root->next) {
-    size_t metadata =
-        (sizeof(*root) + root->capacity / 64U * 8U + pool.page - 1U) /
-        pool.page * pool.page;
+    uintptr_t meta_end = na_round((uintptr_t)root->slots +
+                                      root->capacity * na_slot_size(pool.page),
+                                  pool.page);
     CHECK(guarded((unsigned char *)root - 1));
-    CHECK(guarded((unsigned char *)root + metadata));
+    CHECK(guarded((void *)meta_end));
     CHECK(guarded(root->data - 1));
     CHECK(guarded(root->data + (size_t)root->capacity * pool.page));
   }
@@ -401,16 +402,14 @@ static void concurrent(void) {
   CHECK(na_pages_destroy(&pool) && atomic_load(&mapped) == 0);
 }
 
-int main(void) {
-  failures();
-  geometry(false);
-  geometry(true);
-  reuse();
-  progress();
-  publication();
-  remote_returns();
-  concurrent();
-  puts("pages: geometry, failure cleanup, reuse, progress, and concurrency "
-       "passed");
-  return 0;
-}
+static void native_geometry(void) { geometry(false); }
+static void huge_geometry(void) { geometry(true); }
+const na_test_case na_tests[] = {{"Failures", failures},
+                                 {"NativeGeometry", native_geometry},
+                                 {"HugeGeometry", huge_geometry},
+                                 {"Reuse", reuse},
+                                 {"Progress", progress},
+                                 {"Publication", publication},
+                                 {"RemoteReturns", remote_returns},
+                                 {"ConcurrentTrim", concurrent}};
+const size_t na_test_count = sizeof(na_tests) / sizeof(na_tests[0]);

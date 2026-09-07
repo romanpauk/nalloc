@@ -4,18 +4,22 @@ A minimal C allocator design built around one range engine: fixed slots take
 one unit; variable allocations take a run. Metadata stays outside payload, and
 retained pages can be reused across allocation shapes.
 
-Read the [design proposal](DESIGN.md). This repository currently contains an
-range engine and a Linux shared page provider, **not a malloc replacement**.
-The provider has guarded metadata, retained page reuse, concurrent trim, and
-optional THP advice. Address lookup, thread lifecycle, automatic retention
-budget, public ABI, and comparative benchmarks remain to be implemented.
+Read the [design proposal](DESIGN.md). This repository currently contains a
+range engine, a Linux shared page provider, and spans with pointer lookup and
+explicit ownership, **not a malloc replacement**. Metadata is guarded and
+activated lazily; payload and span metadata can be retained or explicitly
+trimmed. The provider supports optional THP advice. Thread lifecycle, size
+selection, automatic retention budget, public ABI, and comparative benchmarks
+remain to be implemented.
 Existing `benchmark-results/` and old build artifacts belong to the
 previous allocator; new presets use `build/nano-*`.
 
 Requires CMake 3.25+, Ninja, Clang, clang-format, clang-tidy, and GNU/LLVM size.
 The kernel targets 64-bit C17 with lock-free 64-bit atomics; the VM probe is Linux
-only. Tests are plain C and remain enabled in Release. Optional benchmarks need
-a C++17 compiler; Google Benchmark 1.9.5 is fetched with a pinned archive hash.
+only. Correctness scenarios compile as C17 and run through a shared C++17
+GoogleTest runner, including in Release. GoogleTest 1.17.0 and optional Google
+Benchmark 1.9.5 are fetched with pinned archive hashes. See the
+[test guide](tests/README.md) for discovery, filtering, and the C boundary.
 
 ```sh
 cmake --preset dev
@@ -29,6 +33,16 @@ ctest --preset release
 build/nano-release/reuse_probe
 build/nano-release/pages_probe
 build/nano-release/pages_probe --huge
+build/nano-release/block_probe
+build/nano-release/block_probe --huge
+```
+
+For a C-only library build without either fetched dependency:
+
+```sh
+cmake -S . -B build/nano-library -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DBUILD_TESTING=OFF -DNALLOC_BUILD_BENCHMARKS=OFF
+cmake --build build/nano-library
 ```
 
 `format` applies clang-format; `check` checks formatting, runs clang-tidy against
@@ -47,6 +61,7 @@ ctest --preset benchmark
 cmake --build --preset benchmark --target check
 taskset -c 2 build/nano-benchmark/range_bench --benchmark_filter='run/fixed/'
 taskset -c 2 build/nano-benchmark/pages_bench --benchmark_filter='threads:1$'
+taskset -c 2 build/nano-benchmark/block_bench --benchmark_filter='block/local/'
 ```
 
 Choose available CPUs on your host. See [benchmark instructions](benchmarks/README.md)
@@ -59,3 +74,8 @@ The [provider measurement](measurements/2026-09-07-provider/README.md) adds
 shared page-run timings, per-mapping RSS, payload/metadata residency, and faults
 across size changes and explicit trim with a live survivor. THP results report
 actual backing from Linux smaps, not just successful advice.
+
+The [span integration measurement](measurements/2026-09-07-block/README.md)
+adds actual pointer operations, directory collision costs, and metadata
+activation/trim faults. The core is 783 formatted lines and 5,668 bytes of
+optimized AArch64 `.text`, within the unchanged budgets.

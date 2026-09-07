@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "pages.h"
+#include "index.h"
 #include "range.h"
+#include "vm.h"
 
 #include <errno.h>
 #include <sys/mman.h>
@@ -8,63 +10,22 @@
 
 _Static_assert(sizeof(na_root) == 64, "one cache line before atomic page map");
 
-static size_t rounded(size_t bytes, size_t alignment) {
-  return (bytes + alignment - 1U) & ~(alignment - 1U);
-}
-
 static uint64_t mask(uint32_t count) { return UINT64_MAX >> (64U - count); }
 
 static size_t meta_bytes(const na_root *root) {
-  return rounded(sizeof(*root) + root->capacity / 64U * sizeof(uint64_t),
-                 root->page);
-}
-
-/* Both maps have native-page guards. Trimming alignment padding keeps the
- * retained reservation to body + two guards, without touching any body page. */
-static void *map(size_t bytes, size_t alignment, size_t page, bool huge) {
-  size_t total = bytes + alignment + 2U * page;
-  unsigned char *base =
-      mmap(NULL, total, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (base == MAP_FAILED) {
-    return NULL;
-  }
-  unsigned char *body =
-      (unsigned char *)rounded((uintptr_t)base + page, alignment);
-  if (mprotect(body, bytes, PROT_READ | PROT_WRITE) != 0 ||
-      (!huge && madvise(body, bytes, MADV_NOHUGEPAGE) != 0)) {
-    int error = errno;
-    (void)munmap(base, total);
-    errno = error;
-    return NULL;
-  }
-  size_t prefix = (size_t)(body - page - base);
-  size_t suffix = total - prefix - bytes - 2U * page;
-  if (prefix != 0 && munmap(base, prefix) != 0) {
-    int error = errno;
-    (void)munmap(base, total);
-    errno = error;
-    return NULL;
-  }
-  if (suffix != 0 && munmap(body + bytes + page, suffix) != 0) {
-    int error = errno;
-    (void)munmap(base + prefix, total - prefix);
-    errno = error;
-    return NULL;
-  }
-  if (huge) {
-    (void)madvise(body, bytes, MADV_HUGEPAGE); /* Advice may fall back. */
-  }
-  return body;
-}
-
-static void unmap(void *body, size_t bytes, size_t page) {
-  (void)munmap((unsigned char *)body - page, bytes + 2U * page);
+  size_t prefix = sizeof(*root) + root->capacity / 64U * sizeof(uint64_t) +
+                  na_links_count(root) * sizeof(na_link) +
+                  (size_t)root->capacity * sizeof(uint32_t);
+  return na_round(na_round(prefix, root->page) +
+                      (size_t)root->capacity * na_slot_size(root->page),
+                  root->page);
 }
 
 bool na_pages_init(na_pool *pool, bool huge) {
   long page = sysconf(_SC_PAGESIZE);
   _Atomic uint64_t word = 0;
   atomic_init(&pool->roots, NULL);
+  atomic_init(&pool->index, NULL);
   if (page < 4096 || page > 65536 || (page & (page - 1)) != 0 ||
       !atomic_is_lock_free(&word) || !atomic_is_lock_free(&pool->roots)) {
     errno = ENOTSUP;
@@ -156,7 +117,7 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
   if (quantum < 64U * pool->page) {
     quantum = 64U * pool->page;
   }
-  size_t bytes = rounded((size_t)count * pool->page, quantum);
+  size_t bytes = na_round((size_t)count * pool->page, quantum);
   if (bytes / pool->page > UINT32_MAX - 63U) {
     errno = EINVAL;
     return (na_pages){0};
@@ -165,16 +126,17 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
   if (align < quantum) {
     align = quantum;
   }
-  size_t metadata =
-      rounded(sizeof(na_root) + bytes / pool->page / 64U * 8U, pool->page);
-  na_root *root = map(metadata, pool->page, pool->page, false);
+  na_root geometry = {.page = pool->page,
+                      .capacity = (uint32_t)(bytes / pool->page)};
+  size_t metadata = meta_bytes(&geometry);
+  na_root *root = na_vm_map(metadata, pool->page, pool->page, false);
   if (root == NULL) {
     return (na_pages){0};
   }
-  root->data = map(bytes, align, pool->page, pool->huge);
+  root->data = na_vm_map(bytes, align, pool->page, pool->huge);
   if (root->data == NULL) {
     int error = errno;
-    unmap(root, metadata, pool->page);
+    na_vm_unmap(root, metadata, pool->page);
     errno = error;
     return (na_pages){0};
   }
@@ -183,6 +145,19 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
   atomic_init(&root->refs, 0);
   for (uint32_t word = 0; word < root->capacity / 64U; ++word) {
     atomic_init(&root->used[word], 0);
+  }
+  root->route = (_Atomic uint32_t *)(na_links(root) + na_links_count(root));
+  root->slots = (unsigned char *)na_round(
+      (uintptr_t)(root->route + root->capacity), pool->page);
+  for (uint32_t page = 0; page < root->capacity; ++page) {
+    atomic_init(&root->route[page], 0);
+  }
+  if (!na_index_add(pool, root)) {
+    int error = errno;
+    na_vm_unmap(root->data, bytes, pool->page);
+    na_vm_unmap(root, metadata, pool->page);
+    errno = error;
+    return (na_pages){0};
   }
   uint32_t first = claim(root, count, alignment);
   do {
@@ -235,6 +210,19 @@ size_t na_pages_trim(na_pool *pool) {
         if (madvise(data, (size_t)n * root->page, MADV_DONTNEED) == 0) {
           discarded += n;
         }
+        /* The same claimed payload pages exclusively own this metadata slice.
+         * Discard only whole native pages wholly inside it; routing survives.
+         */
+        size_t stride = na_slot_size(root->page);
+        uintptr_t begin = na_round((uintptr_t)root->slots +
+                                       ((size_t)word * 64U + bit) * stride,
+                                   root->page);
+        uintptr_t end =
+            ((uintptr_t)root->slots + ((size_t)word * 64U + bit + n) * stride) &
+            ~(root->page - 1U);
+        if (end > begin) {
+          (void)madvise((void *)begin, end - begin, MADV_DONTNEED);
+        }
         free &= ~(mask(n) << bit);
       }
       atomic_fetch_and_explicit(&root->used[word], used, memory_order_release);
@@ -254,10 +242,11 @@ bool na_pages_destroy(na_pool *pool) {
   }
   while (head != NULL) {
     na_root *next = head->next;
-    unmap(head->data, (size_t)head->capacity * head->page, head->page);
-    unmap(head, meta_bytes(head), head->page);
+    na_vm_unmap(head->data, (size_t)head->capacity * head->page, head->page);
+    na_vm_unmap(head, meta_bytes(head), head->page);
     head = next;
   }
+  na_index_destroy(pool);
   atomic_store_explicit(&pool->roots, NULL, memory_order_relaxed);
   return true;
 }

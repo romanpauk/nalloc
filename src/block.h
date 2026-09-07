@@ -1,0 +1,27 @@
+#ifndef NALLOC_BLOCK_H
+#define NALLOC_BLOCK_H
+#include "pages.h"
+#include "range.h"
+
+/* Explicit-owner span integration. One owner opens/takes/gives/collects/closes;
+ * other threads only post valid allocation starts, with client synchronization.
+ * Find accepts pointers within live objects. It does not pin a stale pointer.
+ * Closing may reuse this descriptor immediately: no block access after success.
+ * No thread registration, size policy, or public malloc ABI is implied here. */
+typedef struct {
+  na_span span;
+  na_pages pages;
+  unsigned char *data;
+  uint32_t stride;
+  uint32_t live;
+} na_block;
+
+na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
+                        bool variable);
+void *na_block_take(na_block *block, uint32_t count, uint32_t alignment);
+void na_block_give(na_block *block, void *pointer);
+na_block *na_block_find(const na_pool *pool, const void *pointer);
+void na_block_post(const na_pool *pool, void *pointer);
+uint32_t na_block_collect(na_block *block);
+bool na_block_close(na_block *block);
+#endif

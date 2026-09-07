@@ -9,9 +9,15 @@ add_custom_target(check-format
 add_custom_target(check-tidy)
 foreach(source IN LISTS nalloc_sources)
   if(source MATCHES "[.](c|cc)$")
+    set(tidy_options)
+    if(source STREQUAL "tests/main.cc")
+      # GoogleTest RegisterTest transfers a factory to an opaque registry;
+      # this checker incorrectly diagnoses the allocation in Google's header.
+      list(APPEND tidy_options --checks=-clang-analyzer-cplusplus.NewDeleteLeaks)
+    endif()
     add_custom_command(TARGET check-tidy POST_BUILD
       COMMAND "${NALLOC_TIDY}" "${PROJECT_SOURCE_DIR}/${source}"
-        "-p=${PROJECT_BINARY_DIR}" --quiet
+        "-p=${PROJECT_BINARY_DIR}" ${tidy_options} --quiet
       VERBATIM)
   endif()
 endforeach()

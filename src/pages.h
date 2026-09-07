@@ -17,11 +17,14 @@ typedef struct na_root {
   size_t page;
   uint32_t capacity;
   _Atomic uint64_t refs;
+  _Atomic uint32_t *route;
+  unsigned char *slots;
   _Alignas(64) _Atomic uint64_t used[];
 } na_root;
 
 typedef struct {
   _Atomic(na_root *) roots;
+  _Atomic(struct na_index *) index;
   size_t page;
   bool huge;
 } na_pool;
@@ -33,6 +36,13 @@ typedef struct {
   uint32_t first;
   uint32_t count;
 } na_pages;
+
+/* Per-payload-page metadata reservation. Fixed minimum stride is 16 bytes;
+ * separate cache lines for local and returned maps. Variable spans may use
+ * the combined reservation of all their pages for their length table. */
+static inline size_t na_slot_size(size_t page) {
+  return 64U + 2U * (page / 128U < 64U ? 64U : page / 128U);
+}
 
 bool na_pages_init(na_pool *pool, bool huge);
 na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment);

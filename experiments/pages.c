@@ -1,59 +1,12 @@
 #define _GNU_SOURCE
 #include "pages.h"
+#include "report.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
-
-static void require(bool ok) {
-  if (!ok) {
-    fputs("page provider probe failed\n", stderr);
-    exit(EXIT_FAILURE);
-  }
-}
-
-static long faults(void) {
-  struct rusage usage;
-  require(getrusage(RUSAGE_SELF, &usage) == 0);
-  return usage.ru_minflt;
-}
-
-static unsigned resident(void *data, size_t bytes, size_t page) {
-  unsigned char vector[512];
-  require(bytes / page <= sizeof(vector));
-  require(mincore(data, bytes, vector) == 0);
-  unsigned count = 0;
-  for (size_t i = 0; i < bytes / page; ++i) {
-    count += vector[i] & 1U;
-  }
-  return count;
-}
-
-static void report(const char *stage, long before, na_root *root) {
-  long delta = faults() - before;
-  FILE *maps = fopen("/proc/self/smaps", "r");
-  require(maps != NULL);
-  char line[512];
-  unsigned long begin = 0, end = 0;
-  size_t rss = 0, huge = 0, value = 0;
-  bool payload = false;
-  while (fgets(line, sizeof(line), maps) != NULL) {
-    if (sscanf(line, "%lx-%lx", &begin, &end) == 2) {
-      payload = begin >= (uintptr_t)root->data &&
-                end <= (uintptr_t)root->data + root->capacity * root->page;
-    } else if (payload && sscanf(line, "Rss: %zu kB", &value) == 1) {
-      rss += value;
-    } else if (payload && sscanf(line, "AnonHugePages: %zu kB", &value) == 1) {
-      huge += value;
-    }
-  }
-  require(fclose(maps) == 0);
-  printf("%s,%ld,%u,%u,%zu,%zu\n", stage, delta,
-         resident(root->data, root->capacity * root->page, root->page),
-         resident(root, root->page, root->page), rss, huge);
-}
 
 static void touch(na_pages run, unsigned char value) {
   unsigned char *data = na_pages_data(run);
@@ -78,13 +31,13 @@ int main(int argc, char **argv) {
   long before = faults();
   na_pages large = na_pages_take(&pool, count, 1);
   require(large.root != NULL && large.root->capacity == count);
-  report("untouched", before, large.root);
+  report("untouched", before, &pool, large.root);
   require(resident(large.root->data, count * pool.page, pool.page) == 0);
 
   before = faults();
   touch(large, 1);
   na_pages_give(large);
-  report("large_touch", before, large.root);
+  report("large_touch", before, &pool, large.root);
 
   before = faults();
   for (uint32_t i = 0; i < count; ++i) {
@@ -97,7 +50,7 @@ int main(int argc, char **argv) {
       na_pages_give(runs[i]);
     }
   }
-  report("single_page_reuse", before, large.root);
+  report("single_page_reuse", before, &pool, large.root);
   na_pages survivor = runs[17];
 
   before = faults();
@@ -109,11 +62,11 @@ int main(int argc, char **argv) {
   for (uint32_t i = 0; i < count / 32U; ++i) {
     na_pages_give(runs[i]);
   }
-  report("variable_reuse_with_survivor", before, large.root);
+  report("variable_reuse_with_survivor", before, &pool, large.root);
 
   before = faults();
   require(na_pages_trim(&pool) == count - 1U);
-  report("trim_with_survivor", before, large.root);
+  report("trim_with_survivor", before, &pool, large.root);
   require(*(unsigned char *)na_pages_data(survivor) == 73);
   /* THP may retain a larger resident unit around the surviving native page. */
   if (!pool.huge) {
@@ -129,7 +82,7 @@ int main(int argc, char **argv) {
   for (uint32_t i = 0; i < count - 1U; ++i) {
     na_pages_give(runs[i]);
   }
-  report("refault_after_trim", before, large.root);
+  report("refault_after_trim", before, &pool, large.root);
   require(*(unsigned char *)na_pages_data(survivor) == 73);
   na_pages_give(survivor);
   require(na_pages_destroy(&pool));

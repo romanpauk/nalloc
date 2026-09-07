@@ -1,6 +1,7 @@
 # Nano allocator proposal
 
-2026-09-07. Proposed architecture, with a range engine and shared page provider.
+2026-09-07. Proposed architecture, with a range engine, shared page provider,
+guarded address lookup, and explicit-owner span activation.
 There is no malloc replacement yet. Neither universal superiority nor research
 novelty is established. The target is a small C allocator that wins useful
 workloads on time, resident memory, and faults together.
@@ -111,10 +112,11 @@ sequences. Geometry can change only after every occupied bit has been returned
 and the span has been removed from owner selection. Valid client ownership
 transfer is required, as for malloc; duplicate frees are not supported.
 
-Poll returns on refill and bounded allocation epochs, then return empty spans
-to the provider without waiting for a thread to terminate. Keep local and remote
-arrays on separate cache lines in the integrated allocator. Packing them
-together saves bytes but creates remote writes to the local hot line.
+The span integration keeps local and remote arrays on separate cache lines.
+Packing them together saves bytes but creates remote writes to the local hot
+line. The future allocation policy should poll returns on refill and bounded
+allocation epochs, then return empty spans to the provider without waiting for
+a thread to terminate.
 Before acquiring new backing, retire empty spans of other shapes too. Retaining
 an empty current span between maintenance points avoids a shared-page CAS on
 every malloc/free pair; an idle owner can therefore retain cached span pages.
@@ -123,8 +125,8 @@ Budget and measure that cost explicitly. It is not immediate global reuse.
 Thread exit release-publishes its remaining spans as abandoned. Another thread
 CAS-claims a span before reading mutable geometry or draining returns. Use
 non-reused owner identities, or generation-tagged reusable identities. Never
-steal local state from a running owner. The exit list, adoption, and descriptor
-publication are still unimplemented and require dedicated concurrency tests.
+steal local state from a running owner. The exit list, adoption, and owner
+identities are still unimplemented and require dedicated concurrency tests.
 
 ## Shared backing without a multiword CAS algorithm
 
@@ -162,8 +164,9 @@ acquire CAS, so payload use cannot move before the previous owner's return or
 trim's discard. The zero-to-exclusive acquire CAS observes preceding reference
 releases; a successful CAS proves the map empty now. Zero-reference ABA is
 harmless because no mutable state is read before establishing exclusivity.
-Future recyclable child descriptors must also be read only after acquiring a
-reference. Child routing metadata is not implemented in this provider yet.
+Span activation owns its payload page run before initializing the corresponding
+child metadata. Pointer lookup instead relies on the existing live allocation
+to protect that metadata, as described below.
 
 Short claims pass an atomic word snapshot to `na_find`, the same read-only run
 search used by local variable allocation. The one-unit local fast path remains
@@ -196,15 +199,46 @@ accessible body lazily, without populating pages. Guards protect region edges;
 they do not make writable metadata immune to arbitrary writes. No metadata
 ever occupies live or freed user payload. Keep metadata off huge pages.
 
-Use one sparse address directory at root granularity, then a native-page entry
-inside the root to locate a child span. Large allocations need a start record;
-their interior pages do not need per-object lengths for ordinary free(p).
-Small/medium spans need page-to-span routing for their constituent pages.
-Reserve directory address space or publish sparse directory leaves once; do
-not eagerly initialize a full address-space table. Directory roots and control
-records retain stable addresses. Reclaim payload/child metadata, not a control
-record that a scanner might still access. Address-width support and the exact
-directory layout must be fixed before the first unsized public free API.
+The implemented [directory](src/index.c) uses 512 atomic hash buckets, one
+guarded native page on the measured 4-KiB host. The first root lazily creates it;
+competing publishers CAS-install one prepared directory and unmap the loser.
+There is no directory reservation or initialization at pool setup. Each root
+stores one immutable 16-byte link per 2-MiB payload chunk in its control metadata.
+Release-CAS publishes links before the root becomes available for allocation.
+The hash uses bits above the 2-MiB boundary; lookup compares the full `uintptr_t`
+address against each candidate's immutable bounds. It does not truncate to a
+48-bit address model or normalize tagged pointers. Collisions can make lookup
+linear in the number of roots. Measure this before adding a resize protocol.
+
+Within a root, a four-byte atomic entry per native payload page identifies its
+span's first page, plus one; zero means no span. The control prefix contains the
+64-byte root descriptor, page bitmap, directory links, and these routes. It is
+rounded to a native-page boundary. Following it, each payload page reserves a
+metadata slice of `64 + 2*max(64, native_page/128)` bytes: 192 B on a 4-KiB host,
+1,088 B on a 64-KiB host. The slices are cache-line aligned. They stay untouched
+until span activation; only the root control prefix is initialized on refill.
+All metadata and payload mappings use the same [guarded VM helper](src/vm.c).
+
+[Span activation](src/block.c) claims a payload run, then places its 64-byte
+descriptor at the start of the corresponding combined metadata slices. It
+clears only actual local and remote bitmap words, places those arrays on
+separate cache lines, and reserves an optional length table without clearing
+it. Geometry must fit the owned slices. This supports a one-page fixed span
+with 16-byte stride and a 16-page variable span with 128-byte stride. It also
+supports page-stride spans for large runs through the same code. Alignment
+arguments here are in units; public byte alignment and size selection remain
+future work. The owner release-publishes routes after initializing geometry.
+
+A remote return takes only the pool and a valid allocation-start pointer. Its
+live allocation keeps the page run occupied while lookup acquire-loads the
+directory and route and reads the descriptor. Posting its start bit is the
+final descriptor access. Close drains returns and refuses a nonempty span;
+otherwise it snapshots the page token, clears routes, and returns the pages.
+It never accesses the recycled descriptor afterward. This supports immediate
+retyping after the owner observes the last remote RMW, even if that thread has
+not yet returned from its call. Lookup does not pin stale pointers or validate
+arbitrary frees. Root controls and directory links remain stable until
+quiescent destruction; child metadata can be recycled while the pool is live.
 
 Kernel footprint is exactly `32 + 16*ceil(N/64)` bytes, plus `4*N` bytes of
 virtual length storage for variable spans. It does not include directory,
@@ -213,9 +247,16 @@ span that is 96 B; for a 512-unit medium span it is 2,208 B, before padding.
 Writing sparse starts may still fault an entire length-table page. Report
 resident metadata and activation faults, not just bytes written or VA reserved.
 
-The integrated descriptor target is at most 64 B before bitmap/length arrays;
-TLS target is at most 256 B (24 small hints, a medium hint, owner/list state).
-These are budgets to validate, not measured properties of a complete allocator.
+The integrated descriptor is 64 B before bitmap/length arrays. A fixed 256-unit
+span has two 32-B bitmap arrays on separate cache lines within its 192-B slice;
+a variable 512-unit span uses 2,240 B within 3,072 B reserved for its 16 pages.
+A nominal 2-MiB root reserves 100 KiB of accessible metadata on the 4-KiB host, plus guards. Only
+4 KiB of root control and the shared 4-KiB directory are initially resident;
+the first span activates one additional metadata page. Activating every small
+span brings root plus directory metadata residency to 104 KiB.
+
+TLS target remains at most 256 B (24 small hints, a medium hint, owner/list
+state). No TLS or owner lifecycle is implemented yet.
 
 ## Retention and huge pages
 
@@ -233,14 +274,19 @@ reference excludes reconstruction throughout the OS calls. Advice failure
 returns ownership without increasing the successfully advised page count.
 Trim includes unused pages in partial roots and never touches a live payload.
 
-Payload reservations and metadata remain mapped until quiescent destroy;
-trim discards payload backing only. Each 2-MiB root needs a 64-byte descriptor
-plus 64 bitmap bytes, rounded to one resident 4-KiB metadata page on the measured
-host. Both metadata and payload have two native guard pages. Root metadata is
-initialized when that root is mapped, never for a future arena. New roots are
-searched first; there is no recency or resident-page index. A high-water root
-list can therefore increase scan cost and metadata RSS. These are explicit
-limitations of this stage, not a completed retention policy.
+While those free payload pages are exclusively claimed, trim also discards
+whole native metadata pages wholly contained in their combined slice. It
+rounds the slice boundaries inward, never including root controls or a live
+span's metadata. No separate metadata occupancy map is needed. Metadata advice
+is best effort; the returned count still describes successfully advised payload
+pages. Slice fragments at live neighbors or bitmap-word boundaries can retain
+metadata pages. Publication of the page bits follows both advice operations.
+
+Payload and metadata reservations remain mapped until quiescent destroy. New
+roots are searched first; there is no recency or resident-page index. A
+high-water root list increases scan cost and retains control metadata, even
+when child metadata is discarded. These are explicit limitations of this
+stage, not a completed retention policy.
 
 Next add one explicit retained-byte budget, using measured retained/refault
 curves. Trim only pages
@@ -283,9 +329,12 @@ On AArch64 compile the kernel with inline atomics so its size does not exclude
 outlined atomic helpers or their CPU-dispatch initialization. Compiler/ISA
 settings are part of every size result.
 
-The core is range.c/range.h plus pages.c/pages.h, with C tests, Linux VM probes, and small
-CMake quality/size targets inspired by Latte/Minimap. Optional Google Benchmark
-uses a C++ driver around C workloads; the core and correctness tests stay C.
+The core consists of range, pages, index, block, and VM modules: **783 formatted
+physical lines and 5,668 bytes of optimized AArch64 .text**. CMake quality/size
+targets were inspired by Latte/Minimap. GoogleTest runs C17 correctness scenarios
+through one C++17 runner; Google Benchmark likewise uses C++ drivers around C
+workloads. Neither dependency is needed for a library-only build. See the
+[test guide](tests/README.md) for process isolation and sanitizer coverage.
 There is no generic policy interface, configuration generator, or duplicated
 allocator. The model covers 6,684,672 exhaustive 16-unit searches, boundary/alignment cases,
 cross-word runs, and 100,000 remote returns in each of fixed and variable modes.
@@ -311,10 +360,17 @@ Google Benchmark page-run cases and actual retained/trim/refault behavior with
 a survivor. It reports native and THP backing separately, and checks the effect
 of extracting the shared search on the existing span workloads.
 
+The [span integration measurement](measurements/2026-09-07-block/README.md)
+records pointer lookup, remote pointer returns, and activation costs, plus
+metadata residency through retyping and trim. With one 16-byte survivor pinning
+one 4-KiB payload page, explicit trim reduces metadata from 104 KiB to 12 KiB.
+Reusing retained backing for variable spans incurs zero faults in that probe;
+refilling after trim incurs 511 payload faults and 23 metadata faults.
+
 Next implementation gates, in order:
 
-1. Guarded address lookup, span activation/routing, and owner exit/adoption;
-   then a measured retention budget on the implemented shared provider.
+1. Owner exit/adoption and local span selection; then a measured retention
+   budget on the implemented shared provider.
 2. Unsized malloc/free, checked calloc overflow, realloc preservation and copying,
    aligned allocation, errno/zero-size semantics; only then interposition.
 3. Verified bindings for glibc, jemalloc, mimalloc, Google TCMalloc and separately

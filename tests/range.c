@@ -306,14 +306,11 @@ static void concurrent(bool fixed) {
   }
 }
 
-int main(void) {
-  exhaustive();
-  boundaries();
-  fixed_slots();
-  earlier_holes();
-  mixed_lifetimes();
-  concurrent(false);
-  concurrent(true);
-  puts("range: exhaustive, boundary, fixed, and concurrent checks passed");
-  return 0;
-}
+static void remote_variable(void) { concurrent(false); }
+static void remote_fixed(void) { concurrent(true); }
+const na_test_case na_tests[] = {
+    {"Exhaustive", exhaustive},          {"Boundaries", boundaries},
+    {"FixedSlots", fixed_slots},         {"EarlierHoles", earlier_holes},
+    {"MixedLifetimes", mixed_lifetimes}, {"RemoteVariable", remote_variable},
+    {"RemoteFixed", remote_fixed}};
+const size_t na_test_count = sizeof(na_tests) / sizeof(na_tests[0]);

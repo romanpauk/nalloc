@@ -1,4 +1,4 @@
-# Span and page-provider benchmarks
+# Range, page-provider, and integrated span benchmarks
 
 Google Benchmark 1.9.5 is optional (`NALLOC_BUILD_BENCHMARKS=ON`) and fetched by
 archive SHA-256. Only its driver is C++; the timed workloads and kernel are C.
@@ -131,3 +131,61 @@ separate `pages_probe` includes the costs excluded from warm bookkeeping:
 mapping/activation, application page touches, partial-root discard and refaults.
 `pages_probe --huge` requests THP and reports actual AnonHugePages at each stage.
 Its RSS columns describe the payload mapping, not whole-process memory use.
+
+## Spans with pointer lookup (Linux)
+
+`block_bench` exercises the integrated descriptor, page routing, and guarded
+directory through C workloads. There are 11 configurations. Names end in
+`pages/stride/count/batch`: native payload pages per span, bytes per unit, units
+per allocation, and allocations per batch. One-page spans use fixed slots;
+16-page spans use variable runs. All cases leave payload untouched.
+
+| Pattern | Timed work | Reported unit |
+|---|---|---|
+| local | take a batch from an already active span, then give with its known descriptor | CPU ns per pair |
+| cycle | open a retained span, take/give one object, close the span | CPU ns per whole cycle |
+| remote | take a batch, hand pointers to a worker, look up and post each return, collect | wall ns per pair; CPU sums both threads |
+| lookup | find the span for one live pointer in each of 1/64/512/1,024 roots | CPU ns per lookup |
+
+For lookup, only `batch` controls geometry: each entry gets an entire nominal
+root as one fixed span with a native-page stride. The first three displayed
+arguments are placeholders. Every root remains occupied to force distinct
+backing. Its single object remains untouched. `max_chain` counts the longest
+directory bucket outside timing; it is an observed chain length, not a bound.
+On a 4-KiB host, the largest case reserves 2 GiB of payload plus metadata and
+guards. It does not touch 2 GiB of payload. Timing does not measure its RSS.
+
+Fixture creation, mapping, thread starts, chain counting, and destruction are
+outside the timer. Cycle setup opens and closes once to retain backing; its
+timed iterations still include bitmap initialization, route publication, page
+claims/returns, and span collection. Local give knows the descriptor; only
+remote and lookup include pointer routing. No case implements size selection,
+owner adoption, public malloc, or an application-touch workload.
+
+```sh
+taskset -c 2 build/nano-benchmark/block_bench \
+  --benchmark_filter='block/(local|cycle|lookup)/' \
+  --benchmark_min_time=0.05s --benchmark_min_warmup_time=0.01 \
+  --benchmark_repetitions=5 --benchmark_enable_random_interleaving=true \
+  --benchmark_out=build/nano-benchmark/block-local.json
+taskset -c 2,3 build/nano-benchmark/block_bench \
+  --benchmark_filter='block/remote/' \
+  --benchmark_min_time=0.05s --benchmark_min_warmup_time=0.01 \
+  --benchmark_repetitions=5 --benchmark_enable_random_interleaving=true \
+  --benchmark_out=build/nano-benchmark/block-remote.json
+taskset -c 2 build/nano-benchmark/block_probe
+taskset -c 2 build/nano-benchmark/block_probe --huge
+```
+
+The probe activates one fixed span per native page, then touches one 16-byte
+object in each. This intentionally spreads allocations across the root; a
+future heap's class selection is not being simulated. It retains one survivor,
+retypes other pages as variable spans, explicitly trims, and refills. Metadata
+residency counts the whole root metadata body and the shared directory with
+`mincore`; payload RSS and actual THP backing come from `smaps`. Stage fault
+deltas include allocator, application, and any process activity before the
+report; report parsing and fixture initialization are outside those deltas.
+
+The [recorded results](../measurements/2026-09-07-block/README.md) include three
+fresh processes for each probe mode and raw Google Benchmark repetitions.
+GoogleTest correctness coverage is described in the [test guide](../tests/README.md).
