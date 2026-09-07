@@ -84,6 +84,10 @@ static na_local *enter(na_heap *heap) {
   }
   na_local *local = &group->cells[bit];
   *local = (na_local){.owner = {.pool = &heap->pool}, .parent = group};
+  /* glibc may calloc while growing TSD. Reentry uses this initialized record.
+   */
+  cache.heap = heap;
+  cache.local = local;
   int error = pthread_setspecific(heap->key, local);
   if (error != 0) {
     leave(local);

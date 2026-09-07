@@ -9,6 +9,8 @@
 
 static _Atomic int fail_key, fail_set, fail_map, mappings;
 static _Atomic bool pause_claim, entered, proceed;
+static _Atomic(na_heap *) reenter_heap;
+static void *nested_allocation;
 extern "C" int __real_pthread_key_create(pthread_key_t *, void (*)(void *));
 extern "C" int __real_pthread_setspecific(pthread_key_t, const void *);
 extern "C" void *__real_na_vm_map(size_t, size_t, size_t, bool);
@@ -24,6 +26,10 @@ __wrap_pthread_key_create(pthread_key_t *key, void (*destructor)(void *)) {
 }
 extern "C" __attribute__((disable_sanitizer_instrumentation)) int
 __wrap_pthread_setspecific(pthread_key_t key, const void *value) {
+  na_heap *heap = atomic_exchange(&reenter_heap, nullptr);
+  if (heap != nullptr) {
+    nested_allocation = na_heap_calloc(heap, 1, 73);
+  }
   int error = atomic_exchange(&fail_set, 0);
   return error == 0 ? __real_pthread_setspecific(key, value) : error;
 }
@@ -58,6 +64,8 @@ protected:
     atomic_store(&pause_claim, false);
     atomic_store(&entered, false);
     atomic_store(&proceed, false);
+    atomic_store(&reenter_heap, nullptr);
+    nested_allocation = nullptr;
     ASSERT_TRUE(na_heap_init(&heap, false));
   }
   void TearDown() override {
@@ -65,6 +73,30 @@ protected:
     EXPECT_TRUE(na_heap_destroy(&heap));
   }
 };
+
+TEST_F(Heap, RegistrationReentryAndFailedRegistration) {
+  for (int error : {0, ENOMEM}) {
+    atomic_store(&reenter_heap, &heap);
+    atomic_store(&fail_set, error);
+    void *pointer = na_heap_alloc(&heap, 17);
+    ASSERT_NE(nested_allocation, nullptr);
+    EXPECT_EQ(static_cast<unsigned char *>(nested_allocation)[72], 0);
+    if (error == 0) {
+      ASSERT_NE(pointer, nullptr);
+      EXPECT_NE(pthread_getspecific(heap.key), nullptr);
+    } else {
+      EXPECT_EQ(pointer, nullptr);
+      EXPECT_EQ(errno, ENOMEM);
+      EXPECT_EQ(pthread_getspecific(heap.key), nullptr);
+    }
+    na_heap_free(&heap, pointer);
+    na_heap_free(&heap, nested_allocation);
+    EXPECT_TRUE(na_heap_detach(&heap));
+  }
+  void *pointer = na_heap_alloc(&heap, 17);
+  ASSERT_NE(pointer, nullptr);
+  na_heap_free(&heap, pointer);
+}
 
 TEST_F(Heap, LazySetupAndFailures) {
   EXPECT_EQ(atomic_load(&mappings), 0);

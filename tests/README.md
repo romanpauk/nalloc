@@ -1,8 +1,10 @@
 # Correctness tests
 
 GoogleTest 1.17.0 is fetched by archive SHA-256 when `BUILD_TESTING=ON` (the
-default). Tests use ordinary `TEST`/`TEST_F`, `ASSERT_*`, and `EXPECT_*` with
-`GTest::gtest_main`. There is no custom assertion layer or process wrapper.
+default). Tests use ordinary `TEST`/`TEST_F`, `ASSERT_*`, and `EXPECT_*`.
+Internal suites use `GTest::gtest_main`; `malloc_test` links `GTest::gtest` and
+checks allocation bindings before entering GoogleTest. There is no custom
+assertion layer.
 
 ```sh
 cmake --preset dev
@@ -13,10 +15,12 @@ build/nano-dev/range_test --gtest_filter='Range.Remote*'
 build/nano-dev/owner_test --gtest_shuffle --gtest_repeat=3
 ```
 
-CTest discovers 46 cases individually: seven range, fourteen provider, five
-span/lookup, six ownership, and fourteen heap cases. Five Linux footprint probes
-bring the Debug total to 51 checks. The benchmark preset adds four Google
-Benchmark smoke tests, making 55 checks. Fixtures reset the pause, failure-injection, and
+CTest discovers 57 internal cases individually: eight range, fourteen provider,
+five span/lookup, six ownership, and twenty-four heap cases. Five internal
+footprint probes plus two runs each of `malloc_test` and `malloc_probe` bring
+the Linux Debug total to 66 checks. The benchmark preset adds four internal
+and two preload Google Benchmark smoke tests, making 72 checks.
+Fixtures reset the pause, failure-injection, and
 contention counters before each case so shuffled/repeated execution works in
 one process. Release builds retain all assertions.
 
@@ -43,6 +47,32 @@ add `-DNALLOC_BUILD_BENCHMARKS=ON` to check the benchmark drivers. Upstream Goog
 libraries are not instrumented by this project's sanitizer option. An existing
 GoogleTest checkout can be supplied with
 `-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=/absolute/path/to/googletest`.
+
+Sanitizer builds omit the preload library and public allocation programs:
+ASan/TSan own malloc interposition. They validate the explicit C core, including
+registration reentry, rather than pretending to instrument replacement payload.
+
+## Standard allocation API through LD_PRELOAD
+
+The same `malloc_test` executable runs eight GoogleTest cases with glibc and
+nalloc in CTest. CMake launches child processes with a cleared preload for
+glibc and an explicit library/expected-provider pair for nalloc. The executable
+has no nalloc dependency or allocator-specific allocation calls. Other libraries
+can be selected with the same environment variables; no rebuild is needed.
+
+Coverage includes pre-main allocation and late destruction, size/alignment,
+data-preserving resize and failed resize, dirty calloc reuse and overflow,
+POSIX/legacy alignment, returns after owner exit, concurrent resizing, thread
+churn, and TSD destructor allocations. The internal registration test injects a
+recursive calloc during `pthread_setspecific`, including registration failure
+after the nested allocation has succeeded.
+
+Legacy-family binding is checked before calling functions that could otherwise
+return a foreign pointer. Small requests accept size-appropriate alignment;
+nalloc's stronger 16-byte guarantee remains covered by the internal suite.
+Linux overflow tests require ENOMEM, capturing errno immediately after the call.
+They deliberately expose compatibility differences in the tested alternatives;
+see the [recorded results](../measurements/2026-09-07-preload/README.md).
 
 [The test clang-tidy configuration](.clang-tidy) ignores macro expansion when
 counting cognitive complexity; Google's assertions supply substantial internal

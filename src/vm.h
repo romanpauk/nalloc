@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Supported native page size, or zero with ENOTSUP. No allocation. */
+size_t na_vm_page(void);
 /* Internal callers bound all sums/products below SIZE_MAX and use native-page
  * multiples with power-of-two alignment. Mapping does not prefault the body. */
 static inline size_t na_round(size_t bytes, size_t alignment) {

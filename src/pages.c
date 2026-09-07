@@ -6,7 +6,6 @@
 
 #include <errno.h>
 #include <sys/mman.h>
-#include <unistd.h>
 
 _Static_assert(sizeof(na_root) == 64, "one cache line before atomic page map");
 
@@ -24,16 +23,16 @@ static size_t meta_bytes(const na_root *root) {
 }
 
 bool na_pages_init(na_pool *pool, bool huge) {
-  long page = sysconf(_SC_PAGESIZE);
+  size_t page = na_vm_page();
   _Atomic uint64_t word = 0;
   atomic_init(&pool->roots, NULL);
   atomic_init(&pool->index, NULL);
-  if (page < 4096 || page > 65536 || (page & (page - 1)) != 0 ||
-      !atomic_is_lock_free(&word) || !atomic_is_lock_free(&pool->roots)) {
+  if (page == 0 || !atomic_is_lock_free(&word) ||
+      !atomic_is_lock_free(&pool->roots)) {
     errno = ENOTSUP;
     return false;
   }
-  pool->page = (size_t)page;
+  pool->page = page;
   pool->huge = huge;
   pool->retain_limit = SIZE_MAX / pool->page;
   atomic_init(&pool->retained, 0);

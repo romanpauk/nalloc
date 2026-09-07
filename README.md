@@ -4,14 +4,16 @@ A minimal C allocator design built around one range engine: fixed slots take
 one unit; variable allocations take a run. Metadata stays outside payload, and
 retained pages can be reused across allocation shapes.
 
-Read the [design proposal](DESIGN.md). The Linux implementation now includes
-size selection, calloc/realloc, aligned allocation, pointer-only returns, and automatic thread exit/adoption through
-an internal [heap API](src/heap.h). It is **not a malloc replacement** yet.
+Read the [design proposal](DESIGN.md). The Linux implementation includes
+size selection, calloc/realloc, aligned allocation, pointer-only returns, and
+automatic thread exit/adoption. `libnalloc.so` exposes the malloc family for
+startup `LD_PRELOAD`; it shares the internal [heap API](src/heap.h).
 Metadata is guarded and activated lazily; payload and span metadata can be
 retained or explicitly trimmed. The provider supports optional THP advice.
 A configurable budget limits reusable payload backing; it prefers retained
-pages and discards excess before publishing them free. A complete public ABI
-and verified comparisons with other allocators remain to be implemented.
+pages and discards excess before publishing them free. The preload library
+currently uses default unlimited retention and disables THP advice. Fork repair
+and configurable preload retention/THP policy remain to be implemented.
 Existing `benchmark-results/` and old build artifacts belong to the
 previous allocator; new presets use `build/nano-*`.
 
@@ -20,6 +22,28 @@ The kernel targets 64-bit C17 with lock-free 64-bit atomics; the VM probe is Lin
 only. Native GoogleTest cases compile as C++20 with Clang and call the C17 core,
 including in Release. GoogleTest 1.17.0 and optional Google Benchmark 1.9.5 are fetched with pinned archive hashes. See the
 [test guide](tests/README.md) for discovery, filtering, and the C boundary.
+
+Comparison executables call standard allocation functions and do not link
+nalloc. Select the allocator through the environment, including for GoogleTest:
+
+```sh
+cmake --preset benchmark
+cmake --build --preset benchmark
+LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
+  ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
+  build/nano-benchmark/malloc_test
+LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
+  build/nano-benchmark/malloc_bench --benchmark_filter='allocation/local/'
+LD_PRELOAD=/lib64/libjemalloc.so.2 \
+  ALLOCATOR_EXPECT_LIBRARY=/lib64/libjemalloc.so.2 \
+  build/nano-benchmark/malloc_bench --benchmark_filter='allocation/local/'
+env -u LD_PRELOAD -u ALLOCATOR_EXPECT_LIBRARY build/nano-benchmark/malloc_probe
+```
+
+Use library paths available on your machine. Each program checks the actual
+providers of malloc/free/calloc/realloc; `ALLOCATOR_EXPECT_LIBRARY` additionally
+requires the expected library. See the [preload results](measurements/2026-09-07-preload/README.md)
+for compatibility findings, timing, and process RSS/fault measurements.
 
 ```sh
 cmake --preset dev

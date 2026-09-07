@@ -543,13 +543,41 @@ adoption introduce no extra faults after activation in the recorded probe.
 After trimming 511 empty fixed spans, retyping their root for one large variable
 allocation keeps metadata at 12 KiB instead of reactivating all 104 KiB.
 
-Next implementation gates, in order:
+## Process interface and next gates
 
-1. Finish process-wide startup, reentrancy, thread-lifecycle/fork behavior, and
-   ABI adapters (including POSIX aligned-allocation error conventions); only
-   then malloc interposition. The explicit heap operations are implemented.
-2. Verified bindings for glibc, jemalloc, mimalloc, Google TCMalloc and separately
-   gperftools; pinned versions/configurations and fresh-process repetitions.
+`libnalloc.so` now implements startup LD_PRELOAD replacement of the malloc
+family on Linux/glibc. A single atomic pointer publishes a lazily mapped,
+guarded process heap. Initialization contenders prepare empty heaps independently
+and destroy the losers; no once-lock, bootstrap allocator, constructor, or
+allocation-function lookup is needed. The winner remains alive through late
+destructors. Initialized thread state is cached before `pthread_setspecific`,
+so glibc's recursive calloc for TSD can use it. Failed registration abandons
+any nested live allocations before releasing the record.
+
+The shared build uses initial-exec TLS and hides all internal symbols. The
+wrapper includes POSIX and legacy alignment, usable-size and sized-free entry
+points. Other libc clients keep their libc implementations, following
+[glibc's replacement guidance](https://sourceware.org/glibc/manual/latest/html_node/Replacing-malloc.html).
+It currently retains all backing and disables THP advice. Sanitizer builds
+test the explicit core and omit malloc interposition.
+
+Comparisons use one GoogleTest binary and one Google Benchmark binary calling
+standard allocation functions. Neither links nalloc; only LD_PRELOAD changes.
+The same applies to the process RSS/fault probe. Binding checks reject ignored
+preloads, including the installed mimalloc build without malloc exports.
+The [first preload measurement](measurements/2026-09-07-preload/README.md)
+records installed glibc/jemalloc/gperftools and an upstream mimalloc build with
+its standard override enabled. Google TCMalloc is still a separate missing
+comparison, not an alias for gperftools.
+
+Next implementation gates:
+
+1. Address the measured inability to reuse separate small roots for a large
+   contiguous request; preserve lazy metadata and quantify the code cost.
+2. Finish fork repair and configurable preload retention/THP policy. Late
+   dlopen replacement is unsupported; use startup LD_PRELOAD. After a fork
+   from a multithreaded process, the child must exec before allocating: vanished
+   owners and in-flight claims are not repaired yet.
 3. Equal-work cold/warm, touched/untouched, phase-change, mixed-lifetime,
    producer/consumer, thread-churn, large-hole and THP cases. Report elapsed and
    CPU time, tail latency, current/peak RSS, live requested bytes, allocator

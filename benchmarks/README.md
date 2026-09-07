@@ -1,9 +1,59 @@
 # Allocator benchmarks
 
 Google Benchmark 1.9.5 is optional (`NALLOC_BUILD_BENCHMARKS=ON`) and fetched by
-archive SHA-256. Only its driver is C++; the timed workloads and kernel are C.
+archive SHA-256. Internal drivers are C++ around C workloads. The public malloc
+driver calls libc symbols directly from C++; the allocator remains C17.
 The [Google Benchmark guide](https://google.github.io/benchmark/user_guide.html)
 documents filtering, repetitions, JSON reports, and CPU/real-time timers.
+
+## Comparisons through LD_PRELOAD
+
+`malloc_bench` links only Google Benchmark and platform libraries. Every
+allocator runs the identical executable, calling malloc/free/realloc directly;
+there are no allocation adapters or `na_heap_*` calls. Compilation disables
+builtin allocation optimizations. `dlsym`/`dladdr` only verify bindings before
+timing, checking all four basic allocation symbols and optionally the inode of
+`ALLOCATOR_EXPECT_LIBRARY`. The resolved provider is recorded in JSON context.
+
+```sh
+LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
+  ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
+  taskset -c 2 build/nano-benchmark/malloc_bench \
+  --benchmark_filter='^allocation/local/16/64/threads:1$' \
+  --benchmark_min_time=0.05s --benchmark_out=build/malloc.json
+```
+
+Arguments are requested size and batch count. Timing is per complete
+allocation/free pair, with realloc included in the resize cases. Local cases
+leave payload untouched; touched/phase/resize write one byte per native page
+and the final input byte. Phase cycles 16/80/176/2048/2176/8193/65537 bytes
+between batches. Resize requests twice the input size plus one. Batches and
+pointer-array handling are included. One/four-thread local and touched cases
+use Google Benchmark's worker CPU timing; they measure independent per-thread
+traffic, not producer/consumer transfers. Minor faults per item use thread
+rusage around the loop and include loop-entry/exit overhead, excluding startup.
+
+Run each case in a fresh process when comparing allocators: their process heap
+also serves Google Benchmark, C++ runtime, and loader allocations. The
+[recorded runner](../measurements/2026-09-07-preload/run.py) rotates allocator
+order across three fresh-process repetitions and records commands, library
+hashes, CPU affinity, binding checks, and raw JSON. It does not change retention
+or THP settings. These are default-policy results, not equal-retention results.
+
+`malloc_probe` also uses standard malloc/free with preload selection. Two cycles
+allocate 8192 objects of 2048 bytes, touch, free, then allocate/touch/free one
+16-MiB object. It reports live requested bytes, stage minor faults, cumulative
+major faults, current process RSS/AnonHugePages from smaps_rollup, and kernel
+peak RSS from getrusage. Reports use a fixed stack buffer and syscall reads;
+the pointer array is touched before baseline. Stage fault deltas exclude report
+parsing. RSS includes the executable, libraries, metadata, and payload. Kernel
+peak RSS includes pre-exec launcher history and uses different accounting from
+smaps; use current RSS for the stage comparison.
+There is no allocator-specific collection, trim, or statistics call.
+
+The [initial results](../measurements/2026-09-07-preload/README.md) identify
+compatibility and page-reuse gaps. Internal benchmarks below remain useful for
+isolating those mechanisms; they are not allocator comparisons.
 
 ```sh
 cmake --preset benchmark

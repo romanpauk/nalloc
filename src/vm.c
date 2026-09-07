@@ -3,6 +3,16 @@
 
 #include <errno.h>
 #include <sys/mman.h>
+#include <unistd.h>
+
+size_t na_vm_page(void) {
+  long page = sysconf(_SC_PAGESIZE);
+  if (page < 4096 || page > 65536 || (page & (page - 1)) != 0) {
+    errno = ENOTSUP;
+    return 0;
+  }
+  return (size_t)page;
+}
 
 /* Both maps have native-page guards. Trimming alignment padding keeps the
  * retained reservation to body + two guards, without touching any body page. */

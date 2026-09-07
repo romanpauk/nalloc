@@ -18,15 +18,42 @@ endif()
 set(nalloc_targets nalloc_range)
 set(nalloc_sources src/range.c src/range.h)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set_target_properties(nalloc_range PROPERTIES POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden)
+  target_compile_options(nalloc_range PRIVATE -ftls-model=initial-exec)
   target_sources(nalloc_range PRIVATE src/pages.c src/index.c src/block.c src/vm.c src/owner.c src/heap.c)
   list(APPEND nalloc_sources src/pages.c src/pages.h src/index.c src/index.h
     src/block.c src/block.h src/vm.c src/vm.h src/owner.c src/owner.h
     src/heap.c src/heap.h)
   find_package(Threads REQUIRED)
   target_link_libraries(nalloc_range PUBLIC Threads::Threads)
+  # Sanitizer runtimes own malloc interposition; instrument the explicit core.
+  if(NALLOC_SANITIZER STREQUAL "")
+    add_library(nalloc SHARED src/preload.c)
+    target_link_libraries(nalloc PRIVATE nalloc_range)
+    target_compile_options(nalloc PRIVATE -fno-builtin -ftls-model=initial-exec)
+    target_link_options(nalloc PRIVATE -Wl,-z,defs,-z,now,-Bsymbolic-functions
+      "-Wl,--version-script=${PROJECT_SOURCE_DIR}/src/preload.map")
+    set_target_properties(nalloc PROPERTIES LINK_DEPENDS "${PROJECT_SOURCE_DIR}/src/preload.map")
+    list(APPEND nalloc_targets nalloc)
+    list(APPEND nalloc_sources src/preload.c)
+  endif()
 endif()
 
 include(CTest)
+# Identical binaries, selected only by the child's environment.
+function(add_allocator_test name target)
+  add_test(NAME ${name}-system COMMAND "${CMAKE_COMMAND}" -E env
+    --unset=LD_PRELOAD --unset=ALLOCATOR_EXPECT_LIBRARY
+    $<TARGET_FILE:${target}> ${ARGN})
+  add_test(NAME ${name}-nalloc COMMAND "${CMAKE_COMMAND}" -E env
+    "LD_PRELOAD=$<TARGET_FILE:nalloc>"
+    "ALLOCATOR_EXPECT_LIBRARY=$<TARGET_FILE:nalloc>"
+    $<TARGET_FILE:${target}> ${ARGN})
+  set_tests_properties(${name}-system ${name}-nalloc PROPERTIES TIMEOUT 60
+    FAIL_REGULAR_EXPRESSION "ERROR OCCURRED")
+endfunction()
+
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   enable_language(CXX)
   find_package(Threads REQUIRED)
@@ -76,6 +103,19 @@ if(BUILD_TESTING)
       -Wl,--wrap=pthread_key_create,--wrap=pthread_setspecific,--wrap=na_vm_map,--wrap=na_reserve)
   endif()
   list(APPEND nalloc_sources tests/support.h)
+  if(TARGET nalloc)
+    add_executable(malloc_probe experiments/malloc.c)
+    target_compile_options(malloc_probe PRIVATE -fno-builtin)
+    target_link_libraries(malloc_probe PRIVATE ${CMAKE_DL_LIBS})
+    add_allocator_test(malloc-probe malloc_probe)
+    add_executable(malloc_test tests/malloc.cc)
+    target_compile_features(malloc_test PRIVATE cxx_std_20)
+    target_compile_options(malloc_test PRIVATE -fno-builtin)
+    target_link_libraries(malloc_test PRIVATE GTest::gtest Threads::Threads ${CMAKE_DL_LIBS})
+    add_allocator_test(malloc malloc_test)
+    list(APPEND nalloc_targets malloc_test malloc_probe)
+    list(APPEND nalloc_sources tests/malloc.cc experiments/malloc.c)
+  endif()
 endif()
 
 if(NALLOC_BUILD_BENCHMARKS)
@@ -110,6 +150,21 @@ if(NALLOC_BUILD_BENCHMARKS)
         FAIL_REGULAR_EXPRESSION "ERROR OCCURRED")
     endif()
   endforeach()
+  if(TARGET nalloc)
+    add_executable(malloc_bench benchmarks/malloc.cc)
+    target_compile_features(malloc_bench PRIVATE cxx_std_17)
+    target_compile_options(malloc_bench PRIVATE -fno-builtin)
+    target_link_libraries(malloc_bench PRIVATE benchmark::benchmark Threads::Threads ${CMAKE_DL_LIBS})
+    list(APPEND nalloc_targets malloc_bench)
+    list(APPEND nalloc_sources benchmarks/malloc.cc)
+    if(BUILD_TESTING)
+      add_allocator_test(malloc_bench-smoke malloc_bench --benchmark_dry_run)
+    endif()
+  endif()
+endif()
+
+if(TARGET malloc_test OR TARGET malloc_bench)
+  list(APPEND nalloc_sources experiments/binding.h)
 endif()
 
 foreach(target IN LISTS nalloc_targets)
@@ -130,9 +185,16 @@ endforeach()
 
 include(cmake/quality.cmake)
 find_program(NALLOC_SIZE NAMES llvm-size size REQUIRED)
+set(nalloc_size_artifacts nalloc_range)
+set(nalloc_shared_size "")
+if(TARGET nalloc)
+  list(APPEND nalloc_size_artifacts nalloc)
+  set(nalloc_shared_size "-DSHARED=$<TARGET_FILE:nalloc>")
+endif()
 add_custom_target(size-report ALL
   COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
     "-DARCHIVE=$<TARGET_FILE:nalloc_range>" "-DSIZE=${NALLOC_SIZE}"
+    ${nalloc_shared_size}
     -P "${PROJECT_SOURCE_DIR}/cmake/size.cmake"
-  DEPENDS nalloc_range
+  DEPENDS ${nalloc_size_artifacts}
   VERBATIM)
