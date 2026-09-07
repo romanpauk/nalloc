@@ -1,7 +1,7 @@
 # Nano allocator proposal
 
 2026-09-07. Proposed architecture, with a range engine, shared page provider,
-guarded address lookup, and explicit-owner span activation.
+guarded address lookup, span activation, and explicit owner exit/adoption.
 There is no malloc replacement yet. Neither universal superiority nor research
 novelty is established. The target is a small C allocator that wins useful
 workloads on time, resident memory, and faults together.
@@ -122,11 +122,38 @@ an empty current span between maintenance points avoids a shared-page CAS on
 every malloc/free pair; an idle owner can therefore retain cached span pages.
 Budget and measure that cost explicitly. It is not immediate global reuse.
 
-Thread exit release-publishes its remaining spans as abandoned. Another thread
-CAS-claims a span before reading mutable geometry or draining returns. Use
-non-reused owner identities, or generation-tagged reusable identities. Never
-steal local state from a running owner. The exit list, adoption, and owner
-identities are still unimplemented and require dedicated concurrency tests.
+The implemented [owner record](src/owner.h) is a pool pointer and a span-list
+head: 16 B, with no separately allocated thread record. Open and adoption attach
+spans to this private list. Collect drains returns and closes empty spans;
+open collects before acquiring new backing. Explicit exit uses the same sweep,
+closing empty spans and publishing live ones as abandoned. It snapshots the
+next link before closing or publishing a descriptor. The application must call
+exit before the record's lifetime ends; a pthread cleanup handler is exercised
+by the tests. Automatic TLS registration/destruction is future work.
+
+Each root has a second atomic bitmap, one bit per native payload page, next to
+its occupancy map. A set bit marks the first page of an abandoned span. The
+former owner release-ORs that bit as its final descriptor access. The span keeps
+its existing page claim and reference while abandoned, so trim cannot discard
+its payload or metadata. Roots initialize this control map once and retain it
+until quiescent destruction. It costs 64 B per nominal root on the 4-KiB host,
+within the same already resident control page.
+
+An adopter scans stable root controls and acquire-CAS-clears one set bit before
+reading any recyclable descriptor. It then owns the current span, drains its
+returns, and attaches it to its own list. A bit can be cleared, recycled, and
+published again while a scanner is paused; successful acquire still claims the
+current publication. There is no stale descriptor or next-link read before the
+claim, so this ABA needs no generation counter. No thread identity is stored or
+reused: ownership is private list membership or one published bit. Never access
+another running owner's local state. An unsized local-free policy will still
+need to distinguish local and remote returns or post all pointer-only returns.
+
+A stopped publisher or adopter can strand its particular spans, but peers can
+claim other published spans or acquire other pages. Adoption scans all roots
+and is not constant-time. It is explicit at this stage; even fully returned
+abandoned spans retain backing until someone adopts and drains them. The idle
+pool does not yet perform automatic maintenance.
 
 ## Shared backing without a multiword CAS algorithm
 
@@ -186,7 +213,7 @@ root preparation, a paused referenced search, concurrent last returns, and trim
 paused after claiming pages. Simulated exclusive/saturated control words verify
 that peers skip those roots. Four allocating threads run alongside trim, with
 live payload checks. These tests support the ordering argument; they are not a
-formal model-checking proof. Abandoned-span adoption remains unimplemented.
+formal model-checking proof. Dedicated ownership tests cover competing adoption and publication/reuse races.
 Prepared local
 operations are bounded by span capacity; remote RMWs and provider CAS loops
 require lock-free 64-bit atomics. OS calls and page faults may block. A stopped
@@ -212,7 +239,8 @@ linear in the number of roots. Measure this before adding a resize protocol.
 
 Within a root, a four-byte atomic entry per native payload page identifies its
 span's first page, plus one; zero means no span. The control prefix contains the
-64-byte root descriptor, page bitmap, directory links, and these routes. It is
+64-byte root descriptor, occupancy/abandonment bitmaps, directory links, and
+these routes. It is
 rounded to a native-page boundary. Following it, each payload page reserves a
 metadata slice of `64 + 2*max(64, native_page/128)` bytes: 192 B on a 4-KiB host,
 1,088 B on a 64-KiB host. The slices are cache-line aligned. They stay untouched
@@ -233,7 +261,7 @@ A remote return takes only the pool and a valid allocation-start pointer. Its
 live allocation keeps the page run occupied while lookup acquire-loads the
 directory and route and reads the descriptor. Posting its start bit is the
 final descriptor access. Close drains returns and refuses a nonempty span;
-otherwise it snapshots the page token, clears routes, and returns the pages.
+otherwise it reconstructs the page token, clears routes, and returns the pages.
 It never accesses the recycled descriptor afterward. This supports immediate
 retyping after the owner observes the last remote RMW, even if that thread has
 not yet returned from its call. Lookup does not pin stale pointers or validate
@@ -255,8 +283,16 @@ A nominal 2-MiB root reserves 100 KiB of accessible metadata on the 4-KiB host, 
 the first span activates one additional metadata page. Activating every small
 span brings root plus directory metadata residency to 104 KiB.
 
+The owner-list link fits the existing 64-byte span descriptor by removing the
+stored page offset/count. Offset is recovered from the payload base; page count
+is the rounded product of unit capacity and stride. Restricting stride to
+16..native_page bytes guarantees less than one page of unused tail, so this
+recovers the exact original run, including non-dividing fixed strides. Large
+objects use variable page units. Local take/give retain their cached data base.
+
 TLS target remains at most 256 B (24 small hints, a medium hint, owner/list
-state). No TLS or owner lifecycle is implemented yet.
+state). The 16-byte explicit owner record is implemented; TLS and selection
+hints are not.
 
 ## Retention and huge pages
 
@@ -329,11 +365,11 @@ On AArch64 compile the kernel with inline atomics so its size does not exclude
 outlined atomic helpers or their CPU-dispatch initialization. Compiler/ISA
 settings are part of every size result.
 
-The core consists of range, pages, index, block, and VM modules: **783 formatted
-physical lines and 5,668 bytes of optimized AArch64 .text**. CMake quality/size
-targets were inspired by Latte/Minimap. GoogleTest runs C17 correctness scenarios
-through one C++17 runner; Google Benchmark likewise uses C++ drivers around C
-workloads. Neither dependency is needed for a library-only build. See the
+The core consists of range, pages, index, block, owner, and VM modules:
+**897 formatted physical lines and 6,432 bytes of optimized AArch64 .text**.
+CMake quality/size targets were inspired by Latte/Minimap. Native C++20
+GoogleTest cases directly inspect C structures using Clang's C atomic extension;
+the allocator stays C17. Google Benchmark uses C++17 drivers around C workloads. Neither dependency is needed for a library-only build. See the
 [test guide](tests/README.md) for process isolation and sanitizer coverage.
 There is no generic policy interface, configuration generator, or duplicated
 allocator. The model covers 6,684,672 exhaustive 16-unit searches, boundary/alignment cases,
@@ -367,9 +403,15 @@ one 4-KiB payload page, explicit trim reduces metadata from 104 KiB to 12 KiB.
 Reusing retained backing for variable spans incurs zero faults in that probe;
 refilling after trim incurs 511 payload faults and 23 metadata faults.
 
+The [ownership measurement](measurements/2026-09-07-owner/README.md) records
+explicit exit/adoption and a real worker handoff. Exit, pointer returns, and
+adoption introduce no extra faults after activation in the recorded probe.
+After trimming 511 empty fixed spans, retyping their root for one large variable
+allocation keeps metadata at 12 KiB instead of reactivating all 104 KiB.
+
 Next implementation gates, in order:
 
-1. Owner exit/adoption and local span selection; then a measured retention
+1. Local span selection and automatic thread cleanup; then a measured retention
    budget on the implemented shared provider.
 2. Unsized malloc/free, checked calloc overflow, realloc preservation and copying,
    aligned allocation, errno/zero-size semantics; only then interposition.

@@ -1,6 +1,7 @@
 #include "block_workload.h"
 #include "block.h"
 #include "index.h"
+#include "owner.h"
 
 #include <pthread.h>
 #include <stdlib.h>
@@ -15,12 +16,26 @@ struct na_block_work {
   uint32_t pages, stride, count, batch;
   enum na_block_pattern pattern;
   int worker_live;
+  na_owner owner;
   _Alignas(64) _Atomic uint32_t job;
   struct {
     na_block *block;
     void *pointer;
   } entries[];
 };
+
+static void adopt_work(na_block_work *work, uint32_t count) {
+  na_owner owner = {.pool = &work->pool};
+  for (uint32_t i = 0; i < count; ++i) {
+    na_block *block = na_owner_adopt(&owner);
+    if (block == NULL) {
+      abort();
+    }
+    na_block_give(block,
+                  block->data); /* One live start per transferred span. */
+  }
+  na_owner_exit(&owner);
+}
 
 static void *return_work(void *argument) {
   na_block_work *work = argument;
@@ -32,22 +47,60 @@ static void *return_work(void *argument) {
     if (job == 0) {
       continue;
     }
-    for (uint32_t i = 0; i < job; ++i) {
-      na_block_post(&work->pool, work->entries[i].pointer);
+    if (work->pattern == NA_BLOCK_HANDOFF) {
+      adopt_work(work, job);
+    } else {
+      for (uint32_t i = 0; i < job; ++i) {
+        na_block_post(&work->pool, work->entries[i].pointer);
+      }
     }
     atomic_store_explicit(&work->job, 0, memory_order_release);
   }
 }
 
-int na_block_work_run(na_block_work *work) {
-  if (work->pattern == NA_BLOCK_LOOKUP) {
-    for (uint32_t i = 0; i < work->batch; ++i) {
-      if (na_block_find(&work->pool, work->entries[i].pointer) !=
-          work->entries[i].block) {
-        return 0;
-      }
+static void handoff(na_block_work *work, uint32_t count) {
+  atomic_store_explicit(&work->job, count, memory_order_release);
+  while (atomic_load_explicit(&work->job, memory_order_acquire) != 0) {
+  }
+}
+
+static int owner_work(na_block_work *work) {
+  uint32_t made = 0;
+  for (; made < work->batch; ++made) {
+    na_block *block = na_owner_open(&work->owner, work->pages, work->stride,
+                                    work->pages != 1);
+    if (block == NULL || na_block_take(block, work->count, 1) == NULL) {
+      break;
     }
-    return 1;
+  }
+  na_owner_exit(&work->owner);
+  handoff(work, made);
+  return made == work->batch;
+}
+
+static int lookup_work(na_block_work *work) {
+  for (uint32_t i = 0; i < work->batch; ++i) {
+    if (na_block_find(&work->pool, work->entries[i].pointer) !=
+        work->entries[i].block) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+int na_block_work_run(na_block_work *work) {
+  if (work->pattern == NA_BLOCK_HANDOFF) {
+    return owner_work(work);
+  }
+  if (work->pattern == NA_BLOCK_ADOPT) {
+    na_block_abandon(work->block);
+    work->block = na_block_adopt(&work->pool);
+    if (work->block == NULL) {
+      return 0;
+    }
+  }
+  if (work->pattern == NA_BLOCK_LOOKUP) {
+    return lookup_work(work);
   }
   if (work->pattern == NA_BLOCK_CYCLE) {
     work->block =
@@ -64,9 +117,7 @@ int na_block_work_run(na_block_work *work) {
     }
   }
   if (work->pattern == NA_BLOCK_REMOTE && made != 0) {
-    atomic_store_explicit(&work->job, made, memory_order_release);
-    while (atomic_load_explicit(&work->job, memory_order_acquire) != 0) {
-    }
+    handoff(work, made);
     if (na_block_collect(work->block) != made) {
       abort();
     }
@@ -99,6 +150,7 @@ na_block_work *na_block_work_create(enum na_block_pattern pattern,
     return NULL;
   }
   work->pattern = pattern;
+  work->owner.pool = &work->pool;
   work->pages = pages;
   work->stride = stride;
   work->count = count;
@@ -124,12 +176,12 @@ na_block_work *na_block_work_create(enum na_block_pattern pattern,
       na_block_work_destroy(work);
       return NULL;
     }
-    if (pattern == NA_BLOCK_CYCLE) {
+    if (pattern == NA_BLOCK_CYCLE || pattern == NA_BLOCK_HANDOFF) {
       (void)na_block_close(work->block);
       work->block = NULL;
     }
   }
-  if (pattern == NA_BLOCK_REMOTE) {
+  if (pattern == NA_BLOCK_REMOTE || pattern == NA_BLOCK_HANDOFF) {
     work->worker_live =
         pthread_create(&work->thread, NULL, return_work, work) == 0;
     if (!work->worker_live) {

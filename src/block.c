@@ -17,7 +17,8 @@ na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
   size_t map_bytes = na_round(words * sizeof(uint64_t), 64);
   size_t needed = sizeof(na_block) + 2U * map_bytes +
                   (variable ? capacity * sizeof(uint32_t) : 0);
-  if (stride < 16 || capacity == 0 || capacity > UINT32_MAX ||
+  if (stride < 16 || stride > pool->page || capacity == 0 ||
+      capacity > UINT32_MAX ||
       needed > (size_t)pages * na_slot_size(pool->page)) {
     errno = EINVAL;
     return NULL;
@@ -37,8 +38,9 @@ na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
     atomic_init(&returned[word], 0);
   }
   *block = (na_block){{used, returned, length, (uint32_t)capacity, 0},
-                      run,
+                      run.root,
                       na_pages_data(run),
+                      NULL,
                       stride,
                       0};
   /* A valid pointer keeps its allocation occupied until the final return RMW.
@@ -97,11 +99,46 @@ bool na_block_close(na_block *block) {
     errno = EBUSY;
     return false;
   }
-  na_pages run = block->pages;
+  na_root *root = block->root;
+  /* stride <= page leaves less than one page of unused tail. */
+  na_pages run = {
+      root, (uint32_t)((size_t)(block->data - root->data) / root->page),
+      (uint32_t)(na_round((size_t)block->span.capacity * block->stride,
+                          root->page) /
+                 root->page)};
   for (uint32_t i = 0; i < run.count; ++i) {
     atomic_store_explicit(&run.root->route[run.first + i], 0,
                           memory_order_relaxed);
   }
   na_pages_give(run);
   return true;
+}
+
+void na_block_abandon(na_block *block) {
+  na_root *root = block->root;
+  size_t first = (size_t)(block->data - root->data) / root->page;
+  atomic_fetch_or_explicit(&na_abandoned(root)[first / 64U],
+                           UINT64_C(1) << (first % 64U), memory_order_release);
+  /* No descriptor access after publication: an adopter may already close it. */
+}
+
+na_block *na_block_adopt(na_pool *pool) {
+  na_root *root = atomic_load_explicit(&pool->roots, memory_order_acquire);
+  for (; root != NULL; root = root->next) {
+    for (uint32_t word = 0; word < root->capacity / 64U; ++word) {
+      _Atomic uint64_t *map = &na_abandoned(root)[word];
+      uint64_t ready = atomic_load_explicit(map, memory_order_relaxed);
+      while (ready != 0) {
+        uint32_t bit = (uint32_t)__builtin_ctzll(ready);
+        if (atomic_compare_exchange_weak_explicit(
+                map, &ready, ready & (ready - 1U), memory_order_acquire,
+                memory_order_relaxed)) {
+          /* ABA is harmless: only stable control was read before the claim.
+           * The claimed bit protects the current span, not an earlier one. */
+          return slot(root, word * 64U + bit);
+        }
+      }
+    }
+  }
+  return NULL;
 }

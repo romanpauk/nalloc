@@ -8,7 +8,9 @@ enum na_block_pattern {
   NA_BLOCK_LOCAL,
   NA_BLOCK_REMOTE,
   NA_BLOCK_CYCLE,
-  NA_BLOCK_LOOKUP
+  NA_BLOCK_LOOKUP,
+  NA_BLOCK_ADOPT,
+  NA_BLOCK_HANDOFF
 };
 typedef struct na_block_work na_block_work;
 na_block_work *na_block_work_create(enum na_block_pattern pattern,

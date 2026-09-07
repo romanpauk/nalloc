@@ -13,7 +13,7 @@ _Static_assert(sizeof(na_root) == 64, "one cache line before atomic page map");
 static uint64_t mask(uint32_t count) { return UINT64_MAX >> (64U - count); }
 
 static size_t meta_bytes(const na_root *root) {
-  size_t prefix = sizeof(*root) + root->capacity / 64U * sizeof(uint64_t) +
+  size_t prefix = sizeof(*root) + root->capacity / 64U * 2U * sizeof(uint64_t) +
                   na_links_count(root) * sizeof(na_link) +
                   (size_t)root->capacity * sizeof(uint32_t);
   return na_round(na_round(prefix, root->page) +
@@ -145,6 +145,7 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
   atomic_init(&root->refs, 0);
   for (uint32_t word = 0; word < root->capacity / 64U; ++word) {
     atomic_init(&root->used[word], 0);
+    atomic_init(&na_abandoned(root)[word], 0);
   }
   root->route = (_Atomic uint32_t *)(na_links(root) + na_links_count(root));
   root->slots = (unsigned char *)na_round(

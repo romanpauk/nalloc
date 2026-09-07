@@ -6,19 +6,18 @@ retained pages can be reused across allocation shapes.
 
 Read the [design proposal](DESIGN.md). This repository currently contains a
 range engine, a Linux shared page provider, and spans with pointer lookup and
-explicit ownership, **not a malloc replacement**. Metadata is guarded and
-activated lazily; payload and span metadata can be retained or explicitly
-trimmed. The provider supports optional THP advice. Thread lifecycle, size
-selection, automatic retention budget, public ABI, and comparative benchmarks
-remain to be implemented.
+explicit owner cleanup and adoption, **not a malloc replacement**. Metadata is
+guarded and activated lazily; payload and span metadata can be retained or explicitly
+trimmed. The provider supports optional THP advice. Automatic thread
+registration, size selection, retention budget, public ABI, and comparative
+benchmarks remain to be implemented.
 Existing `benchmark-results/` and old build artifacts belong to the
 previous allocator; new presets use `build/nano-*`.
 
 Requires CMake 3.25+, Ninja, Clang, clang-format, clang-tidy, and GNU/LLVM size.
 The kernel targets 64-bit C17 with lock-free 64-bit atomics; the VM probe is Linux
-only. Correctness scenarios compile as C17 and run through a shared C++17
-GoogleTest runner, including in Release. GoogleTest 1.17.0 and optional Google
-Benchmark 1.9.5 are fetched with pinned archive hashes. See the
+only. Native GoogleTest cases compile as C++20 with Clang and call the C17 core,
+including in Release. GoogleTest 1.17.0 and optional Google Benchmark 1.9.5 are fetched with pinned archive hashes. See the
 [test guide](tests/README.md) for discovery, filtering, and the C boundary.
 
 ```sh
@@ -35,6 +34,7 @@ build/nano-release/pages_probe
 build/nano-release/pages_probe --huge
 build/nano-release/block_probe
 build/nano-release/block_probe --huge
+build/nano-release/owner_probe
 ```
 
 For a C-only library build without either fetched dependency:
@@ -77,5 +77,7 @@ actual backing from Linux smaps, not just successful advice.
 
 The [span integration measurement](measurements/2026-09-07-block/README.md)
 adds actual pointer operations, directory collision costs, and metadata
-activation/trim faults. The core is 783 formatted lines and 5,668 bytes of
-optimized AArch64 `.text`, within the unchanged budgets.
+activation/trim faults. The [ownership measurement](measurements/2026-09-07-owner/README.md)
+extends this with exit/adoption, cross-thread handoff, and reuse after exit.
+The core is 897 formatted lines and 6,432 bytes of optimized AArch64 `.text`,
+within the unchanged budgets.

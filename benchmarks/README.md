@@ -135,7 +135,7 @@ Its RSS columns describe the payload mapping, not whole-process memory use.
 ## Spans with pointer lookup (Linux)
 
 `block_bench` exercises the integrated descriptor, page routing, and guarded
-directory through C workloads. There are 11 configurations. Names end in
+directory through C workloads. There are 16 configurations. Names end in
 `pages/stride/count/batch`: native payload pages per span, bytes per unit, units
 per allocation, and allocations per batch. One-page spans use fixed slots;
 16-page spans use variable runs. All cases leave payload untouched.
@@ -159,8 +159,8 @@ Fixture creation, mapping, thread starts, chain counting, and destruction are
 outside the timer. Cycle setup opens and closes once to retain backing; its
 timed iterations still include bitmap initialization, route publication, page
 claims/returns, and span collection. Local give knows the descriptor; only
-remote and lookup include pointer routing. No case implements size selection,
-owner adoption, public malloc, or an application-touch workload.
+remote and lookup include pointer routing. The original local/cycle/remote/lookup cases exclude owner adoption. No case
+implements size selection, public malloc, or an application-touch workload.
 
 ```sh
 taskset -c 2 build/nano-benchmark/block_bench \
@@ -189,3 +189,38 @@ report; report parsing and fixture initialization are outside those deltas.
 The [recorded results](../measurements/2026-09-07-block/README.md) include three
 fresh processes for each probe mode and raw Google Benchmark repetitions.
 GoogleTest correctness coverage is described in the [test guide](../tests/README.md).
+
+## Ownership transitions
+
+The same `block_bench` fixture and worker queue add five configurations:
+
+| Pattern | Timed work | Reported unit |
+|---|---|---|
+| adopt | abandon and reacquire a held span in the same thread, then take/give one object | CPU ns per cycle |
+| handoff | open spans, take one object each, exit the owner, queue a worker, adopt/give/close there | wall ns per object lifecycle; process CPU sums threads |
+
+Adopt uses fixed and variable spans, batch 1. Handoff uses fixed spans with
+batches 1/16 and variable spans with batch 16. Each span holds exactly one
+object, at its first unit. The worker acquires client access through the queue,
+then adopts spans and gives their objects locally. This includes provider
+claims/returns and activation on every cycle; it is not just the adoption CAS
+or steady-state object allocation. Producer open scans its current owner list,
+so repeated refill over a large live list is deliberately visible in the cost.
+Fixture/thread creation is excluded and payload remains untouched. The same
+batch normalization and CPU mask rules as the earlier cases apply.
+
+```sh
+taskset -c 2 build/nano-benchmark/block_bench --benchmark_filter='block/adopt/'
+taskset -c 2,3 build/nano-benchmark/block_bench --benchmark_filter='block/handoff/'
+taskset -c 2 build/nano-benchmark/owner_probe
+taskset -c 2 build/nano-benchmark/owner_probe --huge
+```
+
+The ownership probe uses an explicit owner record in one process/thread; actual
+pthread exit is covered by GoogleTest. It spreads one small object per native
+page, exits, posts returns while keeping one survivor, adopts and collects,
+trims, then retypes the root for one large variable allocation. It uses the same
+residency/fault reporting as `block_probe`. Trim before adoption cannot reclaim
+those pages: posted returns have not yet released their span's page claim.
+[Recorded results](../measurements/2026-09-07-owner/README.md) include comparisons
+with the preceding commit and fresh-process probe repetitions.

@@ -22,6 +22,12 @@ typedef struct na_root {
   _Alignas(64) _Atomic uint64_t used[];
 } na_root;
 
+/* Stable control bits, one per span's first page. They outlive recycled slots.
+ * The block layer alone publishes/claims abandoned spans through this map. */
+static inline _Atomic uint64_t *na_abandoned(na_root *root) {
+  return root->used + root->capacity / 64U;
+}
+
 typedef struct {
   _Atomic(na_root *) roots;
   _Atomic(struct na_index *) index;

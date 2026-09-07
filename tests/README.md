@@ -1,51 +1,53 @@
 # Correctness tests
 
-GoogleTest 1.17.0 runs the correctness scenarios. CMake fetches its archive by
-SHA-256 when `BUILD_TESTING=ON` (the default); Google Mock and upstream test
-installation are disabled. The allocator and scenario bodies compile as C17.
-Only the shared [runner](main.cc) is C++17. No C atomic structure crosses the
-language boundary: [cases.h](cases.h) exports names and plain function pointers.
+GoogleTest 1.17.0 is fetched by archive SHA-256 when `BUILD_TESTING=ON` (the
+default). Tests use ordinary `TEST`/`TEST_F`, `ASSERT_*`, and `EXPECT_*` with
+`GTest::gtest_main`. There is no custom assertion layer or process wrapper.
 
 ```sh
 cmake --preset dev
 cmake --build --preset dev
 ctest --preset dev
-ctest --preset dev -R '^block\.'
-build/nano-dev/range_test --gtest_filter='range.Remote*'
+ctest --preset dev -R '^Owner\.'
+build/nano-dev/range_test --gtest_filter='Range.Remote*'
+build/nano-dev/owner_test --gtest_shuffle --gtest_repeat=3
 ```
 
-CMake uses GoogleTest discovery, so CTest lists each of the 20 scenarios:
-seven range, eight provider, and five span/lookup cases. The three Linux
-footprint probes remain separate CTest programs. The benchmark preset adds
-three Google Benchmark smoke tests, making 26 CTest checks on Linux.
+CTest discovers 26 cases individually: seven range, eight provider, five
+span/lookup, and six ownership cases. Four Linux footprint probes bring the
+Debug total to 30 checks. The benchmark preset adds three Google Benchmark
+smoke tests, making 33 checks. Fixtures reset the pause, failure-injection, and
+contention counters before each case so shuffled/repeated execution works in
+one process. Release builds retain all assertions.
 
-The runner registers each C scenario with `testing::RegisterTest` and runs it
-inside `ASSERT_EXIT` using Google's `threadsafe` re-exec mode. A scenario must
-exit successfully. The shared C `CHECK` helper prints its source location and
-expression, then aborts on failure. This also makes a failed check in a pthread
-worker a GoogleTest failure; the runner can continue with the remaining cases.
-These are process assertions around C scenarios, rather than C++ assertions
-rewritten over C atomic state. Release builds keep every check enabled.
+The allocator remains C17. These internal tests compile as C++20 with Clang,
+including the actual C structures through [support.h](support.h) with C linkage.
+Clang supports `_Atomic` and `_Alignas` in C++ with C semantics, as documented in
+its [language extensions](https://releases.llvm.org/22.1.0/tools/clang/docs/LanguageExtensions.html#c-keywords-supported-in-all-language-modes).
+Tests do not replace C atomic members with `std::atomic` or mirror their layouts.
+Clang's C11 extension warnings are disabled only for test targets; the private
+flexible-array declaration has a local C99 diagnostic suppression. C++ library
+headers are included before C's atomic macros to avoid name collisions.
 
-Each scenario starts with fresh process state. Link-time wrappers inject VM
-failures and pause publication, search, return, or trim at controlled points.
-They introduce no production hooks. The block lifetime case pauses a remote
-return both before and after its final atomic operation while the owner closes
-and retypes the span. Concurrent cases check payload contents during trim.
+Link-time wrappers inject VM errors and pause publication, return, adoption,
+or trim without adding production hooks. Worker checks use Google's nonfatal
+assertions where they must finish a handoff. Fatal assertions guard setup and
+pointer use in void test bodies/helpers. A small signature adapter lets void
+worker functions use these assertions with pthread entry points; GoogleTest
+still reports the failures directly. CTest limits each case to 60 seconds.
+The core ordering argument and these tests are not a formal concurrency proof.
 
 The `sanitize` preset enables ASan/UBSan and `tsan` enables ThreadSanitizer for
-our C/C++ targets. Run the same configure/build/test sequence with either name;
-add `-DNALLOC_BUILD_BENCHMARKS=ON` to include the benchmark drivers. Upstream
-Google libraries are not instrumented by this project's sanitizer option.
-For an existing dependency checkout, CMake accepts
+our C/C++ targets. Use the same configure/build/test sequence with either name;
+add `-DNALLOC_BUILD_BENCHMARKS=ON` to check the benchmark drivers. Upstream Google
+libraries are not instrumented by this project's sanitizer option. An existing
+GoogleTest checkout can be supplied with
 `-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=/absolute/path/to/googletest`.
 
-Two narrow clang-tidy exceptions apply to the shared runner: the process
-assertion macro exceeds the cognitive-complexity threshold, and the C++ leak
-checker misdiagnoses ownership transfer from Google's registration factory to
-its registry. The former has a local suppression; the latter is disabled only
-for `tests/main.cc` in [quality.cmake](../cmake/quality.cmake). Core checks are
-unchanged.
+[The test clang-tidy configuration](.clang-tidy) ignores macro expansion when
+counting cognitive complexity; Google's assertions supply substantial internal
+control flow. Other inherited checks remain enabled, including the C++ leak
+checker. The previous runner-specific analyzer exception has been removed.
 
-Set both `BUILD_TESTING=OFF` and `NALLOC_BUILD_BENCHMARKS=OFF` to build the
-allocator with only C and without fetching Google dependencies.
+Set `BUILD_TESTING=OFF` and `NALLOC_BUILD_BENCHMARKS=OFF` for a C-only allocator
+build without either Google dependency or the test compiler requirements.

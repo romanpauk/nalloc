@@ -7,11 +7,13 @@
  * other threads only post valid allocation starts, with client synchronization.
  * Find accepts pointers within live objects. It does not pin a stale pointer.
  * Closing may reuse this descriptor immediately: no block access after success.
- * No thread registration, size policy, or public malloc ABI is implied here. */
-typedef struct {
+ * stride is 16..native_page bytes. This makes the backing run recoverable from
+ * capacity and stride without storing a second size. No public malloc ABI. */
+typedef struct na_block {
   na_span span;
-  na_pages pages;
+  na_root *root;
   unsigned char *data;
+  struct na_block *next; /* Owner-only list; never follow before adoption. */
   uint32_t stride;
   uint32_t live;
 } na_block;
@@ -24,4 +26,9 @@ na_block *na_block_find(const na_pool *pool, const void *pointer);
 void na_block_post(const na_pool *pool, void *pointer);
 uint32_t na_block_collect(na_block *block);
 bool na_block_close(na_block *block);
+/* Abandon is the former owner's final access. Adopt exclusively claims a span
+ * before reading any recyclable metadata; it may return an undrained span.
+ * Caller detaches from its old list before abandon and links after adoption. */
+void na_block_abandon(na_block *block);
+na_block *na_block_adopt(na_pool *pool);
 #endif

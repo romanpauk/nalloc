@@ -19,7 +19,7 @@ foreach(group tests experiments benchmarks cmake)
   list(FILTER files INCLUDE REGEX "[.](c|cc|h|cmake)$")
   if(group STREQUAL "cmake")
     list(APPEND files "${ROOT}/CMakeLists.txt" "${ROOT}/CMakePresets.json"
-      "${ROOT}/.clang-format" "${ROOT}/.clang-tidy")
+      "${ROOT}/.clang-format" "${ROOT}/.clang-tidy" "${ROOT}/tests/.clang-tidy")
   endif()
   set(group_total 0)
   foreach(path IN LISTS files)

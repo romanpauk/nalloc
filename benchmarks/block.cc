@@ -40,3 +40,12 @@ BENCHMARK_CAPTURE(block, lookup, NA_BLOCK_LOOKUP)
     ->Args({1, 16, 1, 64})
     ->Args({1, 16, 1, 512})
     ->Args({1, 16, 1, 1024});
+BENCHMARK_CAPTURE(block, adopt, NA_BLOCK_ADOPT)
+    ->Args({1, 16, 1, 1})
+    ->Args({16, 128, 17, 1});
+BENCHMARK_CAPTURE(block, handoff, NA_BLOCK_HANDOFF)
+    ->Args({1, 16, 1, 1})
+    ->Args({1, 16, 1, 16})
+    ->Args({16, 128, 17, 16})
+    ->MeasureProcessCPUTime()
+    ->UseRealTime();
