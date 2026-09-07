@@ -16,6 +16,14 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "benchmark",
+      "inherits": "release",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang++",
+        "NALLOC_BUILD_BENCHMARKS": "ON"
+      }
+    },
+    {
       "name": "sanitize",
       "inherits": "dev",
       "cacheVariables": { "NALLOC_SANITIZER": "address" }
@@ -29,12 +37,14 @@
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
     { "name": "release", "configurePreset": "release" },
+    { "name": "benchmark", "configurePreset": "benchmark" },
     { "name": "sanitize", "configurePreset": "sanitize" },
     { "name": "tsan", "configurePreset": "tsan" }
   ],
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
+    { "name": "benchmark", "configurePreset": "benchmark", "output": { "outputOnFailure": true } },
     { "name": "sanitize", "configurePreset": "sanitize", "output": { "outputOnFailure": true } },
     { "name": "tsan", "configurePreset": "tsan", "output": { "outputOnFailure": true } }
   ]

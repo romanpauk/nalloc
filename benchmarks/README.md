@@ -1,0 +1,90 @@
+# Span benchmarks
+
+Google Benchmark 1.9.5 is optional (`NALLOC_BUILD_BENCHMARKS=ON`) and fetched by
+archive SHA-256. Only its driver is C++; the timed workloads and kernel are C.
+The [Google Benchmark guide](https://google.github.io/benchmark/user_guide.html)
+documents filtering, repetitions, JSON reports, and CPU/real-time timers.
+
+```sh
+cmake --preset benchmark
+cmake --build --preset benchmark
+ctest --preset benchmark
+cmake --build --preset benchmark --target check
+
+taskset -c 2 build/nano-benchmark/range_bench \
+  --benchmark_filter='run/(fixed|sparse|variable|mixed|fragmented_miss)/' \
+  --benchmark_min_time=0.08s --benchmark_min_warmup_time=0.02 \
+  --benchmark_repetitions=5 --benchmark_enable_random_interleaving=true \
+  --benchmark_out=build/nano-benchmark/local.json \
+  --benchmark_display_aggregates_only=true
+
+taskset -c 2,3 build/nano-benchmark/range_bench \
+  --benchmark_filter='run/remote/' \
+  --benchmark_min_time=0.08s --benchmark_min_warmup_time=0.02 \
+  --benchmark_repetitions=5 --benchmark_out=build/nano-benchmark/remote.json \
+  --benchmark_display_aggregates_only=true
+```
+
+Choose CPUs that exist and are available. Remote runs need at least two CPUs;
+the mask above constrains both threads without individually fixing their CPU.
+No frequency, THP, or scheduler settings are changed by the harness.
+
+Names end in `capacity/count/batch/alignment`, all measured in logical units.
+Timing is **per allocation/free pair**, including the C workload call and ID
+array handling, using `KeepRunningBatch(batch)` normalization. For
+`fragmented_miss`, it is per unsuccessful allocation attempt instead. It is
+never malloc-only latency. Remote real time includes allocation, one batch
+handoff, a real worker thread's frees, and owner collection; its CPU time sums
+the process threads. There are no timed thread starts, mallocs, or memsets.
+
+| Pattern | Timed work |
+|---|---|
+| fixed | fill a batch of one-unit slots, then return it in allocation order |
+| sparse | keep the first 4,032 units live and cycle the final 64 |
+| variable | batch contiguous 17- or 65-unit runs, including word crossings |
+| mixed | keep every fourth 8-unit allocation; cycle 4/8/12-unit runs in the holes |
+| fragmented_miss | alternate 8 occupied and 8 free units; request 17 |
+| remote | allocate locally, return from one worker, then acquire-collect |
+
+The 4,096-unit fixed cases stress search scaling beyond the proposed small-span
+capacity (at most 256 slots on the 4-KiB page profile). The kernel returns unit
+indices; these tests do not include byte-address routing, payload touching, size
+classification, page acquisition, or a public malloc ABI. There is no comparison
+against another allocator. `metadata_bytes` is the calculated active span
+storage, including the descriptor, excluding harness storage/padding. It is not
+measured RSS, committed memory, or a count of memory accesses. Synthetic maps
+are prepared before timing; the harness itself allocates and initializes test
+storage independently of allocator policy.
+
+CTest runs all 12 configurations with `--benchmark_dry_run`; its purpose is to
+catch broken workload setup and allocation expectations. Reported benchmark
+errors also fail the CTest smoke test. For instrumented checks of this driver:
+
+```sh
+cmake --preset sanitize -DNALLOC_BUILD_BENCHMARKS=ON -DCMAKE_CXX_COMPILER=clang++
+cmake --build --preset sanitize
+ctest --preset sanitize
+```
+
+The same override works with `tsan`. These are correctness checks only. Use a
+fresh unsanitized Release process for every performance report. The separate
+`reuse_probe` measures payload residency and native-page refaults.
+
+Hardware counters can be collected without adding probes to the kernel:
+
+```sh
+taskset -c 2 perf stat -r 3 -x, \
+  -e cycles,instructions,L1-dcache-loads,L1-dcache-load-misses,minor-faults \
+  build/nano-benchmark/range_bench --benchmark_filter='^run/sparse/' \
+  --benchmark_min_time=5000000x
+```
+
+These counters include process startup, fixture setup, and the harness. They
+are corroborating process-level evidence, not exact kernel-only loads/cycles.
+Event availability depends on the host. Five million sparse attempts take
+about a minute per repetition with the original linear scan; use a smaller
+fixed iteration count for a smoke check, and record that change.
+
+The optional upstream `BENCHMARK_ENABLE_LIBPFM=ON` setting can enable Google
+Benchmark's own performance-counter support when libpfm development files are
+installed. It is not required by this project or the recorded measurements.

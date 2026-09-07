@@ -15,6 +15,12 @@ static uint32_t part(uint32_t first, uint32_t count) {
 }
 
 static void mark(na_span *span, uint32_t first, uint32_t count, bool used) {
+  if (count == 1) {
+    uint64_t bits = UINT64_C(1) << (first % 64U);
+    uint64_t *word = &span->used[first / 64U];
+    *word = used ? *word | bits : *word & ~bits;
+    return;
+  }
   while (count != 0) {
     uint32_t n = part(first, count);
     uint64_t bits = mask(n) << (first % 64U);
@@ -25,13 +31,37 @@ static void mark(na_span *span, uint32_t first, uint32_t count, bool used) {
   }
 }
 
-uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment) {
+static uint64_t free_bits(na_span *span) {
+  uint32_t last = (span->capacity - 1U) / 64U;
+  while (span->hint <= last) {
+    uint64_t bits = ~span->used[span->hint];
+    if (bits != 0) {
+      return bits;
+    }
+    ++span->hint;
+  }
+  return 0;
+}
+
+static uint32_t take_run(na_span *span, uint32_t count, uint32_t alignment) {
   if (count == 0 || count > span->capacity || alignment == 0 ||
       (alignment & (alignment - 1U)) != 0 ||
       (span->length == NULL && count != 1)) {
     return span->capacity;
   }
-  uint32_t first = 0;
+  uint64_t bits = free_bits(span);
+  if (bits == 0) {
+    return span->capacity;
+  }
+  uint32_t first = span->hint * 64U + (uint32_t)__builtin_ctzll(bits);
+  if (first >= span->capacity) {
+    return span->capacity;
+  }
+  uint32_t padding = (0U - first) & (alignment - 1U);
+  if (padding > span->capacity - first) {
+    return span->capacity;
+  }
+  first += padding;
   while (count <= span->capacity - first) {
     uint32_t offset = first;
     uint32_t left = count;
@@ -62,8 +92,30 @@ uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment) {
   return span->capacity;
 }
 
+uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment) {
+  if (count != 1 || alignment != 1 || span->capacity == 0) {
+    return take_run(span, count, alignment);
+  }
+  uint64_t bits = free_bits(span);
+  if (bits == 0) {
+    return span->capacity;
+  }
+  uint32_t first = span->hint * 64U + (uint32_t)__builtin_ctzll(bits);
+  if (first >= span->capacity) {
+    return span->capacity;
+  }
+  span->used[span->hint] = ~(bits & (bits - 1U));
+  if (span->length != NULL) {
+    span->length[first] = 1;
+  }
+  return first;
+}
+
 void na_give(na_span *span, uint32_t first) {
   mark(span, first, span->length == NULL ? 1U : span->length[first], false);
+  if (first / 64U < span->hint) {
+    span->hint = first / 64U;
+  }
 }
 
 void na_post(const na_span *span, uint32_t first) {

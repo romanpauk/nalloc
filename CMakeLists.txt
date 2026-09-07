@@ -7,6 +7,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(NALLOC_SANITIZER "" CACHE STRING "Sanitizer: empty, address, or thread")
 set_property(CACHE NALLOC_SANITIZER PROPERTY STRINGS "" address thread)
+option(NALLOC_BUILD_BENCHMARKS "Build Google Benchmark span workloads" OFF)
 
 add_library(nalloc_range STATIC src/range.c)
 target_include_directories(nalloc_range PUBLIC src)
@@ -33,6 +34,30 @@ if(BUILD_TESTING)
     set_tests_properties(reuse PROPERTIES TIMEOUT 30)
     list(APPEND nalloc_targets reuse_probe)
     list(APPEND nalloc_sources experiments/reuse.c)
+  endif()
+endif()
+
+if(NALLOC_BUILD_BENCHMARKS)
+  enable_language(CXX)
+  find_package(Threads REQUIRED)
+  include(FetchContent)
+  set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+  set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(googlebenchmark
+    URL https://github.com/google/benchmark/archive/refs/tags/v1.9.5.tar.gz
+    URL_HASH SHA256=9631341c82bac4a288bef951f8b26b41f69021794184ece969f8473977eaa340
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  FetchContent_MakeAvailable(googlebenchmark)
+  add_executable(range_bench benchmarks/range.cc benchmarks/workload.c)
+  target_compile_features(range_bench PRIVATE cxx_std_17)
+  set_target_properties(range_bench PROPERTIES CXX_EXTENSIONS OFF)
+  target_link_libraries(range_bench PRIVATE nalloc_range benchmark::benchmark_main Threads::Threads)
+  list(APPEND nalloc_targets range_bench)
+  list(APPEND nalloc_sources benchmarks/range.cc benchmarks/workload.c benchmarks/workload.h)
+  if(BUILD_TESTING)
+    add_test(NAME benchmark-smoke COMMAND range_bench --benchmark_dry_run)
+    set_tests_properties(benchmark-smoke PROPERTIES TIMEOUT 30
+      FAIL_REGULAR_EXPRESSION "ERROR OCCURRED")
   endif()
 endif()
 

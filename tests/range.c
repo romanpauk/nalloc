@@ -31,7 +31,8 @@ static void initialize(fixture *f, uint32_t capacity, bool fixed) {
     atomic_init(&f->returned[i], 0);
     CHECK(atomic_is_lock_free(&f->returned[i]));
   }
-  f->span = (na_span){f->used, f->returned, fixed ? NULL : f->length, capacity};
+  f->span =
+      (na_span){f->used, f->returned, fixed ? NULL : f->length, capacity, 0};
 }
 
 /* Independent, deliberately slow oracle: inspect individual units. */
@@ -55,6 +56,8 @@ static uint32_t reference(const uint64_t *used, uint32_t capacity,
 }
 
 static void compare(fixture *f, uint32_t count, uint32_t alignment) {
+  /* These synthetic maps bypass give(), so invalidate the cached prefix. */
+  f->span.hint = 0;
   uint64_t before[WORDS];
   memcpy(before, f->used, sizeof(before));
   uint32_t expected = reference(before, f->span.capacity, count, alignment);
@@ -152,6 +155,94 @@ static void fixed_slots(void) {
 }
 
 typedef struct {
+  fixture f;
+  uint64_t used[WORDS];
+  uint32_t length[CAPACITY];
+  unsigned char payload[CAPACITY];
+} model;
+
+static void model_take(model *m, uint32_t count, uint32_t alignment) {
+  uint32_t first = reference(m->used, CAPACITY, count, alignment);
+  CHECK(na_take(&m->f.span, count, alignment) == first);
+  if (first == CAPACITY) {
+    return;
+  }
+  CHECK(m->length[first] == 0);
+  m->length[first] = count;
+  for (uint32_t i = first; i < first + count; ++i) {
+    CHECK(m->payload[i] == 0);
+    m->payload[i] = (unsigned char)(first + 1U);
+    m->used[i / 64U] |= UINT64_C(1) << (i % 64U);
+  }
+}
+
+static void model_give(model *m, uint32_t first) {
+  for (uint32_t i = first; i < first + m->length[first]; ++i) {
+    CHECK(m->payload[i] == (unsigned char)(first + 1U));
+    m->payload[i] = 0;
+    m->used[i / 64U] &= ~(UINT64_C(1) << (i % 64U));
+  }
+  na_give(&m->f.span, first);
+  m->length[first] = 0;
+}
+
+static void mixed_lifetimes(void) {
+  model m = {0};
+  initialize(&m.f, CAPACITY, false);
+  for (uint32_t i = 0; i < 192; i += 8) {
+    model_take(&m, 8, 1);
+  }
+  for (uint32_t i = 0; i < 192; i += 8) {
+    if (i % 32U != 0) {
+      model_give(&m, i);
+    }
+  }
+  uint32_t seed = 197;
+  for (unsigned trial = 0; trial < 20000; ++trial) {
+    uint32_t first = random_number(&seed) % CAPACITY;
+    if ((random_number(&seed) & 1U) == 0) {
+      model_take(&m, 1U + random_number(&seed) % 40U,
+                 1U << (random_number(&seed) % 8U));
+    } else if (m.length[first] != 0 && first % 32U != 0) {
+      model_give(&m, first);
+    }
+    CHECK(memcmp(m.f.used, m.used, sizeof(m.used)) == 0);
+    CHECK(m.f.span.hint <= WORDS);
+    for (uint32_t word = 0; word < m.f.span.hint; ++word) {
+      CHECK(m.used[word] == UINT64_MAX);
+    }
+  }
+  for (uint32_t first = 0; first < CAPACITY; ++first) {
+    if (m.length[first] != 0) {
+      model_give(&m, first); /* Includes the survivors; check their contents. */
+    }
+  }
+  CHECK(m.f.span.hint == 0);
+}
+
+static void earlier_holes(void) {
+  fixture f;
+  initialize(&f, CAPACITY, false);
+  for (uint32_t i = 0; i < CAPACITY; ++i) {
+    CHECK(na_take(&f.span, 1, 1) == i);
+  }
+  CHECK(na_take(&f.span, 1, 1) == CAPACITY); /* Partial final word is full. */
+  for (uint32_t i = 10; i < 18; ++i) {
+    na_give(&f.span, i);
+  }
+  for (uint32_t i = 130; i < 170; ++i) {
+    na_give(&f.span, i);
+  }
+  CHECK(na_take(&f.span, 64, 1) == CAPACITY);
+  CHECK(na_take(&f.span, 32, 1) == 130);
+  CHECK(na_take(&f.span, 8, 1) ==
+        10); /* Larger searches must preserve this hole. */
+  na_post(&f.span, 3);
+  CHECK(na_collect(&f.span) == 1);
+  CHECK(na_take(&f.span, 1, 1) == 3); /* Remote drain rewinds the hint too. */
+}
+
+typedef struct {
   na_span *span;
   _Atomic uint32_t job;
   unsigned char *payload;
@@ -227,6 +318,8 @@ int main(void) {
   exhaustive();
   boundaries();
   fixed_slots();
+  earlier_holes();
+  mixed_lifetimes();
   concurrent(false);
   concurrent(true);
   puts("range: exhaustive, boundary, fixed, and concurrent checks passed");

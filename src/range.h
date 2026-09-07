@@ -11,6 +11,8 @@
  * Otherwise only length[first] is written, never lengths of interior units.
  * A successful take returns a unit index; failure returns capacity.
  * Give/post require a live allocation start, exactly once per allocation.
+ * hint starts at zero. Every word before it is full; only the owner changes it.
+ * Reset hint when replacing the maps or rebuilding the span geometry.
  * The caller initializes the atomic words and verifies they are lock-free.
  */
 typedef struct {
@@ -18,6 +20,7 @@ typedef struct {
   _Atomic uint64_t *returned;
   uint32_t *length;
   uint32_t capacity;
+  uint32_t hint;
 } na_span;
 
 uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment);

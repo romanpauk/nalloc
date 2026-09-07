@@ -93,7 +93,7 @@ int main(void) {
     atomic_init(&returned[i], 0);
   }
   require(atomic_is_lock_free(returned), "lock-free 64-bit atomics");
-  na_span span = {used, returned, length, PAGES};
+  na_span span = {used, returned, length, PAGES, 0};
   printf("page_bytes=%zu payload_bytes=%zu metadata_mapping_bytes=%zu\n", page,
          bytes, meta_bytes);
   puts("stage,minor_faults,payload_resident_pages");

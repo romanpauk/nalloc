@@ -8,7 +8,7 @@ add_custom_target(check-format
   WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}" VERBATIM)
 add_custom_target(check-tidy)
 foreach(source IN LISTS nalloc_sources)
-  if(source MATCHES "[.]c$")
+  if(source MATCHES "[.](c|cc)$")
     add_custom_command(TARGET check-tidy POST_BUILD
       COMMAND "${NALLOC_TIDY}" "${PROJECT_SOURCE_DIR}/${source}"
         "-p=${PROJECT_BINARY_DIR}" --quiet

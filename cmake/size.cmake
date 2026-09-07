@@ -14,8 +14,9 @@ message(STATUS "Core source: ${total}/1200 physical lines (src, including header
 if(total GREATER 1200)
   message(FATAL_ERROR "Core source budget exceeded; simplify before expanding it")
 endif()
-foreach(group tests experiments cmake)
+foreach(group tests experiments benchmarks cmake)
   file(GLOB_RECURSE files "${ROOT}/${group}/*")
+  list(FILTER files INCLUDE REGEX "[.](c|cc|h|cmake)$")
   if(group STREQUAL "cmake")
     list(APPEND files "${ROOT}/CMakeLists.txt" "${ROOT}/CMakePresets.json"
       "${ROOT}/.clang-format" "${ROOT}/.clang-tidy")

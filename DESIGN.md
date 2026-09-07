@@ -82,10 +82,19 @@ logic. This tradeoff belongs in the first footprint experiment.
 ## Local and remote operations
 
 Local take/give access local metadata only: no atomic instruction, payload
-access, OS call, or allocation. Cache one span/word hint per small class and
-one medium hint; hints add no free-object cache beyond the authoritative span maps.
-The initial kernel intentionally scans from the start and has no such hints.
-Its scan is linear in the span capacity, not a competitive malloc fast path.
+access, OS call, or allocation. The kernel now keeps one word-index hint in the
+descriptor's previously unused four bytes; the descriptor remains 32 bytes.
+Every word before the hint is full. Give, including remote drain, rewinds it
+when returning an earlier unit. A large or aligned search cannot advance it
+past a partial word merely because that request did not fit.
+
+Fixed slots and variable one-unit requests with unit alignment use the same
+bit-scan/bit-clear specialization. The available word stays in a register so
+claiming its lowest free bit needs no second bitmap load. General runs start
+from the same hinted word and retain exact first-fit behavior. Fragmented
+searches remain linear in capacity; the hint does not cache a largest-run tree.
+The future heap layer will cache one span pointer per class and one medium
+pointer; these add no free-object cache beyond the authoritative span maps.
 
 A remote free derives the span and start index, then release-ORs **one start
 bit**, even for a run crossing several bitmap words. This RMW is its final
@@ -234,12 +243,15 @@ On AArch64 compile the kernel with inline atomics so its size does not exclude
 outlined atomic helpers or their CPU-dispatch initialization. Compiler/ISA
 settings are part of every size result.
 
-The starting tree has just range.c/range.h, a C test, a Linux VM probe, and small
-CMake quality/size targets inspired by Latte/Minimap. No fetched test framework,
-generic policy interface, configuration generator, or duplicated allocator.
-The model covers 6,684,672 exhaustive 16-unit searches, boundary/alignment cases,
+The core remains range.c/range.h, with a C test, a Linux VM probe, and small
+CMake quality/size targets inspired by Latte/Minimap. Optional Google Benchmark
+uses a C++ driver around C workloads; the core and correctness tests stay C.
+There is no generic policy interface, configuration generator, or duplicated
+allocator. The model covers 6,684,672 exhaustive 16-unit searches, boundary/alignment cases,
 cross-word runs, and 100,000 remote returns in each of fixed and variable modes.
-It exercises one allocating owner and four concurrent freeing threads.
+It exercises one allocating owner and four concurrent freeing threads. A further
+20,000 interleaved operations compare a persistent hint against an independent
+bitmap oracle while preserving long-lived objects and checking their contents.
 
 The [first measurement](measurements/2026-09-07-kernel.txt) is a 1-MiB mapping
 reused across variable and fixed shapes. It verifies zero payload residency
@@ -248,15 +260,20 @@ probe disables THP to isolate native-page behavior. Its fault counts include
 metadata and process activity; mincore isolates payload residency. This is
 mechanism evidence, not a throughput or comparative RSS benchmark.
 
+[Google Benchmark measurements](measurements/2026-09-07-search/README.md) compare
+the original kernel with the hint and one-unit specialization. They include
+fixed batches, aligned and variable runs, survivors, fragmented misses, and an
+actual remote-return thread. They also record the remaining small-batch cost
+and hardware counters; improvements are not comparisons against malloc.
+
 Next implementation gates, in order:
 
-1. Cached-word fixed specialization and medium search, within this representation.
-2. Shared provider, guarded lookup, publication/failure tests, and owner exit.
-3. Unsized malloc/free, checked calloc overflow, realloc preservation and copying,
+1. Shared provider, guarded lookup, publication/failure tests, and owner exit.
+2. Unsized malloc/free, checked calloc overflow, realloc preservation and copying,
    aligned allocation, errno/zero-size semantics; only then interposition.
-4. Verified bindings for glibc, jemalloc, mimalloc, Google TCMalloc and separately
+3. Verified bindings for glibc, jemalloc, mimalloc, Google TCMalloc and separately
    gperftools; pinned versions/configurations and fresh-process repetitions.
-5. Equal-work cold/warm, touched/untouched, phase-change, mixed-lifetime,
+4. Equal-work cold/warm, touched/untouched, phase-change, mixed-lifetime,
    producer/consumer, thread-churn, large-hole and THP cases. Report elapsed and
    CPU time, tail latency, current/peak RSS, live requested bytes, allocator
    capacity, metadata RSS, minor/major faults, and retained/refault curves.
