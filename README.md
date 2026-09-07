@@ -5,9 +5,11 @@ one unit; variable allocations take a run. Metadata stays outside payload, and
 retained pages can be reused across allocation shapes.
 
 Read the [design proposal](DESIGN.md). This repository currently contains an
-executable kernel experiment, **not a malloc replacement**. The shared backing
-provider, thread lifecycle, public ABI, and comparative benchmarks remain to be
-implemented. Existing `benchmark-results/` and old build artifacts belong to the
+range engine and a Linux shared page provider, **not a malloc replacement**.
+The provider has guarded metadata, retained page reuse, concurrent trim, and
+optional THP advice. Address lookup, thread lifecycle, automatic retention
+budget, public ABI, and comparative benchmarks remain to be implemented.
+Existing `benchmark-results/` and old build artifacts belong to the
 previous allocator; new presets use `build/nano-*`.
 
 Requires CMake 3.25+, Ninja, Clang, clang-format, clang-tidy, and GNU/LLVM size.
@@ -25,6 +27,8 @@ cmake --preset release
 cmake --build --preset release
 ctest --preset release
 build/nano-release/reuse_probe
+build/nano-release/pages_probe
+build/nano-release/pages_probe --huge
 ```
 
 `format` applies clang-format; `check` checks formatting, runs clang-tidy against
@@ -42,6 +46,7 @@ cmake --build --preset benchmark
 ctest --preset benchmark
 cmake --build --preset benchmark --target check
 taskset -c 2 build/nano-benchmark/range_bench --benchmark_filter='run/fixed/'
+taskset -c 2 build/nano-benchmark/pages_bench --benchmark_filter='threads:1$'
 ```
 
 Choose available CPUs on your host. See [benchmark instructions](benchmarks/README.md)
@@ -49,3 +54,8 @@ for variable, fragmented, and remote-return cases and their timing units. The
 [search measurement](measurements/2026-09-07-search/README.md) records the initial
 kernel against the bitmap hint and one-unit specialization. This measures span
 bookkeeping, not a complete heap allocator or comparative RSS.
+
+The [provider measurement](measurements/2026-09-07-provider/README.md) adds
+shared page-run timings, per-mapping RSS, payload/metadata residency, and faults
+across size changes and explicit trim with a live survivor. THP results report
+actual backing from Linux smaps, not just successful advice.

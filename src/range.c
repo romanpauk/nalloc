@@ -43,6 +43,39 @@ static uint64_t free_bits(na_span *span) {
   return 0;
 }
 
+uint32_t na_find(const uint64_t *used, uint32_t capacity, uint32_t count,
+                 uint32_t alignment, uint32_t first) {
+  uint32_t padding = (0U - first) & (alignment - 1U);
+  if (padding > capacity - first) {
+    return capacity;
+  }
+  first += padding;
+  while (count <= capacity - first) {
+    uint32_t offset = first;
+    uint32_t left = count;
+    while (left != 0) {
+      uint32_t n = part(offset, left);
+      uint64_t busy = used[offset / 64U] & (mask(n) << (offset % 64U));
+      if (busy != 0) {
+        /* Every candidate through the last occupied unit would overlap it. */
+        first = (offset / 64U) * 64U + 64U - (uint32_t)__builtin_clzll(busy);
+        uint32_t padding = (0U - first) & (alignment - 1U);
+        if (padding > capacity - first) {
+          return capacity;
+        }
+        first += padding;
+        break;
+      }
+      offset += n;
+      left -= n;
+    }
+    if (left == 0) {
+      return first;
+    }
+  }
+  return capacity;
+}
+
 static uint32_t take_run(na_span *span, uint32_t count, uint32_t alignment) {
   if (count == 0 || count > span->capacity || alignment == 0 ||
       (alignment & (alignment - 1U)) != 0 ||
@@ -54,42 +87,16 @@ static uint32_t take_run(na_span *span, uint32_t count, uint32_t alignment) {
     return span->capacity;
   }
   uint32_t first = span->hint * 64U + (uint32_t)__builtin_ctzll(bits);
-  if (first >= span->capacity) {
-    return span->capacity;
+  if (first < span->capacity) {
+    first = na_find(span->used, span->capacity, count, alignment, first);
   }
-  uint32_t padding = (0U - first) & (alignment - 1U);
-  if (padding > span->capacity - first) {
-    return span->capacity;
-  }
-  first += padding;
-  while (count <= span->capacity - first) {
-    uint32_t offset = first;
-    uint32_t left = count;
-    while (left != 0) {
-      uint32_t n = part(offset, left);
-      uint64_t busy = span->used[offset / 64U] & (mask(n) << (offset % 64U));
-      if (busy != 0) {
-        /* Every candidate through the last occupied unit would overlap it. */
-        first = (offset / 64U) * 64U + 64U - (uint32_t)__builtin_clzll(busy);
-        uint32_t padding = (0U - first) & (alignment - 1U);
-        if (padding > span->capacity - first) {
-          return span->capacity;
-        }
-        first += padding;
-        break;
-      }
-      offset += n;
-      left -= n;
-    }
-    if (left == 0) {
-      mark(span, first, count, true);
-      if (span->length != NULL) {
-        span->length[first] = count;
-      }
-      return first;
+  if (first < span->capacity) {
+    mark(span, first, count, true);
+    if (span->length != NULL) {
+      span->length[first] = count;
     }
   }
-  return span->capacity;
+  return first < span->capacity ? first : span->capacity;
 }
 
 uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment) {

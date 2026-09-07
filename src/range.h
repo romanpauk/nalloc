@@ -28,4 +28,11 @@ void na_give(na_span *span, uint32_t first);
 void na_post(const na_span *span, uint32_t first);
 uint32_t na_collect(na_span *span);
 
+/* Shared read-only search. Caller validates nonzero count/alignment, power-of-2
+ * alignment, count <= capacity, and first <= capacity. Returns capacity on
+ * miss. first need not be aligned. The map is stable for the duration of this
+ * call. */
+uint32_t na_find(const uint64_t *used, uint32_t capacity, uint32_t count,
+                 uint32_t alignment, uint32_t first);
+
 #endif

@@ -1,19 +1,11 @@
 #include "range.h"
+#include "check.h"
 
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-static void check(bool condition, const char *expression, int line) {
-  if (!condition) {
-    fprintf(stderr, "%s:%d: %s\n", __FILE__, line, expression);
-    abort();
-  }
-}
-
-#define CHECK(condition) check((condition), #condition, __LINE__)
 
 enum { CAPACITY = 193, WORDS = (CAPACITY + 63) / 64, WORKERS = 4 };
 

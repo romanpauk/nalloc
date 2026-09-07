@@ -1,6 +1,6 @@
 # Nano allocator proposal
 
-2026-09-07. Proposed architecture, with an executable range-engine experiment.
+2026-09-07. Proposed architecture, with a range engine and shared page provider.
 There is no malloc replacement yet. Neither universal superiority nor research
 novelty is established. The target is a small C allocator that wins useful
 workloads on time, resident memory, and faults together.
@@ -128,8 +128,10 @@ publication are still unimplemented and require dedicated concurrency tests.
 
 ## Shared backing without a multiword CAS algorithm
 
-Use nominal 2-MiB roots; larger mappings use the same root descriptor. Mapping
-bases are aligned to the root quantum. A root has an atomic page-occupancy map
+The Linux provider in [pages.c](src/pages.c) uses nominal 2-MiB roots; larger
+mappings use the same root descriptor. The quantum is at least 64 native pages
+(4 MiB on a 64-KiB page host), and mapping bases are aligned to that quantum or
+the requested alignment, whichever is larger. A root has an atomic page-occupancy map
 and one atomic control word holding a reference count or an exclusive flag.
 Reference counts include established spans, large allocations, and in-flight
 claims. There is no thread-owned root or separate small/large page pool.
@@ -140,20 +142,34 @@ claims. There is no thread-owned root or separate small/large page pool.
    A successful claim retains its reference for the span/allocation lifetime.
    A failed search drops its temporary reference and searches another root.
 3. For a larger run, CAS an entirely empty root from zero references to exclusive.
-   Only then inspect or rebuild its child metadata. Reserve the requested run,
-   publish its descriptor, and release-publish the root with one reference.
+   Reserve the requested run and release-publish the root with one reference.
    Its unused suffix pages immediately become available to smaller claims.
 4. On return, snapshot the range, release-clear its page bits, then release the
-   reference as the final root access. Multiword **return** is safe: the held
+   reference as the final mutable-state access. Multiword **return** is safe: the held
    reference prevents root reconstruction until all its words are returned.
 5. If no suitable root exists, map one lazily and publish it after preparation.
    Mapping failure returns allocation failure; no wait for an owner or purger.
 
-The control word and mapping bounds remain stable; acquire the reference before
-reading recyclable child descriptors. Check counter overflow. Retirement can
-CAS zero to exclusive and discard child metadata only after excluding readers
-and claims. A zero-reference ABA is harmless for this operation: the successful
-CAS establishes present emptiness, and mutable fields are read afterwards.
+The control word, mapping bounds, geometry, and list links remain stable until
+quiescent pool destruction. A release-CAS publishes each fully prepared root;
+acquire traversal observes initialization. All head changes during concurrent
+use are RMWs, preserving the preceding publishers' release sequences. Concurrent
+refills may publish redundant roots; there is no serializing mapping lock.
+
+The reference increment checks saturation and exclusivity. Give release-clears
+page bits before release-decrementing the reference. Successful page claims use
+acquire CAS, so payload use cannot move before the previous owner's return or
+trim's discard. The zero-to-exclusive acquire CAS observes preceding reference
+releases; a successful CAS proves the map empty now. Zero-reference ABA is
+harmless because no mutable state is read before establishing exclusivity.
+Future recyclable child descriptors must also be read only after acquiring a
+reference. Child routing metadata is not implemented in this provider yet.
+
+Short claims pass an atomic word snapshot to `na_find`, the same read-only run
+search used by local variable allocation. The one-unit local fast path remains
+unchanged. The provider returns a 16-byte sized token (root, first, count), so
+it needs no per-page length table. Tokens permit cross-thread return; they are
+not sufficient for an unsized public `free(p)`.
 
 This deliberately avoids speculative claims across several atomic words with
 rollback, which can livelock. The limitation is real: a >64-page allocation
@@ -162,9 +178,13 @@ new mapping. Word boundaries can also reject an otherwise contiguous smaller
 run. Measure these losses before adding a helping protocol or buddy tree. The
 proposal makes that cost visible rather than hiding it in another backend.
 
-The provider is not implemented by the local kernel. Prove reference/publication
-ordering, paused-claim progress, concurrent last returns, and abandoned-span
-adoption before calling the integrated allocator lock-free. Prepared local
+Tests cover mapping/protection/advice/padding-cleanup failures, unpublished
+root preparation, a paused referenced search, concurrent last returns, and trim
+paused after claiming pages. Simulated exclusive/saturated control words verify
+that peers skip those roots. Four allocating threads run alongside trim, with
+live payload checks. These tests support the ordering argument; they are not a
+formal model-checking proof. Abandoned-span adoption remains unimplemented.
+Prepared local
 operations are bounded by span capacity; remote RMWs and provider CAS loops
 require lock-free 64-bit atomics. OS calls and page faults may block. A stopped
 thread can strand its reservations, but no peer may spin on its ownership.
@@ -205,7 +225,25 @@ across size classes and threads then costs only metadata work when the pages
 are still resident. "Retained" means not explicitly discarded, not guaranteed
 resident: the kernel can reclaim or swap pages independently.
 
-Start with one explicit retained-byte budget and explicit trim. Trim only pages
+The provider currently retains all returned backing until explicit trim.
+`na_pages_trim` claims all free bits in one word with a CAS, discards their
+contiguous runs, then release-clears only those claimed bits. Previously live
+bits may change concurrently; trim's release mask preserves them. The root
+reference excludes reconstruction throughout the OS calls. Advice failure
+returns ownership without increasing the successfully advised page count.
+Trim includes unused pages in partial roots and never touches a live payload.
+
+Payload reservations and metadata remain mapped until quiescent destroy;
+trim discards payload backing only. Each 2-MiB root needs a 64-byte descriptor
+plus 64 bitmap bytes, rounded to one resident 4-KiB metadata page on the measured
+host. Both metadata and payload have two native guard pages. Root metadata is
+initialized when that root is mapped, never for a future arena. New roots are
+searched first; there is no recency or resident-page index. A high-water root
+list can therefore increase scan cost and metadata RSS. These are explicit
+limitations of this stage, not a completed retention policy.
+
+Next add one explicit retained-byte budget, using measured retained/refault
+curves. Trim only pages
 exclusively claimed for discard: never publish them free and then call madvise,
 which could erase another thread's new allocation. Release ownership after the
 OS operation. Include unused pages in partially occupied roots, with the same
@@ -220,7 +258,9 @@ loses anonymous-page contents; later accesses fault zeroed pages back in.
 MADV_FREE may retain old bytes and discard them under pressure; neither prompt
 RSS reduction nor zero-filled backing can be assumed. Defer it initially.
 
-Support opt-in THP advice on aligned payload ranges through the same VM path.
+The provider supports opt-in THP advice on aligned payload ranges through the
+same VM path; failed huge-page advice does not fail allocation. Native mode and
+metadata use checked MADV_NOHUGEPAGE advice.
 Keep native pages as the initial baseline; do not synchronously collapse or
 prefault on malloc. Advising a huge page can increase RSS for sparsely touched
 allocations, and system defrag settings can introduce stalls. Allocation density
@@ -243,7 +283,7 @@ On AArch64 compile the kernel with inline atomics so its size does not exclude
 outlined atomic helpers or their CPU-dispatch initialization. Compiler/ISA
 settings are part of every size result.
 
-The core remains range.c/range.h, with a C test, a Linux VM probe, and small
+The core is range.c/range.h plus pages.c/pages.h, with C tests, Linux VM probes, and small
 CMake quality/size targets inspired by Latte/Minimap. Optional Google Benchmark
 uses a C++ driver around C workloads; the core and correctness tests stay C.
 There is no generic policy interface, configuration generator, or duplicated
@@ -266,9 +306,15 @@ fixed batches, aligned and variable runs, survivors, fragmented misses, and an
 actual remote-return thread. They also record the remaining small-batch cost
 and hardware counters; improvements are not comparisons against malloc.
 
+The [provider measurement](measurements/2026-09-07-provider/README.md) records
+Google Benchmark page-run cases and actual retained/trim/refault behavior with
+a survivor. It reports native and THP backing separately, and checks the effect
+of extracting the shared search on the existing span workloads.
+
 Next implementation gates, in order:
 
-1. Shared provider, guarded lookup, publication/failure tests, and owner exit.
+1. Guarded address lookup, span activation/routing, and owner exit/adoption;
+   then a measured retention budget on the implemented shared provider.
 2. Unsized malloc/free, checked calloc overflow, realloc preservation and copying,
    aligned allocation, errno/zero-size semantics; only then interposition.
 3. Verified bindings for glibc, jemalloc, mimalloc, Google TCMalloc and separately

@@ -1,4 +1,4 @@
-# Span benchmarks
+# Span and page-provider benchmarks
 
 Google Benchmark 1.9.5 is optional (`NALLOC_BUILD_BENCHMARKS=ON`) and fetched by
 archive SHA-256. Only its driver is C++; the timed workloads and kernel are C.
@@ -56,7 +56,7 @@ measured RSS, committed memory, or a count of memory accesses. Synthetic maps
 are prepared before timing; the harness itself allocates and initializes test
 storage independently of allocator policy.
 
-CTest runs all 12 configurations with `--benchmark_dry_run`; its purpose is to
+CTest runs all 12 span configurations with `--benchmark_dry_run`; its purpose is to
 catch broken workload setup and allocation expectations. Reported benchmark
 errors also fail the CTest smoke test. For instrumented checks of this driver:
 
@@ -88,3 +88,46 @@ fixed iteration count for a smoke check, and record that change.
 The optional upstream `BENCHMARK_ENABLE_LIBPFM=ON` setting can enable Google
 Benchmark's own performance-counter support when libpfm development files are
 installed. It is not required by this project or the recorded measurements.
+
+## Shared page provider (Linux)
+
+`pages_bench` uses the same Google Benchmark build, with a C workload and a C++
+driver. It has 14 configurations: 1/16/65-page runs, batches, one/four threads,
+and retained/touched modes. Names are `pages/pattern/count/batch/real_time/threads:N`.
+Each iteration is one page-run take/give pair, including token storage and,
+in touched mode, one byte written per native page. These are provider refill
+costs, not the intended per-object fast path.
+
+```sh
+taskset -c 2 build/nano-benchmark/pages_bench \
+  --benchmark_filter='threads:1$' \
+  --benchmark_min_time=0.05s --benchmark_min_warmup_time=0.01 \
+  --benchmark_repetitions=5 --benchmark_enable_random_interleaving=true \
+  --benchmark_out=build/nano-benchmark/pages-single.json
+taskset -c 2-5 build/nano-benchmark/pages_bench \
+  --benchmark_filter='threads:4$' \
+  --benchmark_min_time=0.05s --benchmark_min_warmup_time=0.01 \
+  --benchmark_repetitions=5 --benchmark_enable_random_interleaving=true \
+  --benchmark_out=build/nano-benchmark/pages-shared.json
+```
+
+Threads share one pool and synchronize at Google Benchmark loop entry/exit.
+Before timing, setup allocates and returns the combined batch capacity, touching
+it only for touched cases. Warmup precedes measurement. Creation/destruction and
+root counting are outside the loop; contention may still force new mappings
+inside it. `roots` reports the final shared root count once, not once per thread.
+Separate native-page maps persist until fixture teardown. No trim runs here.
+
+Both time columns sum the corresponding worker times and divide by combined
+iterations. `UseRealTime` selects wall time for calibration and rate counters.
+For four threads, `items_per_second` divides combined work by average worker
+elapsed time; it is an aggregate rate estimate, not an end-to-end application
+throughput measurement. Wall nanoseconds are average worker time per pair,
+including batch costs, not a sampled distribution of individual call latency.
+The CPU mask constrains threads without assigning one CPU to each.
+
+CTest also runs all 14 page-provider configurations in a smoke test. The
+separate `pages_probe` includes the costs excluded from warm bookkeeping:
+mapping/activation, application page touches, partial-root discard and refaults.
+`pages_probe --huge` requests THP and reports actual AnonHugePages at each stage.
+Its RSS columns describe the payload mapping, not whole-process memory use.
