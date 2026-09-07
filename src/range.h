@@ -1,0 +1,28 @@
+#ifndef NALLOC_RANGE_H
+#define NALLOC_RANGE_H
+
+#include <stdatomic.h>
+#include <stdint.h>
+
+/* Internal experiment API: arrays cover capacity units and start at zero.
+ * The owner alone calls take/give/collect. Remote threads only call post.
+ * Geometry and array addresses stay fixed until every allocation is returned.
+ * length == NULL means fixed slots: take must request exactly one unit.
+ * Otherwise only length[first] is written, never lengths of interior units.
+ * A successful take returns a unit index; failure returns capacity.
+ * Give/post require a live allocation start, exactly once per allocation.
+ * The caller initializes the atomic words and verifies they are lock-free.
+ */
+typedef struct {
+  uint64_t *used;
+  _Atomic uint64_t *returned;
+  uint32_t *length;
+  uint32_t capacity;
+} na_span;
+
+uint32_t na_take(na_span *span, uint32_t count, uint32_t alignment);
+void na_give(na_span *span, uint32_t first);
+void na_post(const na_span *span, uint32_t first);
+uint32_t na_collect(na_span *span);
+
+#endif

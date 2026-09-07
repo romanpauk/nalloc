@@ -1,0 +1,19 @@
+Checks: >-
+  -*,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  bugprone-assert-side-effect,
+  bugprone-branch-clone,
+  bugprone-macro-parentheses,
+  bugprone-macro-repeated-side-effects,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memory-comparison,
+  bugprone-suspicious-memset-usage,
+  bugprone-suspicious-semicolon,
+  readability-function-size,
+  readability-function-cognitive-complexity
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*[/]src[/].*'
+CheckOptions:
+  readability-function-size.LineThreshold: 100
+  readability-function-cognitive-complexity.Threshold: 25
