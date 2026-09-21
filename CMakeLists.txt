@@ -19,8 +19,7 @@ endif()
 # pair (18.6 to 27.7) with identical instructions. Cache-line alignment holds the
 # five matrix sizes within 0.5 cycles. 16 bytes did as well on the measured core
 # for a fifth of the text cost, and was 1.6 cycles faster at 518 and 831-byte
-# batches; 64 is used as margin for other cores. See
-# measurements/2026-09-21-alignment.
+# batches; 64 is used as margin for other cores.
 set(nalloc_align_options -falign-functions=64)
 
 add_library(nalloc_core STATIC src/heap.c)

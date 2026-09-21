@@ -78,5 +78,3 @@ the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
   short and true. Do not leave a claim in the docs that you did not measure.
 - Commit only when asked. Do not skip hooks or checks to make a run pass; if a
   check fails, say so with the output.
-- Studies in `measurements/` dated before 2026-09-21 concern a design that no
-  longer exists; do not use them as a description of the code.

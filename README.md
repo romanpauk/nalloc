@@ -68,5 +68,4 @@ requires the expected library. See the [benchmark guide](benchmarks/README.md).
 - `tests/`: GoogleTest cases for the API and for the preload library.
 - `benchmarks/`, `experiments/`: the public allocator benchmark driver and the
   footprint probe, which run against any allocator through `LD_PRELOAD`.
-- `measurements/`: dated study directories with probes and raw results. Those
-  before 2026-09-21 concern a design that no longer exists.
+- `measurements/`: dated study directories with probes and raw results.
