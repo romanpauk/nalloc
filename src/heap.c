@@ -108,6 +108,10 @@ static bool claim(na_heap *heap, size_t i, size_t n) {
       return false;
     }
   }
+  size_t top = heap->top;
+  while (top < i + n &&
+         !atomic_compare_exchange_weak(&heap->top, &top, i + n)) {
+  }
   return true;
 }
 
@@ -123,10 +127,6 @@ static size_t pool_take(na_heap *heap, size_t n, size_t align) {
       j += (size_t)__builtin_popcountll(word_mask(j, i + n - j));
     }
     if (taken == 0 && claim(heap, i, n)) {
-      size_t top = heap->top;
-      while (top < i + n &&
-             !atomic_compare_exchange_weak(&heap->top, &top, i + n)) {
-      }
       if (i == start) {
         atomic_compare_exchange_strong(&heap->hint, &start, i + n);
       }
@@ -703,6 +703,19 @@ void *na_heap_calloc(na_heap *heap, size_t count, size_t size) {
   return p ? memset(p, 0, bytes) : NULL;
 }
 
+/* A large run grows in place when the blocks after it are free. */
+static bool grow(na_heap *heap, void *pointer, size_t size) {
+  size_t i = ((uintptr_t)pointer - (uintptr_t)heap->base) >> SHIFT;
+  span *s = heap->route[i];
+  size_t n = (size >> SHIFT) + ((size & (BLOCK - 1)) != 0);
+  if (s->cls != LARGE || i + n > heap->blocks ||
+      !claim(heap, i + s->blocks, n - s->blocks)) {
+    return false;
+  }
+  s->blocks = (unsigned)n & 0xFFFFFFU;
+  return true;
+}
+
 void *na_heap_realloc(na_heap *heap, void *pointer, size_t size) {
   if (pointer == NULL) {
     return na_heap_alloc(heap, size);
@@ -712,7 +725,7 @@ void *na_heap_realloc(na_heap *heap, void *pointer, size_t size) {
     return NULL;
   }
   size_t have = na_heap_usable_size(heap, pointer);
-  if (size <= have) {
+  if (size <= have || grow(pick(heap), pointer, size)) {
     return pointer;
   }
   void *moved = na_heap_alloc(heap, size);

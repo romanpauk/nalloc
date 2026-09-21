@@ -3,7 +3,7 @@
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
 above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
 is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI): 920 lines.
+malloc ABI): 933 lines.
 
 ## Structure
 
@@ -74,6 +74,12 @@ an abandoned span accumulate until it is adopted.
 a thread freed (up to 8 MiB) stays with the thread for the next request of its
 size, which keeps rolling large sizes at a few dozen cycles.
 
+**Realloc.** A request that fits the slot's capacity keeps the pointer. A large run grows
+in place when the blocks after it are free, claimed in the pool like any run, so
+doubling a buffer from 1 MiB to 256 MiB copies nothing (43 ms against tcmalloc's 180,
+jemalloc's 867, mimalloc's 893 and glibc's 45 in a loop of six such doublings). Anything
+else allocates, copies the old capacity and frees.
+
 **Alignment.** Alignment above 16 up to 64 KiB rounds the size up to a multiple
 of it and takes a fixed class: every class stride at least the alignment is then a
 multiple of it, and spans start on a block. Anything else takes a large run
@@ -116,6 +122,12 @@ and the run each of them kept for reuse. Only the process heap has a handler.
 - A large run costs four atomic read-modify-writes through the pool (claim, hint,
   give, and the search hint again), where a lock cost two: batches of 64 runs of
   1 MB and 4 MB take 97 and 169 cycles per pair.
+- The requested size is not recorded, so a growing `realloc` copies the whole capacity
+  of the old slot. With four classes per power of two that is up to 25% more than the
+  request; eight per power of two cut a 2,177 to 4,355 byte resize by 9% and a 65,537
+  to 131,075 byte one by 10%, but raised resident memory at eight threads in the
+  pressure probe by half (7.5 against 5.0), because each thread's spans are shared by
+  twice as many classes.
 - A remote free of a small object costs a 32-bit division, and a small span that
   receives remote frees touches 512 bytes of `ret` words.
 

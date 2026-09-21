@@ -201,6 +201,28 @@ TEST_F(Heap, ReallocKeepsContentsAndCapacity) {
   EXPECT_EQ(na_heap_realloc(heap, pointer, 0), nullptr);    // frees
 }
 
+TEST_F(Heap, LargeRunsGrowInPlaceWhenTheBlocksAfterThemAreFree) {
+  const size_t first = 10 * BLOCK;
+  char *run = static_cast<char *>(alloc(first));
+  memset(run, 0x42, first);
+  char *grown = static_cast<char *>(na_heap_realloc(heap, run, 25 * BLOCK));
+  EXPECT_EQ(grown, run);
+  EXPECT_GE(usable(grown), 25 * BLOCK);
+  EXPECT_EQ(std::count(grown, grown + first, 0x42),
+            static_cast<ptrdiff_t>(first));
+  memset(grown, 0x24, 25 * BLOCK);
+  // With another run right behind it, growing moves the contents instead.
+  char *blocker = static_cast<char *>(alloc(9 * BLOCK));
+  ASSERT_EQ(blocker, grown + 25 * BLOCK);
+  char *moved = static_cast<char *>(na_heap_realloc(heap, grown, 40 * BLOCK));
+  ASSERT_NE(moved, nullptr);
+  EXPECT_NE(moved, grown);
+  EXPECT_EQ(std::count(moved, moved + 25 * BLOCK, 0x24),
+            static_cast<ptrdiff_t>(25 * BLOCK));
+  release(moved);
+  release(blocker);
+}
+
 TEST_F(Heap, AlignedAllocationHonorsEveryAlignment) {
   std::vector<void *> live;
   for (size_t alignment = 1; alignment <= (1U << 20); alignment *= 2) {
