@@ -1,4 +1,5 @@
 #include "support.h"
+#include <algorithm>
 #include <latch>
 #include <vector>
 
@@ -129,6 +130,201 @@ TEST_F(Heap, LazySetupAndFailures) {
   na_heap_free(&heap, pointer);
 }
 
+struct cold_start {
+  std::latch ready{4}, start{1};
+};
+
+static void default_allocation(void *argument) {
+  auto *work = static_cast<cold_start *>(argument);
+  na_heap *heap = na_heap_default();
+  EXPECT_EQ(heap, nullptr);
+  work->ready.count_down();
+  work->start.wait();
+  void *pointer = na_heap_alloc(nullptr, 2176);
+  ASSERT_NE(pointer, nullptr);
+  heap = na_heap_default();
+  ASSERT_NE(heap, nullptr);
+  memset(pointer, 37, 2176);
+  EXPECT_GE(na_heap_usable_size(heap, pointer), 2176U);
+  na_heap_free(heap, pointer);
+}
+
+TEST_F(Heap, ExhaustedDefaultHeapInitializesOnTheSlowPath) {
+  if (na_heap_default() != nullptr) {
+    GTEST_SKIP() << "Cold process initialization is tested once per process.";
+  }
+  EXPECT_EQ(na_heap_default(), nullptr);
+  atomic_store(&fail_map, 1);
+  EXPECT_EQ(na_heap_alloc(nullptr, 16), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  EXPECT_EQ(na_heap_default(), nullptr);
+  atomic_store(&fail_map, 0);
+  cold_start work;
+  pthread_t threads[4];
+  for (auto &thread : threads) {
+    ASSERT_EQ(
+        pthread_create(&thread, nullptr, run_thread<default_allocation>, &work),
+        0);
+  }
+  work.ready.wait();
+  work.start.count_down();
+  for (auto &thread : threads) {
+    EXPECT_EQ(pthread_join(thread, nullptr), 0);
+  }
+  // Querying the process heap does not register this calling thread.
+  EXPECT_EQ(pthread_getspecific(na_heap_default()->key), nullptr);
+}
+
+TEST_F(Heap, SmallAlignedDefaultInitializesAndRetries) {
+  if (na_heap_default() != nullptr) {
+    GTEST_SKIP() << "Cold process initialization is tested once per process.";
+  }
+  atomic_store(&fail_map, 1);
+  EXPECT_EQ(na_heap_aligned_alloc(nullptr, 64, 17), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  EXPECT_EQ(na_heap_default(), nullptr);
+  atomic_store(&fail_map, 0);
+  void *pointer = na_heap_aligned_alloc(nullptr, 64, 17);
+  ASSERT_NE(pointer, nullptr);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(pointer) % 64U, 0U);
+  EXPECT_GE(na_heap_usable_size(nullptr, pointer), 17U);
+  memset(pointer, 37, 17);
+  na_heap_free(nullptr, pointer);
+  ASSERT_NE(na_heap_default(), nullptr);
+  EXPECT_TRUE(na_heap_detach(na_heap_default()));
+}
+
+TEST_F(Heap, DefaultEntrySurvivesHeapSwitchingAndMaintenance) {
+  const size_t sizes[] = {16, 80, 2176, 65537};
+  na_heap *process = nullptr;
+  void *record = nullptr;
+  for (unsigned step = 0; step < 520; ++step) {
+    size_t size = sizes[step % 4U];
+    auto *first = static_cast<unsigned char *>(na_heap_alloc(nullptr, size));
+    ASSERT_NE(first, nullptr);
+    process = na_heap_default();
+    ASSERT_NE(process, nullptr);
+    if (record == nullptr) {
+      record = pthread_getspecific(process->key);
+      ASSERT_NE(record, nullptr);
+    }
+    first[0] = 79;
+    first[size - 1U] = 79;
+    void *other = na_heap_alloc(&heap, size);
+    ASSERT_NE(other, nullptr);
+    void *second = na_heap_alloc(nullptr, size);
+    ASSERT_NE(second, nullptr);
+    EXPECT_NE(first, second);
+    EXPECT_EQ(pthread_getspecific(process->key), record);
+    na_block *second_block = na_block_find(&process->pool, second);
+    na_block *other_block = na_block_find(&heap.pool, other);
+    ASSERT_NE(second_block, nullptr);
+    ASSERT_NE(other_block, nullptr);
+    EXPECT_EQ(na_root_find(&process->pool, second_block->data)->pool,
+              &process->pool);
+    EXPECT_EQ(na_root_find(&heap.pool, other_block->data)->pool, &heap.pool);
+    EXPECT_EQ(first[0], 79);
+    EXPECT_EQ(first[size - 1U], 79);
+    na_heap_free(process, first);
+    na_heap_free(process, second);
+    na_heap_free(&heap, other);
+  }
+  EXPECT_TRUE(na_heap_detach(process));
+}
+
+static void retry_default_record(na_heap *process, void *live, void *record) {
+  na_block *block = na_block_find(&process->pool, live);
+  ASSERT_NE(block, nullptr);
+  ASSERT_EQ(atomic_load(&block->owner), 0U);
+  // Take ownership before the process heap can reclaim its old thread record.
+  ASSERT_EQ(na_block_adopt(&process->pool), block);
+  void *next = na_heap_alloc(nullptr, 80);
+  ASSERT_NE(next, nullptr);
+  EXPECT_NE(na_block_find(&process->pool, next), block);
+  EXPECT_EQ(pthread_getspecific(process->key), record);
+  na_heap_free(process, live);
+  EXPECT_FALSE(na_block_empty(block));
+  EXPECT_EQ(na_block_collect(block), 1U);
+  EXPECT_TRUE(na_block_close(block));
+  na_heap_free(process, next);
+  EXPECT_TRUE(na_heap_detach(process));
+}
+
+TEST_F(Heap, DefaultEntryClearsDetachedRecord) {
+  void *live = na_heap_alloc(nullptr, 80);
+  ASSERT_NE(live, nullptr);
+  na_heap *process = na_heap_default();
+  void *record = pthread_getspecific(process->key);
+  ASSERT_NE(record, nullptr);
+  ASSERT_TRUE(na_heap_detach(process));
+  EXPECT_EQ(pthread_getspecific(process->key), nullptr);
+  retry_default_record(process, live, record);
+}
+
+TEST_F(Heap, DefaultEntryClearsFailedRegistration) {
+  void *warm = na_heap_alloc(nullptr, 80);
+  ASSERT_NE(warm, nullptr);
+  na_heap *process = na_heap_default();
+  void *record = pthread_getspecific(process->key);
+  ASSERT_NE(record, nullptr);
+  na_heap_free(process, warm);
+  ASSERT_TRUE(na_heap_detach(process));
+  atomic_store(&reenter_heap, process);
+  atomic_store(&fail_set, ENOMEM);
+  EXPECT_EQ(na_heap_alloc(nullptr, 80), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  ASSERT_NE(nested_allocation, nullptr);
+  EXPECT_EQ(pthread_getspecific(process->key), nullptr);
+  retry_default_record(process, nested_allocation, record);
+}
+
+TEST_F(Heap, DefaultAPIAcrossHeapSwitchAndDetach) {
+  void *first = na_heap_alloc(nullptr, 80);
+  ASSERT_NE(first, nullptr);
+  na_heap *process = na_heap_default();
+  void *second = na_heap_calloc(nullptr, 1, 176);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(static_cast<unsigned char *>(second)[175], 0);
+  EXPECT_GE(na_heap_usable_size(nullptr, second), 176U);
+  EXPECT_EQ(na_heap_realloc(nullptr, second, 128), second);
+  memset(second, 37, 176);
+  void *grown = na_heap_realloc(nullptr, second, 257);
+  ASSERT_NE(grown, nullptr);
+  second = grown;
+  EXPECT_EQ(static_cast<unsigned char *>(second)[0], 37);
+  EXPECT_EQ(static_cast<unsigned char *>(second)[175], 37);
+  void *other = na_heap_alloc(&heap, 80);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(other, nullptr);
+  na_block *first_block = na_block_find(&process->pool, first);
+  na_block *second_block = na_block_find(&process->pool, second);
+  ASSERT_NE(first_block, nullptr);
+  ASSERT_NE(second_block, nullptr);
+  // Cache a root from the explicit heap before returning a process object.
+  EXPECT_GE(na_heap_usable_size(&heap, other), 80U);
+  errno = ERANGE;
+  na_heap_free(nullptr, first);
+  EXPECT_EQ(errno, ERANGE);
+  EXPECT_TRUE(na_block_empty(first_block));
+  EXPECT_EQ(na_block_collect(first_block), 0U);
+  void *last = na_heap_aligned_alloc(nullptr, 64, 16);
+  ASSERT_NE(last, nullptr);
+  EXPECT_EQ((uintptr_t)last % 64U, 0U);
+  // The process record and its containing root are now cached together.
+  na_heap_free(nullptr, second);
+  EXPECT_TRUE(na_block_empty(second_block));
+  EXPECT_EQ(na_block_collect(second_block), 0U);
+  na_block *last_block = na_block_find(&process->pool, last);
+  ASSERT_NE(last_block, nullptr);
+  ASSERT_TRUE(na_heap_detach(process));
+  na_heap_free(nullptr, last);
+  EXPECT_EQ(pthread_getspecific(process->key), nullptr);
+  EXPECT_EQ(na_block_collect(last_block), 1U);
+  na_heap_collect(process);
+  EXPECT_EQ(pthread_getspecific(process->key), nullptr);
+  na_heap_free(&heap, other);
+}
+
 TEST_F(Heap, MappingFailureRecovery) {
   for (int fail = 1; fail <= 4; ++fail) {
     na_heap other;
@@ -147,17 +343,22 @@ TEST_F(Heap, MappingFailureRecovery) {
 }
 
 TEST_F(Heap, EverySmallSizeAndVariableBoundaries) {
+  const uint32_t strides[] = {16,  32,  48,  64,   80,   96,   112,  128,
+                              160, 192, 224, 256,  320,  384,  448,  512,
+                              640, 768, 896, 1024, 1280, 1536, 1792, 2048};
+  size_t key = 0;
   std::vector<void *> pointers;
   for (size_t size = 0; size <= 2048; ++size) {
+    if (size > strides[key]) {
+      ++key;
+    }
     auto *pointer = static_cast<unsigned char *>(na_heap_alloc(&heap, size));
     ASSERT_NE(pointer, nullptr) << size;
     EXPECT_EQ((uintptr_t)pointer % 16U, 0);
     na_block *block = na_block_find(&heap.pool, pointer);
     ASSERT_NE(block, nullptr);
     EXPECT_EQ(block->span.length, nullptr);
-    EXPECT_GE(block->stride, size);
-    EXPECT_LE(block->stride, size < 128 ? size + 15U + (size == 0 ? 1U : 0U)
-                                        : size + size / 4U);
+    EXPECT_EQ(block->stride, strides[key]);
     memset(pointer, (int)(size % 251U), size == 0 ? 1 : size);
     pointers.push_back(pointer);
   }
@@ -209,6 +410,85 @@ TEST_F(Heap, WidePageGeometry) {
   }
 }
 
+TEST_F(Heap, RoutingAlternatesLivePageGeometries) {
+  na_heap wide;
+  ASSERT_TRUE(na_heap_init(&wide, false));
+  wide.pool.page = 65536;
+  na_heap *heaps[] = {&heap, &wide};
+  const size_t sizes[] = {16, 2048, 2049, 65536, 65537, 2097153};
+  unsigned char *pointers[2][6];
+  for (size_t i = 0; i < 6; ++i) {
+    for (size_t h = 0; h < 2; ++h) {
+      pointers[h][i] =
+          static_cast<unsigned char *>(na_heap_alloc(heaps[h], sizes[i]));
+      ASSERT_NE(pointers[h][i], nullptr);
+      pointers[h][i][0] = 37;
+      pointers[h][i][sizes[i] - 1] = 73;
+    }
+  }
+  // Both heaps stay registered. Consecutive queries must use the right bounds,
+  // route table and shift, including nonzero page offsets and multi-root runs.
+  for (size_t i = 6; i-- != 0;) {
+    for (size_t h = 0; h < 2; ++h) {
+      EXPECT_GE(na_heap_usable_size(heaps[h], pointers[h][i]), sizes[i]);
+      EXPECT_GE(na_heap_usable_size(heaps[h], pointers[h][i]), sizes[i]);
+      EXPECT_EQ(pointers[h][i][0], 37);
+      EXPECT_EQ(pointers[h][i][sizes[i] - 1], 73);
+      na_heap_free(heaps[h], pointers[h][i]);
+    }
+  }
+  EXPECT_TRUE(na_heap_detach(&wide));
+  EXPECT_TRUE(na_heap_destroy(&wide));
+}
+
+TEST_F(Heap, LocalReturnsAcrossOlderFixedAndVariableSpans) {
+  for (size_t size : {80U, 176U, 1536U, 1792U, 2048U, 2176U, 65537U}) {
+    void *pointer = na_heap_alloc(&heap, size);
+    ASSERT_NE(pointer, nullptr);
+    na_block *first = na_block_find(&heap.pool, pointer);
+    std::vector<void *> pointers{pointer};
+    // Fill past the first span regardless of the selected span geometry.
+    for (uint32_t i = 0; i < first->span.capacity; ++i) {
+      pointer = na_heap_alloc(&heap, size);
+      ASSERT_NE(pointer, nullptr);
+      pointers.push_back(pointer);
+      if (na_block_find(&heap.pool, pointer) != first) {
+        break;
+      }
+    }
+    ASSERT_NE(first, na_block_find(&heap.pool, pointers.back()));
+    EXPECT_NE(atomic_load(&first->owner), 0U);
+    for (void *pointer : pointers) {
+      na_heap_free(&heap, pointer);
+    }
+    // Local free updates occupancy immediately, even outside the current span.
+    EXPECT_TRUE(na_block_empty(first));
+    EXPECT_EQ(na_block_collect(first), 0U);
+    na_heap_collect(&heap);
+  }
+}
+
+TEST_F(Heap, RecycledRecordCannotOwnAnUnadoptedSpan) {
+  void *pointer = na_heap_alloc(&heap, 80);
+  ASSERT_NE(pointer, nullptr);
+  na_block *block = na_block_find(&heap.pool, pointer);
+  uintptr_t token = atomic_load(&block->owner);
+  void *record = pthread_getspecific(heap.key);
+  ASSERT_TRUE(na_heap_detach(&heap));
+  ASSERT_EQ(atomic_load(&block->owner), 0U);
+  // A separate explicit owner claims it before the heap reuses its old record.
+  ASSERT_EQ(na_block_adopt(&heap.pool), block);
+  void *peer = na_heap_alloc(&heap, 16);
+  ASSERT_NE(peer, nullptr);
+  ASSERT_EQ(pthread_getspecific(heap.key), record);
+  EXPECT_EQ(atomic_load(&na_block_find(&heap.pool, peer)->owner), token);
+  na_heap_free(&heap, pointer);
+  EXPECT_FALSE(na_block_empty(block));
+  EXPECT_EQ(na_block_collect(block), 1U);
+  EXPECT_TRUE(na_block_close(block));
+  na_heap_free(&heap, peer);
+}
+
 TEST_F(Heap, ReuseAcrossClassesAndHeapSwitching) {
   na_heap other;
   ASSERT_TRUE(na_heap_init(&other, false));
@@ -221,9 +501,9 @@ TEST_F(Heap, ReuseAcrossClassesAndHeapSwitching) {
       ASSERT_NE(second, nullptr);
       na_block *block = na_block_find(&heap.pool, first);
       if (root == nullptr) {
-        root = block->root;
+        root = na_root_find(&heap.pool, block->data);
       }
-      EXPECT_EQ(block->root, root);
+      EXPECT_EQ(na_root_find(&heap.pool, block->data), root);
       EXPECT_EQ(root->next, nullptr);
       errno = ERANGE;
       na_heap_free(&heap, first); // The other heap owns the TLS cache here.
@@ -235,6 +515,73 @@ TEST_F(Heap, ReuseAcrossClassesAndHeapSwitching) {
   EXPECT_TRUE(na_heap_destroy(&other));
   EXPECT_FALSE(na_heap_destroy(&heap));
   EXPECT_EQ(errno, EBUSY);
+}
+
+TEST_F(Heap, RoutingSurvivesRetypingTrimAndRecordReuse) {
+  auto *anchor = static_cast<unsigned char *>(na_heap_alloc(&heap, 2097152));
+  ASSERT_NE(anchor, nullptr);
+  anchor[0] = 83;
+  na_root *root = na_root_find(&heap.pool, anchor);
+  for (unsigned round = 0; round < 4; ++round) {
+    for (size_t size : {16U, 2048U, 65536U, 2097152U}) {
+      void *pointer = na_heap_alloc(&heap, size);
+      ASSERT_NE(pointer, nullptr);
+      EXPECT_NE(na_root_find(&heap.pool, pointer), root);
+      EXPECT_GE(na_heap_usable_size(&heap, pointer), size);
+      EXPECT_EQ(na_heap_usable_size(&heap, anchor), 2097152U);
+      EXPECT_GE(na_heap_usable_size(&heap, pointer), size);
+      na_heap_free(&heap, pointer);
+      na_heap_collect(&heap);
+      (void)na_pages_trim(&heap.pool);
+      EXPECT_EQ(anchor[0], 83);
+    }
+    // Reentering a recycled record must discard its previous routing hint.
+    ASSERT_TRUE(na_heap_detach(&heap));
+  }
+  na_heap_free(&heap, anchor);
+}
+
+struct foreign_return {
+  na_heap *local, *foreign;
+  void *pointer;
+  std::latch returned{1}, destroyed{1};
+};
+
+static void return_to_foreign_heap(void *argument) {
+  auto *work = static_cast<foreign_return *>(argument);
+  auto *live = static_cast<unsigned char *>(na_heap_alloc(work->local, 80));
+  EXPECT_NE(live, nullptr);
+  if (live != nullptr) {
+    live[79] = 53;
+    EXPECT_GE(na_heap_usable_size(work->local, live), 80U);
+  }
+  na_heap_free(work->foreign, work->pointer);
+  EXPECT_EQ(pthread_getspecific(work->foreign->key), nullptr);
+  work->returned.count_down();
+  work->destroyed.wait();
+  // A free-only lookup must not retain the foreign heap's unmapped root.
+  if (live != nullptr) {
+    EXPECT_EQ(live[79], 53);
+    EXPECT_GE(na_heap_usable_size(work->local, live), 80U);
+    na_heap_free(work->local, live);
+  }
+}
+
+TEST_F(Heap, ForeignFreeDoesNotCacheAnUnregisteredHeap) {
+  na_heap foreign;
+  ASSERT_TRUE(na_heap_init(&foreign, false));
+  void *pointer = na_heap_alloc(&foreign, 80);
+  ASSERT_NE(pointer, nullptr);
+  ASSERT_TRUE(na_heap_detach(&foreign));
+  foreign_return work{&heap, &foreign, pointer};
+  pthread_t worker;
+  ASSERT_EQ(pthread_create(&worker, nullptr, run_thread<return_to_foreign_heap>,
+                           &work),
+            0);
+  work.returned.wait();
+  EXPECT_TRUE(na_heap_destroy(&foreign));
+  work.destroyed.count_down();
+  EXPECT_EQ(pthread_join(worker, nullptr), 0);
 }
 
 struct handoff {
@@ -280,12 +627,23 @@ TEST_F(Heap, AutomaticExitAndMoreThanOneRecordGroup) {
   }
   while (atomic_load(&work.ready) != created) {
   }
+  for (unsigned i = 0; i < created; ++i) {
+    uintptr_t token =
+        atomic_load(&na_block_find(&heap.pool, work.pointers[i])->owner);
+    EXPECT_NE(token, 0U);
+    for (unsigned j = 0; j < i; ++j) {
+      EXPECT_NE(
+          token,
+          atomic_load(&na_block_find(&heap.pool, work.pointers[j])->owner));
+    }
+  }
   work.finish.count_down();
   for (unsigned i = 0; i < created; ++i) {
     EXPECT_EQ(pthread_join(threads[i], nullptr), 0);
     auto *pointer = static_cast<unsigned char *>(work.pointers[i]);
     if (pointer != nullptr) {
       EXPECT_EQ(pointer[15U + i * 64U], i);
+      EXPECT_EQ(atomic_load(&na_block_find(&heap.pool, pointer)->owner), 0U);
       na_heap_free(&heap, pointer);
     }
   }
@@ -380,9 +738,12 @@ typedef struct {
   na_heap *heap;
   _Atomic(void *) slot;
   _Atomic bool stop;
+  bool registered;
 } exchange;
 static void return_and_trim(void *argument) {
   auto *work = static_cast<exchange *>(argument);
+  void *anchor = work->registered ? na_heap_alloc(work->heap, 16) : nullptr;
+  EXPECT_EQ(anchor != nullptr, work->registered);
   while (!atomic_load(&work->stop)) {
     void *pointer = atomic_load(&work->slot);
     if (pointer != nullptr) {
@@ -391,7 +752,30 @@ static void return_and_trim(void *argument) {
     }
     (void)na_pages_trim(&work->heap->pool);
   }
-  EXPECT_EQ(pthread_getspecific(work->heap->key), nullptr);
+  na_heap_free(work->heap, anchor);
+  EXPECT_EQ(pthread_getspecific(work->heap->key) != nullptr, work->registered);
+}
+
+TEST_F(Heap, RegisteredRemoteReturnRacesDetachAndTokenReuse) {
+  exchange work{};
+  work.heap = &heap;
+  work.registered = true;
+  pthread_t worker;
+  ASSERT_EQ(
+      pthread_create(&worker, nullptr, run_thread<return_and_trim>, &work), 0);
+  for (unsigned step = 0; step < 1024; ++step) {
+    void *pointer = na_heap_alloc(&heap, step % 2U == 0 ? 80 : 2176);
+    EXPECT_NE(pointer, nullptr);
+    if (pointer == nullptr) {
+      break;
+    }
+    atomic_store(&work.slot, pointer);
+    EXPECT_TRUE(na_heap_detach(&heap));
+    while (atomic_load(&work.slot) != nullptr) {
+    }
+  }
+  atomic_store(&work.stop, true);
+  EXPECT_EQ(pthread_join(worker, nullptr), 0);
 }
 
 TEST_F(Heap, RemoteReturnsDuringRetypingAndTrim) {
@@ -438,13 +822,20 @@ TEST_F(Heap, DetachedLiveAllocationSurvivesBusyDestroy) {
 }
 
 TEST_F(Heap, RefillReusesMatchingEmptySpans) {
-  void *pointers[512];
+  uint64_t *pointers[512];
   for (unsigned round = 0; round < 4096; ++round) {
-    for (void *&pointer : pointers) {
-      pointer = na_heap_alloc(&heap, 2048);
-      ASSERT_NE(pointer, nullptr);
+    for (unsigned i = 0; i < 512; ++i) {
+      pointers[i] = static_cast<uint64_t *>(na_heap_alloc(&heap, 2048));
+      ASSERT_NE(pointers[i], nullptr);
+      pointers[i][0] = i + 1U;
+      pointers[i][255] = round + 1U;
     }
-    for (void *pointer : pointers) {
+    // Check the entire live batch before any return can mask slot overlap.
+    for (unsigned i = 0; i < 512; ++i) {
+      EXPECT_EQ(pointers[i][0], i + 1U);
+      EXPECT_EQ(pointers[i][255], round + 1U);
+    }
+    for (uint64_t *pointer : pointers) {
       na_heap_free(&heap, pointer);
     }
   }
@@ -456,6 +847,90 @@ TEST_F(Heap, RefillReusesMatchingEmptySpans) {
   EXPECT_LE(
       roots,
       2U); // A stable 1-MiB live batch must not grow backing indefinitely.
+}
+
+TEST_F(Heap, FixedHitsKeepPeriodicCollection) {
+  void *anchor = na_heap_alloc(&heap, 16);
+  void *large = na_heap_alloc(&heap, 65537);
+  ASSERT_NE(anchor, nullptr);
+  ASSERT_NE(large, nullptr);
+  na_root *root = na_root_find(&heap.pool, large);
+  ASSERT_NE(root, nullptr);
+  size_t page = na_root_page(root, large);
+  na_block *block = atomic_load(&root->route[page]);
+  ASSERT_NE(block, nullptr);
+  na_heap_free(&heap, large);
+  for (unsigned i = 0; i < 253; ++i) {
+    void *pointer = na_heap_alloc(&heap, 16);
+    ASSERT_NE(pointer, nullptr);
+    na_heap_free(&heap, pointer);
+  }
+  // These hits never exhaust the current small span. Allocation 256 must
+  // still retire the empty large span through the independent lifetime list.
+  EXPECT_EQ(atomic_load(&root->route[page]), block);
+  void *pointer = na_heap_alloc(&heap, 16);
+  ASSERT_NE(pointer, nullptr);
+  EXPECT_EQ(atomic_load(&root->route[page]), nullptr);
+  na_heap_free(&heap, pointer);
+  na_heap_free(&heap, anchor);
+}
+
+TEST_F(Heap, ReusableSpansSurviveCollectionAndRetyping) {
+  unsigned char *pointers[128];
+  for (unsigned i = 0; i < 128; ++i) {
+    pointers[i] = static_cast<unsigned char *>(na_heap_alloc(&heap, 2048));
+    ASSERT_NE(pointers[i], nullptr);
+    memset(pointers[i], (int)i, 2048);
+  }
+  std::vector<void *> returned;
+  for (unsigned i = 0; i < 128; i += 2) {
+    returned.push_back(pointers[i]);
+    na_heap_free(&heap, pointers[i]);
+  }
+  for (unsigned i = 0; i < 128; i += 2) {
+    pointers[i] = static_cast<unsigned char *>(na_heap_alloc(&heap, 2048));
+    ASSERT_NE(pointers[i], nullptr);
+    auto found = std::find(returned.begin(), returned.end(), pointers[i]);
+    EXPECT_NE(found, returned.end());
+    if (found != returned.end()) {
+      returned.erase(found);
+    }
+    memset(pointers[i], (int)i, 2048);
+  }
+  EXPECT_TRUE(returned.empty());
+  for (unsigned i = 0; i < 128; ++i) {
+    EXPECT_EQ(pointers[i][0], i);
+    EXPECT_EQ(pointers[i][2047], i);
+  }
+  // Retire empty reusable spans while others still contain live allocations.
+  for (unsigned i = 0; i < 128; ++i) {
+    if (i < 64 || i % 2U == 0) {
+      na_heap_free(&heap, pointers[i]);
+      pointers[i] = nullptr;
+    }
+  }
+  na_heap_collect(&heap);
+  (void)na_pages_trim(&heap.pool);
+  void *small[64];
+  for (auto &pointer : small) {
+    pointer = na_heap_alloc(&heap, 16);
+    ASSERT_NE(pointer, nullptr);
+    memset(pointer, 73, 16);
+  }
+  for (unsigned i = 64; i < 128; i += 2) {
+    pointers[i] = static_cast<unsigned char *>(na_heap_alloc(&heap, 2048));
+    ASSERT_NE(pointers[i], nullptr);
+    memset(pointers[i], (int)i, 2048);
+  }
+  for (unsigned i = 64; i < 128; ++i) {
+    EXPECT_EQ(pointers[i][0], i);
+    EXPECT_EQ(pointers[i][2047], i);
+    na_heap_free(&heap, pointers[i]);
+  }
+  for (void *pointer : small) {
+    EXPECT_EQ(static_cast<unsigned char *>(pointer)[15], 73);
+    na_heap_free(&heap, pointer);
+  }
 }
 
 TEST_F(Heap, CollectAndRetentionPreserveLiveHints) {
@@ -481,9 +956,11 @@ TEST_F(Heap, CollectAndRetentionPreserveLiveHints) {
   na_heap_retain(&heap, SIZE_MAX);
   small = na_heap_alloc(&heap, 16);
   ASSERT_NE(small, nullptr);
+  size_t pages = (size_t)na_block_find(&heap.pool, small)->span.capacity * 16U /
+                 heap.pool.page;
   na_heap_free(&heap, small);
   na_heap_collect(&heap);
-  EXPECT_EQ(atomic_load(&heap.pool.retained), 1U);
+  EXPECT_EQ(atomic_load(&heap.pool.retained), pages);
 }
 
 TEST_F(Heap, FreeOnlyCollectionDoesNotRegister) {
@@ -645,8 +1122,9 @@ TEST_F(Heap, AlignedObjectsAcrossClassesAndPageGeometries) {
 }
 
 TEST_F(Heap, AlignedGapsRemainAvailableToOrdinaryRequests) {
-  void *prefix =
-      na_heap_alloc(&heap, 16); // Shift the following span by one page.
+  // A one-page variable span shifts the next span independently of small
+  // policy.
+  void *prefix = na_heap_aligned_alloc(&heap, 2U * heap.pool.page, 1);
   void *large = na_heap_alloc(&heap, 131073);
   ASSERT_NE(prefix, nullptr);
   ASSERT_NE(large, nullptr);

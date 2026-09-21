@@ -18,7 +18,7 @@ int main(int argc, char **argv) {
   long before = faults();
   na_block *block = na_owner_open(&owner, 1, 16, false, 1);
   require(block != NULL);
-  na_root *root = block->root;
+  na_root *root = na_root_find(&pool, block->data);
   uint32_t pages = root->capacity;
   require(pages >= 64 && pages <= 512);
   objects[0] = na_block_take(block, 1, 1);
@@ -28,7 +28,7 @@ int main(int argc, char **argv) {
   before = faults();
   for (uint32_t i = 1; i < pages; ++i) {
     block = na_owner_open(&owner, 1, 16, false, 1);
-    require(block != NULL && block->root == root);
+    require(block != NULL && na_root_find(&pool, block->data) == root);
     objects[i] = na_block_take(block, 1, 1);
     require(objects[i] != NULL);
   }
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
   na_block_post(&pool, survivor);
   na_owner_collect(&owner);
   block = na_owner_open(&owner, pages, (uint32_t)pool.page, true, 1);
-  require(block != NULL && block->root == root);
+  require(block != NULL && na_root_find(&pool, block->data) == root);
   unsigned char *large = na_block_take(block, pages, 1);
   require(large != NULL);
   for (uint32_t i = 0; i < pages; ++i) {

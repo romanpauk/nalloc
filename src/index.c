@@ -49,8 +49,7 @@ na_root *na_root_find(const na_pool *pool, const void *pointer) {
                                        memory_order_acquire);
   for (; link != NULL; link = link->next) {
     na_root *root = link->root;
-    if (address >= (uintptr_t)root->data &&
-        address - (uintptr_t)root->data < (size_t)root->capacity * root->page) {
+    if (na_root_contains(root, pointer)) {
       return root;
     }
   }

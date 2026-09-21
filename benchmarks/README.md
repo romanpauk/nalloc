@@ -1,5 +1,18 @@
 # Allocator benchmarks
 
+The [exhaustion and geometry study](../measurements/2026-09-08-refill/README.md)
+compares continuation of exhausted spans and prepared shift/multiply slot
+recovery, using the same 66-case public driver.
+
+The [local bitmap study](../measurements/2026-09-08-small/README.md) compares
+all 24 small classes and records the retained default-context changes, remaining
+refill cost, instruction counts, memory probes and rejected shortcuts.
+
+The [cache and cursor study](../measurements/2026-09-08-cursors/README.md)
+records rejected prototypes, including a large-reuse win with a medium-allocation
+cost. It retains the public-driver results, code sizes and instruction evidence;
+the allocator kept that study's baseline at that stage.
+
 Google Benchmark 1.9.5 is optional (`NALLOC_BUILD_BENCHMARKS=ON`) and fetched by
 archive SHA-256. Internal drivers are C++ around C workloads. The public malloc
 driver calls libc symbols directly from C++; the allocator remains C17.
@@ -33,6 +46,11 @@ use Google Benchmark's worker CPU timing; they measure independent per-thread
 traffic, not producer/consumer transfers. Minor faults per item use thread
 rusage around the loop and include loop-entry/exit overhead, excluding startup.
 
+`allocation/small` covers all 24 small class strides with batches of 64 on one
+thread. Rolling cases now also include 176 and 2,048 bytes. Together with the
+existing workloads, the public driver exposes 66 cases. These additions expose
+the frequent refills of upper small classes without changing span geometry.
+
 Run each case in a fresh process when comparing allocators: their process heap
 also serves Google Benchmark, C++ runtime, and loader allocations. The
 [recorded runner](../measurements/2026-09-07-preload/run.py) rotates allocator
@@ -51,9 +69,43 @@ peak RSS includes pre-exec launcher history and uses different accounting from
 smaps; use current RSS for the stage comparison.
 There is no allocator-specific collection, trim, or statistics call.
 
+`malloc_probe --sparse` allocates and touches 65,536 80-byte objects, keeps every
+256th object live, and allocates/touches 65,536 256-byte objects. It then returns
+the target objects, checks the survivors' contents, and returns the survivors.
+Two cycles show cold cross-size reuse and subsequent warm reuse. The pointer
+table is touched before the baseline; stage RSS includes its fixed footprint.
+The default probe touches only its smaller table prefix. The
+[span geometry study](../measurements/2026-09-08-spans/README.md) records how
+larger fixed spans trade fewer refills for more pages pinned by survivors.
+
+```sh
+LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
+  ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
+  build/nano-benchmark/malloc_probe --sparse
+```
+
 The [initial results](../measurements/2026-09-07-preload/README.md) identify
 compatibility and page-reuse gaps. Internal benchmarks below remain useful for
 isolating those mechanisms; they are not allocator comparisons.
+
+The [fast-path measurement](../measurements/2026-09-07-fastpath/README.md)
+compares the preceding preload library with the LTO build using the identical
+executable. Its runner covers all 22 public configurations in fresh processes,
+with five paired repetitions, plus external perf instruction/cycle samples.
+No compiler optimization is applied across the benchmark/allocator boundary:
+LD_PRELOAD remains the only allocator selection mechanism.
+
+The [next measurement](../measurements/2026-09-07-hits/README.md) compares the
+LTO baseline, specialized allocation/root lookup, and jemalloc with all 28
+public configurations. `rolling` replaces pseudorandom slots among 256 live
+positions, touching each new object's pages; its argument selects a constant
+size, or `0` for a mixture from 16 B through 262145 B. Setup and final cleanup
+are outside timing. That study used 16 B and the mixture.
+`handoff` has two workers allocate batches of 256 and free the peer's batch.
+Two release/acquire rendezvous per batch prevent premature reuse; their CPU
+cost is included. Thread startup is outside timing. These workloads expose
+overlapping lifetimes, changing roots, and remote returns; they are synthetic
+throughput tests, not application traces or tail-latency measurements.
 
 ```sh
 cmake --preset benchmark
@@ -97,7 +149,8 @@ the process threads. There are no timed thread starts, mallocs, or memsets.
 | remote | allocate locally, return from one worker, then acquire-collect |
 
 The 4,096-unit fixed cases stress search scaling beyond the proposed small-span
-capacity (at most 256 slots on the 4-KiB page profile). The kernel returns unit
+capacity (at most 256 slots on the 4-KiB page profile). They exercise the scan
+fallback beyond the 2,048-slot summary limit. The kernel returns unit
 indices; these tests do not include byte-address routing, payload touching, size
 classification, page acquisition, or a public malloc ABI. There is no comparison
 against another allocator. `metadata_bytes` is the calculated active span
@@ -312,7 +365,7 @@ build/nano-benchmark/heap_probe --huge
 payload touches, then touches every native page and frees all objects. It reuses
 the root for one 2-MiB object, detaches, explicitly trims, and refills. Metadata
 residency includes the guarded thread-record group along with root/directory
-metadata. It excludes libc's TSD storage and the 16-byte TLS cache. Unlike older
+metadata. It excludes libc's TSD storage and the 24-byte TLS cache. Unlike older
 probes, heap stage fault deltas also include the warmed `/proc/self/maps` parsing
 used to find the thread-group mapping's size. Payload RSS and AnonHugePages
 still describe just the payload mapping, not whole-process memory.
@@ -366,3 +419,49 @@ The [API measurement](../measurements/2026-09-07-api/README.md) compares the
 preceding commit against this core using the identical earlier heap driver.
 The separate API cases use the extended driver. Source, compiled size, raw
 repetitions, and reproduction commands are recorded together.
+
+The [fixed-span summary comparison](../measurements/2026-09-07-summary/README.md)
+uses the same frozen standard-API drivers as the preceding hit-path study.
+It records simple-batch costs alongside rolling-lifetime gains, metadata size,
+and payload fault/RSS behavior; allocator selection remains solely LD_PRELOAD.
+
+The [free-path comparison](../measurements/2026-09-07-free/README.md) uses those
+same drivers for four allocator states: the summary baseline, outlined free,
+outlined free without live counters, and jemalloc. Five fresh processes per
+case separate the two changes; fixed-count counters and a targeted medium-size
+repeat retain evidence of runtime noise as well as instruction-count changes.
+
+The [routing geometry comparison](../measurements/2026-09-08-geometry/README.md)
+extends the public driver to 38 cases: local/touched batches add 80- and 176-byte
+requests, and rolling adds 80 bytes, each with one and four threads. Nalloc
+uses strides 80 and 192 for these requests, exposing non-power-of-two costs.
+The expanded rolling loop reads its size argument before timing. All variants
+in this study use that same newly frozen driver; historical driver binaries
+and measurements remain unchanged.
+
+The [ownership and allocation-hit comparison](../measurements/2026-09-08-ownership/README.md)
+uses those same 38-case drivers for the routing baseline, owner-local returns,
+slow-path default initialization, variable-span hits, and jemalloc. All variants
+use ordinary malloc/free/realloc calls selected exclusively by LD_PRELOAD.
+
+The [collection and range comparison](../measurements/2026-09-08-runs/README.md)
+keeps these public drivers unchanged. It measures empty-return polling and
+single-word variable claims independently, with a rebuilt old allocator as an
+additional reference. Temporary instrumentation lives in an isolated build;
+its operation counts are diagnostic evidence and its timings are excluded.
+
+The [direct-routing comparison](../measurements/2026-09-08-return-cache/README.md)
+measures descriptor pointers against page indices using the same preload drivers.
+It includes all 38 cases, sparse/dense RSS and faults, separate instruction
+counters, cycle profiles, and targeted repeats of threaded regressions.
+
+The [allocation-entry comparison](../measurements/2026-09-08-entry/README.md)
+tests TLS process dispatch and elimination of the bitmap-success check, including
+compiler inlining effects. Both complete preload matrices and all valid smaller
+screens are retained; no allocator change survives the measured regressions.
+
+The [bitmap and refill study](../measurements/2026-09-08-minimal/README.md)
+reuses the unchanged 66-case preload driver. It separates explicit occupancy
+maps, shared collection/retirement and a per-heap count that skips empty
+abandonment scans. Complete matrices, targeted repeats, instruction counters,
+RSS/fault probes and the initial regressions are preserved.

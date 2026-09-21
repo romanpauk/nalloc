@@ -6,62 +6,27 @@
 #include <malloc.h>
 #include <stdlib.h>
 
-static _Atomic(na_heap *) process_heap;
-
-/* No once-lock or constructor ordering: each contender prepares an unused,
- * guarded heap and publishes it. glibc key creation and these VM calls do not
- * allocate. The winner lives until process exit, including late destructors. */
-static na_heap *instance(void) {
-  na_heap *heap = atomic_load_explicit(&process_heap, memory_order_acquire);
-  if (heap != NULL) {
-    return heap;
-  }
-  size_t page = na_vm_page();
-  na_heap *fresh = page == 0 ? NULL : na_vm_map(page, page, page, false);
-  if (fresh == NULL) {
-    errno = ENOMEM;
-    return NULL;
-  }
-  if (!na_heap_init(fresh, false)) {
-    na_vm_unmap(fresh, page, page);
-    errno = ENOMEM;
-    return NULL;
-  }
-  if (atomic_compare_exchange_strong_explicit(&process_heap, &heap, fresh,
-                                              memory_order_acq_rel,
-                                              memory_order_acquire)) {
-    return fresh;
-  }
-  (void)na_heap_destroy(fresh);
-  na_vm_unmap(fresh, page, page);
-  return heap;
-}
-
-void *malloc(size_t size) {
-  na_heap *heap = instance();
-  return heap == NULL ? NULL : na_heap_alloc(heap, size);
+/* Inline this ABI entry without expanding every calloc/realloc caller. */
+__attribute__((flatten)) void *malloc(size_t size) {
+  return na_heap_alloc(NULL, size);
 }
 
 void *calloc(size_t count, size_t size) {
-  na_heap *heap = instance();
-  return heap == NULL ? NULL : na_heap_calloc(heap, count, size);
+  return na_heap_calloc(NULL, count, size);
 }
 
 void *realloc(void *pointer, size_t size) {
-  na_heap *heap = instance();
-  return heap == NULL ? NULL : na_heap_realloc(heap, pointer, size);
+  return na_heap_realloc(NULL, pointer, size);
 }
 
 void free(void *pointer) {
   if (pointer != NULL) {
-    na_heap_free(atomic_load_explicit(&process_heap, memory_order_acquire),
-                 pointer);
+    na_heap_free(NULL, pointer);
   }
 }
 
 void *aligned_alloc(size_t alignment, size_t size) {
-  na_heap *heap = instance();
-  return heap == NULL ? NULL : na_heap_aligned_alloc(heap, alignment, size);
+  return na_heap_aligned_alloc(NULL, alignment, size);
 }
 
 void *memalign(size_t alignment, size_t size)
@@ -83,8 +48,7 @@ int posix_memalign(void **result, size_t alignment, size_t size) {
 }
 
 size_t malloc_usable_size(void *pointer) {
-  return na_heap_usable_size(
-      atomic_load_explicit(&process_heap, memory_order_acquire), pointer);
+  return na_heap_usable_size(NULL, pointer);
 }
 
 void *valloc(size_t size) { return aligned_alloc(na_vm_page(), size); }

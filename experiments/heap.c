@@ -55,14 +55,13 @@ int main(int argc, char **argv) {
   long before = faults();
   objects[0] = na_heap_alloc(&heap, 2048);
   require(objects[0] != NULL);
-  na_root *root = na_block_find(&heap.pool, objects[0])->root;
+  na_root *root = na_root_find(&heap.pool, objects[0]);
   require(root->capacity * root->page == 2097152);
   snapshot("first_object_untouched", before, &heap, root);
   before = faults();
   for (unsigned i = 1; i < 1024; ++i) {
     objects[i] = na_heap_alloc(&heap, 2048);
-    require(objects[i] != NULL &&
-            na_block_find(&heap.pool, objects[i])->root == root);
+    require(objects[i] != NULL && na_root_find(&heap.pool, objects[i]) == root);
   }
   require(root->next == NULL && resident(root->data, 2097152, root->page) == 0);
   snapshot("all_fixed_metadata", before, &heap, root);
@@ -84,7 +83,7 @@ int main(int argc, char **argv) {
   snapshot("all_returned", before, &heap, root);
   before = faults();
   unsigned char *large = na_heap_alloc(&heap, 2097152);
-  require(large != NULL && na_block_find(&heap.pool, large)->root == root);
+  require(large != NULL && na_root_find(&heap.pool, large) == root);
   for (size_t i = 0; i < 2097152; i += root->page) {
     large[i] = 42;
   }
@@ -98,7 +97,7 @@ int main(int argc, char **argv) {
   snapshot("trim", before, &heap, root);
   before = faults();
   large = na_heap_alloc(&heap, 2097152);
-  require(large != NULL && na_block_find(&heap.pool, large)->root == root);
+  require(large != NULL && na_root_find(&heap.pool, large) == root);
   snapshot("large_metadata_after_trim", before, &heap, root);
   before = faults();
   for (size_t i = 0; i < 2097152; i += root->page) {

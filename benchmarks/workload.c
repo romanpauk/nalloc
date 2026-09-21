@@ -44,7 +44,7 @@ static int populate(na_workload *work) {
     limit -= work->batch;
   }
   for (uint32_t i = 0; i < limit; i += count) {
-    if (na_take(&work->span, count, 1, 0) != i) {
+    if (na_take(&work->span, work->used, count, 1, 0) != i) {
       return 0;
     }
   }
@@ -52,7 +52,7 @@ static int populate(na_workload *work) {
     uint32_t period = work->pattern == NA_MIXED ? 4U : 2U;
     for (uint32_t i = 0; i < limit; i += count) {
       if ((i / count) % period != 0) {
-        na_give(&work->span, i);
+        na_give(&work->span, work->used, i);
       }
     }
   }
@@ -71,10 +71,10 @@ na_workload *na_workload_create(enum na_pattern pattern, uint32_t capacity,
     return NULL;
   }
   *work = (na_workload){0};
-  work->span = (na_span){.used = work->used,
-                         .returned = work->returned,
+  work->span = (na_span){.returned = work->returned,
                          .length = count == 1 ? NULL : work->length,
                          .capacity = capacity};
+  na_span_init(&work->span, work->used);
   work->count = count;
   work->batch = batch;
   work->alignment = alignment;
@@ -103,7 +103,7 @@ na_workload *na_workload_create(enum na_pattern pattern, uint32_t capacity,
 int na_workload_run(na_workload *work) {
   if (work->pattern == NA_MISS) {
     for (uint32_t i = 0; i < work->batch; ++i) {
-      if (na_take(&work->span, work->count, work->alignment, 0) !=
+      if (na_take(&work->span, work->used, work->count, work->alignment, 0) !=
           work->span.capacity) {
         return 0;
       }
@@ -113,7 +113,8 @@ int na_workload_run(na_workload *work) {
   for (uint32_t i = 0; i < work->batch; ++i) {
     uint32_t count =
         work->pattern == NA_MIXED ? 4U * (1U + i % 3U) : work->count;
-    work->starts[i] = na_take(&work->span, count, work->alignment, 0);
+    work->starts[i] =
+        na_take(&work->span, work->used, count, work->alignment, 0);
     if (work->starts[i] == work->span.capacity) {
       return 0;
     }
@@ -122,10 +123,10 @@ int na_workload_run(na_workload *work) {
     atomic_store_explicit(&work->job, 1, memory_order_release);
     while (atomic_load_explicit(&work->job, memory_order_acquire) != 0) {
     }
-    return na_collect(&work->span) == work->batch;
+    return na_collect(&work->span, work->used) == work->batch;
   }
   for (uint32_t i = 0; i < work->batch; ++i) {
-    na_give(&work->span, work->starts[i]);
+    na_give(&work->span, work->used, work->starts[i]);
   }
   return 1;
 }

@@ -16,9 +16,9 @@ static uint64_t mask(uint32_t count) {
 static size_t meta_bytes(const na_root *root) {
   size_t prefix = sizeof(*root) + root->capacity / 64U * 3U * sizeof(uint64_t) +
                   na_links_count(root) * sizeof(na_link) +
-                  (size_t)root->capacity * sizeof(uint32_t);
+                  (size_t)root->capacity * sizeof(*root->route);
   return na_round(na_round(prefix, root->page) +
-                      (size_t)root->capacity * na_slot_size(root->page),
+                      (size_t)root->capacity * root->slot_size,
                   root->page);
 }
 
@@ -36,6 +36,7 @@ bool na_pages_init(na_pool *pool, bool huge) {
   pool->huge = huge;
   pool->retain_limit = SIZE_MAX / pool->page;
   atomic_init(&pool->retained, 0);
+  atomic_init(&pool->abandoned, 0);
   return true;
 }
 
@@ -170,7 +171,8 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
     align = quantum;
   }
   na_root geometry = {.page = pool->page,
-                      .capacity = (uint32_t)(bytes / pool->page)};
+                      .capacity = (uint32_t)(bytes / pool->page),
+                      .slot_size = (uint16_t)na_slot_size(pool->page)};
   size_t metadata = meta_bytes(&geometry);
   na_root *root = na_vm_map(metadata, pool->page, pool->page, false);
   if (root == NULL) {
@@ -184,6 +186,8 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
     return (na_pages){0};
   }
   root->page = pool->page;
+  root->slot_size = geometry.slot_size;
+  root->page_shift = (uint8_t)__builtin_ctzll(pool->page);
   root->pool = pool;
   root->capacity = (uint32_t)(bytes / pool->page);
   atomic_init(&root->refs, 0);
@@ -192,11 +196,12 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
     atomic_init(&na_abandoned(root)[word], 0);
     atomic_init(&na_warm(root)[word], 0);
   }
-  root->route = (_Atomic uint32_t *)(na_links(root) + na_links_count(root));
+  root->route =
+      (_Atomic(struct na_block *) *)(na_links(root) + na_links_count(root));
   root->slots = (unsigned char *)na_round(
       (uintptr_t)(root->route + root->capacity), pool->page);
   for (uint32_t page = 0; page < root->capacity; ++page) {
-    atomic_init(&root->route[page], 0);
+    atomic_init(&root->route[page], NULL);
   }
   if (!na_index_add(pool, root)) {
     int error = errno;
@@ -225,7 +230,7 @@ static uint32_t discard(na_root *root, uint32_t first, uint32_t count) {
     (void)update(na_warm(root), first, count, false);
     done = count;
   }
-  size_t stride = na_slot_size(root->page);
+  size_t stride = root->slot_size;
   uintptr_t begin =
       na_round((uintptr_t)root->slots + (size_t)first * stride, root->page);
   uintptr_t end = ((uintptr_t)root->slots + ((size_t)first + count) * stride) &

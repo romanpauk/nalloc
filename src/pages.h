@@ -16,12 +16,23 @@ typedef struct na_root {
   unsigned char *data;
   size_t page;
   uint32_t capacity;
+  uint16_t slot_size;
+  uint8_t page_shift;
   _Atomic uint64_t refs;
-  _Atomic uint32_t *route;
+  _Atomic(struct na_block *) *route;
   unsigned char *slots;
   struct na_pool *pool;
   _Alignas(64) _Atomic uint64_t used[];
 } na_root;
+
+/* Immutable geometry, including for bounds checks outside the root. */
+static inline size_t na_root_page(const na_root *root, const void *pointer) {
+  return ((uintptr_t)pointer - (uintptr_t)root->data) >> root->page_shift;
+}
+
+static inline bool na_root_contains(const na_root *root, const void *pointer) {
+  return root != NULL && na_root_page(root, pointer) < root->capacity;
+}
 
 /* Stable control bits, one per span's first page. They outlive recycled slots.
  * The block layer alone publishes/claims abandoned spans through this map. */
@@ -42,6 +53,8 @@ typedef struct na_pool {
   size_t retain_limit;
   /* Free warm pages plus credits awaiting publication. */
   _Atomic size_t retained;
+  /* Block layer counts pending publications and unadopted spans. */
+  _Atomic size_t abandoned;
 } na_pool;
 
 /* Tokens may be transferred to another thread with client synchronization.
@@ -56,7 +69,7 @@ typedef struct {
  * separate cache lines for local and returned maps. Variable spans may use
  * the combined reservation of all their pages for their length table. */
 static inline size_t na_slot_size(size_t page) {
-  return 64U + 2U * (page / 128U < 64U ? 64U : page / 128U);
+  return 128U + 2U * (page / 128U < 64U ? 64U : page / 128U);
 }
 
 bool na_pages_init(na_pool *pool, bool huge);

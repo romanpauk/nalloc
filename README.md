@@ -18,6 +18,8 @@ Existing `benchmark-results/` and old build artifacts belong to the
 previous allocator; new presets use `build/nano-*`.
 
 Requires CMake 3.25+, Ninja, Clang, clang-format, clang-tidy, and GNU/LLVM size.
+The shared library uses full link-time optimization by default; the linker must
+support Clang LTO (LLVMgold or LLD). `-DNALLOC_LTO=OFF` builds without it.
 The kernel targets 64-bit C17 with lock-free 64-bit atomics; the VM probe is Linux
 only. Native GoogleTest cases compile as C++20 with Clang and call the C17 core,
 including in Release. GoogleTest 1.17.0 and optional Google Benchmark 1.9.5 are fetched with pinned archive hashes. See the
@@ -117,6 +119,125 @@ budget/refault curves and the cost of retained-page accounting.
 The [allocation API measurement](measurements/2026-09-07-api/README.md) adds
 zeroing, resizing, alignment, and their cost on the existing heap workloads.
 Size is tracked as an engineering cost, without an arbitrary ceiling.
+The [fast-path investigation](measurements/2026-09-07-fastpath/README.md)
+profiles the preload path and measures the cost of module boundaries and
+inlined setup code using unchanged standard-API workloads.
+The [small-allocation and lookup measurement](measurements/2026-09-07-hits/README.md)
+adds a constant-geometry allocation path and a root hint in existing thread
+metadata, with rolling-lifetime and cross-thread preload benchmarks.
+The [fixed-span summary measurement](measurements/2026-09-07-summary/README.md)
+reuses the scan-hint field for a non-full-word bitmap, eliminating word scans
+for small fixed spans while retaining the shared range operations.
+The [free-path measurement](measurements/2026-09-07-free/README.md) separates
+cached free dispatch from fallback lookup and removes redundant live counters
+from both allocation modes, using the occupancy maps for retirement checks.
+The [routing geometry measurement](measurements/2026-09-08-geometry/README.md)
+caches the native-page shift and metadata-slice size in existing root padding.
+Bounds checks and routing share the page index, reducing generated code without
+growing metadata. The preload benchmarks now include non-power-of-two classes.
+The [ownership and allocation-hit measurement](measurements/2026-09-08-ownership/README.md)
+adds local returns to every span owned by the calling thread, an exhausted
+default context that initializes on the slow path, and medium variable-span hits
+before backing calculations. The shared range engine and metadata sizes remain.
+The [collection and range measurement](measurements/2026-09-08-runs/README.md)
+adds advisory polling of remote returns and direct single-word variable claims.
+It also compares the old allocator through the same public drivers and records
+its slot caches, cursor allocation, page reuse, and huge-page policy differences.
+The [cache and cursor experiments](measurements/2026-09-08-cursors/README.md)
+test compact versions of those mechanisms. Their large-reuse gains come with
+regressions elsewhere, so the allocator keeps the preceding implementation;
+the prototypes, instruction counts and complete measurements are retained.
+The [fixed-span geometry study](measurements/2026-09-08-spans/README.md)
+compares one, two and four pages per span. Larger spans improve mixed throughput
+but increase pinning and some rolling costs, so the default remains one page.
+`malloc_probe --sparse` measures cross-size reuse while scattered survivors stay
+live, through the same standard API and preload selection.
+The [direct-routing comparison](measurements/2026-09-08-return-cache/README.md)
+replaces per-page descriptor indices with direct pointers. This shortens lookup
+and reduces compiled code, with a measured increase in control metadata. It also
+records rejected return caches, threaded variability and allocation/free profiles.
+The [allocation-entry experiments](measurements/2026-09-08-entry/README.md)
+compare TLS process contexts and direct returns after proven bitmap hits.
+Reduced instruction counts do not produce a consistent timing improvement;
+that study kept its preceding implementation, with added lifecycle tests.
+The [local bitmap fast-path study](measurements/2026-09-08-small/README.md)
+removes the shared heap lookup from local allocation hits, passes the known
+bitmap address to the shared range operation, and simplifies cached free lookup.
+It measures every small class through LD_PRELOAD and records the remaining
+refill cost and rejected shortcuts.
+The [exhaustion and geometry study](measurements/2026-09-08-refill/README.md)
+passes known state into shared refill code and restricts span geometries to
+shift/multiply slot recovery. Prepared geometry fits in the existing descriptor;
+all malloc size classes remain available.
+The [bitmap and refill simplification](measurements/2026-09-08-minimal/README.md)
+removes the stored occupancy-map pointer, shares retirement after an emptiness
+proof, and skips abandonment scans when the heap has nothing to adopt. The
+last check uses one per-heap count; local allocation/free hits do not access it.
+
+The [reusable-span study](measurements/2026-09-08-ready/README.md) adds per-class
+availability queues, cached class and TLS-address ownership, and a summary wide
+enough for every heap fixed span. Fixed refill selects a reusable span without
+an owner scan; local returns only update queue links on a full-to-nonfull
+transition. It records LIFO/FIFO regressions, the retained geometry-based policy,
+instruction counts, metadata growth, and the remaining gap to jemalloc.
+
+The [single-word bitmap study](measurements/2026-09-08-word/README.md) stores
+free bits directly in the descriptor for fixed spans with at most 64 slots.
+It removes their external occupancy-word accesses, shares queue unlinking with
+a cheaper known-head entry, and checks maintenance with a countdown. The study
+records the size/latency tradeoff for larger bitmaps without growing metadata.
+
+The [allocation hit-state study](measurements/2026-09-08-hit-state/README.md)
+tests eliminating a redundant success branch and caching the bitmap-word index.
+Neither change is retained: their small gains do not outweigh the measured
+regressions. The study preserves the timing, instruction and code-size evidence.
+
+The [routing-cache study](measurements/2026-09-08-route-cache/README.md)
+caches immutable root bounds, route-table pointer and page shift directly in
+TLS, while reloading the current page route on every hit. It compares identical
+library copies to calibrate timing variation, repeats hardware counters, and
+records the code-size and residency cost of the shorter free dispatch.
+
+The [queue-transition study](measurements/2026-09-08-queue-transition/README.md)
+tests skipping checks already proved by local free and avoiding repeated queue
+head loads. These changes reduce instructions and rolling-workload cycles, but
+batch and resize timing regressions prevent retaining them. The allocator keeps
+those checks; the prototypes and repeated comparisons remain.
+
+The [bottleneck study](measurements/2026-09-08-bottlenecks/README.md) combines
+cycle profiles with transition counts. Directly selecting a newly reusable
+one- or two-slot span avoids the common enqueue/pop round trip and reduces
+rolling 2-KiB cycles by 22%, with seven added core lines and no metadata growth.
+The 24-class batch aggregate and RSS are essentially unchanged; tiny-object
+bitmap hits remain a separate bottleneck.
+
+The [per-class word-cache study](measurements/2026-09-08-class-word/README.md)
+tests keeping the selected authoritative bitmap word in each class's state.
+Neither version is retained: avoiding summary selection adds other hit/refill
+costs, and the smaller cache's rolling benefit does not offset its regressions.
+
+The [small-class profile](measurements/2026-09-08-small-profile/README.md)
+measures all 24 classes, traces ordinary malloc/free instructions, and tests
+allocation-entry and current-return changes in isolation. It identifies the
+multiword bitmap cost and default-entry opportunity, while recording the
+regressions that prevent retaining those diagnostic changes.
+
+The [default-entry study](measurements/2026-09-08-default-entry/README.md)
+preserves the sole process-heap context throughout small aligned allocation,
+allowing LTO to remove explicit-heap selection from the malloc-family hit.
+A shared fixed helper and separate larger-size entry keep logarithmic
+classification off tiny requests, with no metadata growth.
+
+The [current allocator comparison](measurements/2026-09-08-allocators/README.md)
+measures the retained library against jemalloc, mimalloc, gperftools TCMalloc
+and glibc through the same preload drivers. It covers all 24 small classes,
+rolling and larger workloads, code size, and dense/sparse RSS and faults.
+
+The [word-descriptor experiment](measurements/2026-09-08-word-descriptor/README.md)
+replaces per-class span selection with direct authoritative bitmap words.
+Six variants improve tiny allocations but leave the full small-class timing
+aggregate essentially unchanged, with rolling regressions and higher RSS.
+They remain isolated experiments; the production allocator is unchanged.
 
 Retention is explicit and opt-in: `na_heap_retain(&heap, bytes)` configures it
 while allocator calls are quiescent; the default retains all backing.

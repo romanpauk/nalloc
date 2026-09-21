@@ -18,7 +18,7 @@ int main(int argc, char **argv) {
   long before = faults();
   blocks[0] = na_block_open(&pool, 1, 16, false, 1);
   require(blocks[0] != NULL);
-  na_root *root = blocks[0]->root;
+  na_root *root = na_root_find(&pool, blocks[0]->data);
   uint32_t pages = root->capacity;
   require(pages <= 512);
   report("first_span_untouched", before, &pool, root, 0);
@@ -26,7 +26,7 @@ int main(int argc, char **argv) {
   before = faults();
   for (uint32_t i = 1; i < pages; ++i) {
     blocks[i] = na_block_open(&pool, 1, 16, false, 1);
-    require(blocks[i] != NULL && blocks[i]->root == root);
+    require(blocks[i] != NULL && na_root_find(&pool, blocks[i]->data) == root);
   }
   report("all_fixed_metadata", before, &pool, root, 0);
   require(resident(root->data, pages * pool.page, pool.page) == 0);
@@ -52,7 +52,7 @@ int main(int argc, char **argv) {
   uint32_t medium = pages / 16U - 1U;
   for (uint32_t i = 0; i < medium; ++i) {
     blocks[i] = na_block_open(&pool, 16, 128, true, 1);
-    require(blocks[i] != NULL && blocks[i]->root == root);
+    require(blocks[i] != NULL && na_root_find(&pool, blocks[i]->data) == root);
     objects[i] = na_block_take(blocks[i], 17, 1);
     require(objects[i] != NULL &&
             na_block_find(&pool, objects[i]) == blocks[i]);
@@ -76,7 +76,7 @@ int main(int argc, char **argv) {
   before = faults();
   for (uint32_t i = 0; i < pages - 1U; ++i) {
     blocks[i] = na_block_open(&pool, 1, 32, false, 1);
-    require(blocks[i] != NULL && blocks[i]->root == root);
+    require(blocks[i] != NULL && na_root_find(&pool, blocks[i]->data) == root);
     objects[i] = na_block_take(blocks[i], 1, 1);
     require(objects[i] != NULL);
     *(unsigned char *)objects[i] = 42;

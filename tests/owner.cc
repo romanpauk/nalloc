@@ -43,6 +43,7 @@ static void pause_setup(int point) {
 
 static void empty(na_pool *pool) {
   EXPECT_EQ(na_block_adopt(pool), nullptr);
+  EXPECT_EQ(atomic_load(&pool->abandoned), 0U);
   for (na_root *root = atomic_load(&pool->roots); root != nullptr;
        root = root->next) {
     EXPECT_EQ(atomic_load(&root->refs), 0);
@@ -51,7 +52,7 @@ static void empty(na_pool *pool) {
       EXPECT_EQ(atomic_load(&na_abandoned(root)[word]), 0);
     }
     for (uint32_t page = 0; page < root->capacity; ++page) {
-      EXPECT_EQ(atomic_load(&root->route[page]), 0);
+      EXPECT_EQ(atomic_load(&root->route[page]), nullptr);
     }
   }
   EXPECT_TRUE(na_pages_destroy(pool));
@@ -81,7 +82,7 @@ TEST_F(Owner, Geometry) {
   EXPECT_TRUE(atomic_load(&pool.roots) == nullptr &&
               atomic_load(&pool.index) == nullptr);
   uint32_t strides[] = {
-      16, 17, 31, 128, (uint32_t)pool.page - 1U, (uint32_t)pool.page};
+      16, 20, 28, 128, 7U * (uint32_t)pool.page / 8U, (uint32_t)pool.page};
   uint32_t pages[] = {1, 3, 16, 65};
   for (size_t i = 0; i < sizeof(strides) / sizeof(strides[0]); ++i) {
     for (size_t j = 0; j < sizeof(pages) / sizeof(pages[0]); ++j) {
@@ -92,7 +93,7 @@ TEST_F(Owner, Geometry) {
       ASSERT_NE(pointer, nullptr);
       memset(pointer, 91, strides[i]);
       na_owner_collect(&owner);
-      EXPECT_TRUE(owner.blocks == block && block->live == 1);
+      EXPECT_TRUE(owner.blocks == block && !na_block_empty(block));
       EXPECT_TRUE(pointer[0] == 91 && pointer[strides[i] - 1U] == 91);
       na_block_post(&pool, pointer);
       na_owner_collect(&owner);
@@ -184,8 +185,10 @@ TEST_F(Owner, Publication) {
               0);
     while (!atomic_load(&entered)) {
     }
+    EXPECT_EQ(atomic_load(&pool.abandoned), point == BEFORE_PUBLISH ? 0U : 1U);
     na_owner peer = {&pool, {}};
     na_block *claimed = na_owner_adopt(&peer);
+    EXPECT_EQ(atomic_load(&pool.abandoned), 0U);
     if (point == BEFORE_PUBLISH) {
       EXPECT_EQ(claimed, nullptr);
     } else {
@@ -206,7 +209,8 @@ TEST_F(Owner, Publication) {
     memset(pointer, 42, 16);
     atomic_store(&proceed, true);
     EXPECT_EQ(pthread_join(thread, nullptr), 0);
-    EXPECT_TRUE(pointer[0] == 42 && fresh->live == 1);
+    EXPECT_EQ(atomic_load(&pool.abandoned), point == BEFORE_PUBLISH ? 3U : 2U);
+    EXPECT_TRUE(pointer[0] == 42 && !na_block_empty(fresh));
     na_block_give(fresh, pointer);
     for (unsigned i = 0; i < (point == BEFORE_PUBLISH ? 3U : 2U); ++i) {
       EXPECT_EQ(work.pointer[i][0], 73U + i);

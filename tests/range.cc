@@ -1,10 +1,13 @@
 #include "support.h"
 
+#include <algorithm>
+#include <memory>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <vector>
 
 enum { CAPACITY = 193, WORDS = (CAPACITY + 63) / 64, WORKERS = 4 };
 
@@ -22,8 +25,8 @@ static void initialize(fixture *f, uint32_t capacity, bool fixed) {
     atomic_init(&f->returned[i], 0);
     EXPECT_TRUE(atomic_is_lock_free(&f->returned[i]));
   }
-  f->span =
-      na_span{f->used, f->returned, fixed ? nullptr : f->length, capacity, 0};
+  f->span = na_span{f->returned, fixed ? nullptr : f->length, capacity, 0};
+  na_span_init(&f->span, f->used);
 }
 
 /* Independent, deliberately slow oracle: inspect individual units. */
@@ -58,7 +61,7 @@ static void compare(fixture *f, uint32_t count, uint32_t alignment,
   memcpy(before, f->used, sizeof(before));
   uint32_t expected =
       reference(before, f->span.capacity, count, alignment, origin);
-  uint32_t first = na_take(&f->span, count, alignment, origin);
+  uint32_t first = na_take(&f->span, f->used, count, alignment, origin);
   EXPECT_EQ(first, expected);
   uint64_t after[WORDS];
   memcpy(after, before, sizeof(after));
@@ -70,7 +73,7 @@ static void compare(fixture *f, uint32_t count, uint32_t alignment,
   }
   EXPECT_EQ(memcmp(after, f->used, sizeof(after)), 0);
   if (first < f->span.capacity) {
-    na_give(&f->span, first);
+    na_give(&f->span, f->used, first);
     EXPECT_EQ(memcmp(before, f->used, sizeof(before)), 0);
   }
 }
@@ -121,14 +124,15 @@ TEST(Range, Boundaries) {
   }
   initialize(&f, CAPACITY, false);
   f.used[0] = UINT64_MAX >> 4;
-  EXPECT_EQ(na_take(&f.span, 130, 1, 0), 60); /* Cross three word boundaries. */
-  EXPECT_EQ(na_take(&f.span, 4, 1, 0), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, f.used, 130, 1, 0),
+            60); /* Cross three word boundaries. */
+  EXPECT_EQ(na_take(&f.span, f.used, 4, 1, 0), CAPACITY);
   na_post(&f.span, 60);
-  EXPECT_EQ(na_take(&f.span, 130, 1, 0),
+  EXPECT_EQ(na_take(&f.span, f.used, 130, 1, 0),
             CAPACITY); /* Not reusable before drain. */
-  EXPECT_EQ(na_collect(&f.span), 1);
-  EXPECT_EQ(na_take(&f.span, 130, 1, 0), 60);
-  na_give(&f.span, 60);
+  EXPECT_EQ(na_collect(&f.span, f.used), 1);
+  EXPECT_EQ(na_take(&f.span, f.used, 130, 1, 0), 60);
+  na_give(&f.span, f.used, 60);
   EXPECT_EQ(f.used[0], UINT64_MAX >> 4);
   EXPECT_TRUE(f.used[1] == 0 && f.used[2] == 0 && f.used[3] == 0);
 }
@@ -157,27 +161,208 @@ TEST(Range, AddressOrigin) {
   }
   initialize(&f, CAPACITY, false);
   compare(&f, 130, 128, UINT32_MAX - 59U); // Cross words from unit 60.
-  EXPECT_EQ(na_take(&f.span, 64, 128, 1), 127U);
-  EXPECT_EQ(na_take(&f.span, 64, 128, 1), CAPACITY);
-  EXPECT_EQ(na_take(&f.span, 64, 1, 0), 0U); // Alignment misses preserve holes.
+  EXPECT_EQ(na_take(&f.span, f.used, 64, 128, 1), 127U);
+  EXPECT_EQ(na_take(&f.span, f.used, 64, 128, 1), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, f.used, 64, 1, 0),
+            0U); // Alignment misses preserve holes.
+}
+
+TEST(Range, RunCandidatesPreserveFirstFitAndLengths) {
+  fixture f;
+  for (uint32_t capacity : {63U, 64U, 65U, 127U, 128U, 129U, 193U}) {
+    for (uint32_t first = 0; first < capacity; ++first) {
+      for (uint32_t count : {1U, 2U, 17U, 63U, 64U, 65U}) {
+        initialize(&f, capacity, false);
+        for (uint32_t i = 0; i < first; ++i) {
+          f.used[i / 64U] |= UINT64_C(1) << (i % 64U);
+        }
+        // An interior obstruction must use the general first-fit search.
+        for (bool obstructed : {false, true}) {
+          if (obstructed) {
+            uint32_t busy = first + (capacity - first) / 2U;
+            f.used[busy / 64U] |= UINT64_C(1) << (busy % 64U);
+          }
+          std::fill_n(f.length, CAPACITY, UINT32_MAX);
+          uint32_t expected = reference(f.used, capacity, count, 1);
+          compare(&f, count, 1);
+          for (uint32_t i = 0; i < CAPACITY; ++i) {
+            EXPECT_EQ(f.length[i], expected < capacity && i == expected
+                                       ? count
+                                       : UINT32_MAX);
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(Range, EmptyTracksOccupiedUnits) {
+  fixture f;
+  for (uint32_t capacity : {0U, 1U, 63U, 64U, 65U, 127U, 128U, 129U, 193U}) {
+    for (bool fixed : {false, true}) {
+      initialize(&f, capacity, fixed);
+      EXPECT_TRUE(na_empty(&f.span, f.used));
+      for (uint32_t first = 0; first < capacity; ++first) {
+        ASSERT_EQ(na_take(&f.span, f.used, 1, 1, 0), first);
+        EXPECT_FALSE(na_empty(&f.span, f.used));
+      }
+      if (capacity == 0) {
+        continue;
+      }
+      // A survivor in the last word must prevent closing the span.
+      for (uint32_t first = 0; first < capacity - 1U; ++first) {
+        na_give(&f.span, f.used, first);
+        EXPECT_FALSE(na_empty(&f.span, f.used));
+      }
+      na_post(&f.span, capacity - 1U);
+      EXPECT_FALSE(na_empty(&f.span, f.used));
+      EXPECT_EQ(na_collect(&f.span, f.used), 1U);
+      EXPECT_TRUE(na_empty(&f.span, f.used));
+      // Fixed tail sentinels and stale variable lengths are not live objects.
+      ASSERT_EQ(na_take(&f.span, f.used, 1, 1, 0), 0U);
+      EXPECT_FALSE(na_empty(&f.span, f.used));
+      na_give(&f.span, f.used, 0);
+      EXPECT_TRUE(na_empty(&f.span, f.used));
+    }
+  }
 }
 
 TEST(Range, FixedSlots) {
   fixture f;
   initialize(&f, CAPACITY, true);
-  EXPECT_EQ(na_take(&f.span, 2, 1, 0), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, f.used, 2, 1, 0), CAPACITY);
   for (uint32_t i = 0; i < CAPACITY; ++i) {
-    EXPECT_EQ(na_take(&f.span, 1, 1, 0), i);
+    EXPECT_EQ(na_take(&f.span, f.used, 1, 1, 0), i);
   }
-  EXPECT_EQ(na_take(&f.span, 1, 1, 0), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, f.used, 1, 1, 0), CAPACITY);
   for (uint32_t i = 0; i < CAPACITY; ++i) {
     na_post(&f.span, i);
   }
-  EXPECT_EQ(na_collect(&f.span), CAPACITY);
-  EXPECT_EQ(na_collect(&f.span), 0);
+  EXPECT_EQ(na_collect(&f.span, f.used), CAPACITY);
+  EXPECT_EQ(na_collect(&f.span, f.used), 0);
   for (uint32_t i = 0; i < CAPACITY; ++i) {
-    EXPECT_EQ(na_take(&f.span, 1, 1, 0), 0);
-    na_give(&f.span, 0);
+    EXPECT_EQ(na_take(&f.span, f.used, 1, 1, 0), 0);
+    na_give(&f.span, f.used, 0);
+  }
+}
+
+TEST(Range, InlineFixedNeedsNoExternalOccupancyMap) {
+  for (uint32_t capacity : {1U, 2U, 63U, 64U}) {
+    SCOPED_TRACE(capacity);
+    _Atomic uint64_t returned = 0;
+    na_span span{&returned, nullptr, capacity, 0};
+    na_span_init(&span, nullptr);
+    EXPECT_TRUE(na_empty(&span, nullptr));
+    for (uint32_t first = 0; first < capacity; ++first) {
+      ASSERT_EQ(na_take_fixed(&span, nullptr), first);
+    }
+    na_post(&span, capacity - 1U);
+    EXPECT_FALSE(na_empty(&span, nullptr));
+    EXPECT_EQ(na_take_fixed(&span, nullptr), capacity);
+    EXPECT_EQ(na_collect(&span, nullptr), 1U);
+    EXPECT_EQ(na_take_fixed(&span, nullptr), capacity - 1U);
+    for (uint32_t first = 0; first < capacity; ++first) {
+      if (first % 2U == 0) {
+        na_give_fixed(&span, nullptr, first);
+      } else {
+        na_post(&span, first);
+      }
+    }
+    EXPECT_EQ(na_collect(&span, nullptr), capacity / 2U);
+    EXPECT_TRUE(na_empty(&span, nullptr));
+    // Aligned requests use the same state and preserve holes on a miss.
+    uint32_t first = na_take(&span, nullptr, 1, 64, 1);
+    EXPECT_EQ(first, capacity == 64 ? 63U : capacity);
+    if (first < capacity) {
+      na_give(&span, nullptr, first);
+    }
+    for (uint32_t i = 0; i < capacity; ++i) {
+      EXPECT_EQ(na_take(&span, nullptr, 1, 1, 0), i);
+    }
+    EXPECT_EQ(na_take(&span, nullptr, 1, 1, 0), capacity);
+  }
+}
+
+static void fixed_lifetimes(na_span *span, uint64_t *used) {
+  uint32_t capacity = span->capacity;
+  std::vector<uint64_t> model((capacity + 63U) / 64U, UINT64_MAX);
+  std::vector<unsigned char> live(capacity, 1);
+  uint32_t seed = 197;
+  for (uint32_t trial = 0; trial < 5000; ++trial) {
+    uint32_t first = random_number(&seed) % capacity;
+    if (live[first] == 1) {
+      if (trial % 3U == 0) {
+        na_post(span, first);
+        live[first] = 2;
+      } else {
+        na_give(span, used, first);
+        live[first] = 0;
+        model[first / 64U] &= ~(UINT64_C(1) << (first % 64U));
+      }
+    }
+    uint32_t alignment = 1U << (random_number(&seed) % 9U);
+    uint32_t origin = random_number(&seed);
+    uint32_t expected = reference(model.data(), capacity, 1, alignment, origin);
+    ASSERT_EQ(na_take(span, used, 1, alignment, origin), expected);
+    if (expected < capacity) {
+      ASSERT_EQ(live[expected], 0);
+      live[expected] = 1;
+      model[expected / 64U] |= UINT64_C(1) << (expected % 64U);
+    }
+    if (trial % 13U == 0) {
+      uint32_t pending = 0;
+      for (uint32_t i = 0; i < capacity; ++i) {
+        if (live[i] == 2) {
+          live[i] = 0;
+          model[i / 64U] &= ~(UINT64_C(1) << (i % 64U));
+          ++pending;
+        }
+      }
+      ASSERT_EQ(na_collect(span, used), pending);
+    }
+  }
+  for (uint32_t first = 0; first < capacity; ++first) {
+    if (live[first] == 1) {
+      na_give(span, used, first);
+    }
+  }
+  (void)na_collect(span, used);
+  for (uint32_t first = 0; first < capacity; ++first) {
+    ASSERT_EQ(na_take(span, used, 1, 1, 0), first);
+  }
+  ASSERT_EQ(na_take(span, used, 1, 1, 0), capacity);
+}
+
+TEST(Range, FixedBoundariesAndLifetimes) {
+  for (uint32_t capacity : {0U, 1U, 63U, 64U, 65U, 127U, 128U, 129U, 193U,
+                            2047U, 2048U, 2049U, 4095U, 4096U, 4097U, 8193U}) {
+    SCOPED_TRACE(capacity);
+    uint32_t words = (capacity + 63U) / 64U;
+    std::vector<uint64_t> used(words);
+    auto returned = std::make_unique<_Atomic uint64_t[]>(words);
+    for (uint32_t word = 0; word < words; ++word) {
+      atomic_init(&returned[word], 0);
+    }
+    na_span span{returned.get(), nullptr, capacity, 0};
+    na_span_init(&span, used.data());
+    for (uint32_t first = 0; first < capacity; ++first) {
+      ASSERT_EQ(na_take(&span, used.data(), 1, 1, 0), first);
+    }
+    ASSERT_EQ(na_take(&span, used.data(), 1, 1, 0), capacity);
+    if (capacity == 0) {
+      continue;
+    }
+    // Full spans, word boundaries, a partial tail, and the scan fallback.
+    for (uint32_t first : {0U, 63U, 64U, 127U, 128U, 4095U, capacity - 1U}) {
+      if (first < capacity) {
+        na_post(&span, first);
+        ASSERT_EQ(na_take(&span, used.data(), 1, 1, 0), capacity);
+        ASSERT_EQ(na_collect(&span, used.data()), 1U);
+        ASSERT_EQ(na_take(&span, used.data(), 1, 1, 0), first);
+        ASSERT_EQ(na_take(&span, used.data(), 1, 1, 0), capacity);
+      }
+    }
+    fixed_lifetimes(&span, used.data());
   }
 }
 
@@ -190,7 +375,7 @@ typedef struct {
 
 static void model_take(model *m, uint32_t count, uint32_t alignment) {
   uint32_t first = reference(m->used, CAPACITY, count, alignment);
-  EXPECT_EQ(na_take(&m->f.span, count, alignment, 0), first);
+  EXPECT_EQ(na_take(&m->f.span, m->f.used, count, alignment, 0), first);
   if (first == CAPACITY) {
     return;
   }
@@ -209,7 +394,7 @@ static void model_give(model *m, uint32_t first) {
     m->payload[i] = 0;
     m->used[i / 64U] &= ~(UINT64_C(1) << (i % 64U));
   }
-  na_give(&m->f.span, first);
+  na_give(&m->f.span, m->f.used, first);
   m->length[first] = 0;
 }
 
@@ -251,23 +436,23 @@ TEST(Range, EarlierHoles) {
   fixture f;
   initialize(&f, CAPACITY, false);
   for (uint32_t i = 0; i < CAPACITY; ++i) {
-    EXPECT_EQ(na_take(&f.span, 1, 1, 0), i);
+    EXPECT_EQ(na_take(&f.span, f.used, 1, 1, 0), i);
   }
-  EXPECT_EQ(na_take(&f.span, 1, 1, 0),
+  EXPECT_EQ(na_take(&f.span, f.used, 1, 1, 0),
             CAPACITY); /* Partial final word is full. */
   for (uint32_t i = 10; i < 18; ++i) {
-    na_give(&f.span, i);
+    na_give(&f.span, f.used, i);
   }
   for (uint32_t i = 130; i < 170; ++i) {
-    na_give(&f.span, i);
+    na_give(&f.span, f.used, i);
   }
-  EXPECT_EQ(na_take(&f.span, 64, 1, 0), CAPACITY);
-  EXPECT_EQ(na_take(&f.span, 32, 1, 0), 130);
-  EXPECT_EQ(na_take(&f.span, 8, 1, 0),
+  EXPECT_EQ(na_take(&f.span, f.used, 64, 1, 0), CAPACITY);
+  EXPECT_EQ(na_take(&f.span, f.used, 32, 1, 0), 130);
+  EXPECT_EQ(na_take(&f.span, f.used, 8, 1, 0),
             10); /* Larger searches must preserve this hole. */
   na_post(&f.span, 3);
-  EXPECT_EQ(na_collect(&f.span), 1);
-  EXPECT_EQ(na_take(&f.span, 1, 1, 0),
+  EXPECT_EQ(na_collect(&f.span, f.used), 1);
+  EXPECT_EQ(na_take(&f.span, f.used, 1, 1, 0),
             3); /* Remote drain rewinds the hint too. */
 }
 
@@ -298,9 +483,9 @@ static void return_work(void *argument) {
   }
 }
 
-static void concurrent(bool fixed) {
+static void concurrent(bool fixed, uint32_t capacity = CAPACITY) {
   fixture f;
-  initialize(&f, CAPACITY, fixed);
+  initialize(&f, capacity, fixed);
   unsigned char payload[CAPACITY] = {};
   worker workers[WORKERS];
   pthread_t threads[WORKERS];
@@ -315,14 +500,14 @@ static void concurrent(bool fixed) {
   uint32_t sent = 0;
   uint32_t collected = 0;
   while (collected < 100000) {
-    collected += na_collect(&f.span);
+    collected += na_collect(&f.span, f.used);
     for (unsigned i = 0; i < WORKERS && sent < 100000; ++i) {
       if (atomic_load_explicit(&workers[i].job, memory_order_acquire) != 0) {
         continue;
       }
       uint32_t count = fixed ? 1U : 1U + sent % 70U;
-      uint32_t first = na_take(&f.span, count, 1U << (sent % 4U), 0);
-      if (first == CAPACITY) {
+      uint32_t first = na_take(&f.span, f.used, count, 1U << (sent % 4U), 0);
+      if (first == capacity) {
         continue;
       }
       for (uint32_t j = first; j < first + count; ++j) {
@@ -340,10 +525,15 @@ static void concurrent(bool fixed) {
     EXPECT_EQ(pthread_join(threads[i], nullptr), 0);
   }
   EXPECT_EQ(sent, collected);
+  EXPECT_TRUE(na_empty(&f.span, f.used));
   for (unsigned i = 0; i < WORDS; ++i) {
-    EXPECT_EQ(f.used[i], 0);
+    uint64_t tail = fixed && capacity > 64 && i == WORDS - 1
+                        ? UINT64_MAX << (capacity % 64)
+                        : 0;
+    EXPECT_EQ(f.used[i], tail);
   }
 }
 
 TEST(Range, RemoteVariable) { concurrent(false); }
 TEST(Range, RemoteFixed) { concurrent(true); }
+TEST(Range, RemoteInlineFixed) { concurrent(true, 64); }

@@ -1,9 +1,9 @@
 # Nano allocator proposal
 
-2026-09-07. Proposed architecture, with a range engine, shared page provider,
-guarded address lookup, span activation, size selection, and automatic thread cleanup.
-There is no malloc replacement yet. Neither universal superiority nor research
-novelty is established. The target is a small C allocator that wins useful
+2026-09-08. Implemented range engine, shared page provider, guarded address
+lookup, span activation, size selection, automatic thread cleanup and Linux
+malloc replacement. Neither universal superiority nor research novelty is
+established. The target is a small C allocator that wins useful
 workloads on time, resident memory, and faults together.
 
 The central choice is **one range representation, reused at different units**.
@@ -80,30 +80,65 @@ Do not equate "free bytes" with "reassignable pages": a survivor pins its small
 page or medium span. A partly occupied medium span can reuse holes for other
 variable sizes but cannot yet donate those holes to a fixed-size span. Making
 medium spans smaller trades less pinning for more rounding or more spanning
-logic. This tradeoff belongs in the first footprint experiment.
+logic. The [fixed-span geometry study](measurements/2026-09-08-spans/README.md)
+measures the analogous cost for fixed spans: four-page spans reduce refills but
+pin more pages under scattered survivors and slow some rolling workloads. The
+implemented policy therefore remains one page per fixed span.
 
 ## Local and remote operations
 
 Local take/give access local metadata only: no atomic instruction, payload
-access, OS call, or allocation. The kernel now keeps one word-index hint in the
-descriptor's previously unused four bytes; the descriptor remains 32 bytes.
-Every word before the hint is full. Give, including remote drain, rewinds it
-when returning an earlier unit. A large or aligned search cannot advance it
-past a partial word merely because that request did not fit.
+access, OS call, or allocation. The 32-B range descriptor uses its eight-byte
+hint in three ways. Fixed spans with 1..64 slots store their authoritative free
+bitmap directly in hint. Allocation scans and clears one bit; free sets one bit.
+No external occupancy word is initialized or accessed for this geometry. Empty
+means all valid bits are free; zero means exhausted. There is no duplicate state
+to synchronize with a summary. On a 4-KiB host this covers 21 of 24 small classes.
+The standalone range API permits a NULL occupancy-map argument for these spans.
 
-Fixed slots and variable one-unit requests with unit alignment use the same
-bit-scan/bit-clear specialization. The available word stays in a register so
-claiming its lowest free bit needs no second bitmap load. General runs start
-from the same hinted word and retain exact first-fit behavior. Fragmented
-searches remain linear in capacity; the hint does not cache a largest-run tree.
-The heap caches one span pointer per small class and per variable stride; these
-add no free-object cache beyond the authoritative span maps.
+Fixed spans with 65..4,096 slots retain one hint bit per non-full bitmap word.
+Two bit scans select the first available word and its first free slot. Taking a
+word's last slot clears its summary bit; local free and remote collection set it
+again. Initialization marks unused tail bits occupied. The heap's one-page fixed
+spans fit these two representations on native pages through 64 KiB. The fixed
+hit selects between them by capacity, with no per-slot bounds or length check.
+The geometry branch adds work for the smallest multiword classes; its measured
+cost is included in the [single-word study](measurements/2026-09-08-word/README.md).
+
+All other spans use the external occupancy map immediately after the 128-byte
+block descriptor. The range operation receives that map explicitly; it stores
+only the returned map, optional lengths, capacity and hint. Variable spans and
+standalone fixed spans above 4,096 slots use hint as a word-index prefix: every
+preceding word is full, and free rewinds it for an earlier hole. Single-word
+aligned fixed requests call the same first-fit search with a temporary occupancy
+word derived from hint. They preserve earlier holes and arbitrary address origins.
+Fixed and variable bit updates share a primitive receiving the actual word's
+address, avoiding array-index arithmetic when that word is already known.
+
+An unaligned variable run claims its first free candidate directly when it fits
+within one bitmap word and capacity. Other requests use the common first-fit
+search, including runs crossing words; a failed candidate never skips earlier
+holes. Only the start length is written. Fragmented variable searches remain
+linear in capacity. The heap caches one span pointer per small class and per
+variable stride; these add no free-object cache beyond authoritative span state.
 
 A remote free derives the span and start index, then release-ORs **one start
 bit**, even for a run crossing several bitmap words. This RMW is its final
 access to that allocation's descriptor. It does not clear occupancy itself.
-The owner acquire-exchanges the return word with zero and expands each start
-using the same give operation. This is implemented in [range.c](src/range.c).
+The owner skips zero return words with an advisory relaxed load, then
+acquire-exchanges nonzero words with zero. For an inline fixed bitmap, it ORs
+the acquired bits into hint and counts them together. Otherwise it expands each
+start through the same give operation. A return racing the zero observation
+remains occupied and pending for a later collection; this cannot prove an
+occupied span empty.
+This is implemented in [range.c](src/range.c).
+
+The occupancy map also proves emptiness; there is no separate live-object
+counter in either allocation mode. `na_empty` is an owner-only scan that ignores
+unused tail bits. Uncollected remote returns remain occupied. Span retirement
+collects first and then checks the map; a successful take already proves the
+span nonempty. This removes counter writes from allocation and local free, at
+the cost of inspecting bitmap words during maintenance and retirement.
 
 The lifetime argument is short: an unpublished remote return still has occupied
 bits, so the owner cannot prove the span empty. Once the owner observes the
@@ -146,10 +181,10 @@ reading any recyclable descriptor. It then owns the current span, drains its
 returns, and attaches it to its own list. A bit can be cleared, recycled, and
 published again while a scanner is paused; successful acquire still claims the
 current publication. There is no stale descriptor or next-link read before the
-claim, so this ABA needs no generation counter. No thread identity is stored or
-reused: ownership is private list membership or one published bit. Never access
-another running owner's local state. The heap uses private current-span membership to distinguish local returns,
-as described below.
+claim, so this ABA needs no generation counter. Ownership transfer remains
+private list membership or one published bit. The heap additionally publishes
+a TLS-address owner identity for local-return dispatch, cleared before abandonment
+as described below. No thread reads another running owner's local state.
 
 A stopped publisher or adopter can strand its particular spans, but peers can
 claim other published spans or acquire other pages. Adoption scans all roots
@@ -239,24 +274,48 @@ address against each candidate's immutable bounds. It does not truncate to a
 48-bit address model or normalize tagged pointers. Collisions can make lookup
 linear in the number of roots. Measure this before adding a resize protocol.
 
-Within a root, a four-byte atomic entry per native payload page identifies its
-span's first page, plus one; zero means no span. The control prefix contains the
+Within a root, an eight-byte atomic entry per native payload page points directly
+to its span descriptor; NULL means no span. The control prefix contains the
 64-byte root descriptor, occupancy/abandonment/warm bitmaps, directory links, and
 these routes. It is
 rounded to a native-page boundary. Following it, each payload page reserves a
-metadata slice of `64 + 2*max(64, native_page/128)` bytes: 192 B on a 4-KiB host,
-1,088 B on a 64-KiB host. The slices are cache-line aligned. They stay untouched
+metadata slice of `128 + 2*max(64, native_page/128)` bytes: 256 B on a 4-KiB host,
+1,152 B on a 64-KiB host. The slices are cache-line aligned. They stay untouched
 until span activation; only the root control prefix is initialized on refill.
 All metadata and payload mappings use the same [guarded VM helper](src/vm.c).
 
-[Span activation](src/block.c) claims a payload run, then places its 64-byte
+The 64-byte root caches its native-page shift and metadata-slice size in three
+bytes of existing padding. Both are initialized before directory publication.
+One unsigned offset-and-shift operation supplies the page index for bounds
+checks and route lookup. Opening or adopting a span uses the cached slice size;
+lookup needs only the route load. Native pages from 4 through 64 KiB need shifts
+12 through 16 and slices no larger than 1,152 bytes. The geometry cache adds no
+mapping, payload touch, or metadata page. Route reads are relaxed atomic loads.
+Allocation initializes the descriptor and route before returning the pointer;
+a cross-thread client handoff must synchronize that pointer, carrying these
+writes to the receiving thread. A live allocation prevents either from being
+recycled. Atomic coherence therefore supplies the published route without a
+second acquire. Route publication remains release-ordered, and cold directory
+traversal still acquires its concurrently published links. This argument does
+not permit use of a freed pointer or an unsynchronized client handoff.
+
+Direct pointers replace four-byte page indices. They remove the route's index
+adjustment, descriptor-base/slice-size loads and multiplication from free, at a
+cost of four metadata bytes per payload page. On a 4-KiB host, a 2-MiB root's
+control prefix consequently rounds to 8 KiB instead of 4 KiB. That routing change did not grow span descriptors,
+payload geometry, thread records or TLS. No descriptor is cached
+across route changes.
+
+[Span activation](src/block.c) claims a payload run, then places its 128-byte
 descriptor at the start of the corresponding combined metadata slices. It
 clears only actual local and remote bitmap words, keeping the maps adjacent
 on separate cache-line boundaries. A short length table fits in the local bitmap's
 padding; larger tables follow both maps. This keeps sparse large allocations
 from faulting at opposite ends of an untouched length reservation. Length
 entries are reserved without clearing them.
-Geometry must fit the owned slices. This supports a one-page fixed span
+Geometry must fit the owned slices. Strides have the form `odd * 2^shift`,
+where `odd` is 1, 3, 5 or 7; span creation rejects other strides. All malloc
+classes and variable power-of-two strides satisfy this rule. This supports a one-page fixed span
 with 16-byte stride and a 16-page variable span with 128-byte stride. It also
 supports page-stride spans through the same code, including a one-page variable
 span using 136 bytes within its 192-byte slice. Open alignment is in native
@@ -265,8 +324,8 @@ while variable strides must be powers of two and use the actual address origin.
 The owner release-publishes routes after initializing geometry.
 
 A remote return takes only the pool and a valid allocation-start pointer. Its
-live allocation keeps the page run occupied while lookup acquire-loads the
-directory and route and reads the descriptor. Posting its start bit is the
+live allocation keeps the page run occupied while lookup acquires directory
+links, relaxed-loads the route, and reads the descriptor. Posting its start bit is the
 final descriptor access. Close drains returns and refuses a nonempty span;
 otherwise it reconstructs the page token, clears routes, and returns the pages.
 It never accesses the recycled descriptor afterward. This supports immediate
@@ -275,23 +334,28 @@ not yet returned from its call. Lookup does not pin stale pointers or validate
 arbitrary frees. Root controls and directory links remain stable until
 quiescent destruction; child metadata can be recycled while the pool is live.
 
-Kernel footprint is exactly `32 + 16*ceil(N/64)` bytes, plus `4*N` bytes of
-virtual length storage for variable spans. It does not include directory,
+Standalone range state for a 1..64-slot fixed span is 40 B: the 32-B descriptor
+and one 8-B returned word. Other spans use `32 + 16*ceil(N/64)` bytes, plus `4*N`
+bytes of virtual length storage for variable spans. It does not include directory,
 owner identity, parent routing, or cache-line/page padding. For a 256-slot fixed
 span that is 96 B; for a 512-unit medium span it is 2,208 B, before padding.
 Writing sparse starts may still fault an entire length-table page. Report
 resident metadata and activation faults, not just bytes written or VA reserved.
 
-The integrated descriptor is 64 B before bitmap/length arrays. A fixed 256-unit
-span has two 32-B bitmap arrays on separate cache lines within its 192-B slice;
-a variable 512-unit span uses 2,240 B within 3,072 B reserved for its 16 pages.
-A nominal 2-MiB root reserves 100 KiB of accessible metadata on the 4-KiB host, plus guards. Only
-4 KiB of root control and the shared 4-KiB directory are initially resident;
-the first span activates one additional metadata page. Activating every small
-span brings root plus directory metadata residency to 104 KiB.
+The integrated descriptor is 128 B before bitmap/length arrays. Its first cache
+line contains range state, payload base, owner identity, class, and prepared
+shift/multiplier. The second contains the root, stable lifetime link, owning
+thread record, and two reusable-span links. A fixed 256-unit span has two 32-B
+bitmap arrays on separate cache lines within its 256-B slice. A variable
+512-unit span uses 2,304 B within 4,096 B reserved for its 16 pages.
+A nominal 2-MiB root reserves 136 KiB of accessible metadata on the 4-KiB host,
+plus guards. The 8-KiB root control prefix and shared 4-KiB directory are initially
+resident; the first span activates one additional metadata page. Activating
+every small span brings root plus directory metadata residency to 140 KiB.
+Unused child slices remain untouched.
 
-The owner-list link fits the existing 64-byte span descriptor by removing the
-stored page offset/count. Offset is recovered from the payload base; page count
+The owner-list link is separate from the availability links. Neither a page
+offset nor a page count is stored. Offset is recovered from the payload base; page count
 is the rounded product of unit capacity and stride. Restricting stride to
 16..native_page bytes guarantees less than one page of unused tail, so this
 recovers the exact original run, including non-dividing fixed strides. Large
@@ -303,8 +367,8 @@ The internal [heap API](src/heap.h) provides allocation, calloc, realloc,
 aligned allocation, usable capacity, and pointer-only free. Zero allocation
 requests receive a minimum slot; unrepresentable page counts fail with ENOMEM
 before registration. The caller initializes a stable heap handle before use.
-Process-wide initialization, malloc interposition, reentrancy, and fork handling
-remain unfinished.
+Startup malloc interposition and registration reentry are implemented below;
+fork repair remains unfinished.
 
 `na_heap_calloc` checks multiplication overflow before registration and zeros
 exactly the requested bytes, including when backing is retained and dirty.
@@ -340,11 +404,16 @@ New spans pass page alignment directly to the existing provider. Alignment
 beyond UINT32_MAX native pages fails with ENOMEM; representation checks precede
 registration. Ordinary requests and all returns share the same paths.
 
-The [heap](src/heap.c) adds only a 16-byte TLS cache: heap and current record
-pointers. Active state is separate guarded metadata. Each 256-byte record holds
-an explicit owner, 26 current-span pointers, a rotating list cursor, its parent,
-and a maintenance counter. One guarded group holds 63 records and a stable
-atomic occupancy word; on a 4-KiB host its body reserves 16 KiB. Only its header
+The [heap](src/heap.c) uses a 56-byte TLS cache: the last explicit heap and record,
+the process record, and the last root's immutable base, byte length, route-table
+pointer and page shift. The process pointer is installed
+before TSD registration can reenter and cleared before the record is released,
+including registration failure. Switching explicit heaps preserves it. Active
+state is separate guarded metadata. Each 448-byte record holds an explicit
+owner, 26 current-span pointers, 24 reusable-span queue heads, a rotating lifetime
+cursor, its parent, and a maintenance counter. One guarded group holds 63 records
+and a stable atomic occupancy word; on a 4-KiB host its body reserves 28 KiB.
+Only its header
 and actually claimed records are initialized. The first group costs one resident
 page in the probe; unused record pages remain untouched. A free-only thread
 registers nothing. Per-heap pthread keys and libc's own thread-specific storage
@@ -368,24 +437,95 @@ describes clearing values before callbacks and the destructor iteration limit.
 Destroy requires quiescence and no registered records; EBUSY keeps live
 allocations and the heap usable. It drains abandoned returns before unmapping.
 
-Ordinary allocation tries its current span, collecting its returns on a miss.
+Ordinary allocation tries its current span. On fixed exhaustion, a per-class
+queue can supply another span in constant time, without scanning the lifetime
+list or polling remote returns. A local full-to-nonfull return enqueues an older
+span once; the current span stays separate. Queue links are private to its owner.
+The circular queue normally selects the oldest span, allowing holes to accumulate
+before reuse. One- and two-slot spans select the newest instead, keeping recently
+touched bitmap storage in use. The measured all-LIFO policy repeatedly cycled
+single holes in larger spans and nearly doubled rolling 80/176-byte time.
+
+For one- and two-slot spans, a newly reusable unqueued span can directly replace
+an exhausted current span. It would be selected next by the newest-first queue
+policy, so this avoids inserting it only to remove it on the next allocation.
+The full previous current remains on the lifetime list. Later frees leave a
+nonfull current alone and queue their spans normally. This changes some batched
+reuse ordering without adding metadata or deferring bitmap updates.
+
+Unlinking before selection or retirement keeps the availability queues free of
+stale descriptors. A known queue head calls the shared unlink primitive directly,
+passing the queue address instead of reloading the record and class or checking
+membership again. Retirement checks membership before using that same primitive.
+Adoption resets the private links and owning record before publishing local
+ownership. Remote collection adds newly reusable spans through
+the same operation. The independent lifetime list and its cursor remain stable.
+Every 256th allocation still runs maintenance even when reusable spans exist.
+A countdown makes the hit test a zero check. A newly claimed record starts at
+255; each successful hit or supply attempt consumes one, and the boundary
+supply resets it to 255 before collection. The first boundary remains allocation
+256, including registration reentry. Empty TLS still enters the setup path.
+If no reusable span exists, fixed exhaustion passes the known context and
+geometry to the shared supply operation. Initialization, variable misses and
+maintenance also use that operation; a failed request is retried only if remote
+collection recovered an allocation.
 Refill rotates through older owned spans, with a visit budget equal to the
 requested native-page count. A class with no current span can make one full pass,
 which releases empty spans of other shapes. Every 256 allocations also visits
 one span. A matching span is reused directly, including when empty; an empty
 span of another geometry is closed. Before closing, invalidate its private
-hint and unlink it without leaving the cursor in recycled metadata. Refill
-then tries abandoned spans before opening new backing. Opening a low-level
-owner span no longer implicitly scans the owner list; callers request collection
-explicitly. Cold-class passes, adoption, and provider root searches remain
-linear; this is a first selection policy, not a constant-time refill claim.
+hint and unlink it without leaving the cursor in recycled metadata. An owner
+that has collected and proved emptiness retires the block directly; retirement
+does not collect or scan the occupancy map again. The checked close operation
+shares this retirement primitive. Posted returns stay occupied until acquired,
+so an empty owner map means no remote return can still change the descriptor.
+Refill then tries abandoned spans before opening new backing. A per-pool
+atomic count skips this search when no span is abandoned or being published.
+Abandon increments before publishing its bitmap bit; successful adoption
+acquires that publication and decrements the count. The count never grants
+ownership, and a pending publication may cause an otherwise empty scan. It
+adds eight bytes per heap and no per-object or per-root state. Ordinary local
+hits do not read or update it. Opening a low-level owner span no longer
+implicitly scans the owner list; callers request collection explicitly. Cold-class passes, adoption, and provider root searches remain
+linear; only fixed selection from a nonempty reusable queue is constant-time.
 
-Free looks up the span and its immutable geometry. Only a span equal to this
-thread's current hint receives a local give. All other pointers, including this
-thread's older spans, post one return bit. This avoids owner IDs, generation
-counters, and reading another thread's record. Live allocations protect lookup;
-private hint invalidation before close prevents false local ownership after
-metadata recycling. A release post remains the final descriptor access.
+Free looks up the span and compares its atomic owner identity with the address
+of this thread's TLS cache. A match gives locally, including to older spans and
+other heaps owned by this same thread; other returns post one bit. Heap open and
+adoption set the identity only after claiming ownership. This removes record-token
+allocation, group-base bookkeeping, and the record lookup from cached local free.
+The root lookup and release operation share the already-computed TLS address.
+
+Slot recovery uses the same shift/multiply operation for local free, remote
+post and variable size queries. For an allocation start, `offset = index * stride`.
+Remove the stride's power of two, then multiply by the odd factor's inverse
+modulo 2^32. The index fits in 32 bits, so the low product recovers it exactly,
+even when the byte offset exceeds 4 GiB. Four read-only 32-bit inverses suffice;
+the full multiplier and shift are prepared once, before route publication.
+Slot recovery reads them directly, with no table lookup, stride decoding or
+division fallback. This includes 65,536-byte strides. The local bitmap address is implicit after the descriptor. Close and abandon
+use its root pointer directly. The class is cached on ownership acquisition
+using the pool's native page size. Variable run counts
+and aligned origins reuse the prepared shift.
+
+For a single-word fixed span, local give sets one free bit in the descriptor.
+For a larger fixed span, it clears one occupancy bit and sets its word-summary
+bit. If the fixed span was full, it also becomes eligible for the reusable
+queue; subsequent returns do not change the links. Remote give release-ORs one start bit; the owner consumes it later. These
+bitmap operations take constant work. The complete current free is not strictly
+O(1): a root-directory collision can require a chain walk, and local variable
+give clears every bitmap word covered by the stored allocation length. Posting
+only the start bit for variable returns would defer that run clearing to the
+owner's next collection rather than eliminate it.
+
+Abandonment clears the identity before publishing the span. Exit releases its
+record bit only after closing or abandoning every span, before the TLS address
+can be reused by another thread. A recycled record or TLS address therefore
+cannot mistake an unadopted span for its own. Identity loads/stores are relaxed
+atomics: ownership transfer supplies the ordering, while atomics permit concurrent
+remote dispatch during abandonment. Live allocations protect lookup and the
+identity read; a remote release post remains the final descriptor access. Remote
+threads never inspect another owner's private queue or record.
 
 Medium spans remain 64 KiB on larger native-page geometries. Their variable
 stride is 256 B on 8/16-KiB pages and 512 B on 32/64-KiB pages, so bitmap/length
@@ -500,7 +640,7 @@ settings are part of every size result.
 
 The core consists of range, pages, index, block, owner, heap, and VM modules.
 The current size and TLS sections are recorded in the
-[retention measurement](measurements/2026-09-07-retention/README.md).
+[routing-cache measurement](measurements/2026-09-08-route-cache/README.md).
 CMake quality/size targets were inspired by Latte/Minimap. Native C++20
 GoogleTest cases directly inspect C structures using Clang's C atomic extension;
 the allocator stays C17. Google Benchmark uses C++17 drivers around C workloads. Neither dependency is needed for a library-only build. See the
@@ -554,12 +694,109 @@ destructors. Initialized thread state is cached before `pthread_setspecific`,
 so glibc's recursive calloc for TSD can use it. Failed registration abandons
 any nested live allocations before releasing the record.
 
+The default process state is an exhausted allocation context: the process-heap
+pointer and TLS cache start null. The preload wrappers pass a NULL heap selector
+to the common core. `malloc` and `calloc` consume the calling thread's cached
+process span without reading the shared heap pointer. Empty contexts, exhausted
+spans and maintenance boundaries reach the slow path, which resolves or creates
+the guarded process heap. The same core initialization serves realloc and
+aligned allocation; failure leaves the context ready for retry. Small aligned
+requests preserve the NULL selector when returning to the ordinary allocator,
+so LTO can specialize the malloc-family allocation hit to its sole process heap.
+The AArch64 fixed hit has no stack frame or acquire load.
+The fixed hit contains only ordinary loads/stores and arithmetic; the shared
+process pointer is read on slow paths. No free-object cache is introduced.
+
 The shared build uses initial-exec TLS and hides all internal symbols. The
 wrapper includes POSIX and legacy alignment, usable-size and sized-free entry
 points. Other libc clients keep their libc implementations, following
 [glibc's replacement guidance](https://sourceware.org/glibc/manual/latest/html_node/Replacing-malloc.html).
 It currently retains all backing and disables THP advice. Sanitizer builds
 test the explicit core and omit malloc interposition.
+
+Full LTO optimizes the shared library across the existing C source files.
+The explicit archive compiles the same sources without LTO, keeping linker
+failure-injection wrappers effective in internal tests. Thread registration,
+refill and maintenance stay separate calls: inlining their setup into the
+allocation function enlarged every fast call's stack frame. Process heap
+initialization is also separated from the allocation hit.
+The earlier [profile and paired results](measurements/2026-09-07-fastpath/README.md)
+record instruction counts, code size, memory stages, and remaining costs.
+
+Small requests first try the current span with constant count/alignment through
+the existing block/range operations. A hit avoids refill geometry and cursor
+repair. Every 256th allocation still enters the common maintenance path;
+proven fixed-span misses enter its shared supply operation with the known
+context and geometry. Thread registration still uses the setup path. Tiny and
+larger fixed requests inline the same fixed helper. The entry above 128 bytes
+stays out of line, keeping logarithmic classification off tiny requests; only
+the malloc ABI entry forces inlining. Refill and initialization remain shared.
+The [default-entry measurement](measurements/2026-09-08-default-entry/README.md)
+records the instruction, timing and code-size tradeoff.
+
+Medium variable allocations also try the current span before calculating backing
+geometry or repairing the maintenance cursor. Their unit count is checked
+against capacity before narrowing to 32 bits, then passed to the existing
+range operation. The descriptor supplies the prepared power-of-two shift. A separate call keeps the variable search's stack frame out
+of the fixed hit. Misses and every 256th allocation still enter the common
+slow path. There is no additional object cache or reservation.
+Large allocations use the existing common path: a speculative hit probe often
+fails on their fully occupied current span and repeats work during fallback.
+
+Free and usable-size queries share one root's immutable routing geometry in
+TLS. Unsigned pointer-minus-base and a byte-length comparison validate a hit;
+the cached shift and route-table pointer then locate its current page route.
+Zero byte length makes default TLS miss without accessing the route table.
+A lookup caches geometry only when this thread has a registered record in that
+heap, preventing quiescent destruction while the tuple can be used. Detach,
+failed registration and thread exit clear the byte length before releasing any
+record. A free-only lookup must not cache a foreign heap's geometry: that heap
+may be destroyed before the thread's next operation. Tests exercise this
+lifetime boundary and alternate live roots with different page geometries.
+The cache never holds a recyclable span or class: every lookup reads the current
+page route before using the descriptor. Containing bounds also identify the
+heap. Route and owner reads remain atomic in C but compile to ordinary AArch64
+loads; only remote return executes an atomic RMW. Free-only threads use the
+ordinary index without registering. Payload retention is unchanged.
+The [routing-cache measurement](measurements/2026-09-08-route-cache/README.md)
+records the 24 extra TLS bytes, shorter dispatch, and repeated cycle results.
+The earlier [paired measurement](measurements/2026-09-07-hits/README.md)
+records the isolated changes and their combined effect.
+
+The [fixed-span summary measurement](measurements/2026-09-07-summary/README.md)
+compares this next stage against that frozen binary, with identical preload
+workloads. The small heap hit uses an explicit fixed-slot contract; variable
+allocations, oversized fixed spans, misses, and periodic maintenance still
+enter the shared path. The summary trades additional selection work in simple
+batches for bounded word selection with interleaved lifetimes. That stage kept
+live-count updates unchanged.
+
+The [free-path measurement](measurements/2026-09-07-free/README.md) then isolates
+cached-root dispatch from the TLS/index fallback. The cached path tail-calls a
+shared release operation; both compile without a stack frame in the measured
+LTO build. The fallback preserves errno and does not register free-only threads.
+The same release operation keeps the existing local/remote ownership decision
+and final-return RMW contract. Removing the redundant live counter from both
+fixed and variable blocks shares one emptiness primitive and preserves the
+64-B descriptor layout. The study measures outlining alone and the combined
+change against the preceding binary, including multithreaded regressions and
+noisy cases rather than extrapolating the small single-thread improvement.
+
+The [routing geometry measurement](measurements/2026-09-08-geometry/README.md)
+then removes repeated root-geometry arithmetic through the shared helpers above.
+The cached free dispatch remains a leaf function and no longer divides by the
+native-page size. Pointer-to-slot recovery remains shared by all block shapes;
+an experimental conditional power-of-two shift added code without a consistent
+benefit across small classes. The comparison includes 80- and 176-byte requests
+to expose non-power-of-two stride costs, using one expanded preload driver.
+
+The [ownership and allocation-hit measurement](measurements/2026-09-08-ownership/README.md)
+separates owner-local returns, exhausted default startup and medium variable hits.
+Fixed and variable dispatch share the active-context check, but variable
+dispatch branches away before the fixed hit. Combining both in one entry
+caused the measured compiler to speculate larger-class arithmetic on tiny
+requests, adding nine instructions per 16-byte pair. The separated layout
+restores the short fixed path without introducing an object cache.
 
 Comparisons use one GoogleTest binary and one Google Benchmark binary calling
 standard allocation functions. Neither links nalloc; only LD_PRELOAD changes.
@@ -569,6 +806,14 @@ The [first preload measurement](measurements/2026-09-07-preload/README.md)
 records installed glibc/jemalloc/gperftools and an upstream mimalloc build with
 its standard override enabled. Google TCMalloc is still a separate missing
 comparison, not an alias for gperftools.
+
+The [cache and cursor prototypes](measurements/2026-09-08-cursors/README.md)
+were rejected: the compact slot cache regresses rolling 80-byte traffic, while
+the variable cursor accelerates large reuse at a cost to medium allocation or
+resize. These mechanisms are not part of the implemented representation. The
+subsequent fixed-span study also keeps the existing geometry after measuring
+throughput, pinning and faults together. Its public sparse-survivor probe remains
+available to evaluate future cross-size reuse changes.
 
 Next implementation gates:
 

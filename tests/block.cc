@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <string.h>
+#include <vector>
 
 enum { NORMAL, BEFORE_POST, AFTER_POST, INDEX_RACE, WAITING };
 static _Atomic int mode;
@@ -44,6 +45,76 @@ protected:
   }
 };
 
+TEST_F(Block, ExactSlotIndex) {
+  na_pool pool;
+  ASSERT_TRUE(na_pages_init(&pool, false));
+  pool.page =
+      65536; // Exercise every supported stride without touching payload.
+  const uint32_t indices[] = {
+      0, 1, 2, 63, 64, 127, 2047, 65537, UINT32_MAX - 1U, UINT32_MAX};
+  for (uint32_t odd : {1U, 3U, 5U, 7U}) {
+    for (uint32_t stride = odd; stride <= 65536; stride *= 2) {
+      if (stride < 16) {
+        continue;
+      }
+      na_block *block = na_block_open(&pool, 1, stride, false, 1);
+      ASSERT_NE(block, nullptr);
+      for (uint32_t index : indices) {
+        if (index <= SIZE_MAX / stride) {
+          size_t offset = (size_t)index * stride;
+          ASSERT_EQ(na_block_index(offset, block), offset / stride)
+              << "stride=" << stride << " index=" << index;
+        }
+      }
+      EXPECT_TRUE(na_block_close(block));
+    }
+  }
+  EXPECT_TRUE(na_pages_destroy(&pool));
+}
+
+TEST_F(Block, FixedObjectsCrossPages) {
+  na_pool pool;
+  ASSERT_TRUE(na_pages_init(&pool, false));
+  for (uint32_t pages : {2U, 4U}) {
+    for (uint32_t stride : {80U, 192U}) {
+      na_block *block = na_block_open(&pool, pages, stride, false, 1);
+      ASSERT_NE(block, nullptr);
+      std::vector<void *> pointers;
+      bool crossed = false;
+      for (uint32_t i = 0; i < block->span.capacity; ++i) {
+        auto *pointer =
+            static_cast<unsigned char *>(na_block_take(block, 1, 1));
+        ASSERT_NE(pointer, nullptr);
+        EXPECT_EQ(na_block_find(&pool, pointer), block);
+        EXPECT_EQ(na_block_find(&pool, pointer + stride - 1U), block);
+        crossed |= (uintptr_t)pointer / pool.page !=
+                   (uintptr_t)(pointer + stride - 1U) / pool.page;
+        pointer[0] = 73;
+        pointer[stride - 1U] = 91;
+        pointers.push_back(pointer);
+      }
+      EXPECT_TRUE(crossed);
+      EXPECT_EQ(na_block_take(block, 1, 1), nullptr);
+      // A last survivor must keep the whole span and its routing alive.
+      for (size_t i = 0; i + 1U < pointers.size(); ++i) {
+        if (i % 2U == 0) {
+          na_block_post(&pool, pointers[i]);
+        } else {
+          na_block_give(block, pointers[i]);
+        }
+      }
+      EXPECT_FALSE(na_block_close(block)); // Collects posted returns too.
+      auto *last = static_cast<unsigned char *>(pointers.back());
+      EXPECT_EQ(last[0], 73);
+      EXPECT_EQ(last[stride - 1U], 91);
+      EXPECT_EQ(na_block_find(&pool, last + stride - 1U), block);
+      na_block_post(&pool, last);
+      EXPECT_TRUE(na_block_close(block));
+    }
+  }
+  EXPECT_TRUE(na_pages_destroy(&pool));
+}
+
 TEST_F(Block, Geometry) {
   na_pool pool;
   ASSERT_TRUE(na_pages_init(&pool, false));
@@ -53,16 +124,20 @@ TEST_F(Block, Geometry) {
               errno == EINVAL);
   EXPECT_TRUE(na_block_open(&pool, 1, 16, true, 1) == nullptr &&
               errno == EINVAL);
+  for (uint32_t stride : {17U, 18U, 31U, 176U}) {
+    EXPECT_EQ(na_block_open(&pool, 1, stride, false, 1), nullptr);
+    EXPECT_EQ(errno, EINVAL);
+  }
   EXPECT_TRUE(na_block_open(&pool, UINT32_MAX, 16, false, 1) == nullptr &&
               errno == EINVAL);
   EXPECT_TRUE(atomic_load(&pool.roots) == nullptr &&
               atomic_load(&pool.index) == nullptr);
   na_block *medium = na_block_open(&pool, 16, 128, true, 1);
-  ASSERT_TRUE(medium != nullptr && medium->live == 0);
-  na_root *root = medium->root;
+  ASSERT_TRUE(medium != nullptr && na_block_empty(medium));
+  na_root *root = na_root_find(&pool, medium->data);
   unsigned char *base = medium->data;
   EXPECT_EQ((uintptr_t)medium % 64U, 0);
-  EXPECT_EQ((uintptr_t)medium->span.used % 64U, 0);
+  EXPECT_EQ((uintptr_t)(medium + 1) % 64U, 0);
   EXPECT_EQ((uintptr_t)medium->span.returned % 64U, 0);
   memset(medium->span.length, 0xA5,
          (size_t)medium->span.capacity * sizeof(uint32_t));
@@ -82,8 +157,8 @@ TEST_F(Block, Geometry) {
   EXPECT_TRUE(!na_block_close(medium) && errno == EBUSY);
   EXPECT_TRUE(!na_pages_destroy(&pool) && errno == EBUSY);
   na_block_post(&pool, b);
-  EXPECT_EQ(medium->live, 2);
-  EXPECT_TRUE(na_block_collect(medium) == 1 && medium->live == 1);
+  EXPECT_FALSE(na_block_empty(medium));
+  EXPECT_TRUE(na_block_collect(medium) == 1 && !na_block_empty(medium));
   EXPECT_TRUE(a[0] == 91 && a[17U * 128U - 1U] == 91);
   na_block_give(medium, a);
   EXPECT_TRUE(na_block_close(medium));
@@ -92,7 +167,8 @@ TEST_F(Block, Geometry) {
   na_block *small[16];
   for (unsigned i = 0; i < 16; ++i) {
     small[i] = na_block_open(&pool, 1, 16U * (1U + i % 8U), false, 1);
-    ASSERT_TRUE(small[i] != nullptr && small[i]->root == root);
+    ASSERT_TRUE(small[i] != nullptr &&
+                na_root_find(&pool, small[i]->data) == root);
     EXPECT_EQ(small[i]->data, base + (size_t)i * pool.page);
     void *pointer = static_cast<unsigned char *>(na_block_take(small[i], 1, 1));
     ASSERT_TRUE(pointer != nullptr &&
@@ -113,6 +189,57 @@ TEST_F(Block, Geometry) {
   na_block_post(&pool, a);
   EXPECT_TRUE(na_block_close(medium));
   EXPECT_TRUE(na_pages_destroy(&pool));
+}
+
+TEST_F(Block, WidePageRoutingAndRetyping) {
+  for (size_t page = na_vm_page(); page <= 65536; page *= 2) {
+    na_pool pool;
+    ASSERT_TRUE(na_pages_init(&pool, false));
+    pool.page = page; // Geometry simulation; physical pages remain native.
+    na_pages prefix = na_pages_take(&pool, 1, 1);
+    ASSERT_NE(prefix.root, nullptr);
+    na_root *root = prefix.root;
+    unsigned char *end = root->data + (size_t)root->capacity * page;
+    EXPECT_FALSE(na_root_contains(nullptr, root->data));
+    EXPECT_FALSE(na_root_contains(root, nullptr));
+    EXPECT_FALSE(na_root_contains(root, root->data - 1));
+    EXPECT_TRUE(na_root_contains(root, root->data));
+    EXPECT_TRUE(na_root_contains(root, end - 1));
+    EXPECT_FALSE(na_root_contains(root, end));
+    EXPECT_EQ(na_root_find(&pool, root->data - 1), nullptr);
+    EXPECT_EQ(na_root_find(&pool, end - 1), root);
+    EXPECT_EQ(na_root_find(&pool, end), nullptr);
+    for (uint32_t stride : {28U, 80U, 128U, (uint32_t)page}) {
+      SCOPED_TRACE(page);
+      SCOPED_TRACE(stride);
+      na_block *block = na_block_open(&pool, 3, stride, stride == page, 1);
+      ASSERT_NE(block, nullptr);
+      ASSERT_EQ(na_root_find(&pool, block->data), root);
+      unsigned char *base = root->data + page;
+      ASSERT_EQ(block->data, base); // Use a nonzero descriptor-slot index.
+      uint32_t capacity = (uint32_t)(3U * page / stride);
+      for (uint32_t i = 0; i < capacity; ++i) {
+        auto *pointer =
+            static_cast<unsigned char *>(na_block_take(block, 1, 1));
+        ASSERT_EQ(pointer, base + (size_t)i * stride);
+        EXPECT_EQ(na_block_find(&pool, pointer), block);
+        EXPECT_EQ(na_block_find(&pool, pointer + stride - 1U), block);
+      }
+      for (uint32_t i = 0; i < capacity; ++i) {
+        void *pointer = base + (size_t)i * stride;
+        if (i % 2U == 0) {
+          na_block_give(block, pointer);
+        } else {
+          na_block_post(&pool, pointer);
+        }
+      }
+      EXPECT_EQ(na_block_collect(block), capacity / 2U);
+      EXPECT_TRUE(na_block_empty(block));
+      EXPECT_TRUE(na_block_close(block));
+    }
+    na_pages_give(prefix);
+    EXPECT_TRUE(na_pages_destroy(&pool));
+  }
 }
 
 TEST_F(Block, Directory) {
@@ -179,7 +306,7 @@ static void pause_setup(int point) {
   atomic_store(&mode, point);
 }
 
-TEST_F(Block, Lifetime) {
+static void lifetime(bool checked) {
   na_pool pool;
   ASSERT_TRUE(na_pages_init(&pool, false));
   for (int point = BEFORE_POST; point <= AFTER_POST; ++point) {
@@ -201,7 +328,13 @@ TEST_F(Block, Lifetime) {
       atomic_store(&proceed, true);
       EXPECT_EQ(pthread_join(thread, nullptr), 0);
     }
-    EXPECT_TRUE(na_block_close(block));
+    if (checked) {
+      EXPECT_TRUE(na_block_close(block));
+    } else {
+      EXPECT_EQ(na_block_collect(block), 1U);
+      EXPECT_TRUE(na_block_empty(block));
+      na_block_retire(block);
+    }
     na_block *fresh = na_block_open(&pool, 1, 16, false, 1);
     ASSERT_TRUE(fresh != nullptr && fresh->data == base);
     unsigned char *pointer =
@@ -212,12 +345,17 @@ TEST_F(Block, Lifetime) {
       atomic_store(&proceed, true);
       EXPECT_EQ(pthread_join(thread, nullptr), 0);
     }
-    EXPECT_TRUE(pointer[0] == 42 && fresh->live == 1);
+    EXPECT_TRUE(pointer[0] == 42 && !na_block_empty(fresh));
     na_block_give(fresh, pointer);
     EXPECT_TRUE(na_block_close(fresh));
     atomic_store(&mode, NORMAL);
   }
   EXPECT_TRUE(na_pages_destroy(&pool));
+}
+
+TEST_F(Block, Lifetime) {
+  lifetime(true);
+  lifetime(false);
 }
 
 static void open_work(void *argument) {
@@ -239,7 +377,8 @@ TEST_F(Block, IndexRace) {
   ASSERT_NE(peer, nullptr);
   atomic_store(&proceed, true);
   EXPECT_EQ(pthread_join(thread, nullptr), 0);
-  ASSERT_TRUE(work.block != nullptr && work.block->root != peer->root);
+  ASSERT_TRUE(work.block != nullptr && na_root_find(&pool, work.block->data) !=
+                                           na_root_find(&pool, peer->data));
   void *a = static_cast<unsigned char *>(na_block_take(peer, 1, 1));
   void *b = static_cast<unsigned char *>(na_block_take(work.block, 1, 1));
   EXPECT_TRUE(na_block_find(&pool, a) == peer &&

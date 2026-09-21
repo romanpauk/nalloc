@@ -6,8 +6,8 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
-enum { BATCH = 8192, SMALL = 2048, BYTES = BATCH * SMALL };
-static void *pointers[BATCH];
+enum { BATCH = 8192, SMALL = 2048, BYTES = BATCH * SMALL, SPARSE = 65536 };
+static void *pointers[SPARSE];
 
 static void require(bool ok) {
   if (!ok) {
@@ -49,17 +49,7 @@ static void touch(void *pointer, size_t bytes, size_t page) {
   data[bytes - 1] = 73;
 }
 
-int main(void) {
-  if (allocation_provider() == NULL) {
-    return EXIT_FAILURE;
-  }
-  size_t page = (size_t)sysconf(_SC_PAGESIZE);
-  require(page != 0 && page <= 65536);
-  require(setvbuf(stdout, NULL, _IONBF, 0) == 0);
-  memset(pointers, 0, sizeof(pointers));
-  puts("stage,live_requested_bytes,minor_faults,major_faults_total,rss_kib,"
-       "peak_rss_kib,anon_huge_kib");
-  report("baseline", 0, faults());
+static void dense(size_t page) {
   for (int repeat = 0; repeat < 2; ++repeat) {
     long before = faults();
     for (size_t i = 0; i < BATCH; ++i) {
@@ -87,5 +77,75 @@ int main(void) {
     before = faults();
     free(large);
     report("large_freed", 0, before);
+  }
+}
+
+static void sparse(size_t page) {
+  enum { KEEP = 256, SOURCE = 80, TARGET = 256 };
+  void *survivors[SPARSE / KEEP] = {0};
+  for (unsigned repeat = 0; repeat < 2; ++repeat) {
+    long before = faults();
+    for (size_t i = 0; i < SPARSE; ++i) {
+      pointers[i] = malloc(SOURCE);
+      require(pointers[i] != NULL);
+    }
+    report("source_untouched", SPARSE * SOURCE, before);
+    before = faults();
+    for (size_t i = 0; i < SPARSE; ++i) {
+      touch(pointers[i], SOURCE, page);
+    }
+    report("source_touched", SPARSE * SOURCE, before);
+    before = faults();
+    for (size_t i = 0; i < SPARSE; ++i) {
+      if (i % KEEP == 0) {
+        survivors[i / KEEP] = pointers[i];
+      } else {
+        free(pointers[i]);
+      }
+    }
+    size_t live = SPARSE / KEEP * SOURCE;
+    report("survivors", live, before);
+    before = faults();
+    for (size_t i = 0; i < SPARSE; ++i) {
+      pointers[i] = malloc(TARGET);
+      require(pointers[i] != NULL);
+    }
+    report("target_untouched", live + SPARSE * TARGET, before);
+    before = faults();
+    for (size_t i = 0; i < SPARSE; ++i) {
+      touch(pointers[i], TARGET, page);
+    }
+    report("target_touched", live + SPARSE * TARGET, before);
+    before = faults();
+    for (size_t i = 0; i < SPARSE; ++i) {
+      free(pointers[i]);
+    }
+    report("target_freed", live, before);
+    before = faults();
+    for (size_t i = 0; i < SPARSE / KEEP; ++i) {
+      volatile unsigned char *data = survivors[i];
+      require(data[0] == 73 && data[SOURCE - 1] == 73);
+      free(survivors[i]);
+    }
+    report("source_freed", 0, before);
+  }
+}
+
+int main(int argc, char **argv) {
+  require(argc == 1 || (argc == 2 && strcmp(argv[1], "--sparse") == 0));
+  if (allocation_provider() == NULL) {
+    return EXIT_FAILURE;
+  }
+  size_t page = (size_t)sysconf(_SC_PAGESIZE);
+  require(page != 0 && page <= 65536);
+  require(setvbuf(stdout, NULL, _IONBF, 0) == 0);
+  memset(pointers, 0, (argc == 1 ? BATCH : SPARSE) * sizeof(pointers[0]));
+  puts("stage,live_requested_bytes,minor_faults,major_faults_total,rss_kib,"
+       "peak_rss_kib,anon_huge_kib");
+  report("baseline", 0, faults());
+  if (argc == 1) {
+    dense(page);
+  } else {
+    sparse(page);
   }
 }
