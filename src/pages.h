@@ -18,6 +18,7 @@ typedef struct na_root {
   uint32_t capacity;
   uint16_t slot_size;
   uint8_t page_shift;
+  uint8_t dedicated; /* Made for a run above 64 pages in a growing pool. */
   _Atomic uint64_t refs;
   _Atomic(struct na_block *) *route;
   unsigned char *slots;
@@ -49,6 +50,9 @@ typedef struct na_pool {
   _Atomic(struct na_index *) index;
   size_t page;
   bool huge;
+  /* 2-MiB quanta in a new root for runs of at most 64 pages; fewer, larger
+   * roots keep one cached routing range useful. Set before first use. */
+  uint32_t growth;
   /* Native-page budget; configure only with allocator quiescent. */
   size_t retain_limit;
   /* Free warm pages plus credits awaiting publication. */

@@ -19,14 +19,18 @@ static bool inline_fixed(const na_span *span) {
 
 void na_span_init(na_span *span, uint64_t *used) {
   span->hint = 0;
+  span->window = 0;
   if (summarized(span) && span->capacity != 0) {
-    span->hint = span->capacity <= 64
-                     ? mask(span->capacity)
-                     : UINT64_MAX >> (63U - (span->capacity - 1U) / 64U);
+    span->hint = span->capacity <= 64 ? mask(span->capacity) : UINT64_MAX;
     if (span->capacity > 64 && span->capacity % 64U != 0) {
       used[span->capacity / 64U] = ~mask(span->capacity % 64U);
     }
   }
+}
+
+static uint32_t take_bit(uint64_t *used, uint32_t word, uint64_t bits) {
+  used[word] = ~(bits & (bits - 1U));
+  return word * 64U + (uint32_t)__builtin_ctzll(bits);
 }
 
 bool na_empty(const na_span *span, const uint64_t *used) {
@@ -43,30 +47,32 @@ bool na_empty(const na_span *span, const uint64_t *used) {
   return tail == 0 || (used[words] & mask(tail)) == 0;
 }
 
-static void filled(na_span *span, uint32_t word, uint64_t bits) {
-  if (bits == UINT64_MAX) {
-    span->hint &= ~(UINT64_C(1) << word);
+/* The current word is exhausted: move to another word with a free slot. Only
+ * wide spans have others. */
+bool na_refill_fixed(na_span *span, uint64_t *used) {
+  uint32_t words = (span->capacity + 63U) / 64U;
+  for (uint32_t word = 0; span->capacity > 64 && word < words; ++word) {
+    if (used[word] != UINT64_MAX) {
+      span->window = word;
+      span->hint = ~used[word];
+      return true;
+    }
   }
+  return false;
 }
 
-static uint32_t take_bit(uint64_t *used, uint32_t word, uint64_t bits) {
-  used[word] = ~(bits & (bits - 1U));
-  return word * 64U + (uint32_t)__builtin_ctzll(bits);
-}
-
+/* Wide spans write through: used stays exact and hint caches its window. */
 uint32_t na_take_fixed(na_span *span, uint64_t *used) {
-  if (span->hint == 0) {
+  uint64_t bits = span->hint;
+  if (bits == 0) {
     return span->capacity;
   }
-  uint32_t word = (uint32_t)__builtin_ctzll(span->hint);
-  if (span->capacity <= 64) {
-    span->hint &= span->hint - 1U;
-    return word;
+  uint32_t window = span->window;
+  span->hint = bits & (bits - 1U);
+  if (span->capacity > 64) {
+    used[window] = ~span->hint;
   }
-  uint64_t bits = ~used[word];
-  uint32_t first = take_bit(used, word, bits);
-  filled(span, word, used[word]);
-  return first;
+  return window * 64U + (uint32_t)__builtin_ctzll(bits);
 }
 
 static uint32_t part(uint32_t first, uint32_t count) {
@@ -84,21 +90,21 @@ void na_give_fixed(na_span *span, uint64_t *used, uint32_t first) {
     mark_bit(&span->hint, first, true);
     return;
   }
-  mark_bit(&used[first / 64U], first, false);
-  span->hint |= UINT64_C(1) << (first / 64U);
+  uint32_t word = first / 64U;
+  mark_bit(&used[word], first, false);
+  if (span->hint == 0) {
+    span->window = word;
+    span->hint = ~used[word];
+  } else {
+    span->hint |=
+        (UINT64_C(1) << (first % 64U)) & -(uint64_t)(word == span->window);
+  }
 }
 
-static void mark(na_span *span, uint64_t *used, uint32_t first, uint32_t count,
+static void mark(uint64_t *used, uint32_t first, uint32_t count,
                  bool occupied) {
   if (count == 1) {
     mark_bit(&used[first / 64U], first, occupied);
-    if (summarized(span)) {
-      if (occupied) {
-        filled(span, first / 64U, used[first / 64U]);
-      } else {
-        span->hint |= UINT64_C(1) << (first / 64U);
-      }
-    }
     return;
   }
   while (count != 0) {
@@ -173,10 +179,13 @@ static uint32_t take_run(na_span *span, uint64_t *used, uint32_t count,
     return first;
   }
   if (summarized(span)) {
-    if (span->hint == 0) {
-      return span->capacity;
+    /* Aligned wide fixed slot: search all words, then reload the window. */
+    first = na_find(used, span->capacity, 1, alignment, 0, origin);
+    if (first < span->capacity) {
+      mark_bit(&used[first / 64U], first, true);
     }
-    first = (uint32_t)__builtin_ctzll(span->hint) * 64U;
+    span->hint = ~used[span->window];
+    return first;
   } else {
     uint64_t bits = free_bits(span, used);
     if (bits == 0) {
@@ -199,7 +208,7 @@ static uint32_t take_run(na_span *span, uint64_t *used, uint32_t count,
     first = na_find(used, span->capacity, count, alignment, first, origin);
   }
   if (first < span->capacity) {
-    mark(span, used, first, count, true);
+    mark(used, first, count, true);
     if (span->length != NULL) {
       span->length[first] = count;
     }
@@ -213,6 +222,9 @@ uint32_t na_take(na_span *span, uint64_t *used, uint32_t count,
     return take_run(span, used, count, alignment, origin);
   }
   if (summarized(span)) {
+    if (span->hint == 0 && !na_refill_fixed(span, used)) {
+      return span->capacity;
+    }
     return na_take_fixed(span, used);
   }
   uint64_t bits = free_bits(span, used);
@@ -235,8 +247,7 @@ void na_give(na_span *span, uint64_t *used, uint32_t first) {
     na_give_fixed(span, used, first);
     return;
   }
-  mark(span, used, first, span->length == NULL ? 1U : span->length[first],
-       false);
+  mark(used, first, span->length == NULL ? 1U : span->length[first], false);
   if (first / 64U < span->hint) {
     span->hint = first / 64U;
   }

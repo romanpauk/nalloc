@@ -1,6 +1,7 @@
 #include "support.h"
 #include <algorithm>
 #include <latch>
+#include <set>
 #include <vector>
 
 #include <errno.h>
@@ -305,14 +306,15 @@ TEST_F(Heap, DefaultAPIAcrossHeapSwitchAndDetach) {
   errno = ERANGE;
   na_heap_free(nullptr, first);
   EXPECT_EQ(errno, ERANGE);
-  EXPECT_TRUE(na_block_empty(first_block));
-  EXPECT_EQ(na_block_collect(first_block), 0U);
+  // The return waits in the owner's stack of recycled slots; the next
+  // allocation of the class takes it back.
+  EXPECT_EQ(na_heap_alloc(nullptr, 80), first);
+  na_heap_free(nullptr, first);
   void *last = na_heap_aligned_alloc(nullptr, 64, 16);
   ASSERT_NE(last, nullptr);
   EXPECT_EQ((uintptr_t)last % 64U, 0U);
   // The process record and its containing root are now cached together.
   na_heap_free(nullptr, second);
-  EXPECT_TRUE(na_block_empty(second_block));
   EXPECT_EQ(na_block_collect(second_block), 0U);
   na_block *last_block = na_block_find(&process->pool, last);
   ASSERT_NE(last_block, nullptr);
@@ -343,13 +345,24 @@ TEST_F(Heap, MappingFailureRecovery) {
 }
 
 TEST_F(Heap, EverySmallSizeAndVariableBoundaries) {
-  const uint32_t strides[] = {16,  32,  48,  64,   80,   96,   112,  128,
-                              160, 192, 224, 256,  320,  384,  448,  512,
-                              640, 768, 896, 1024, 1280, 1536, 1792, 2048};
+  std::vector<uint32_t> strides;
+  for (uint32_t key = 0; key < 56; ++key) {
+    strides.push_back(key < 8 ? (key + 1U) * 16U
+                              : (5U + key % 4U) << (key / 4U + 3U));
+  }
+  // Every size through 2 KiB, then both edges of each larger fixed class.
+  std::vector<size_t> requests;
+  for (size_t size = 0; size <= 2048; ++size) {
+    requests.push_back(size);
+  }
+  for (size_t key = 24; key < strides.size(); ++key) {
+    requests.push_back(strides[key - 1] + 1U);
+    requests.push_back(strides[key]);
+  }
   size_t key = 0;
   std::vector<void *> pointers;
-  for (size_t size = 0; size <= 2048; ++size) {
-    if (size > strides[key]) {
+  for (size_t size : requests) {
+    while (size > strides[key]) {
       ++key;
     }
     auto *pointer = static_cast<unsigned char *>(na_heap_alloc(&heap, size));
@@ -359,20 +372,21 @@ TEST_F(Heap, EverySmallSizeAndVariableBoundaries) {
     ASSERT_NE(block, nullptr);
     EXPECT_EQ(block->span.length, nullptr);
     EXPECT_EQ(block->stride, strides[key]);
+    EXPECT_EQ(na_heap_usable_size(&heap, pointer), strides[key]);
     memset(pointer, (int)(size % 251U), size == 0 ? 1 : size);
     pointers.push_back(pointer);
   }
   // Arbitrary return order crosses current and older spans in each class.
   for (size_t pass = 0; pass < 7; ++pass) {
-    for (size_t size = pass; size < pointers.size(); size += 7) {
-      auto *pointer = static_cast<unsigned char *>(pointers[size]);
+    for (size_t i = pass; i < pointers.size(); i += 7) {
+      auto *pointer = static_cast<unsigned char *>(pointers[i]);
+      size_t size = requests[i];
       EXPECT_EQ(pointer[0], size % 251U);
       EXPECT_EQ(pointer[size == 0 ? 0 : size - 1U], size % 251U);
       na_heap_free(&heap, pointer);
     }
   }
-  const size_t sizes[] = {2049,  2176,  2177,   4095,   4096,    4097,   65535,
-                          65536, 65537, 262144, 262145, 2097152, 2097153};
+  const size_t sizes[] = {524289, 1048576, 2097152, 2097153};
   pointers.clear();
   for (size_t size : sizes) {
     auto *pointer = static_cast<unsigned char *>(na_heap_alloc(&heap, size));
@@ -458,8 +472,17 @@ TEST_F(Heap, LocalReturnsAcrossOlderFixedAndVariableSpans) {
     }
     ASSERT_NE(first, na_block_find(&heap.pool, pointers.back()));
     EXPECT_NE(atomic_load(&first->owner), 0U);
+    na_root *root = na_root_find(&heap.pool, first->data);
+    size_t page = na_root_page(root, first->data);
     for (void *pointer : pointers) {
       na_heap_free(&heap, pointer);
+    }
+    if (size <= 524288) {
+      // Returns of recycled classes wait in the owner's stack, or go to the
+      // bitmap once it is full; collection makes all of them visible.
+      na_heap_collect(&heap);
+      EXPECT_EQ(atomic_load(&root->route[page]), nullptr);
+      continue;
     }
     // Local free updates occupancy immediately, even outside the current span.
     EXPECT_TRUE(na_block_empty(first));
@@ -849,9 +872,9 @@ TEST_F(Heap, RefillReusesMatchingEmptySpans) {
       2U); // A stable 1-MiB live batch must not grow backing indefinitely.
 }
 
-TEST_F(Heap, FixedHitsKeepPeriodicCollection) {
+TEST_F(Heap, HitsDoNoMaintenanceButSpanEventsDo) {
   void *anchor = na_heap_alloc(&heap, 16);
-  void *large = na_heap_alloc(&heap, 65537);
+  void *large = na_heap_alloc(&heap, 524289);
   ASSERT_NE(anchor, nullptr);
   ASSERT_NE(large, nullptr);
   na_root *root = na_root_find(&heap.pool, large);
@@ -860,19 +883,177 @@ TEST_F(Heap, FixedHitsKeepPeriodicCollection) {
   na_block *block = atomic_load(&root->route[page]);
   ASSERT_NE(block, nullptr);
   na_heap_free(&heap, large);
-  for (unsigned i = 0; i < 253; ++i) {
+  // Hits that never exhaust the current small span keep no count and look at no
+  // other span: the empty large span stays owned however many there are.
+  for (unsigned i = 0; i < 8192; ++i) {
     void *pointer = na_heap_alloc(&heap, 16);
     ASSERT_NE(pointer, nullptr);
     na_heap_free(&heap, pointer);
   }
-  // These hits never exhaust the current small span. Allocation 256 must
-  // still retire the empty large span through the independent lifetime list.
   EXPECT_EQ(atomic_load(&root->route[page]), block);
-  void *pointer = na_heap_alloc(&heap, 16);
-  ASSERT_NE(pointer, nullptr);
+  // Span events (here, opening and filling 2-KiB spans) advance the owner's
+  // clock and visit the lifetime list, which retires the idle span.
+  std::vector<void *> live;
+  while (atomic_load(&root->route[page]) != nullptr && live.size() < 8192) {
+    live.push_back(na_heap_alloc(&heap, 2048));
+    ASSERT_NE(live.back(), nullptr);
+  }
   EXPECT_EQ(atomic_load(&root->route[page]), nullptr);
-  na_heap_free(&heap, pointer);
+  EXPECT_LT(live.size(), 8192U);
+  for (void *pointer : live) {
+    na_heap_free(&heap, pointer);
+  }
   na_heap_free(&heap, anchor);
+}
+
+TEST_F(Heap, RecycledSlotsAreTakenBackAndDrainedByCollection) {
+  // A free of a recycled class waits in the owner's stack and the next
+  // allocation of that class returns the same slot, last in first out.
+  void *first = na_heap_alloc(&heap, 176);
+  void *second = na_heap_alloc(&heap, 176);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  na_block *block = na_block_find(&heap.pool, first);
+  na_heap_free(&heap, first);
+  na_heap_free(&heap, second);
+  EXPECT_FALSE(na_block_empty(block)); // Cached slots still count as allocated.
+  EXPECT_EQ(na_heap_alloc(&heap, 176), second);
+  EXPECT_EQ(na_heap_alloc(&heap, 176), first);
+  // A stack holds a bounded number; further returns reach the bitmap.
+  std::vector<void *> many;
+  for (unsigned i = 0; i < 200; ++i) {
+    many.push_back(na_heap_alloc(&heap, 176));
+    ASSERT_NE(many.back(), nullptr);
+  }
+  for (void *pointer : many) {
+    na_heap_free(&heap, pointer);
+  }
+  na_heap_free(&heap, second);
+  na_heap_free(&heap, first);
+  // Collection drains the stacks, so every span becomes empty and is retired.
+  na_root *root = na_root_find(&heap.pool, many.front());
+  na_heap_collect(&heap);
+  for (void *pointer : many) {
+    EXPECT_EQ(atomic_load(&root->route[na_root_page(root, pointer)]) == nullptr,
+              true);
+  }
+}
+
+TEST_F(Heap, ManyClassesShareTheLazySlotRegion) {
+  // A thread's stacks come from one small region, carved on the first return of
+  // each class. Returning slots in every fixed class exhausts it: later classes
+  // never recycle, and every class must still allocate, return and keep data.
+  std::vector<size_t> sizes;
+  for (size_t stride = 16; stride <= 128; stride += 16) {
+    sizes.push_back(stride);
+  }
+  for (size_t doubling = 128; doubling < 524288; doubling *= 2) {
+    for (size_t step = 5; step <= 8; ++step) {
+      sizes.push_back(step * doubling / 4);
+    }
+  }
+  for (unsigned round = 0; round < 3; ++round) {
+    for (size_t size : sizes) {
+      size_t count =
+          std::max<size_t>(2, std::min<size_t>(80, (4U << 20) / size));
+      std::vector<unsigned char *> pointers;
+      for (size_t i = 0; i < count; ++i) {
+        auto *pointer =
+            static_cast<unsigned char *>(na_heap_alloc(&heap, size));
+        ASSERT_NE(pointer, nullptr) << size;
+        pointer[0] = pointer[size - 1] = (unsigned char)(size + i);
+        pointers.push_back(pointer);
+      }
+      for (size_t i = 0; i < count; i += 2) {
+        ASSERT_EQ(pointers[i][0], (unsigned char)(size + i)) << size;
+        na_heap_free(&heap, pointers[i]);
+        pointers[i] = nullptr;
+      }
+      for (size_t i = 0; i < count; i += 2) {
+        pointers[i] = static_cast<unsigned char *>(na_heap_alloc(&heap, size));
+        ASSERT_NE(pointers[i], nullptr) << size;
+        pointers[i][0] = pointers[i][size - 1] = (unsigned char)(size + i);
+      }
+      for (size_t i = 0; i < count; ++i) {
+        ASSERT_EQ(pointers[i][0], (unsigned char)(size + i)) << size;
+        ASSERT_EQ(pointers[i][size - 1], (unsigned char)(size + i)) << size;
+        na_heap_free(&heap, pointers[i]);
+      }
+    }
+  }
+  na_heap_collect(&heap);
+}
+
+TEST_F(Heap, MixedRollingNeverRetiresASpanInUse) {
+  // Maintenance runs on span events. It must not retire the span a refill is
+  // about to allocate from: a 262,145-byte request opens an empty span that is
+  // otherwise "big" and idle, among mostly small recycled requests.
+  const size_t sizes[] = {176, 176, 176, 176, 262145};
+  struct item {
+    unsigned char *pointer;
+    size_t size;
+    unsigned char value;
+  } items[256]{};
+  uint32_t random = 17;
+  for (unsigned step = 0; step < 600000; ++step) {
+    random = random * 1664525U + 1013904223U;
+    item &slot = items[(random >> 16U) % 256U];
+    if (slot.pointer != nullptr) {
+      for (size_t offset = 0; offset < slot.size; offset += 4096) {
+        ASSERT_EQ(slot.pointer[offset], slot.value);
+      }
+      ASSERT_EQ(slot.pointer[slot.size - 1U], slot.value);
+      na_heap_free(&heap, slot.pointer);
+    }
+    slot.size = sizes[(random >> 24U) % 5U];
+    slot.pointer =
+        static_cast<unsigned char *>(na_heap_alloc(&heap, slot.size));
+    ASSERT_NE(slot.pointer, nullptr);
+    slot.value = (unsigned char)(step | 1U);
+    for (size_t offset = 0; offset < slot.size; offset += 4096) {
+      slot.pointer[offset] = slot.value;
+    }
+    slot.pointer[slot.size - 1U] = slot.value;
+  }
+  for (const item &slot : items) {
+    if (slot.pointer != nullptr) {
+      na_heap_free(&heap, slot.pointer);
+    }
+  }
+}
+
+TEST_F(Heap, IdleSpansSurviveAlternatingPhases) {
+  // Empty spans used within the last few ticks stay owned: a batch that returns
+  // to an earlier size reuses the same spans instead of reopening them. Only
+  // the last 2-KiB span is current; the others are idle.
+  std::set<void *> first;
+  std::vector<void *> pointers;
+  for (unsigned i = 0; i < 64; ++i) {
+    pointers.push_back(na_heap_alloc(&heap, 2048));
+    ASSERT_NE(pointers.back(), nullptr);
+    first.insert(pointers.back());
+  }
+  for (void *pointer : pointers) {
+    na_heap_free(&heap, pointer);
+  }
+  pointers.clear();
+  for (unsigned i = 0; i < 100; ++i) {
+    void *small = na_heap_alloc(&heap, 176);
+    ASSERT_NE(small, nullptr);
+    pointers.push_back(small);
+  }
+  for (void *pointer : pointers) {
+    na_heap_free(&heap, pointer);
+  }
+  pointers.clear();
+  for (unsigned i = 0; i < 64; ++i) {
+    pointers.push_back(na_heap_alloc(&heap, 2048));
+    ASSERT_NE(pointers.back(), nullptr);
+    EXPECT_EQ(first.count(pointers.back()), 1U);
+  }
+  for (void *pointer : pointers) {
+    na_heap_free(&heap, pointer);
+  }
 }
 
 TEST_F(Heap, ReusableSpansSurviveCollectionAndRetyping) {
@@ -1125,7 +1306,9 @@ TEST_F(Heap, AlignedGapsRemainAvailableToOrdinaryRequests) {
   // A one-page variable span shifts the next span independently of small
   // policy.
   void *prefix = na_heap_aligned_alloc(&heap, 2U * heap.pool.page, 1);
-  void *large = na_heap_alloc(&heap, 131073);
+  // Page-aligned requests take page-granular runs at any size; plain requests
+  // through 512 KiB use fixed classes.
+  void *large = na_heap_aligned_alloc(&heap, heap.pool.page, 131073);
   ASSERT_NE(prefix, nullptr);
   ASSERT_NE(large, nullptr);
   na_block *block = na_block_find(&heap.pool, large);
@@ -1135,7 +1318,7 @@ TEST_F(Heap, AlignedGapsRemainAvailableToOrdinaryRequests) {
   ASSERT_NE(aligned, nullptr);
   EXPECT_EQ(na_block_find(&heap.pool, aligned), block);
   EXPECT_EQ(aligned, block->data + heap.pool.page);
-  void *ordinary = na_heap_alloc(&heap, 65537);
+  void *ordinary = na_heap_aligned_alloc(&heap, heap.pool.page, 65537);
   ASSERT_NE(ordinary, nullptr);
   EXPECT_EQ(na_block_find(&heap.pool, ordinary), block);
   EXPECT_EQ(ordinary, block->data + 2U * heap.pool.page);

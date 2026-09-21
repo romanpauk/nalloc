@@ -64,26 +64,68 @@ Implemented initial geometry on 4-KiB native pages:
 
 | Requests | Span geometry | Rounding |
 |---|---|---|
-| 1..2,048 B | one native page, fixed class stride | 16-B minimum alignment; four classes per doubling above 128 B |
-| 2,049..65,536 B | 64-KiB span, 128-B units | less than 128 B |
-| above 65,536 B | variable native-page runs | less than one native page |
+| 1..524,288 B | fixed class stride; 1 page to 8 MiB per span (below) | 16-B minimum alignment; four classes per doubling above 128 B, under 25% |
+| above 524,288 B | variable native-page runs | less than one native page |
 
-Small classes are 16..128 in steps of 16, then 160/192/224/256 and the same
-four-per-doubling progression through 2,048: 24 classes. Small objects never
-cross a native-page boundary; a page can change class as soon as its objects
-are returned. Medium and large both use variable runs, at different strides.
-These are initial policies, not three allocation implementations. The two
-variable cutovers keep rounding below approximately 6.25% on this page profile.
-Tiny requests and fixed classes have different relative rounding costs.
+Fixed classes are 16..128 in steps of 16, then 160/192/224/256 and the same
+four-per-doubling progression through 524,288: 56 classes. A span holds sixteen
+slots, at least one page and, above 2,048 B, at least 128 KiB, but through
+32-KiB strides at most 64 pages, the longest run that can share a root. Strides
+through 256 B and those leaving one or two slots per page (1,536..2,048 B on
+4-KiB pages) keep one page. Strides above a page are allowed while the run ends within
+a page of its last slot. Objects in one-page spans never cross a native-page
+boundary; a span changes class only after all its objects are returned. Variable
+runs remain only for requests above 512 KiB and for alignment above 2,048 B. The [class-range study](measurements/2026-09-21-classes/README.md)
+replaced a 64-KiB medium span with 128-B units by these classes: the variable
+search costs about two branch mispredictions per operation, making 2..64-KiB
+allocation three to eight times slower than a fixed hit.
 
-Do not equate "free bytes" with "reassignable pages": a survivor pins its small
-page or medium span. A partly occupied medium span can reuse holes for other
-variable sizes but cannot yet donate those holes to a fixed-size span. Making
-medium spans smaller trades less pinning for more rounding or more spanning
-logic. The [fixed-span geometry study](measurements/2026-09-08-spans/README.md)
-measures the analogous cost for fixed spans: four-page spans reduce refills but
-pin more pages under scattered survivors and slow some rolling workloads. The
-implemented policy therefore remains one page per fixed span.
+Do not equate "free bytes" with "reassignable pages": a survivor pins its span.
+A partly occupied span cannot donate free slots to another class; larger spans
+pin more, but only touched pages are resident. The
+[fixed-span geometry study](measurements/2026-09-08-spans/README.md) measured
+two- and four-page spans for the small classes: fewer refills, but more pinning
+and slower rolling for some. Those classes keep one page; sixteen-slot spans
+apply where a page holds few slots and above 2 KiB, where no page geometry
+avoids a refill every few allocations.
+
+Empty spans are not returned as soon as they are found empty. Each span records
+the owner's epoch when it was last known in use, and only a span unused for 256
+span events (promotions and refills) is retired; a class keeps its current fixed
+span, variable runs of a whole root or more are retired at once, and collection
+or a request above 64 pages flushes them all. Alternating size phases therefore
+reuse their spans through the ready queues instead of reopening them; see the
+[phase study](measurements/2026-09-21-phases/README.md). An allocation that hits
+does no maintenance and keeps no count: the owner's clock advances on span events,
+and every eighth also visits one span and shrinks one class's stack of recycled
+slots (below). A thread that only hits therefore retires and drains nothing, which
+costs nothing because it opens no spans.
+
+## Recycled returns
+
+Every fixed class can keep a small stack of recently returned slots in its owner's
+thread record. A local free pushes the slot on the stack without touching the span's
+bitmap, and the next allocation of the class pops it, last in first out. A cached
+slot still counts as allocated to its span: a span holding one is not empty and is
+not retired. A full stack is left alone and the return goes to the bitmap as before,
+so a long run of returns pays one comparison. Depth is bounded in bytes: 64 slots
+through 2 KiB strides, 16 to 8 to 4 above, and one from 20 KiB, since steady
+allocate-and-return traffic needs only the last slot. Remote returns never use it.
+Space is lazy: a thread starts with no stacks, the first return of a class that
+reaches the bitmap carves the class's stack from a per-thread region of 1,024
+slots, and a class that finds the region full never recycles. A thread thus touches
+memory only for the classes it returns, and the record with its region is reused,
+not remapped, by the next thread to register. Collection, thread exit and opening a
+run above 64 pages drain the stacks into the bitmaps, and each eighth span event
+halves one class's stack so idle classes release theirs. The pointers occupy at most
+8 KiB per thread; the slots they hold pin at most about 4.8 MiB in the worst case,
+3.3 MiB of it the single slots of the classes above 20 KiB.
+
+This replaces refilling from spans with one free slot. Without it a rolling workload
+packs its live objects into spans with a few free slots in total; a third of
+allocations then refill through the ready queue and mispredict, or the allocator
+keeps spare spans (an earlier tick did so by accident, using two to three times
+jemalloc's memory). See the [recycling study](measurements/2026-09-21-recycle/README.md).
 
 ## Local and remote operations
 
@@ -96,14 +138,23 @@ means all valid bits are free; zero means exhausted. There is no duplicate state
 to synchronize with a summary. On a 4-KiB host this covers 21 of 24 small classes.
 The standalone range API permits a NULL occupancy-map argument for these spans.
 
-Fixed spans with 65..4,096 slots retain one hint bit per non-full bitmap word.
-Two bit scans select the first available word and its first free slot. Taking a
-word's last slot clears its summary bit; local free and remote collection set it
-again. Initialization marks unused tail bits occupied. The heap's one-page fixed
-spans fit these two representations on native pages through 64 KiB. The fixed
-hit selects between them by capacity, with no per-slot bounds or length check.
-The geometry branch adds work for the smallest multiword classes; its measured
-cost is included in the [single-word study](measurements/2026-09-08-word/README.md).
+Fixed spans with 65..4,096 slots keep the occupancy map exact and cache one
+word of it: hint holds that word's free bits and a window index names the word.
+Allocation clears the lowest hint bit exactly as in the single-word case and
+writes the new word back; it never inspects another word. Zero hint means the
+window is exhausted, and the refill path moves it to a word that still has free
+slots. A local free or remote collection clears the map bit and, when it lands
+in the window, sets the hint bit without a branch; a return to an exhausted
+window makes its word current. Initialization marks unused tail bits occupied.
+The heap's fixed spans fit these two representations on native pages through
+64 KiB. The fixed hit selects between them by capacity, with no per-slot bounds
+or length check. Wide spans do not allocate the lowest free slot overall.
+
+The earlier design kept one bit per non-full word instead. Its "word became
+full" branch resolved only after a load chain from the summary to the bitmap, so
+each of its mispredictions cost a whole dependency chain: 16/32/48-byte rolling
+traffic ran 1.2–1.6 times slower than 64-byte traffic. See the
+[wide-span study](measurements/2026-09-21-wide/README.md).
 
 All other spans use the external occupancy map immediately after the 128-byte
 block descriptor. The range operation receives that map explicitly; it stores
@@ -197,7 +248,13 @@ maintenance. Quiescent heap destruction also drains abandoned spans.
 The Linux provider in [pages.c](src/pages.c) uses nominal 2-MiB roots; larger
 mappings use the same root descriptor. The quantum is at least 64 native pages
 (4 MiB on a 64-KiB page host), and mapping bases are aligned to that quantum or
-the requested alignment, whichever is larger. A root has an atomic page-occupancy map
+the requested alignment, whichever is larger. A pool's `growth` sets how many
+quanta a new root spans for runs of at most 64 pages (the heap uses eight, 16
+MiB); longer runs claim a root exclusively and get exactly their rounded size.
+Fewer, larger roots let the heap's one cached routing range cover a typical
+working set. A root made for a longer run is dedicated: claims of at most 64
+pages skip it, so its spare pages do not spread a thread's small spans over
+several roots. A root has an atomic page-occupancy map
 and one atomic control word holding a reference count or an exclusive flag.
 Reference counts include established spans, large allocations, and in-flight
 claims. There is no thread-owned root or separate small/large page pool.
@@ -395,9 +452,9 @@ realloc is portable across C editions. See [Linux malloc semantics](https://man7
 `na_heap_aligned_alloc` accepts any size and a nonzero power-of-two byte
 alignment, returning EINVAL for invalid alignment, consistent with the
 [Linux aligned-allocation interface](https://man7.org/linux/man-pages/man3/aligned_alloc.3.html).
-Small requests aligned through 2,048 bytes round to an existing fixed class
-whose stride is a multiple of alignment. Larger alignment within a native page
-uses medium variable spans; alignment beyond a page uses page-stride spans.
+Requests up to 64 KiB aligned through 2,048 bytes round to an existing fixed
+class whose stride is a multiple of alignment. Larger alignment uses page-stride
+spans.
 The common range search adjusts for each span's address, so an aligned request
 can reuse existing gaps without a payload header or an overallocated object.
 New spans pass page alignment directly to the existing provider. Alignment
@@ -409,7 +466,8 @@ the process record, and the last root's immutable base, byte length, route-table
 pointer and page shift. The process pointer is installed
 before TSD registration can reenter and cleared before the record is released,
 including registration failure. Switching explicit heaps preserves it. Active
-state is separate guarded metadata. Each 448-byte record holds an explicit
+state is separate guarded metadata. Each 9.4-KiB record (a third of it the lazy region of recycled slots, of which a
+thread touches only what it uses) holds an explicit
 owner, 26 current-span pointers, 24 reusable-span queue heads, a rotating lifetime
 cursor, its parent, and a maintenance counter. One guarded group holds 63 records
 and a stable atomic occupancy word; on a 4-KiB host its body reserves 28 KiB.
@@ -527,11 +585,10 @@ remote dispatch during abandonment. Live allocations protect lookup and the
 identity read; a remote release post remains the final descriptor access. Remote
 threads never inspect another owner's private queue or record.
 
-Medium spans remain 64 KiB on larger native-page geometries. Their variable
-stride is 256 B on 8/16-KiB pages and 512 B on 32/64-KiB pages, so bitmap/length
-metadata fits the existing combined page slices. Tests simulate these layouts;
-only the actual 4-KiB host has been measured. Large spans use native-page units
-and exactly the page count requested on opening; compatible holes can be reused.
+Fixed spans of every class use whole pages on larger native-page geometries.
+Tests simulate these layouts; only the actual 4-KiB host has been measured.
+Large spans use native-page units and exactly the page count requested on
+opening; compatible holes can be reused.
 
 
 ## Retention and huge pages

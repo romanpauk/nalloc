@@ -34,6 +34,7 @@ bool na_pages_init(na_pool *pool, bool huge) {
   }
   pool->page = page;
   pool->huge = huge;
+  pool->growth = 1;
   pool->retain_limit = SIZE_MAX / pool->page;
   atomic_init(&pool->retained, 0);
   atomic_init(&pool->abandoned, 0);
@@ -151,6 +152,9 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
   na_root *head = atomic_load_explicit(&pool->roots, memory_order_acquire);
   for (unsigned pass = 0; pass < 2; ++pass) {
     for (na_root *root = head; root != NULL; root = root->next) {
+      if (root->dedicated && count <= 64) {
+        continue; /* Keep small spans in few roots for the routing cache. */
+      }
       uint32_t first = claim(root, count, alignment, pass == 0);
       if (first != root->capacity) {
         return (na_pages){root, first, count};
@@ -161,7 +165,8 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
   if (quantum < 64U * pool->page) {
     quantum = 64U * pool->page;
   }
-  size_t bytes = na_round((size_t)count * pool->page, quantum);
+  size_t bytes = na_round((size_t)count * pool->page,
+                          count <= 64 ? pool->growth * quantum : quantum);
   if (bytes / pool->page > UINT32_MAX - 63U) {
     errno = EINVAL;
     return (na_pages){0};
@@ -188,6 +193,7 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
   root->page = pool->page;
   root->slot_size = geometry.slot_size;
   root->page_shift = (uint8_t)__builtin_ctzll(pool->page);
+  root->dedicated = pool->growth > 1 && count > 64;
   root->pool = pool;
   root->capacity = (uint32_t)(bytes / pool->page);
   atomic_init(&root->refs, 0);
@@ -200,9 +206,8 @@ na_pages na_pages_take(na_pool *pool, uint32_t count, uint32_t alignment) {
       (_Atomic(struct na_block *) *)(na_links(root) + na_links_count(root));
   root->slots = (unsigned char *)na_round(
       (uintptr_t)(root->route + root->capacity), pool->page);
-  for (uint32_t page = 0; page < root->capacity; ++page) {
-    atomic_init(&root->route[page], NULL);
-  }
+  /* Routes start null: the mapping is fresh anonymous memory, and leaving it
+   * untouched keeps a large root's table out of RSS until spans use it. */
   if (!na_index_add(pool, root)) {
     int error = errno;
     na_vm_unmap(root->data, bytes, pool->page);

@@ -4,15 +4,53 @@
 #include "vm.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <string.h>
+
+/* Keys 0..CLASSES-1 are fixed strides: multiples of 16 through 128, then four
+ * per power of two up to 512 KiB. LARGE is page-granular runs; NONE selects no
+ * class in maintenance scans. */
+enum { CLASSES = 56, LARGE = CLASSES, NONE = CLASSES + 1, FLUSH = NONE + 1 };
+
+/* Span events (promotions and refills) an empty span is kept after it was last
+ * known in use before its pages return to the pool, so alternating size phases
+ * reuse their spans. Plain hits keep no count. */
+enum { IDLE_EPOCHS = 256 };
+
+/* Every fixed class recycles recent returns: a free pushes the slot on a
+ * per-class stack of its owner without touching the span's bitmap, and the next
+ * allocation of the class pops it. A cached slot still counts as allocated to
+ * its span. A full stack is left alone and the return goes to the bitmap, so
+ * longer runs of returns pay only a compare. Depth is bounded in bytes: 64
+ * slots through 2 KiB strides, fewer above, and one from 20 KiB, which is all
+ * steady allocate-and-return traffic needs.
+ *
+ * Space is lazy. A thread starts with no stacks; the first return of a class
+ * that reaches the bitmap carves that class's stack from the thread's small
+ * slot region, and a class that finds the region full simply never recycles. A
+ * thread touches memory only for the classes it returns, and its record, region
+ * included, is reused by the next thread to register. Each eighth span event
+ * halves one class's stack, so an idle class releases its slots; collection and
+ * thread exit drain them all. Depth, room and base sit beside the counters
+ * every allocation reads. */
+enum { CACHED = CLASSES, SLOTS = 1024 };
+static const uint8_t stack_limit[CACHED] = {
+    64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
+    64, 64, 64, 64, 64, 16, 16, 16, 16, 8,  8,  8,  8,  4,  4,  4,  4,  1,  1,
+    1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1};
 
 typedef struct na_local {
   _Alignas(64) na_owner owner;
-  na_block *hot[26];
-  na_block *ready[24];
+  uint32_t epoch;
+  uint32_t used_slots; /* Next unassigned slot of the region; starts at one. */
+  uint8_t depth[64];
+  uint8_t room[64];  /* Stack capacity of each class; zero until first used. */
+  uint16_t base[64]; /* First slot of each class; zero until tried. */
+  na_block *hot[NONE];
+  na_block *ready[LARGE + 1];
   struct na_threads *parent;
   na_block **scan;
-  uint32_t remaining;
+  void *slots[SLOTS];
 } na_local;
 
 typedef struct na_threads {
@@ -21,7 +59,7 @@ typedef struct na_threads {
   na_local cells[63];
 } na_threads;
 
-_Static_assert(sizeof(na_local) == 448, "bounded active thread metadata");
+_Static_assert(sizeof(na_local) == 9408, "bounded active thread metadata");
 static _Thread_local struct {
   na_heap *heap;
   na_local *local;
@@ -33,8 +71,12 @@ static _Thread_local struct {
   uint8_t shift;
 } cache;
 
+static void drain(na_local *local);
+static void drain_class(na_local *local, uint32_t key, uint32_t keep);
+
 static void leave(void *value) {
   na_local *local = value;
+  drain(local);
   na_threads *parent = local->parent;
   uint64_t bit = UINT64_C(1) << (local - parent->cells);
   if (cache.local == local) {
@@ -54,6 +96,7 @@ bool na_heap_init(na_heap *heap, bool huge) {
   if (!na_pages_init(&heap->pool, huge)) {
     return false;
   }
+  heap->pool.growth = 8;
   int error = pthread_key_create(&heap->key, leave);
   if (error != 0) {
     errno = error;
@@ -132,8 +175,13 @@ static __attribute__((noinline, cold)) na_local *enter(na_heap *heap) {
     bit = 0;
   }
   na_local *local = &group->cells[bit];
-  *local = (na_local){
-      .owner = {.pool = &heap->pool}, .parent = group, .remaining = 255};
+  /* Reset the header only: a stacked slot is read below its depth and never
+   * otherwise, and a compound literal here would touch the whole record and as
+   * much stack. */
+  memset(local, 0, offsetof(na_local, slots));
+  local->owner.pool = &heap->pool;
+  local->parent = group;
+  local->used_slots = 1;
   /* glibc may calloc while growing TSD. Reentry uses this initialized record.
    */
   cache.heap = heap;
@@ -158,18 +206,17 @@ static uint32_t small_class(uint32_t size) {
   return 4U * shift + ((size - 1U) >> shift) - 16U;
 }
 
-static uint32_t block_class(const na_block *block, size_t page) {
-  return block->span.length == NULL ? small_class(block->stride)
-         : block->stride == page    ? 25U
-                                    : 24U;
+static uint32_t block_class(const na_block *block) {
+  return block->span.length == NULL ? small_class(block->stride) : LARGE;
 }
 
 static na_block *owned(na_local *local, na_block *block) {
   if (block != NULL) {
-    block->key = (uint8_t)block_class(block, local->owner.pool->page);
+    block->key = (uint8_t)block_class(block);
     block->local = local;
     block->ready_next = NULL;
     block->ready_prev = NULL;
+    block->used = local->epoch;
     atomic_store_explicit(&block->owner, (uintptr_t)&cache,
                           memory_order_relaxed);
   }
@@ -198,12 +245,12 @@ static void unready(na_block *block) {
 static __attribute__((noinline)) void ready(na_block *block) {
   na_local *local = block->local;
   uint32_t key = block->key;
-  if (key < 24 && block->span.hint != 0 && block != local->hot[key] &&
-      block->ready_prev == NULL) {
+  if ((key == LARGE || (key < CLASSES && block->span.hint != 0)) &&
+      block != local->hot[key] && block->ready_prev == NULL) {
     na_block **head = &local->ready[key];
     na_block *current = local->hot[key];
     /* Select exactly the span the next fixed refill would choose. */
-    if (block->span.capacity <= 2 && current != NULL &&
+    if (key < CLASSES && block->span.capacity <= 2 && current != NULL &&
         current->span.hint == 0) {
       local->hot[key] = block;
       return;
@@ -217,7 +264,7 @@ static __attribute__((noinline)) void ready(na_block *block) {
       block->ready_prev = (*head)->ready_prev;
       block->ready_prev->ready_next = block;
       (*head)->ready_prev = block;
-      if (block->span.capacity <= 2) {
+      if (key < CLASSES && block->span.capacity <= 2) {
         *head = block;
       }
     }
@@ -233,25 +280,73 @@ inspect(na_local *local, uint32_t key, uint32_t count, uint32_t alignment) {
   uint32_t kind = block->key;
   uint32_t returned = na_block_collect(block);
   void *pointer =
-      kind == key && key < 26 ? na_block_take(block, count, alignment) : NULL;
+      kind == key && key < NONE ? na_block_take(block, count, alignment) : NULL;
   if (pointer != NULL) {
     unready(block);
     local->hot[key] = block;
   }
   if (pointer == NULL && na_block_empty(block)) {
-    if (kind < 26 && local->hot[kind] == block) {
-      local->hot[kind] = NULL;
+    /* A class keeps its current fixed span, which its hits never refresh. A
+     * variable run of a whole root or more is not kept: its pages would be idle
+     * until it ages, and it keeps other claims out of a root of its own. */
+    bool hot = kind < NONE && local->hot[kind] == block;
+    bool big = kind >= CLASSES && (size_t)block->span.capacity * block->stride >
+                                      512U * local->owner.pool->page;
+    if (key == FLUSH || big ||
+        (!(hot && kind < CLASSES) &&
+         local->epoch - block->used >= IDLE_EPOCHS)) {
+      if (hot) {
+        local->hot[kind] = NULL;
+      }
+      *local->scan = next;
+      unready(block);
+      na_block_retire(block);
+      return NULL;
     }
-    *local->scan = next;
-    unready(block);
-    na_block_retire(block);
-    return NULL;
+  } else {
+    block->used = local->epoch;
   }
   if (pointer == NULL && returned != 0) {
     ready(block);
   }
   local->scan = &block->next;
   return pointer;
+}
+
+/* Return every empty span now, ignoring idle age. */
+static void flush(na_local *local) {
+  drain(local);
+  local->scan = &local->owner.blocks;
+  while (*local->scan != NULL) {
+    (void)inspect(local, FLUSH, 0, 1);
+  }
+}
+
+/* Take from a queued empty large span that fits. */
+static void *ready_large(na_local *local, uint32_t count, uint32_t alignment) {
+  void *pointer = NULL;
+  while (pointer == NULL && local->ready[LARGE] != NULL) {
+    na_block *block = local->ready[LARGE];
+    unlink_ready(&local->ready[LARGE], block);
+    pointer = na_block_take(block, count, alignment);
+    if (pointer != NULL) {
+      local->hot[LARGE] = block;
+      block->used = local->epoch;
+    }
+  }
+  return pointer;
+}
+
+/* Opening a span means pages are wanted: look at a few more spans first. */
+static void sweep(na_local *local) {
+  for (uint32_t step = 0; step < 4; ++step) {
+    if (*local->scan == NULL) {
+      local->scan = &local->owner.blocks;
+    }
+    if (*local->scan != NULL) {
+      (void)inspect(local, NONE, 0, 1);
+    }
+  }
 }
 
 static __attribute__((noinline)) void *refill(na_local *local, uint32_t key,
@@ -261,6 +356,10 @@ static __attribute__((noinline)) void *refill(na_local *local, uint32_t key,
   na_block *block = local->hot[key];
   void *pointer = NULL;
   uint32_t budget = pages;
+  if (key == LARGE &&
+      (pointer = ready_large(local, count, alignment)) != NULL) {
+    return pointer;
+  }
   if (block == NULL) {
     local->scan = &local->owner.blocks;
     budget = UINT32_MAX;
@@ -283,26 +382,59 @@ static __attribute__((noinline)) void *refill(na_local *local, uint32_t key,
       ready(block);
     }
   }
+  if (pointer == NULL && pages > 64) {
+    flush(local); /* Runs above 64 pages need a root none of our spans hold. */
+  }
   if (pointer == NULL) {
-    size_t align = (size_t)alignment * stride / local->owner.pool->page;
-    block = owned(local, na_owner_open(&local->owner, pages, stride, key >= 24,
-                                       align == 0 ? 1 : (uint32_t)align));
+    sweep(local);
+    /* Large strides are native pages, so their alignment units are pages. */
+    block =
+        owned(local, na_owner_open(&local->owner, pages, stride, key == LARGE,
+                                   key == LARGE ? alignment : 1));
     pointer = block == NULL ? NULL : na_block_take(block, count, alignment);
   }
   if (pointer != NULL && block != NULL) {
     unready(block);
     local->hot[key] = block;
+    block->used = local->epoch;
   }
   return pointer;
 }
 
 static uint32_t class_stride(uint32_t key, size_t page) {
-  return key < 8     ? (key + 1U) * 16U
-         : key < 24  ? (5U + key % 4U) << (key / 4U + 3U)
-         : key == 24 ? (page == 4096    ? 128U
-                        : page <= 16384 ? 256U
-                                        : 512U)
-                     : (uint32_t)page;
+  return key < 8         ? (key + 1U) * 16U
+         : key < CLASSES ? (5U + key % 4U) << (key / 4U + 3U)
+                         : (uint32_t)page;
+}
+
+/* Sixteen slots, at least one page and, above 2 KiB, at least 128 KiB. Strides
+ * through 256 bytes, and those leaving one or two slots per page, keep one
+ * page. Through 32 KiB strides a span stays within 64 pages, the longest run
+ * that can share a root. The run ends within a page of the last slot, as
+ * opening requires. */
+static uint32_t span_pages(uint32_t stride, size_t page) {
+  size_t bytes = stride <= 256 || page / stride - 1U < 2U ? page : stride * 16U;
+  bytes = bytes < 131072 && stride > 2048 ? 131072 : bytes;
+  bytes = bytes < page ? page : bytes;
+  bytes = stride <= 32768 && bytes > 64U * page ? 64U * page : bytes;
+  return (uint32_t)((bytes / stride * stride - 1U) / page + 1U);
+}
+
+/* Each span event advances the owner's clock; every eighth also looks at one
+ * span for retirement or collection and halves one class's stack of recycled
+ * slots. Hits never come here. */
+static __attribute__((noinline)) void maintain(na_local *local) {
+  if (local->scan == NULL || *local->scan == NULL) {
+    local->scan = &local->owner.blocks;
+  }
+  if ((++local->epoch & 7U) != 0) {
+    return;
+  }
+  uint32_t idle = (local->epoch >> 3U) % CACHED;
+  drain_class(local, idle, local->depth[idle] / 2U);
+  if (*local->scan != NULL) {
+    (void)inspect(local, NONE, 0, 1);
+  }
 }
 
 /* Continue with known geometry and context; collection and selection stay
@@ -311,15 +443,7 @@ static __attribute__((noinline)) void *supply(na_local *local, uint32_t key,
                                               uint32_t pages, uint32_t stride,
                                               uint32_t count, uint32_t units,
                                               bool exhausted) {
-  if (local->scan == NULL || *local->scan == NULL) {
-    local->scan = &local->owner.blocks;
-  }
-  if (local->remaining-- == 0) {
-    local->remaining = 255;
-    if (*local->scan != NULL) {
-      (void)inspect(local, 26, 0, 1);
-    }
-  }
+  maintain(local);
   na_block *block = local->hot[key];
   void *pointer =
       block == NULL || exhausted ? NULL : na_block_take(block, count, units);
@@ -337,15 +461,24 @@ static __attribute__((noinline)) void *supply(na_local *local, uint32_t key,
 
 static __attribute__((noinline)) void *
 fixed_refill(na_local *local, uint32_t key, na_block *exhausted) {
-  na_block **head = &local->ready[key];
-  na_block *block = *head;
-  if (block != NULL) {
-    unlink_ready(head, block);
-    local->hot[key] = block;
-    --local->remaining;
-    return na_block_take_fixed(block);
+  if (na_block_refill_fixed(exhausted)) {
+    return na_block_take_fixed(exhausted);
   }
-  return supply(local, key, 1, exhausted->stride, 1, 1, true);
+  na_block **head = &local->ready[key];
+  if (*head != NULL) {
+    /* Maintenance may retire spans, so it runs before one is chosen. */
+    maintain(local);
+    na_block *block = *head;
+    if (block != NULL) {
+      unlink_ready(head, block);
+      local->hot[key] = block;
+      block->used = local->epoch;
+      return na_block_take_fixed(block);
+    }
+  }
+  return supply(local, key,
+                span_pages(exhausted->stride, local->owner.pool->page),
+                exhausted->stride, 1, 1, true);
 }
 
 static void *allocate(na_heap *heap, size_t size, uint32_t key,
@@ -357,17 +490,16 @@ static void *allocate(na_heap *heap, size_t size, uint32_t key,
     return NULL;
   }
   size_t page = heap->pool.page;
-  size_t pages = key < 24    ? 1
-                 : key == 24 ? 65536U / page
+  size_t pages = key < LARGE ? span_pages(class_stride(key, page), page)
                              : (size - 1U) / page + 1U;
   if (pages > UINT32_MAX - 63U) {
     errno = ENOMEM;
     return NULL;
   }
   uint32_t stride = class_stride(key, page);
-  uint32_t count = key < 24 ? 1 : (uint32_t)((size - 1U) / stride + 1U);
+  uint32_t count = key < LARGE ? 1 : (uint32_t)((size - 1U) / stride + 1U);
   uint32_t units =
-      key < 24 || alignment <= stride ? 1 : (uint32_t)(alignment / stride);
+      key < LARGE || alignment <= stride ? 1 : (uint32_t)(alignment / stride);
   na_local *local = current(heap);
   if (local == NULL && (local = enter(heap)) == NULL) {
     errno = ENOMEM;
@@ -378,42 +510,23 @@ static void *allocate(na_heap *heap, size_t size, uint32_t key,
   return supply(local, key, (uint32_t)pages, stride, count, units, false);
 }
 
-/* Empty TLS or a maintenance boundary goes through the shared slow path. */
+/* Empty TLS goes through the shared slow path. */
 static na_local *active(na_heap *heap) {
-  na_local *local = heap == NULL         ? cache.process
-                    : cache.heap == heap ? cache.local
-                                         : NULL;
-  return local != NULL && local->remaining != 0 ? local : NULL;
-}
-
-/* Variable search may need a frame; keep it out of the fixed hit. */
-static __attribute__((noinline)) void *variable(na_heap *heap, size_t size,
-                                                uint32_t key) {
-  na_local *local = active(heap);
-  na_block *block = local == NULL ? NULL : local->hot[key];
-  if (block != NULL) {
-    size_t count = ((size - 1U) >> block->shift) + 1U;
-    void *pointer = count > block->span.capacity
-                        ? NULL
-                        : na_block_take(block, (uint32_t)count, 1);
-    if (pointer != NULL) {
-      --local->remaining;
-      return pointer;
-    }
-  }
-  return allocate(heap, size, key, 1);
+  return heap == NULL ? cache.process : cache.heap == heap ? cache.local : NULL;
 }
 
 static __attribute__((always_inline)) inline void *
 fixed(na_heap *heap, size_t size, uint32_t key) {
   na_local *local = active(heap);
   if (local != NULL) {
+    if (local->depth[key] != 0) {
+      return local->slots[local->base[key] + --local->depth[key]];
+    }
     na_block *block = local->hot[key];
     /* One native page and strides >= 16 fit the 4096-slot summary. */
     if (block != NULL) {
       void *pointer = na_block_take_fixed(block);
       if (pointer != NULL) {
-        --local->remaining;
         return pointer;
       }
       return fixed_refill(local, key, block);
@@ -425,10 +538,10 @@ fixed(na_heap *heap, size_t size, uint32_t key) {
 /* Keep logarithmic classification out of tiny hits; both inline the same
  * fixed operation and tail-call shared refill and initialization. */
 static __attribute__((noinline)) void *larger(na_heap *heap, size_t size) {
-  if (size <= 2048) {
-    return fixed(heap, size, small_class((uint32_t)size));
+  if (size > 524288) {
+    return allocate(heap, size, LARGE, 1);
   }
-  return size <= 65536 ? variable(heap, size, 24) : allocate(heap, size, 25, 1);
+  return fixed(heap, size, small_class((uint32_t)size));
 }
 
 void *na_heap_alloc(na_heap *heap, size_t size) {
@@ -449,7 +562,7 @@ void *na_heap_aligned_alloc(na_heap *heap, size_t alignment, size_t size) {
   }
   size = size == 0 ? 1 : size;
   /* Preserve the process selector until the allocation slow path needs it. */
-  if (size <= 2048 && alignment <= 2048) {
+  if (size <= 65536 && alignment <= 2048) {
     return na_heap_alloc(heap, na_round(size, alignment));
   }
   if (heap == NULL) {
@@ -462,9 +575,7 @@ void *na_heap_aligned_alloc(na_heap *heap, size_t alignment, size_t size) {
     errno = ENOMEM;
     return NULL;
   }
-  return allocate(heap, size,
-                  size > 65536 || alignment > heap->pool.page ? 25U : 24U,
-                  alignment);
+  return allocate(heap, size, LARGE, alignment);
 }
 
 void *na_heap_calloc(na_heap *heap, size_t count, size_t size) {
@@ -538,22 +649,78 @@ void *na_heap_realloc(na_heap *heap, void *pointer, size_t size) {
   return replacement;
 }
 
-static __attribute__((noinline)) void
-release_block(na_block *block, void *pointer, uintptr_t owner) {
+/* Return a slot to its span's bitmap; the caller owns the span. */
+static void give_local(na_block *block, void *pointer) {
   uint32_t first =
       na_block_index((size_t)((unsigned char *)pointer - block->data), block);
-  if (atomic_load_explicit(&block->owner, memory_order_relaxed) == owner) {
-    if (block->key < 24) {
-      bool full = block->span.hint == 0;
-      na_give_fixed(&block->span, (uint64_t *)(block + 1), first);
-      if (full) {
-        ready(block);
-      }
-    } else {
-      na_give(&block->span, (uint64_t *)(block + 1), first);
+  if (block->key < LARGE) {
+    bool full = block->span.hint == 0;
+    na_give_fixed(&block->span, (uint64_t *)(block + 1), first);
+    if (full) {
+      ready(block);
     }
   } else {
-    na_post(&block->span, first);
+    na_give(&block->span, (uint64_t *)(block + 1), first);
+    ready(block);
+  }
+}
+
+static na_block *block_of(na_local *local, const void *pointer) {
+  uintptr_t offset = (uintptr_t)pointer - cache.base;
+  return offset < cache.bytes ? cached_block(offset)
+                              : na_block_find(local->owner.pool, pointer);
+}
+
+static __attribute__((noinline)) void drain_class(na_local *local, uint32_t key,
+                                                  uint32_t keep) {
+  while (local->depth[key] > keep) {
+    void *pointer = local->slots[local->base[key] + --local->depth[key]];
+    give_local(block_of(local, pointer), pointer);
+  }
+}
+
+static void drain(na_local *local) {
+  uint64_t words[8];
+  memcpy(words, local->depth, sizeof words);
+  if ((words[0] | words[1] | words[2] | words[3] | words[4] | words[5] |
+       words[6] | words[7]) == 0) {
+    return; /* Nothing is cached: the usual case when a big span opens. */
+  }
+#pragma nounroll
+  for (uint32_t key = 0; key < CACHED; ++key) {
+    drain_class(local, key, 0);
+  }
+}
+
+/* Give a class its stack out of the thread's slot region, once. */
+static __attribute__((noinline)) void activate(na_local *local, uint32_t key) {
+  uint32_t want = stack_limit[key];
+  if (local->used_slots + want <= SLOTS) {
+    local->base[key] = (uint16_t)local->used_slots;
+    local->used_slots += want;
+    local->room[key] = (uint8_t)want;
+  } else {
+    local->base[key] = UINT16_MAX;
+  }
+}
+
+static __attribute__((noinline)) void
+release_block(na_block *block, void *pointer, uintptr_t owner) {
+  if (atomic_load_explicit(&block->owner, memory_order_relaxed) != owner) {
+    na_post(&block->span,
+            na_block_index((size_t)((unsigned char *)pointer - block->data),
+                           block));
+  } else {
+    na_local *local = block->local;
+    uint32_t key = block->key;
+    if (local->depth[key] < local->room[key]) {
+      local->slots[local->base[key] + local->depth[key]++] = pointer;
+    } else {
+      if (local->base[key] == 0 && key < CACHED) {
+        activate(local, key);
+      }
+      give_local(block, pointer);
+    }
   }
 }
 
@@ -588,10 +755,7 @@ void na_heap_collect(na_heap *heap) {
   if (local == NULL) {
     na_owner_exit(owner);
   } else {
-    local->scan = &owner->blocks;
-    while (*local->scan != NULL) {
-      (void)inspect(local, 26, 0, 1);
-    }
+    flush(local);
   }
 }
 

@@ -21,7 +21,10 @@ na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
   bool packed = words * sizeof(uint64_t) + length_bytes <= map_bytes;
   size_t needed =
       sizeof(na_block) + 2U * map_bytes + (packed ? 0 : length_bytes);
-  if (stride < 16 || stride > pool->page ||
+  /* The tail must be under a page so that capacity and stride recover the run
+   * length on retirement. */
+  if (stride < 16 ||
+      (size_t)pages * pool->page - capacity * stride >= pool->page ||
       (stride >> __builtin_ctz(stride)) > 7U ||
       (variable && (stride & (stride - 1U)) != 0) || capacity == 0 ||
       capacity > UINT32_MAX ||
@@ -50,7 +53,7 @@ na_block *na_block_open(na_pool *pool, uint32_t pages, uint32_t stride,
   }
   static const uint32_t inverse[] = {1U, 0xAAAAAAABU, 0xCCCCCCCDU, 0xB6DB6DB7U};
   uint8_t shift = (uint8_t)__builtin_ctz(stride);
-  *block = (na_block){.span = {returned, length, (uint32_t)capacity, 0},
+  *block = (na_block){.span = {returned, length, (uint32_t)capacity, 0, 0},
                       .data = na_pages_data(run),
                       .stride = stride,
                       .inverse = inverse[(stride >> shift) / 2U],
@@ -77,6 +80,10 @@ void *na_block_take(na_block *block, uint32_t count, uint32_t alignment) {
     return NULL;
   }
   return block->data + (size_t)first * block->stride;
+}
+
+bool na_block_refill_fixed(na_block *block) {
+  return na_refill_fixed(&block->span, (uint64_t *)(block + 1));
 }
 
 void *na_block_take_fixed(na_block *block) {
@@ -139,7 +146,7 @@ bool na_block_close(na_block *block) {
 
 __attribute__((noinline)) void na_block_retire(na_block *block) {
   na_root *root = block->root;
-  /* stride <= page leaves less than one page of unused tail. */
+  /* Open guarantees less than one page of unused tail. */
   na_pages run = {
       root, (uint32_t)na_root_page(root, block->data),
       (uint32_t)(na_round((size_t)block->span.capacity * block->stride,

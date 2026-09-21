@@ -25,7 +25,7 @@ static void initialize(fixture *f, uint32_t capacity, bool fixed) {
     atomic_init(&f->returned[i], 0);
     EXPECT_TRUE(atomic_is_lock_free(&f->returned[i]));
   }
-  f->span = na_span{f->returned, fixed ? nullptr : f->length, capacity, 0};
+  f->span = na_span{f->returned, fixed ? nullptr : f->length, capacity, 0, 0};
   na_span_init(&f->span, f->used);
 }
 
@@ -250,7 +250,7 @@ TEST(Range, InlineFixedNeedsNoExternalOccupancyMap) {
   for (uint32_t capacity : {1U, 2U, 63U, 64U}) {
     SCOPED_TRACE(capacity);
     _Atomic uint64_t returned = 0;
-    na_span span{&returned, nullptr, capacity, 0};
+    na_span span{&returned, nullptr, capacity, 0, 0};
     na_span_init(&span, nullptr);
     EXPECT_TRUE(na_empty(&span, nullptr));
     for (uint32_t first = 0; first < capacity; ++first) {
@@ -303,7 +303,13 @@ static void fixed_lifetimes(na_span *span, uint64_t *used) {
     uint32_t alignment = 1U << (random_number(&seed) % 9U);
     uint32_t origin = random_number(&seed);
     uint32_t expected = reference(model.data(), capacity, 1, alignment, origin);
-    ASSERT_EQ(na_take(span, used, 1, alignment, origin), expected);
+    uint32_t taken = na_take(span, used, 1, alignment, origin);
+    if (alignment == 1 && capacity > 64) {
+      // Wide unaligned takes use the current word: any free slot is valid.
+      ASSERT_EQ(taken < capacity, expected < capacity);
+      expected = taken;
+    }
+    ASSERT_EQ(taken, expected);
     if (expected < capacity) {
       ASSERT_EQ(live[expected], 0);
       live[expected] = 1;
@@ -327,8 +333,12 @@ static void fixed_lifetimes(na_span *span, uint64_t *used) {
     }
   }
   (void)na_collect(span, used);
-  for (uint32_t first = 0; first < capacity; ++first) {
-    ASSERT_EQ(na_take(span, used, 1, 1, 0), first);
+  std::vector<unsigned char> seen(capacity, 0);
+  for (uint32_t i = 0; i < capacity; ++i) {
+    uint32_t first = na_take(span, used, 1, 1, 0);
+    ASSERT_LT(first, capacity);
+    ASSERT_EQ(seen[first], 0);
+    seen[first] = 1;
   }
   ASSERT_EQ(na_take(span, used, 1, 1, 0), capacity);
 }
@@ -343,7 +353,7 @@ TEST(Range, FixedBoundariesAndLifetimes) {
     for (uint32_t word = 0; word < words; ++word) {
       atomic_init(&returned[word], 0);
     }
-    na_span span{returned.get(), nullptr, capacity, 0};
+    na_span span{returned.get(), nullptr, capacity, 0, 0};
     na_span_init(&span, used.data());
     for (uint32_t first = 0; first < capacity; ++first) {
       ASSERT_EQ(na_take(&span, used.data(), 1, 1, 0), first);

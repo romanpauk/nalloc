@@ -10,6 +10,15 @@ set_property(CACHE NALLOC_SANITIZER PROPERTY STRINGS "" address thread)
 option(NALLOC_BUILD_BENCHMARKS "Build Google Benchmark allocator workloads" OFF)
 option(NALLOC_LTO "Optimize the shared allocator across source files" ON)
 
+# Hot entries must not depend on where the linker places them: at the default
+# 4-byte alignment, moving code changed 16-byte rolling cost by up to 9 cycles per
+# pair (18.6 to 27.7) with identical instructions. Cache-line alignment holds the
+# five matrix sizes within 0.5 cycles. 16 bytes did as well on the measured core
+# for a fifth of the text cost, and was 1.6 cycles faster at 518 and 831-byte
+# batches; 64 is used as margin for other cores. See
+# measurements/2026-09-21-alignment.
+set(nalloc_align_options -falign-functions=64)
+
 add_library(nalloc_range STATIC src/range.c)
 target_include_directories(nalloc_range PUBLIC src)
 set(nalloc_targets nalloc_range)
@@ -17,7 +26,8 @@ set(nalloc_sources src/range.c src/range.h)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_target_properties(nalloc_range PROPERTIES POSITION_INDEPENDENT_CODE ON
     C_VISIBILITY_PRESET hidden)
-  target_compile_options(nalloc_range PRIVATE -ftls-model=initial-exec)
+  target_compile_options(nalloc_range PRIVATE -ftls-model=initial-exec
+    ${nalloc_align_options})
   target_sources(nalloc_range PRIVATE src/pages.c src/index.c src/block.c src/vm.c src/owner.c src/heap.c)
   list(APPEND nalloc_sources src/pages.c src/pages.h src/index.c src/index.h
     src/block.c src/block.h src/vm.c src/vm.h src/owner.c src/owner.h
@@ -31,7 +41,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(nalloc SHARED src/preload.c ${nalloc_core_sources})
     target_link_libraries(nalloc PRIVATE Threads::Threads)
     set_source_files_properties(src/preload.c PROPERTIES COMPILE_OPTIONS -fno-builtin)
-    target_compile_options(nalloc PRIVATE -ftls-model=initial-exec)
+    target_compile_options(nalloc PRIVATE -ftls-model=initial-exec
+      ${nalloc_align_options})
     if(NALLOC_LTO)
       # Full LTO keeps the small library compact; no bitcode archive is needed.
       target_compile_options(nalloc PRIVATE -flto)

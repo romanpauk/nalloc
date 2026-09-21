@@ -22,7 +22,7 @@ static long faults(void) {
 }
 
 static unsigned resident(void *data, size_t bytes, size_t page) {
-  unsigned char vector[512];
+  unsigned char vector[4096];
   require(bytes / page <= sizeof(vector));
   require(mincore(data, bytes, vector) == 0);
   unsigned count = 0;
