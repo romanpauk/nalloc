@@ -3,19 +3,20 @@
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
 above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
 is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI): 896 lines.
+malloc ABI): 889 lines.
 
 ## Structure
 
 A **heap** is one reservation of address space: 256 GiB for the process heap and
 16 GiB for each `na_heap_create` heap, `MAP_NORESERVE`, no huge pages, aligned to
 1 GiB. If the map fails the size halves down to 1 GiB. Nothing is committed or
-touched until used. The region is cut into 64-KiB **blocks**. Three arrays sit
-beside it, 584 bytes per block, all untouched until a block is used:
+touched until used. The region is cut into 64-KiB **blocks**. Five arrays sit
+beside it, 588 bytes per block, all untouched until a block is used:
 
 - `route[block]` points to the span that owns the block;
 - `desc[block]` holds the 64-byte descriptor of a span or large run starting there;
 - `ret[block]` holds 512 bytes of returned-slot bits for a small span there;
+- `freed[block]` is when a free block was freed, in milliseconds, or 0 if it is clean;
 - `bits[]` marks blocks in use.
 
 A pointer finds its span with `route[(p - base) >> 16]`; pointers outside the
@@ -69,7 +70,7 @@ collection does not read memory another core has written. At exit or
 abandons the rest on the heap's list; any thread's slow path adopts one. Returns to
 an abandoned span accumulate until it is adopted.
 
-**Large runs** are taken from the block bitmap under the heap's lock. The last one
+**Large runs** are taken from the block pool. The last one
 a thread freed (up to 8 MiB) stays with the thread for the next request of its
 size, which keeps rolling large sizes at a few dozen cycles.
 
@@ -78,11 +79,12 @@ of it and takes a fixed class: every class stride at least the alignment is then
 multiple of it, and spans start on a block. Anything else takes a large run
 placed on the alignment, up to 1 GiB (the region's own alignment).
 
-**The block pool** is one bitmap with a first-fit search from the lowest free
-block, a word at a time, under one spin lock per heap. The lock is taken only when a
-span opens or closes, a thread registers or exits, or a large run is taken or
-freed. It is a spin lock that yields after 256 spins: holders run for about a
-microsecond, and sleeping in the kernel costs far more than that. Each block records when it was freed. A block stays resident for 100 ms
+**The block pool** is one bitmap of blocks in use, with no lock. A run is claimed
+one word at a time with a compare-and-swap of its bits, and the claim is undone if
+any word of it turned out to be taken; a run is given back by clearing its bits. The
+search is first fit from a hint, the lowest block that may be free, which a give
+lowers and a take advances. Abandoned spans are a lock-free stack that a thread
+empties in one exchange. Each block records when it was freed. A block stays resident for 100 ms
 after that, so a burst of frees followed by allocation does not fault it back in;
 the first free after the delay (checked at most every 25 ms) gives every block
 older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
@@ -92,8 +94,9 @@ background thread: an idle process keeps what it holds until its next free.
 `na_heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
 already older than it, so `na_heap_retain(0)` gives everything back at once.
 
-**Fork.** The process heap's lock is held across `fork` so the child never inherits
-it locked. Spans of threads that do not survive stay abandoned to them.
+**Fork.** Nothing is locked, so `fork` needs no handler. A child sees the blocks that
+other threads had claimed at that moment as in use for good, and spans of threads
+that do not survive stay abandoned to them.
 
 ## Limits
 
@@ -106,6 +109,9 @@ it locked. Spans of threads that do not survive stay abandoned to them.
 - `calloc` of a large run zeroes only the blocks that were written since they were
   last given back or created; a run freed within the delay is written again, where
   giving its pages back would fault them in again if the program uses them.
+- A large run costs four atomic read-modify-writes through the pool (claim, hint,
+  give, and the search hint again), where a lock cost two: batches of 64 runs of
+  1 MB and 4 MB take 97 and 169 cycles per pair.
 - A remote free of a small object costs a 32-bit division, and a small span that
   receives remote frees touches 512 bytes of `ret` words.
 
@@ -122,8 +128,8 @@ allocate/free pair (batch of 64 / rolling over 256 live objects):
 | 2,048 | 17.2 / 16.7 | 20.2 / 22.8 | 35.0 / 27.2 | 40.4 / 65.4 |
 | 8,192 | 20.8 / 17.5 | 95.1 / 38.5 | 46.4 / 29.4 | 89.5 / 57.1 |
 | 65,537 | 21.4 / 17.6 | 336 / 205 | 85 / 71 | 424 / 577 |
-| 1,000,000 | 84 / 43 | 1,067 / 822 | 261 / 233 | 545 / 720 |
-| 4,000,000 | 92 / 39 | 1,317 / 824 | 257 / 258 | 861 / 1,299 |
+| 1,000,000 | 97 / 28 | 1,067 / 822 | 261 / 233 | 545 / 720 |
+| 4,000,000 | 169 / 21 | 1,317 / 824 | 257 / 258 | 861 / 1,299 |
 
 - The public driver (`benchmarks/malloc.cc`, 22 configurations): fastest of the four
   in 17. It trails the best of the others in `rolling/16` (3.7 against 3.4 ns),
@@ -143,11 +149,11 @@ allocate/free pair (batch of 64 / rolling over 256 live objects):
   16 MiB, a live set rising from 32 MB to 512 MB and falling back, random lifetimes,
   one free in twenty crossing threads; every page touched). Wall time and mean
   resident/live ratio, nalloc against tcmalloc and mimalloc: one thread 2.0 s, 2.2
-  (2.5 s, 2.9; 2.6 s, 3.0); four threads 1.1 s, 4.4 (1.8 s, 5.0; 1.3 s, 6.1); eight
-  threads 1.2 s, 5.1 (1.8 s, 6.3; 1.1 s, 6.5). The eight-thread run uses 9.8 s of CPU
-  (tcmalloc 10.8, mimalloc 8.6), spinning included. After everything is freed and
-  300 ms have passed, one more free brings RSS to a few MB (one thread) or 200 MB
-  (four); tcmalloc and mimalloc keep 840 to 1,270 MB.
+  (2.5 s, 2.9; 2.6 s, 3.0); four threads 1.1 s, 4.6 (1.8 s, 5.0; 1.3 s, 6.1); eight
+  threads 0.8 s, 5.3 (1.8 s, 6.3; 1.0 s, 6.8); sixteen threads 0.7 s, 6.7 (mimalloc
+  1.0 s, 8.8). CPU time at sixteen threads is 11 s (mimalloc 14 s). After everything
+  is freed and 300 ms have passed, one more free brings RSS to a few MB (one thread)
+  or 200 MB (four); tcmalloc and mimalloc keep 840 to 1,270 MB.
 - `calloc` of 64 MiB with one byte then written: 0 MB resident (jemalloc 0,
   tcmalloc 64, mimalloc 66), where zeroing it would touch all 64.
 - Four threads on the mixed-size rolling case: 92 ns per pair (jemalloc 107,
@@ -167,10 +173,11 @@ Choices that carry measured weight, each with what dropping it costs:
   16 s of wall time against 0.4 million and 2.2 s at 100 ms, for a resident/live
   ratio of 1.6 against 2.2: blocks that random churn leaves free for more than
   10 ms are given back and then reused.
-- **A spin lock for the block pool.** A futex-based mutex put about 100,000
-  threads to sleep in the four-thread pressure probe, almost all of them behind the
-  1.6% of allocations that are large runs: 2.0 s of wall time and 2.1 s of system
-  time against 1.1 s and 0.4 s.
+- **A lock-free block pool.** 1.6% of the pressure probe's allocations are large
+  runs and each takes the pool twice. A futex-based mutex put about 100,000 threads
+  to sleep with four threads (2.0 s); a spin lock fixed that (1.1 s) but burned
+  33 s of CPU at sixteen threads (2.2 s); claiming blocks with compare-and-swap
+  takes 0.7 s and 10 s of CPU at sixteen threads.
 - **The kept large run.** Without it, rolling 1 MB costs about 640 cycles per pair
   instead of 40.
 - **Returned-slot bits for small spans.** Returning remote frees on an atomic list
@@ -195,6 +202,6 @@ explicitly treats huge-page packing and release as allocator policy.
 
 Those ingredients are established. The claim here is narrower: one reservation
 with arithmetic routing, per-thread recycled slots over spans with a free-bit word
-for big strides, and one spin lock per heap, are enough to match them on the measured
+for big strides, and a lock-free block pool, are enough to match them on the measured
 workloads with a small fraction of the code. Do not advertise it as a new
 algorithm or as faster than those allocators outside those workloads.
