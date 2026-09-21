@@ -23,7 +23,7 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Span events an empty span may stay, and the free blocks kept resident. */
-enum { IDLE = 64, DELAY = 10, CACHED_RUN = 128 };
+enum { IDLE = 64, DELAY = 100, CACHED_RUN = 128 };
 
 typedef struct span {
   /* Big strides: bits of free slots, and bits returned by other threads.

@@ -81,9 +81,9 @@ placed on the alignment, up to 1 GiB (the region's own alignment).
 **The block pool** is one bitmap with a first-fit search from the lowest free
 block, a word at a time, under one lock per heap. The lock is taken only when a
 span opens or closes, a thread registers or exits, or a large run is taken or
-freed. Each block records when it was freed. A block stays resident for 10 ms
+freed. Each block records when it was freed. A block stays resident for 100 ms
 after that, so a burst of frees followed by allocation does not fault it back in;
-the first free after the delay (checked at most every 2 ms) gives every block
+the first free after the delay (checked at most every 25 ms) gives every block
 older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
 the pages go, and a block reused later faults them in again (about 1.1 µs per 4 KiB
 page here, against 0.1 µs when resident). There is no timer and no
@@ -136,9 +136,17 @@ allocate/free pair (batch of 64 / rolling over 256 live objects):
   tcmalloc 29, mimalloc 720).
 - A working set that shrinks: 128 runs of 8 MiB touched and freed, then 8 of them
   allocated, touched and freed every millisecond. RSS above the start falls from
-  1,025 MB to 57 MB within 20 ms and the loop takes 2,050 faults; jemalloc holds
-  0 MB and takes 262,273 faults, because it gives back the runs it is about to
-  reuse. Giving back at every free (delay 0) takes 229,379 faults.
+  1,025 MB to 65 MB by 120 ms and the loop takes 2 faults; jemalloc holds 0 MB and
+  takes 262,273 faults, because it gives back the runs it is about to reuse.
+- Allocation pressure (`experiments/pressure.c`: 10 million allocations of 16 B to
+  16 MiB, a live set cycling between 32 MB and 512 MB three times, random
+  lifetimes, one free in twenty crossing threads; every page touched). One thread:
+  2.2 s of wall time and resident memory 2.2 times the live bytes (tcmalloc 2.1 s,
+  3.2 times; mimalloc 2.5 s, 3.2 times; jemalloc 44.5 s, 1.6 times, with 45 million
+  faults). Four threads: 1.8 s and 4.9 times (tcmalloc 1.5 s, 5.1; mimalloc 1.1 s,
+  6.3; jemalloc 11.6 s, 3.4). After everything is freed and 300 ms have passed, one
+  more free brings RSS to 2 MB (one thread) or 236 MB (four); tcmalloc and mimalloc
+  keep 837 to 1,268 MB.
 - `calloc` of 64 MiB with one byte then written: 0 MB resident (jemalloc 0,
   tcmalloc 64, mimalloc 66), where zeroing it would touch all 64.
 - Four threads on the mixed-size rolling case: 92 ns per pair (jemalloc 107,
@@ -152,9 +160,12 @@ Choices that carry measured weight, each with what dropping it costs:
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
   batches of 64 cost 10 to 25 cycles more per operation, from the pointer chase into
   cold memory.
-- **Giving back by age.** Giving blocks back at every free costs 229,379 faults
-  against 2,050 in the shrinking-set probe, because blocks freed a millisecond
-  before their reuse lose their pages.
+- **Giving back by age, not at every free, and after 100 ms, not 10.** Giving back
+  at every free takes 229,379 faults against 2 in the shrinking-set probe. With a
+  delay of 10 ms, the pressure probe on one thread takes 11.6 million faults and
+  16 s of wall time against 0.4 million and 2.2 s at 100 ms, for a resident/live
+  ratio of 1.6 against 2.2: blocks that random churn leaves free for more than
+  10 ms are given back and then reused.
 - **The kept large run.** Without it, rolling 1 MB costs about 640 cycles per pair
   instead of 40.
 - **Returned-slot bits for small spans.** Returning remote frees on an atomic list

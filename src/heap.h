@@ -36,7 +36,7 @@ void na_heap_free(na_heap *heap, void *pointer);
  * spans; other threads keep theirs. */
 void na_heap_collect(na_heap *heap);
 /* Collects, sets how long a free block stays resident before it is given back
- * to the system (SIZE_MAX: forever; the default is 10 ms) and gives back the
+ * to the system (SIZE_MAX: forever; the default is 100 ms) and gives back the
  * blocks already free for that long now. Blocks that outlive the delay are
  * given back by a later free, not by a timer. */
 void na_heap_retain(na_heap *heap, size_t milliseconds);

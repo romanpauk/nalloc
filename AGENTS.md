@@ -35,8 +35,9 @@ without a stated reason.
   2x between minutes, and multi-thread results by 30%. A claim needs same-session
   A/B numbers.
 - Check the whole range, not one size: 16, 176, 2048, 8192, 65537, 1000000 bytes,
-  batch and rolling; plus the hand-off, phase and RSS probes when a change touches
-  spans, remote frees or retention. The method is in
+  batch and rolling; plus the hand-off, phase, RSS and `pressure_probe` runs when a
+  change touches spans, remote frees or retention. Judge a retention change by CPU
+  time and resident/live together, never by one. The method is in
   `benchmarks/README.md`.
 - Local hot paths (allocate, and free of the caller's own slot) take no lock, no
   atomic RMW and no shared cache line; a remote free is one atomic OR. Count

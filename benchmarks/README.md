@@ -73,6 +73,26 @@ threads, not the waits. For resident memory, read `/proc/self/statm` around
 allocating a size mix, freeing 90%, and allocating again, and per thread with
 100 threads each using ten classes.
 
+## Allocation pressure
+
+`pressure_probe threads allocations peak_mb trough_mb waves` runs a workload that
+cannot be served from presized buffers: a live set that cycles between the trough
+and the peak, sizes from 16 B to 16 MiB (70% up to 512 B, 25% up to 64 KiB, 4.5% up
+to 1 MiB, 0.5% above), random lifetimes, one free in twenty crossing threads, and one
+byte written per page of every allocation. It prints resident and live memory every
+two seconds, the mean resident/live ratio, CPU time, faults, and the memory left
+after everything is freed, 300 ms later and after one more large free. CTest runs a
+short version under both allocators. For a comparison:
+
+```sh
+LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
+  build/nano-benchmark/pressure_probe 1 10000000 512 32 3
+```
+
+Read CPU time (system time is page faults) against the resident/live ratio: an
+allocator that returns memory quickly lowers the ratio and pays in faults, and one
+that never returns it does the opposite.
+
 ## Footprint probe
 
 `malloc_probe` uses standard malloc/free with preload selection. Two cycles
