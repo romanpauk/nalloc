@@ -57,19 +57,21 @@ application traces or tail-latency measurements.
 ## Hardware counters
 
 Timings alone cannot resolve differences under about 10% on a shared host. For
-code changes, count user-mode instructions and cycles of the same pinned workload
-in both libraries, interleaved, best of three or more. `measurements/2026-09-21-redesign/`
-holds the probes: `one.c` (batch and rolling loops), `counters.py` (per-pair
-instructions, cycles, branches and mispredictions for a list of libraries and
-sizes), `handoff.c` (two-thread hand-off timing only the allocation loops),
-`phase.c`, `rss.c`, `rollrss.c`, `thr.c` and `churn.c` (resident memory), and
-`mixed.c` and `stress.c` (correctness under `LD_PRELOAD`).
+code changes, count user-mode instructions, cycles, branches and mispredictions of
+the same pinned workload in both libraries, interleaved, best of three or more:
 
 ```sh
-gcc -O2 -o one measurements/2026-09-21-redesign/one.c
-LIBS="new=$PWD/build/nano-release/libnalloc.so old=/path/to/other.so" \
-  python3 measurements/2026-09-21-redesign/counters.py "16 176 2048 65537"
+LD_PRELOAD=libA.so perf stat -x, -e instructions:u,cycles:u,branches:u,branch-misses:u \
+  taskset -c 5 ./probe
 ```
+
+The probe is a loop over one size: a batch of 64 allocations then 64 frees, or
+replacement of random slots among 256 live objects, touching each new object.
+Divide the counts by the number of pairs. Cover 16, 176, 2048, 8192, 65537 and
+1000000 bytes. For hand-off, time only the allocation and free loops of two pinned
+threads, not the waits. For resident memory, read `/proc/self/statm` around
+allocating a size mix, freeing 90%, and allocating again, and per thread with
+100 threads each using ten classes.
 
 ## Footprint probe
 

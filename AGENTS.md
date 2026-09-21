@@ -36,8 +36,8 @@ without a stated reason.
   A/B numbers.
 - Check the whole range, not one size: 16, 176, 2048, 8192, 65537, 1000000 bytes,
   batch and rolling; plus the hand-off, phase and RSS probes when a change touches
-  spans, remote frees or retention. Recipes and probes are in
-  `benchmarks/README.md` and `measurements/2026-09-21-redesign/`.
+  spans, remote frees or retention. The method is in
+  `benchmarks/README.md`.
 - Local hot paths (allocate, and free of the caller's own slot) take no lock, no
   atomic RMW and no shared cache line; a remote free is one atomic OR. Count
   instructions before and after: a fix that adds instructions to a hit is wrong
@@ -45,8 +45,10 @@ without a stated reason.
 - Layout moves cycles more than most edits. `-falign-functions=64` is on for that
   reason; do not compare across builds that differ in flags or LTO.
 - Instrumented builds (sanitize, tsan) are correctness checks only.
-- Record a kept or rejected experiment in a dated `measurements/YYYY-MM-DD-name/`
-  README with the numbers, including what did not work and why.
+- Keep raw experiment output and probes in `measurements/`, which is git-ignored:
+  never commit it. Put the numbers that matter in your summary, including what
+  did not work and why, and in `DESIGN.md` only if they support a current design
+  choice.
 
 ## Invariants worth knowing before editing
 
@@ -76,5 +78,9 @@ the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
 
 - Update `DESIGN.md` when structure, limits or measured claims change; keep it
   short and true. Do not leave a claim in the docs that you did not measure.
+- Documentation (README, DESIGN, guides, comments) describes the code as it is now.
+  Never record history: no "replaced", "formerly", "earlier version", "went from
+  X to Y", no comparison with removed code, no changelog. State what the design
+  is and what dropping a part would cost. History belongs in commit messages.
 - Commit only when asked. Do not skip hooks or checks to make a run pass; if a
   check fails, say so with the output.

@@ -106,8 +106,7 @@ it locked. Spans of threads that do not survive stay abandoned to them.
 
 Cycles and instructions come from `perf stat` on pinned, interleaved runs, best of
 three; wall-clock timings on the development host drift by up to 2x between
-minutes, so libraries are compared only within one interleaved session. Raw tables
-and probes are in `measurements/2026-09-21-redesign/README.md`. Cycles per
+minutes, so libraries are compared only within one interleaved session. Cycles per
 allocate/free pair (batch of 64 / rolling over 256 live objects):
 
 | size | nalloc | jemalloc | tcmalloc | mimalloc |
@@ -130,23 +129,24 @@ allocate/free pair (batch of 64 / rolling over 256 live objects):
 - Four threads on the mixed-size rolling case: 92 ns per pair (jemalloc 107,
   mimalloc 193, tcmalloc 350).
 
-Choices that carry measured weight, each with what it saved:
+Choices that carry measured weight, each with what dropping it costs:
 
 - **Recycled slots per thread and class.** Without them, rolling from 512 B up is
   three to four times slower, because frees scatter over spans while allocation
   draws from one.
-- **A free-bit word for big strides.** Chaining freed big objects made batches of
-  64 cost 10 to 25 cycles more per operation, from the pointer chase into cold
-  memory.
-- **The kept large run.** Rolling 1 MB went from 643 to 38 cycles per pair.
-- **Returned-slot bits for small spans.** An atomic list threaded through the freed
-  objects made the owner's collection walk memory another core had written; bits
-  made a 176-byte hand-off 7% faster.
-- **`-falign-functions=64`.** Code position alone moved 16-byte rolling by up to 9
+- **A free-bit word for big strides.** Chaining freed big objects instead makes
+  batches of 64 cost 10 to 25 cycles more per operation, from the pointer chase into
+  cold memory.
+- **The kept large run.** Without it, rolling 1 MB costs about 640 cycles per pair
+  instead of 40.
+- **Returned-slot bits for small spans.** Returning remote frees on an atomic list
+  through the freed objects makes the owner's collection read memory another core
+  wrote, and makes a 176-byte hand-off 7% slower.
+- **`-falign-functions=64`.** Code position alone moves 16-byte rolling by up to 9
   cycles per pair with identical instructions; do not compare builds that differ in
   flags.
 - **A 32-bit division for slot numbers.** A shift and a multiplication by the odd
-  factor's inverse cost 5 to 7 more instructions per operation in batches.
+  factor's inverse costs 5 to 7 more instructions per operation in batches.
 
 Instrumented builds are correctness checks, never performance evidence. A win must
 include application-touch costs and comparable retention settings.
