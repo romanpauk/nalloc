@@ -1,0 +1,82 @@
+# nalloc
+
+A small C17 allocator for Linux (`src/heap.c`, `heap.h`, `preload.c`). Goals, in
+order: minimal code, speed above jemalloc/tcmalloc/mimalloc, comparable RSS.
+[DESIGN.md](DESIGN.md) is the structure and its limits; read it before changing
+`heap.c`.
+
+## Code size is a budget
+
+Current size: 847 source lines, 9.6 KB preload `.text`. Both must not grow
+without a stated reason.
+
+- Report before and after for every change to `src/`: `wc -l src/*` and the
+  `.text` lines printed by `cmake --build --preset release`. State the delta in
+  your summary, even when it is zero.
+- Lines are physical lines of `src/*.c`, `src/*.h` (what `cmake/size.cmake`
+  counts). Comments count. Do not shrink the number by minifying, packing several
+  statements per line, or moving code into a header, `tests/` or `experiments/`.
+- Delete before you add. Look first for what a change makes obsolete: a special
+  case, a parameter, a field, a fallback. A change that adds lines needs a
+  measured gain that justifies them; say what the gain is.
+- No new layer, file, type or abstraction for a single caller. No API in `src/`
+  that only tests use; test through `heap.h`.
+- A feature that costs lines and has no measured or required use is a candidate
+  for removal, not for polish. Ask before adding options, tunables or modes.
+- Cleverness that saves instructions but costs code is rejected unless the
+  counters show it. Two variants that measure the same: keep the shorter one.
+- Prefer the simpler mechanism when the measured difference is within noise.
+
+## Performance
+
+- Compare with hardware counters, never wall clock alone: pinned,
+  interleaved runs of old and new library, best of three or more,
+  `perf stat -e instructions:u,cycles:u,branch-misses:u`. This host drifts up to
+  2x between minutes, and multi-thread results by 30%. A claim needs same-session
+  A/B numbers.
+- Check the whole range, not one size: 16, 176, 2048, 8192, 65537, 1000000 bytes,
+  batch and rolling; plus the hand-off, phase and RSS probes when a change touches
+  spans, remote frees or retention. Recipes and probes are in
+  `measurements/2026-09-21-redesign/` and `benchmarks/README.md`.
+- Local hot paths (allocate, and free of the caller's own slot) take no lock, no
+  atomic RMW and no shared cache line; a remote free is one atomic OR. Count instructions before and after: a fix that adds
+  instructions to a hit is wrong unless it removes a miss.
+- Layout moves cycles more than most edits. `-falign-functions=64` is on for that
+  reason; do not compare across builds that differ in flags or LTO.
+- Instrumented builds (sanitize, tsan) are correctness checks only.
+- Record a kept or rejected experiment in a dated `measurements/YYYY-MM-DD-name/`
+  README with the numbers, including what did not work and why.
+
+## Invariants worth knowing before editing
+
+- Pointer to span is `route[(p - base) >> 16]`; foreign pointers and NULL fall out
+  of the address check. Anything that breaks that breaks `free`.
+- A free by the owner writes only its own thread record (recycle stack) or its own
+  span; a free by another thread posts one bit and never touches the span again.
+- Big strides (>= 1 KiB, at most 64 slots) never write into freed objects.
+- Spans are 16 slots or one block; alignment rounding depends on strides being
+  multiples of the alignment and spans starting on a block.
+- Initialising a thread record with a compound literal touches the whole record;
+  keep resident memory per thread near 70 KiB for ten classes.
+
+## Workflow
+
+```sh
+cmake --preset dev && cmake --build --preset dev && ctest --preset dev
+cmake --build --preset dev --target check     # format, clang-tidy, size
+cmake --preset release && cmake --build --preset release   # prints .text
+```
+
+Also run `sanitize` and `tsan` presets and
+`build/nano-dev/heap_test --gtest_repeat=30 --gtest_shuffle` for changes to
+threads, spans or retention. Tests use only the public API in `src/heap.h`; add a
+case in `tests/heap.cc` for every behavior change and every bug fixed. Format with
+the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
+
+- Update `DESIGN.md` when structure, limits or measured claims change; keep it
+  short and true. Do not leave a claim in the docs that you did not measure.
+- Commit only when asked. Do not skip hooks or checks to make a run pass; if a
+  check fails, say so with the output.
+- Files under `measurements/` dated before 2026-09-21 describe the replaced
+  layered design (`range`, `pages`, `block`, `owner`); do not use them as a
+  description of the code.
