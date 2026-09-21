@@ -391,6 +391,34 @@ TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
   EXPECT_EQ(resident(young, size), size / 4096);
 }
 
+TEST_F(Heap, CallocOfLargeRunsWritesOnlyBlocksThatWereUsed) {
+  auto zeroed = [](const char *run, size_t size) {
+    return std::count(run, run + size, 0) == static_cast<ptrdiff_t>(size);
+  };
+  const size_t size = 16 << 20;
+  char *fresh = static_cast<char *>(na_heap_calloc(heap, 1, size));
+  ASSERT_NE(fresh, nullptr);
+  EXPECT_EQ(resident(fresh, size), 0U); // nothing was written
+  EXPECT_TRUE(zeroed(fresh, size));
+  release(fresh);
+  char *dirty = static_cast<char *>(alloc(size));
+  memset(dirty, 0xff, size);
+  release(dirty);
+  char *again = static_cast<char *>(na_heap_calloc(heap, 1, size));
+  EXPECT_TRUE(zeroed(again, size)); // the same blocks, written before
+  release(again);
+  na_heap_retain(heap, 0);
+  char *given = static_cast<char *>(na_heap_calloc(heap, 1, size));
+  EXPECT_EQ(resident(given, size), 0U); // given back: zero pages already
+  release(given);
+  char *kept = static_cast<char *>(alloc(3 * BLOCK + 1)); // a kept run
+  memset(kept, 0xff, 3 * BLOCK + 1);
+  release(kept);
+  kept = static_cast<char *>(na_heap_calloc(heap, 1, 3 * BLOCK + 1));
+  EXPECT_TRUE(zeroed(kept, 3 * BLOCK + 1));
+  release(kept);
+}
+
 TEST_F(Heap, HeapsAreIndependent) {
   na_heap *other = na_heap_create();
   ASSERT_NE(other, nullptr);

@@ -23,7 +23,7 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Span events an empty span may stay, and the free blocks kept resident. */
-enum { IDLE = 64, DELAY = 100, CACHED_RUN = 128 };
+enum { IDLE = 64, DELAY = 10, CACHED_RUN = 128 };
 
 typedef struct span {
   /* Big strides: bits of free slots, and bits returned by other threads.
@@ -130,8 +130,10 @@ static void purge(na_heap *heap, uint32_t now) {
       ++j;
     }
     if (j > i) {
-      madvise(heap->base + (i << SHIFT), (j - i) << SHIFT, MADV_DONTNEED);
-      memset(heap->freed + i, 0, (j - i) * sizeof *heap->freed);
+      if (madvise(heap->base + (i << SHIFT), (j - i) << SHIFT, MADV_DONTNEED) ==
+          0) {
+        memset(heap->freed + i, 0, (j - i) * sizeof *heap->freed);
+      }
     } else {
       j = i + (i % 64 == 0 && heap->bits[i / 64] == UINT64_MAX ? 64 : 1);
     }
@@ -496,7 +498,10 @@ static __attribute__((noinline)) void *slow(na_heap *heap, thread *t,
   return take(s);
 }
 
-static void *large(na_heap *heap, thread *t, size_t size, size_t align) {
+/* A run of blocks. With zero, its bytes are zeroed, but only blocks that were
+ * ever written: blocks never used or given back are zero pages already. */
+static void *large(na_heap *heap, thread *t, size_t size, size_t align,
+                   bool zero) {
   if (!t->live && !attach(heap, t)) {
     errno = ENOMEM;
     return NULL;
@@ -505,7 +510,8 @@ static void *large(na_heap *heap, thread *t, size_t size, size_t align) {
   span *keep = t->spare;
   if (keep != NULL && keep->blocks == n && align <= BLOCK) {
     t->spare = NULL;
-    return heap->base + ((size_t)(keep - heap->desc) << SHIFT);
+    char *run = heap->base + ((size_t)(keep - heap->desc) << SHIFT);
+    return zero ? memset(run, 0, size) : run;
   }
   size_t i = size > heap->size
                  ? SIZE_MAX
@@ -517,13 +523,20 @@ static void *large(na_heap *heap, thread *t, size_t size, size_t align) {
   span *s = &heap->desc[i];
   *s = (span){.blocks = (unsigned)n & 0xFFFFFFU, .cls = LARGE};
   heap->route[i] = s;
-  return heap->base + (i << SHIFT);
+  char *run = heap->base + (i << SHIFT);
+  for (size_t k = 0; zero && k < n; ++k) {
+    if (heap->freed[i + k] != 0) {
+      memset(run + (k << SHIFT), 0,
+             size - (k << SHIFT) < BLOCK ? size - (k << SHIFT) : BLOCK);
+    }
+  }
+  return run;
 }
 
 static inline __attribute__((always_inline)) void *alloc(na_heap *heap,
                                                          thread *t, size_t n) {
   if (n > MAX_FIXED) {
-    return large(heap, t, n, 1);
+    return large(heap, t, n, 1, false);
   }
   unsigned c = class_of(n ? (uint32_t)n : 1);
   if (t->n[c] != 0) {
@@ -637,6 +650,11 @@ void *na_heap_calloc(na_heap *heap, size_t count, size_t size) {
     errno = ENOMEM;
     return NULL;
   }
+  if (bytes > MAX_FIXED) {
+    heap = pick(heap);
+    thread *t = mine(heap);
+    return t == NULL ? NULL : large(heap, t, bytes, 1, true);
+  }
   void *p = na_heap_alloc(heap, bytes);
   return p ? memset(p, 0, bytes) : NULL;
 }
@@ -679,7 +697,7 @@ void *na_heap_aligned_alloc(na_heap *heap, size_t alignment, size_t size) {
   heap = pick(heap);
   thread *t = alignment > ALIGN ? NULL : mine(heap);
   errno = alignment > ALIGN ? ENOMEM : errno;
-  return t == NULL ? NULL : large(heap, t, size, alignment);
+  return t == NULL ? NULL : large(heap, t, size, alignment, false);
 }
 
 void na_heap_collect(na_heap *heap) {

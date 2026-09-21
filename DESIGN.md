@@ -3,7 +3,7 @@
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
 above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
 is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI): 863 lines.
+malloc ABI): 881 lines.
 
 ## Structure
 
@@ -81,10 +81,12 @@ placed on the alignment, up to 1 GiB (the region's own alignment).
 **The block pool** is one bitmap with a first-fit search from the lowest free
 block, a word at a time, under one lock per heap. The lock is taken only when a
 span opens or closes, a thread registers or exits, or a large run is taken or
-freed. Each block records when it was freed. A block stays resident for 100 ms
+freed. Each block records when it was freed. A block stays resident for 10 ms
 after that, so a burst of frees followed by allocation does not fault it back in;
-the first free after the delay (checked at most every 25 ms) gives every block
-older than the delay back with `madvise(MADV_DONTNEED)`. There is no timer and no
+the first free after the delay (checked at most every 2 ms) gives every block
+older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
+the pages go, and a block reused later faults them in again (about 1.1 µs per 4 KiB
+page here, against 0.1 µs when resident). There is no timer and no
 background thread: an idle process keeps what it holds until its next free.
 `na_heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
 already older than it, so `na_heap_retain(0)` gives everything back at once.
@@ -100,8 +102,9 @@ it locked. Spans of threads that do not survive stay abandoned to them.
   allocations; destroying a heap invalidates them.
 - Spans are at least 64 KiB of address space, so a process with many threads and
   classes reserves more address space than it touches.
-- `calloc` writes the whole request; the untouched-page saving for large fresh
-  runs is not taken.
+- `calloc` of a large run zeroes only the blocks that were written since they were
+  last given back or created; a run freed within the delay is written again, where
+  giving its pages back would fault them in again if the program uses them.
 - A remote free of a small object costs a 32-bit division, and a small span that
   receives remote frees touches 512 bytes of `ret` words.
 
@@ -126,14 +129,18 @@ allocate/free pair (batch of 64 / rolling over 256 live objects):
   `resize/17` and `resize/2177` (9.2 against 6.9 ns; 40 against 36),
   `touched/65537/threads:1` (by 4%) and `resize/65537` (by 9%).
 - Resident memory: right after freeing 90% of 1.2 GB, 1,195 MB (tcmalloc 1,193,
-  jemalloc 861, mimalloc 1,400), since blocks stay for the 100 ms delay; 64 runs of
+  jemalloc 861, mimalloc 1,400), since freed blocks stay for the delay; 64 runs of
   8 MiB touched, 62 freed, then 300 ms later one more free: 33 MB above the start
   (jemalloc 16, tcmalloc 512, mimalloc 554). The 125 MB probe 131 MB (jemalloc
   132); 100 threads using ten classes each, 70 KiB per thread (jemalloc 188,
   tcmalloc 29, mimalloc 720).
-- Cycling 64 touched 4 MiB allocations and their frees with 250 ms pauses: 11.4 ms
-  of work per cycle, where a purge on every second's first free costs 18.6 ms
-  because the memory is faulted in again.
+- A working set that shrinks: 128 runs of 8 MiB touched and freed, then 8 of them
+  allocated, touched and freed every millisecond. RSS above the start falls from
+  1,025 MB to 57 MB within 20 ms and the loop takes 2,050 faults; jemalloc holds
+  0 MB and takes 262,273 faults, because it gives back the runs it is about to
+  reuse. Giving back at every free (delay 0) takes 229,379 faults.
+- `calloc` of 64 MiB with one byte then written: 0 MB resident (jemalloc 0,
+  tcmalloc 64, mimalloc 66), where zeroing it would touch all 64.
 - Four threads on the mixed-size rolling case: 92 ns per pair (jemalloc 107,
   mimalloc 193, tcmalloc 350).
 
@@ -145,9 +152,9 @@ Choices that carry measured weight, each with what dropping it costs:
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
   batches of 64 cost 10 to 25 cycles more per operation, from the pointer chase into
   cold memory.
-- **Age-based giving back.** Purging by a budget once a second cost 18.6 ms instead
-  of 11.4 ms per cycle in the pause probe above, and returns nothing that is under
-  the budget however old it is.
+- **Giving back by age.** Giving blocks back at every free costs 229,379 faults
+  against 2,050 in the shrinking-set probe, because blocks freed a millisecond
+  before their reuse lose their pages.
 - **The kept large run.** Without it, rolling 1 MB costs about 640 cycles per pair
   instead of 40.
 - **Returned-slot bits for small spans.** Returning remote frees on an atomic list
