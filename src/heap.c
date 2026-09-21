@@ -23,7 +23,7 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Span events an empty span may stay, and the free blocks kept resident. */
-enum { IDLE = 64, KEEP = 1024, CACHED_RUN = 128 };
+enum { IDLE = 64, DELAY = 100, CACHED_RUN = 128 };
 
 typedef struct span {
   /* Big strides: bits of free slots, and bits returned by other threads.
@@ -46,11 +46,12 @@ struct na_heap {
   pthread_mutex_t lock;
   pthread_key_t key;
   char *base, *map;
-  size_t size, blocks, hint, top, retained, keep, length;
-  time_t purged; /* When free blocks were last given back. */
+  size_t size, blocks, hint, top, length;
+  uint32_t delay, checked; /* Milliseconds a free block stays; last purge. */
   span **route, *desc, *orphans;
   _Atomic uint64_t *ret; /* 64 words of returned-slot bits per block. */
   uint64_t *bits;
+  uint32_t *freed; /* When each free block was freed, in ms; 0 if clean. */
   _Atomic size_t orphaned, threads;
 };
 
@@ -66,7 +67,7 @@ typedef struct thread {
   bool live;
 } thread;
 
-static na_heap process = {.lock = PTHREAD_MUTEX_INITIALIZER, .keep = KEEP};
+static na_heap process = {.lock = PTHREAD_MUTEX_INITIALIZER, .delay = DELAY};
 static _Thread_local thread here; /* This thread's state in the process heap. */
 static _Thread_local thread *last; /* ...and in the last other heap it used. */
 
@@ -104,7 +105,6 @@ static size_t pool_take(na_heap *heap, size_t n, size_t align) {
       mark(heap, i, n, true);
       heap->hint = i == heap->hint ? i + n : heap->hint;
       heap->top = i + n > heap->top ? i + n : heap->top;
-      heap->retained -= n < heap->retained ? n : heap->retained;
       pthread_mutex_unlock(&heap->lock);
       return i;
     }
@@ -114,28 +114,43 @@ static size_t pool_take(na_heap *heap, size_t n, size_t align) {
   return SIZE_MAX;
 }
 
-/* Give every free block back to the system. The caller holds the lock. */
-static void purge(na_heap *heap) {
-  for (size_t i = 0, j; i < heap->top; i = j) {
-    for (j = i; j < heap->top && busy(heap, j) == busy(heap, i);) {
-      ++j;
-    }
-    if (!busy(heap, i)) {
-      madvise(heap->base + (i << SHIFT), (j - i) << SHIFT, MADV_DONTNEED);
-    }
-  }
-  heap->retained = 0;
-  heap->purged = time(NULL);
+static uint32_t now_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
+  return (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000) | 1;
 }
 
-/* Free blocks stay resident up to the budget; beyond it they are given back,
- * at most once a second, so a burst of frees does not fault them in again. */
+/* Give back the free blocks that have been free for the delay. The caller
+ * holds the lock. */
+static void purge(na_heap *heap, uint32_t now) {
+  heap->checked = now;
+  for (size_t i = 0, j; i < heap->top; i = j) {
+    for (j = i; j < heap->top && !busy(heap, j) && heap->freed[j] != 0 &&
+                now - heap->freed[j] >= heap->delay;) {
+      ++j;
+    }
+    if (j > i) {
+      madvise(heap->base + (i << SHIFT), (j - i) << SHIFT, MADV_DONTNEED);
+      memset(heap->freed + i, 0, (j - i) * sizeof *heap->freed);
+    } else {
+      j = i + (i % 64 == 0 && heap->bits[i / 64] == UINT64_MAX ? 64 : 1);
+    }
+  }
+}
+
+/* Free blocks stay resident for the delay, so a burst of frees followed by
+ * allocation does not fault them in again. Blocks that outlive it are given
+ * back by the first free after that, at most once per quarter delay. */
 static void pool_give(na_heap *heap, size_t i, size_t n) {
   pthread_mutex_lock(&heap->lock);
   mark(heap, i, n, false);
   heap->hint = i < heap->hint ? i : heap->hint;
-  if ((heap->retained += n) > heap->keep && time(NULL) != heap->purged) {
-    purge(heap);
+  uint32_t now = now_ms();
+  for (size_t k = 0; k < n; ++k) {
+    heap->freed[i + k] = now;
+  }
+  if (now - heap->checked >= heap->delay / 4) {
+    purge(heap, now);
   }
   pthread_mutex_unlock(&heap->lock);
 }
@@ -147,7 +162,9 @@ static void thread_exit(void *);
 static bool reserve(na_heap *heap, unsigned shift) {
   for (; heap->base == NULL && shift >= 30; --shift) {
     size_t size = (size_t)1 << shift, blocks = size >> SHIFT;
-    size_t meta = blocks * (sizeof(span *) + sizeof(span) + 512) + blocks / 8;
+    size_t meta =
+        blocks * (sizeof(span *) + sizeof(span) + 512 + sizeof(uint32_t)) +
+        blocks / 8;
     heap->length = meta + size + ALIGN;
     heap->map = mmap(NULL, heap->length, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -158,7 +175,8 @@ static bool reserve(na_heap *heap, unsigned shift) {
     heap->route = (span **)heap->map;
     heap->desc = (span *)(heap->route + blocks);
     heap->ret = (_Atomic uint64_t *)(heap->desc + blocks);
-    heap->bits = (uint64_t *)(heap->ret + blocks * 64);
+    heap->freed = (uint32_t *)(heap->ret + blocks * 64);
+    heap->bits = (uint64_t *)(heap->freed + blocks);
     heap->blocks = blocks;
     heap->size = size;
     pthread_key_create(&heap->key, thread_exit);
@@ -675,14 +693,12 @@ void na_heap_collect(na_heap *heap) {
   }
 }
 
-void na_heap_retain(na_heap *heap, size_t bytes) {
+void na_heap_retain(na_heap *heap, size_t milliseconds) {
   heap = pick(heap);
   na_heap_collect(heap);
   pthread_mutex_lock(&heap->lock);
-  heap->keep = bytes >> SHIFT;
-  if (bytes != SIZE_MAX) {
-    purge(heap);
-  }
+  heap->delay = milliseconds < UINT32_MAX ? (uint32_t)milliseconds : UINT32_MAX;
+  purge(heap, now_ms());
   pthread_mutex_unlock(&heap->lock);
 }
 
@@ -704,7 +720,7 @@ na_heap *na_heap_create(void) {
     return NULL;
   }
   pthread_mutex_init(&heap->lock, NULL);
-  heap->keep = KEEP;
+  heap->delay = DELAY;
   if (!reserve(heap, HEAP_SHIFT)) {
     munmap(heap, sizeof *heap);
     errno = ENOMEM;

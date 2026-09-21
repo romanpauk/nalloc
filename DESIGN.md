@@ -3,7 +3,7 @@
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
 above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
 is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI): 847 lines.
+malloc ABI): 863 lines.
 
 ## Structure
 
@@ -81,10 +81,13 @@ placed on the alignment, up to 1 GiB (the region's own alignment).
 **The block pool** is one bitmap with a first-fit search from the lowest free
 block, a word at a time, under one lock per heap. The lock is taken only when a
 span opens or closes, a thread registers or exits, or a large run is taken or
-freed. Freed blocks stay resident up to 64 MiB; beyond that they are
-`madvise(MADV_DONTNEED)`d, at most once a second, so a burst of frees does not
-fault them straight back in. `na_heap_retain(bytes)` gives everything back at once
-and sets the budget for later frees. An idle process keeps what it retained.
+freed. Each block records when it was freed. A block stays resident for 100 ms
+after that, so a burst of frees followed by allocation does not fault it back in;
+the first free after the delay (checked at most every 25 ms) gives every block
+older than the delay back with `madvise(MADV_DONTNEED)`. There is no timer and no
+background thread: an idle process keeps what it holds until its next free.
+`na_heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
+already older than it, so `na_heap_retain(0)` gives everything back at once.
 
 **Fork.** The process heap's lock is held across `fork` so the child never inherits
 it locked. Spans of threads that do not survive stay abandoned to them.
@@ -122,10 +125,15 @@ allocate/free pair (batch of 64 / rolling over 256 live objects):
   in 17. It trails the best of the others in `rolling/16` (3.7 against 3.4 ns),
   `resize/17` and `resize/2177` (9.2 against 6.9 ns; 40 against 36),
   `touched/65537/threads:1` (by 4%) and `resize/65537` (by 9%).
-- Resident memory: after 1.2 GB live with 90% freed, 1,132 MB (tcmalloc 1,193,
-  jemalloc 861, mimalloc 1,400); 125 MB probe 131 MB (jemalloc 132); 100 threads
-  using ten classes each, 70 KiB per thread (jemalloc 188, tcmalloc 29, mimalloc
-  720).
+- Resident memory: right after freeing 90% of 1.2 GB, 1,195 MB (tcmalloc 1,193,
+  jemalloc 861, mimalloc 1,400), since blocks stay for the 100 ms delay; 64 runs of
+  8 MiB touched, 62 freed, then 300 ms later one more free: 33 MB above the start
+  (jemalloc 16, tcmalloc 512, mimalloc 554). The 125 MB probe 131 MB (jemalloc
+  132); 100 threads using ten classes each, 70 KiB per thread (jemalloc 188,
+  tcmalloc 29, mimalloc 720).
+- Cycling 64 touched 4 MiB allocations and their frees with 250 ms pauses: 11.4 ms
+  of work per cycle, where a purge on every second's first free costs 18.6 ms
+  because the memory is faulted in again.
 - Four threads on the mixed-size rolling case: 92 ns per pair (jemalloc 107,
   mimalloc 193, tcmalloc 350).
 
@@ -137,6 +145,9 @@ Choices that carry measured weight, each with what dropping it costs:
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
   batches of 64 cost 10 to 25 cycles more per operation, from the pointer chase into
   cold memory.
+- **Age-based giving back.** Purging by a budget once a second cost 18.6 ms instead
+  of 11.4 ms per cycle in the pause probe above, and returns nothing that is under
+  the budget however old it is.
 - **The kept large run.** Without it, rolling 1 MB costs about 640 cycles per pair
   instead of 40.
 - **Returned-slot bits for small spans.** Returning remote frees on an atomic list

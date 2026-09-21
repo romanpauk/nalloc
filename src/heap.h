@@ -35,11 +35,11 @@ void na_heap_free(na_heap *heap, void *pointer);
 /* Returns this thread's cached slots and empty spans and adopts abandoned
  * spans; other threads keep theirs. */
 void na_heap_collect(na_heap *heap);
-/* Collects, gives every free block back to the system now, and lets later frees
- * keep at most bytes resident (SIZE_MAX: all). Free blocks stay resident by
- * default up to 64 MiB, and beyond that are given back at most once a second.
- */
-void na_heap_retain(na_heap *heap, size_t bytes);
+/* Collects, sets how long a free block stays resident before it is given back
+ * to the system (SIZE_MAX: forever; the default is 100 ms) and gives back the
+ * blocks already free for that long now. Blocks that outlive the delay are
+ * given back by a later free, not by a timer. */
+void na_heap_retain(na_heap *heap, size_t milliseconds);
 /* Unregisters this thread from the heap, as thread exit does. */
 bool na_heap_detach(na_heap *heap);
 

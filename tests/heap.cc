@@ -377,6 +377,20 @@ TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {
   release(run);
 }
 
+TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
+  const size_t size = 9 << 20; // above the run a thread keeps
+  na_heap_retain(heap, 50);
+  char *old = static_cast<char *>(alloc(size));
+  char *young = static_cast<char *>(alloc(size));
+  memset(old, 1, size);
+  memset(young, 1, size);
+  release(old);
+  usleep(150000);
+  release(young); // this free finds `old` past the delay and gives it back
+  EXPECT_EQ(resident(old, size), 0U);
+  EXPECT_EQ(resident(young, size), size / 4096);
+}
+
 TEST_F(Heap, HeapsAreIndependent) {
   na_heap *other = na_heap_create();
   ASSERT_NE(other, nullptr);

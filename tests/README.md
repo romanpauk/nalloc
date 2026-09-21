@@ -12,7 +12,7 @@ build/nano-dev/heap_test --gtest_filter='Heap.Remote*'
 build/nano-dev/heap_test --gtest_shuffle --gtest_repeat=30
 ```
 
-`heap_test` (21 cases) exercises the C API in [heap.h](../src/heap.h) directly,
+`heap_test` (22 cases) exercises the C API in [heap.h](../src/heap.h) directly,
 each case in its own explicit heap. It covers size classes and their spacing,
 alignment through 1 GiB, calloc/realloc, failure and errno behavior, recycling
 order, the kept large run, untouched fresh memory (via `mincore`), retention,
