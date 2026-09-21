@@ -419,6 +419,62 @@ TEST_F(Heap, CallocOfLargeRunsWritesOnlyBlocksThatWereUsed) {
   release(kept);
 }
 
+// Threads take and give runs of blocks of every length through the lock-free
+// pool, one to several bitmap words, at random alignments, with a purge running
+// every few milliseconds. A run that two threads held at once would show a
+// foreign byte before it is given back.
+TEST_F(Heap, ConcurrentRunsOfBlocksNeverOverlap) {
+  na_heap_retain(heap, 1);
+  std::atomic<long> bad = 0;
+  std::vector<std::thread> workers;
+  for (unsigned id = 1; id <= 8; ++id) {
+    workers.emplace_back([&, id] {
+      uint32_t seed = id * 101;
+      std::vector<std::pair<char *, size_t>> held;
+      for (int step = 0; step < 4000; ++step) {
+        uint32_t r = next(&seed);
+        if (held.size() < 24 && r % 3 != 0) {
+          // 0.5 to 20 blocks, past one word and past the kept-run limit.
+          size_t size = (1 + r % 40) * BLOCK / 2 + 1 + (r >> 8) % 4096;
+          size_t alignment =
+              (r >> 16) % 4 == 0 ? size_t(1) << (12 + (r >> 20) % 8) : 1;
+          char *run = static_cast<char *>(
+              na_heap_aligned_alloc(heap, alignment < 16 ? 16 : alignment,
+                                    alignment == 1 ? size : size + 1));
+          ASSERT_NE(run, nullptr);
+          ASSERT_EQ(reinterpret_cast<uintptr_t>(run) % alignment, 0U);
+          for (size_t o = 0; o < size; o += 4096) {
+            run[o] = static_cast<char>(id);
+          }
+          run[size - 1] = static_cast<char>(id);
+          held.emplace_back(run, size);
+        } else if (!held.empty()) {
+          size_t k = r % held.size();
+          auto [run, size] = held[k];
+          for (size_t o = 0; o < size; o += 4096) {
+            bad += run[o] != static_cast<char>(id);
+          }
+          bad += run[size - 1] != static_cast<char>(id);
+          release(run);
+          held[k] = held.back();
+          held.pop_back();
+        }
+        if (step % 500 == 0) {
+          usleep(2000); // let blocks age past the delay
+        }
+      }
+      for (auto [run, size] : held) {
+        release(run);
+      }
+      na_heap_detach(heap);
+    });
+  }
+  for (auto &worker : workers) {
+    worker.join();
+  }
+  EXPECT_EQ(bad.load(), 0);
+}
+
 TEST_F(Heap, HeapsAreIndependent) {
   na_heap *other = na_heap_create();
   ASSERT_NE(other, nullptr);

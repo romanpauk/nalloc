@@ -12,11 +12,11 @@ build/nano-dev/heap_test --gtest_filter='Heap.Remote*'
 build/nano-dev/heap_test --gtest_shuffle --gtest_repeat=30
 ```
 
-`heap_test` (23 cases) exercises the C API in [heap.h](../src/heap.h) directly,
+`heap_test` (24 cases) exercises the C API in [heap.h](../src/heap.h) directly,
 each case in its own explicit heap. It covers size classes and their spacing,
 alignment through 1 GiB, calloc/realloc, failure and errno behavior, recycling
 order, the kept large run, untouched fresh memory (via `mincore`), retention,
-frees from other threads and their reuse, abandoned spans of exited threads,
+frees from other threads and their reuse, concurrent claims of runs of blocks (a mutant that skips the check of taken bits crashes it), abandoned spans of exited threads,
 cross-class reuse of empty spans (after collection and after idling), heap
 independence and destruction, and a six-thread block-exchange stress. One case
 runs the process heap through `fork` while another thread allocates.
