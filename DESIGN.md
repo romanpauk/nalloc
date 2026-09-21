@@ -1,9 +1,9 @@
 # Design
 
-A small C allocator for Linux that wins useful workloads on time, resident memory
-and code size together. The source is `src/heap.c` (the allocator), `src/heap.h`
-(its API) and `src/preload.c` (the malloc ABI): 847 lines. Neither universal
-superiority nor research novelty is claimed; see the prior art below.
+nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
+above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
+is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
+malloc ABI): 847 lines.
 
 ## Structure
 
@@ -41,7 +41,7 @@ other spans of the class), a count of recycled slots, and the recycled slots
 themselves: up to 64 per class through 2 KiB strides, `65536 / stride` above, and
 at least one. They live in a block of the heap of their own, which stays untouched
 until a class returns a slot; a thread that uses ten classes touches about 70 KiB.
-The process heap's record is a `__thread` variable, so `malloc` and `free` compile
+The process heap's record is a `_Thread_local` variable, so `malloc` and `free` compile
 with both addresses constant; another heap finds its record through a `pthread`
 key with a one-entry TLS cache, and keeps it inside the block of recycled slots.
 
@@ -50,8 +50,7 @@ key with a one-entry TLS cache, and keeps it inside the block of recycled slots.
 **Allocate**: pop the class's recycled slot; else take from the current span;
 else the slow path. **Free**: find the span; if the caller owns it, push on the
 class's stack, or, when the stack is full, give the slot to the span; if not, post
-to the span. Neither touches a lock or shared state, and a free that recycles
-writes nothing to the span.
+to the span. Neither takes a lock, and a free that recycles writes nothing to the span.
 
 **Slow path**, once per span event (a full current span): register the thread if
 needed, advance the thread's tick, adopt one abandoned span if any exist, halve the
@@ -64,16 +63,15 @@ idle class lets go of its memory.
 **Remote frees and exit.** A span records its owner. A free by another thread posts
 to the span (one atomic OR of the slot's bit) and never touches it again; the owner
 collects on its next visit, threads the returned slots into its free list or mask
-and counts them. A remote free never writes into the freed object: an earlier
-version pushed it on an atomic list, and the owner's walk of that list through
-memory another core had written cost 7% in a 176-byte hand-off. At exit or
-`na_heap_detach` a thread returns its recycled slots, releases empty spans and abandons the rest on the
-heap's list; any thread's slow path adopts one. Returns to an abandoned span
-accumulate until it is adopted.
+and counts them. A remote free never writes into the freed object, so the owner's
+collection does not read memory another core has written. At exit or
+`na_heap_detach` a thread returns its recycled slots, releases empty spans and
+abandons the rest on the heap's list; any thread's slow path adopts one. Returns to
+an abandoned span accumulate until it is adopted.
 
 **Large runs** are taken from the block bitmap under the heap's lock. The last one
 a thread freed (up to 8 MiB) stays with the thread for the next request of its
-size, which makes rolling large sizes cost a few dozen cycles instead of hundreds.
+size, which keeps rolling large sizes at a few dozen cycles.
 
 **Alignment.** Alignment above 16 up to 64 KiB rounds the size up to a multiple
 of it and takes a fixed class: every class stride at least the alignment is then a
@@ -91,66 +89,67 @@ and sets the budget for later frees. An idle process keeps what it retained.
 **Fork.** The process heap's lock is held across `fork` so the child never inherits
 it locked. Spans of threads that do not survive stay abandoned to them.
 
-## Limits and known costs
+## Limits
 
-- The address space is fixed: 256 GiB (process heap) or 16 GiB (explicit heap),
-  or whatever the fallback reaches.
+- The address space is fixed: 256 GiB (process heap) or 16 GiB (explicit heap), or
+  whatever the fallback reaches.
 - `na_heap_destroy` refuses while threads are registered but does not count live
   allocations; destroying a heap invalidates them.
-- Two-thread hand-off costs about the same as the layered design at 48 B and up
-  and about 12% more at 16 B (6.5 against 5.8 ns per allocate/free pair with the
-  waiting excluded); four-thread mixed rolling costs about 10% more (92 against
-  83 ns). Both still beat jemalloc, tcmalloc and mimalloc.
 - Spans are at least 64 KiB of address space, so a process with many threads and
   classes reserves more address space than it touches.
-- Fresh memory is not zeroed by `calloc`: it is written, and untouched-page
-  savings for large `calloc` are not taken.
+- `calloc` writes the whole request; the untouched-page saving for large fresh
+  runs is not taken.
+- A remote free of a small object costs a 32-bit division, and a small span that
+  receives remote frees touches 512 bytes of `ret` words.
 
-## Evidence
+## Measurements
 
-All results are in `measurements/2026-09-21-redesign/README.md`; performance
-numbers are cycles or instructions from `perf stat` (pinned, interleaved, best of
-three), because wall-clock timings on the development host drift by up to 2x
-between minutes.
+Cycles and instructions come from `perf stat` on pinned, interleaved runs, best of
+three; wall-clock timings on the development host drift by up to 2x between
+minutes, so libraries are compared only within one interleaved session. Raw tables
+and probes are in `measurements/2026-09-21-redesign/README.md`. Cycles per
+allocate/free pair (batch of 64 / rolling over 256 live objects):
 
-- 16 to 2,048 B, batch and rolling: 16.6 to 17.2 cycles per allocate/free pair,
-  against 17.1 to 18.3 for the design this replaced and 18.1 to 22.8 for jemalloc.
-- 4 KiB to 300 KB: 17.5 to 21 cycles, against 21 to 33 for the layered design and
-  29 or more for the best of jemalloc, tcmalloc and mimalloc.
-- 1 MB and 4 MB batches and rolling: 34 to 98 cycles against 233 or more for the
-  best of the others.
-- The public driver's 22 measured cases: fastest of the four in 17. It is slower
-  than the best of jemalloc, tcmalloc and mimalloc in `rolling/16` (3.7 against
-  3.4 ns), `resize/17` and `resize/2177` (9.2 against 6.9 ns; 40 against 36),
+| size | nalloc | jemalloc | tcmalloc | mimalloc |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 16.6 / 16.3 | 18.1 / 18.7 | 29.3 / 25.3 | 22.0 / 25.9 |
+| 2,048 | 17.2 / 16.7 | 20.2 / 22.8 | 35.0 / 27.2 | 40.4 / 65.4 |
+| 8,192 | 20.8 / 17.5 | 95.1 / 38.5 | 46.4 / 29.4 | 89.5 / 57.1 |
+| 65,537 | 21.4 / 17.6 | 336 / 205 | 85 / 71 | 424 / 577 |
+| 1,000,000 | 84 / 43 | 1,067 / 822 | 261 / 233 | 545 / 720 |
+| 4,000,000 | 92 / 39 | 1,317 / 824 | 257 / 258 | 861 / 1,299 |
+
+- The public driver (`benchmarks/malloc.cc`, 22 configurations): fastest of the four
+  in 17. It trails the best of the others in `rolling/16` (3.7 against 3.4 ns),
+  `resize/17` and `resize/2177` (9.2 against 6.9 ns; 40 against 36),
   `touched/65537/threads:1` (by 4%) and `resize/65537` (by 9%).
-- Resident memory: level with the layered design and jemalloc in the rolling,
-  free-90% and 100-thread probes; 70 KiB per thread for ten classes, 21 KiB for
-  one.
-- `-falign-functions=64` is kept: without it, moving code changed 16-byte rolling
-  cost by up to 9 cycles per pair with identical instructions.
+- Resident memory: after 1.2 GB live with 90% freed, 1,132 MB (tcmalloc 1,193,
+  jemalloc 861, mimalloc 1,400); 125 MB probe 131 MB (jemalloc 132); 100 threads
+  using ten classes each, 70 KiB per thread (jemalloc 188, tcmalloc 29, mimalloc
+  720).
+- Four threads on the mixed-size rolling case: 92 ns per pair (jemalloc 107,
+  mimalloc 193, tcmalloc 350).
+
+Choices that carry measured weight, each with what it saved:
+
+- **Recycled slots per thread and class.** Without them, rolling from 512 B up is
+  three to four times slower, because frees scatter over spans while allocation
+  draws from one.
+- **A free-bit word for big strides.** Chaining freed big objects made batches of
+  64 cost 10 to 25 cycles more per operation, from the pointer chase into cold
+  memory.
+- **The kept large run.** Rolling 1 MB went from 643 to 38 cycles per pair.
+- **Returned-slot bits for small spans.** An atomic list threaded through the freed
+  objects made the owner's collection walk memory another core had written; bits
+  made a 176-byte hand-off 7% faster.
+- **`-falign-functions=64`.** Code position alone moved 16-byte rolling by up to 9
+  cycles per pair with identical instructions; do not compare builds that differ in
+  flags.
+- **A 32-bit division for slot numbers.** A shift and a multiplication by the odd
+  factor's inverse cost 5 to 7 more instructions per operation in batches.
 
 Instrumented builds are correctness checks, never performance evidence. A win must
 include application-touch costs and comparable retention settings.
-
-## What the layered design taught
-
-The design this replaced (range engine, lock-free page provider, span descriptors,
-thread ownership, size-class heap: 2,295 lines) reached the same speed by a
-different route, and is documented in the studies before 2026-09-21. What it
-taught, and what carried over:
-
-- Recycling recent returns per thread and class, with the span untouched, is what
-  makes rolling and batch traffic cheap; the first version of this design without
-  it was three to four times slower from 512 B up.
-- Big-stride spans must not chain freed objects: in batches of 64 the chase into
-  cold memory cost 10 to 25 cycles per operation.
-- Keeping empty spans for a while, rather than freeing them at once, is what makes
-  phase changes cheap.
-- Serving large runs straight from a shared page pool, without a thread's cache of
-  the last run, cost 15 times more than keeping them (measured on the layered
-  design); the kept run is the reason large rolling is fast.
-- Code position matters: function alignment, record padding and compound-literal
-  initialisation each moved cycle counts more than the changes being measured.
 
 ## Prior art and novelty boundary
 

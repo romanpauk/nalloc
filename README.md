@@ -1,10 +1,10 @@
 # nalloc
 
-A small C17 allocator for Linux: 847 lines of source (725 in `heap.c`), 9.6 KB
-of code in the preload library. It is meant to be faster than jemalloc, tcmalloc
-and mimalloc on the workloads in `benchmarks/`, with comparable resident memory,
-at a fraction of their code. It serves the whole malloc family, and its own
-[heap API](src/heap.h) has first-class heaps.
+A small C17 allocator for Linux: 847 lines of source, 9.6 KB of code in the
+preload library. It aims to be faster than jemalloc, tcmalloc and mimalloc on the
+workloads in `benchmarks/`, with comparable resident memory, at a fraction of their
+code. It serves the whole malloc family, and its own [heap API](src/heap.h) has
+first-class heaps.
 
 One reservation of address space is cut into 64-KiB blocks. Threads own spans of
 blocks, each holding slots of one size class; frees from other threads post to the
@@ -61,13 +61,12 @@ Use library paths available on your machine. Each program checks the actual
 providers of malloc/free/calloc/realloc; `ALLOCATOR_EXPECT_LIBRARY` additionally
 requires the expected library. See the [benchmark guide](benchmarks/README.md).
 
-## History
+## Layout
 
-`measurements/` records every study. Those dated before 2026-09-21 measure the
-layered design that this one replaced (a range engine, a lock-free page provider,
-span descriptors, thread ownership and a heap on top: 2,295 lines); the
-[2026-09-21 studies](measurements/2026-09-21-recycle/README.md) end with its final
-form and the [redesign](measurements/2026-09-21-redesign/README.md) shows why it
-was replaced: the same speed and resident memory in a third of the code. The
-former sources are in the Git history before that commit. `benchmark-results/`
-and old build artifacts belong to an earlier allocator; presets use `build/nano-*`.
+- `src/heap.c`, `heap.h`: the allocator and its API; `src/preload.c`: the malloc
+  ABI (`libnalloc.so`, exported through `src/preload.map`).
+- `tests/`: GoogleTest cases for the API and for the preload library.
+- `benchmarks/`, `experiments/`: the public allocator benchmark driver and the
+  footprint probe, which run against any allocator through `LD_PRELOAD`.
+- `measurements/`: dated study directories with probes and raw results. Those
+  before 2026-09-21 concern a design that no longer exists.

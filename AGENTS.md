@@ -37,10 +37,11 @@ without a stated reason.
 - Check the whole range, not one size: 16, 176, 2048, 8192, 65537, 1000000 bytes,
   batch and rolling; plus the hand-off, phase and RSS probes when a change touches
   spans, remote frees or retention. Recipes and probes are in
-  `measurements/2026-09-21-redesign/` and `benchmarks/README.md`.
+  `benchmarks/README.md` and `measurements/2026-09-21-redesign/`.
 - Local hot paths (allocate, and free of the caller's own slot) take no lock, no
-  atomic RMW and no shared cache line; a remote free is one atomic OR. Count instructions before and after: a fix that adds
-  instructions to a hit is wrong unless it removes a miss.
+  atomic RMW and no shared cache line; a remote free is one atomic OR. Count
+  instructions before and after: a fix that adds instructions to a hit is wrong
+  unless it removes a miss.
 - Layout moves cycles more than most edits. `-falign-functions=64` is on for that
   reason; do not compare across builds that differ in flags or LTO.
 - Instrumented builds (sanitize, tsan) are correctness checks only.
@@ -77,6 +78,5 @@ the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
   short and true. Do not leave a claim in the docs that you did not measure.
 - Commit only when asked. Do not skip hooks or checks to make a run pass; if a
   check fails, say so with the output.
-- Files under `measurements/` dated before 2026-09-21 describe the replaced
-  layered design (`range`, `pages`, `block`, `owner`); do not use them as a
-  description of the code.
+- Studies in `measurements/` dated before 2026-09-21 concern a design that no
+  longer exists; do not use them as a description of the code.
