@@ -1,6 +1,6 @@
 # nalloc
 
-A small C17 allocator for Linux: 844 lines of source (715 in `heap.c`), 9.2 KiB
+A small C17 allocator for Linux: 847 lines of source (725 in `heap.c`), 9.6 KB
 of code in the preload library. It is meant to be faster than jemalloc, tcmalloc
 and mimalloc on the workloads in `benchmarks/`, with comparable resident memory,
 at a fraction of their code. It serves the whole malloc family, and its own

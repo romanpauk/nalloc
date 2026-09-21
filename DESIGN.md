@@ -2,7 +2,7 @@
 
 A small C allocator for Linux that wins useful workloads on time, resident memory
 and code size together. The source is `src/heap.c` (the allocator), `src/heap.h`
-(its API) and `src/preload.c` (the malloc ABI): 844 lines. Neither universal
+(its API) and `src/preload.c` (the malloc ABI): 847 lines. Neither universal
 superiority nor research novelty is claimed; see the prior art below.
 
 ## Structure
