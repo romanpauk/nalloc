@@ -24,6 +24,18 @@
  * origin is the base address in units, modulo alignment. Aligned search
  * chooses first such that (origin + first) % alignment == 0.
  */
+/* Bit-run helpers shared by the range engine and the page provider. */
+static inline uint64_t na_mask(uint32_t count) { /* Low count bits, 0..64. */
+  return count == 0 ? 0 : UINT64_MAX >> (64U - count);
+}
+static inline uint32_t na_part(uint32_t first, uint32_t count) {
+  uint32_t room = 64U - first % 64U; /* Units of the run in first's word. */
+  return count < room ? count : room;
+}
+static inline uint64_t na_run(uint32_t first, uint32_t count) {
+  return na_mask(count) << (first % 64U); /* The run's bits in that word. */
+}
+
 typedef struct {
   _Atomic uint64_t *returned;
   uint32_t *length;

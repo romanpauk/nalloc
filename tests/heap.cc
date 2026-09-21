@@ -939,6 +939,30 @@ TEST_F(Heap, RecycledSlotsAreTakenBackAndDrainedByCollection) {
   }
 }
 
+TEST_F(Heap, AlignedRequestsRoundIntoFixedClassesThroughTheLargestClass) {
+  // Alignments up to 2 KiB round the size to a class whose stride is a multiple
+  // of the alignment, as far as the largest fixed class.
+  for (size_t alignment : {32U, 64U, 256U, 1024U, 2048U}) {
+    for (size_t size : {65537U, 100000U, 300000U, 524288U}) {
+      auto *pointer = static_cast<unsigned char *>(
+          na_heap_aligned_alloc(&heap, alignment, size));
+      ASSERT_NE(pointer, nullptr) << alignment << ":" << size;
+      EXPECT_EQ((uintptr_t)pointer % alignment, 0U) << alignment << ":" << size;
+      EXPECT_GE(na_heap_usable_size(&heap, pointer), size);
+      EXPECT_EQ(na_block_find(&heap.pool, pointer)->span.length, nullptr);
+      pointer[0] = pointer[size - 1U] = 61;
+      na_heap_free(&heap, pointer);
+    }
+  }
+  // Above the largest class the same request takes a page-granular run.
+  auto *large =
+      static_cast<unsigned char *>(na_heap_aligned_alloc(&heap, 1024, 524289));
+  ASSERT_NE(large, nullptr);
+  EXPECT_EQ((uintptr_t)large % 1024U, 0U);
+  na_heap_free(&heap, large);
+  na_heap_collect(&heap);
+}
+
 TEST_F(Heap, ManyClassesShareTheLazySlotRegion) {
   // A thread's stacks come from one small region, carved on the first return of
   // each class. Returning slots in every fixed class exhausts it: later classes

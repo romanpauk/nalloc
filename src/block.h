@@ -40,6 +40,12 @@ bool na_block_refill_fixed(na_block *block);
  * <= UINT32_MAX. Shifts and modular inverses recover the unit without division.
  */
 uint32_t na_block_index(size_t offset, const na_block *block);
+/* Unit index of an allocation start within its span. */
+static inline uint32_t na_block_slot(const na_block *block,
+                                     const void *pointer) {
+  return na_block_index((size_t)((const unsigned char *)pointer - block->data),
+                        block);
+}
 void na_block_give(na_block *block, void *pointer);
 na_block *na_block_find(const na_pool *pool, const void *pointer);
 /* Root is NULL or the stable root containing pointer; rereads current routing.

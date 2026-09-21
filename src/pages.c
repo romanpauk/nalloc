@@ -9,10 +9,6 @@
 
 _Static_assert(sizeof(na_root) == 64, "one cache line before atomic page map");
 
-static uint64_t mask(uint32_t count) {
-  return count == 0 ? 0 : UINT64_MAX >> (64U - count);
-}
-
 static size_t meta_bytes(const na_root *root) {
   size_t prefix = sizeof(*root) + root->capacity / 64U * 3U * sizeof(uint64_t) +
                   na_links_count(root) * sizeof(na_link) +
@@ -65,8 +61,8 @@ static uint32_t update(_Atomic uint64_t *map, uint32_t first, uint32_t count,
                        bool set) {
   uint32_t old_count = 0;
   while (count != 0) {
-    uint32_t n = count < 64U - first % 64U ? count : 64U - first % 64U;
-    uint64_t bits = mask(n) << (first % 64U);
+    uint32_t n = na_part(first, count);
+    uint64_t bits = na_run(first, n);
     uint64_t old = set ? atomic_fetch_or_explicit(&map[first / 64U], bits,
                                                   memory_order_relaxed)
                        : atomic_fetch_and_explicit(&map[first / 64U], ~bits,
@@ -78,22 +74,32 @@ static uint32_t update(_Atomic uint64_t *map, uint32_t first, uint32_t count,
   return old_count;
 }
 
-static uint32_t acquired(na_root *root, uint32_t first, uint32_t count) {
-  uint32_t cached = update(na_warm(root), first, count, true);
-  if (cached != 0) {
-    atomic_fetch_sub_explicit(&root->pool->retained, cached,
-                              memory_order_relaxed);
+/* Move the pool's count of free warm pages, the ones its budget covers. */
+static void credit(na_pool *pool, uint32_t pages, bool add) {
+  if (pages != 0) {
+    if (add) {
+      atomic_fetch_add_explicit(&pool->retained, pages, memory_order_relaxed);
+    } else {
+      atomic_fetch_sub_explicit(&pool->retained, pages, memory_order_relaxed);
+    }
   }
+}
+
+static uint32_t acquired(na_root *root, uint32_t first, uint32_t count) {
+  credit(root->pool, update(na_warm(root), first, count, true), false);
   return first;
 }
 
 static bool warm_run(na_root *root, uint32_t first, uint32_t count) {
-  for (uint32_t left = count, word = first / 64U; left != 0; ++word) {
-    uint32_t n = left < 64 ? left : 64;
-    if ((atomic_load_explicit(&na_warm(root)[word], memory_order_relaxed) &
-         mask(n)) != mask(n)) {
+  for (uint32_t left = count; left != 0;) {
+    uint32_t n = na_part(first, left);
+    uint64_t run = na_run(first, n);
+    if ((atomic_load_explicit(&na_warm(root)[first / 64U],
+                              memory_order_relaxed) &
+         run) != run) {
       return false;
     }
+    first += n;
     left -= n;
   }
   return true;
@@ -118,9 +124,11 @@ static uint32_t claim(na_root *root, uint32_t count, uint32_t alignment,
     }
     /* Exclusivity proves every page bit is zero. Alignment above 64 places
      * first at a word boundary; smaller alignments place it at zero. */
-    for (uint32_t left = count, word = first / 64U; left != 0; ++word) {
-      uint32_t n = left < 64 ? left : 64;
-      atomic_store_explicit(&root->used[word], mask(n), memory_order_relaxed);
+    for (uint32_t at = first, left = count; left != 0;) {
+      uint32_t n = na_part(at, left);
+      atomic_store_explicit(&root->used[at / 64U], na_run(at, n),
+                            memory_order_relaxed);
+      at += n;
       left -= n;
     }
     atomic_store_explicit(&root->refs, 1, memory_order_release);
@@ -264,10 +272,7 @@ void na_pages_give(na_pages run) {
   if (keep != run.count) {
     uint32_t failed = run.count - keep -
                       discard(run.root, run.first + keep, run.count - keep);
-    if (failed != 0) {
-      atomic_fetch_add_explicit(&run.root->pool->retained, failed,
-                                memory_order_relaxed);
-    }
+    credit(run.root->pool, failed, true);
   }
   (void)update(run.root->used, run.first, run.count, false);
   release(run.root);
@@ -312,26 +317,18 @@ static size_t trim(na_pool *pool, bool force) {
       uint64_t cached =
           atomic_load_explicit(&na_warm(root)[word], memory_order_relaxed) &
           free;
-      if (cached != 0) {
-        atomic_fetch_sub_explicit(&pool->retained,
-                                  (size_t)__builtin_popcountll(cached),
-                                  memory_order_relaxed);
-      }
+      credit(pool, (uint32_t)__builtin_popcountll(cached), false);
       while (free != 0) {
         uint32_t bit = (uint32_t)__builtin_ctzll(free);
         uint64_t tail = ~(free >> bit);
         uint32_t n = tail == 0 ? 64U : (uint32_t)__builtin_ctzll(tail);
         discarded += discard(root, word * 64U + bit, n);
-        free &= ~(mask(n) << bit);
+        free &= ~na_run(bit, n);
       }
       cached =
           atomic_load_explicit(&na_warm(root)[word], memory_order_relaxed) &
           claimed;
-      if (cached != 0) {
-        atomic_fetch_add_explicit(&pool->retained,
-                                  (size_t)__builtin_popcountll(cached),
-                                  memory_order_relaxed);
-      }
+      credit(pool, (uint32_t)__builtin_popcountll(cached), true);
       atomic_fetch_and_explicit(&root->used[word], ~claimed,
                                 memory_order_release);
     }

@@ -452,7 +452,7 @@ realloc is portable across C editions. See [Linux malloc semantics](https://man7
 `na_heap_aligned_alloc` accepts any size and a nonzero power-of-two byte
 alignment, returning EINVAL for invalid alignment, consistent with the
 [Linux aligned-allocation interface](https://man7.org/linux/man-pages/man3/aligned_alloc.3.html).
-Requests up to 64 KiB aligned through 2,048 bytes round to an existing fixed
+Requests up to 512 KiB aligned through 2,048 bytes round to an existing fixed
 class whose stride is a multiple of alignment. Larger alignment uses page-stride
 spans.
 The common range search adjusts for each span's address, so an aligned request

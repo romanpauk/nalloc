@@ -99,9 +99,7 @@ uint32_t na_block_index(size_t offset, const na_block *block) {
 }
 
 void na_block_give(na_block *block, void *pointer) {
-  uint32_t first =
-      na_block_index((size_t)((unsigned char *)pointer - block->data), block);
-  na_give(&block->span, (uint64_t *)(block + 1), first);
+  na_give(&block->span, (uint64_t *)(block + 1), na_block_slot(block, pointer));
 }
 
 na_block *na_block_find(const na_pool *pool, const void *pointer) {
@@ -120,10 +118,8 @@ na_block *na_block_at(na_root *root, const void *pointer) {
 
 void na_block_post(const na_pool *pool, void *pointer) {
   na_block *block = na_block_find(pool, pointer);
-  uint32_t first =
-      na_block_index((size_t)((unsigned char *)pointer - block->data), block);
-  na_post(&block->span,
-          first); /* Last descriptor access; owner may recycle it. */
+  /* Last descriptor access; the owner may recycle it. */
+  na_post(&block->span, na_block_slot(block, pointer));
 }
 
 __attribute__((noinline)) uint32_t na_block_collect(na_block *block) {
