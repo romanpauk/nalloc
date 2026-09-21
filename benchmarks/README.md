@@ -73,6 +73,23 @@ threads, not the waits. For resident memory, read `/proc/self/statm` around
 allocating a size mix, freeing 90%, and allocating again, and per thread with
 100 threads each using ten classes.
 
+## Containers
+
+`containers_bench` runs standard containers through `operator new` and `operator
+delete`, which reach the allocator selected by the environment: `std::list`,
+`std::set` and `std::unordered_set` filled and drained in a different order
+(1,024 and 131,072 elements, and four threads each with its own containers), the
+same three with one erase and one insert per step over a container of steady size,
+an `unordered_map` of strings longer than the small-string buffer, and 64 vectors
+growing one push at a time. Time is per element; the multi-thread rows report the
+aggregate rate. Run it like `malloc_bench`, pinned and interleaved between allocators.
+
+```sh
+LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
+  ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
+  build/nano-benchmark/containers_bench --benchmark_filter='rolling'
+```
+
 ## Allocation pressure
 
 `pressure_probe threads allocations peak_mb trough_mb waves` runs a workload that

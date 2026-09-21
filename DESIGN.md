@@ -3,7 +3,7 @@
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
 above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
 is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI): 933 lines.
+malloc ABI): 960 lines.
 
 ## Structure
 
@@ -79,6 +79,13 @@ in place when the blocks after it are free, claimed in the pool like any run, so
 doubling a buffer from 1 MiB to 256 MiB copies nothing (43 ms against tcmalloc's 180,
 jemalloc's 867, mimalloc's 893 and glibc's 45 in a loop of six such doublings). Anything
 else allocates, copies the old capacity and frees.
+
+**C++.** `operator new` and `operator delete` (scalar, array and sized) are defined in the
+preload library and go to the same fast paths, inlined into the entries, without libstdc++'s
+wrappers, which cost about 30 instructions and a call per new/delete pair (a `list`
+rolling over 1,024 elements takes 4.1 ns per element with them replaced, 5.3 ns without). A `new` that fails runs libstdc++'s own
+operator, which calls the new handler and throws. Aligned and nothrow forms stay in
+libstdc++ and reach `malloc` and `free`.
 
 **Alignment.** Alignment above 16 up to 64 KiB rounds the size up to a multiple
 of it and takes a fixed class: every class stride at least the alignment is then a
@@ -172,6 +179,13 @@ allocate/free pair (batch of 64 / rolling over 256 live objects):
   or 200 MB (four); tcmalloc and mimalloc keep 840 to 1,270 MB.
 - `calloc` of 64 MiB with one byte then written: 0 MB resident (jemalloc 0,
   tcmalloc 64, mimalloc 66), where zeroing it would touch all 64.
+- Standard containers (`benchmarks/containers.cc`, ns per element, one thread unless
+  noted), nalloc against jemalloc, tcmalloc, mimalloc and glibc: `list` filled and
+  drained (131,072 elements) 5.9 (14.4; 10.7; 6.8; 18.4), `unordered_set` 31.2 (40.4;
+  36.1; 30.8; 54.2), `set` 163 (172; 169; 163; 197), `unordered_map` of strings 44
+  (57; 60; 41; 125), `list` rolling 4.1 (6.7; 5.7; 3.8; 6.7). It leads jemalloc,
+  tcmalloc and glibc in all but memory-bound `set` cases and is level with or up to
+  15% behind mimalloc.
 - Four threads on the mixed-size rolling case: 92 ns per pair (jemalloc 107,
   mimalloc 193, tcmalloc 350).
 

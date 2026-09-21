@@ -3,5 +3,6 @@
     malloc; free; calloc; realloc;
     aligned_alloc; memalign; posix_memalign; valloc; pvalloc;
     malloc_usable_size; cfree; free_sized; free_aligned_sized;
+    _Znwm; _Znam; _ZdlPv; _ZdlPvm; _ZdaPv; _ZdaPvm;
   local: *;
 };

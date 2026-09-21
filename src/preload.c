@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "heap.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <malloc.h>
 #include <stdint.h>
@@ -74,3 +75,29 @@ void free_aligned_sized(void *pointer, size_t alignment, size_t size) {
   (void)size;
   free(pointer);
 }
+
+/* C++ new and delete go straight to the same fast paths, without libstdc++'s
+ * wrappers. When an allocation fails, libstdc++'s own operator runs the new
+ * handler and throws. Array forms and sized delete are the same code. */
+static __attribute__((noinline, cold)) void *new_failed(size_t size) {
+  void *(*next)(size_t) = NULL;
+  *(void **)&next = dlsym(RTLD_NEXT, "_Znwm");
+  return next(size);
+}
+
+void *new_scalar(size_t size) __asm__("_Znwm");
+__attribute__((flatten)) void *new_scalar(size_t size) {
+  void *pointer = na_heap_alloc(NULL, size);
+  return pointer != NULL ? pointer : new_failed(size);
+}
+
+void delete_scalar(void *pointer) __asm__("_ZdlPv");
+void delete_scalar(void *pointer) { na_heap_free(NULL, pointer); }
+
+void *new_array(size_t size) __asm__("_Znam") __attribute__((alias("_Znwm")));
+void delete_array(void *pointer) __asm__("_ZdaPv")
+    __attribute__((alias("_ZdlPv")));
+void delete_scalar_sized(void *pointer, size_t size) __asm__("_ZdlPvm")
+    __attribute__((alias("_ZdlPv")));
+void delete_array_sized(void *pointer, size_t size) __asm__("_ZdaPvm")
+    __attribute__((alias("_ZdlPv")));

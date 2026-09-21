@@ -8,7 +8,9 @@
 #include <gtest/gtest.h>
 #include <malloc.h>
 #include <memory>
+#include <new>
 #include <pthread.h>
+#include <string>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -217,6 +219,35 @@ TEST(Malloc, ThreadChurnAndTsdDestructorAllocation) {
   }
   for (auto key : keys) {
     EXPECT_EQ(pthread_key_delete(key), 0);
+  }
+}
+
+TEST(Malloc, CxxNewAndDeleteShareTheHeapAndFailNormally) {
+  // Scalar and array forms, sized and unsized delete, with memory that malloc
+  // and free can also handle.
+  int *scalar = new int(7);
+  unsigned char *array = new unsigned char[300];
+  memset(array, 0x5c, 300);
+  EXPECT_EQ(*scalar, 7);
+  EXPECT_GE(malloc_usable_size(array), 300U);
+  delete scalar;
+  delete[] array;
+  void *raw = malloc(50);
+  // Deliberate: operator delete frees what malloc returned.
+  // NOLINTNEXTLINE(clang-analyzer-unix.MismatchedDeallocator)
+  ::operator delete(raw);
+  std::unique_ptr<int[]> owned(new int[1000]);
+  owned.reset();
+  ::operator delete[](::operator new[](24), size_t(24));
+  ::operator delete(::operator new(24), size_t(24));
+  // A failing new runs libstdc++'s path: the exception, or null for nothrow.
+  volatile size_t huge = size_t(1) << 50;
+  EXPECT_THROW((void)new char[huge], std::bad_alloc);
+  EXPECT_EQ(new (std::nothrow) char[huge], nullptr);
+  // The heap is usable afterwards.
+  std::vector<std::unique_ptr<std::string>> strings;
+  for (int i = 0; i < 1000; ++i) {
+    strings.push_back(std::make_unique<std::string>(40, 'x'));
   }
 }
 

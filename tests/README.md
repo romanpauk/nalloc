@@ -23,7 +23,7 @@ runs the process heap through `fork` while another thread allocates; one checks 
 child adopts and reuses the memory of threads that do not exist there, and one forks
 30 times while four threads churn and has each child allocate, check and free.
 
-`malloc_test` and `malloc_probe` run twice, against the system allocator and
+`malloc_test` (which also covers C++ `new` and `delete`) and `malloc_probe` run twice, against the system allocator and
 against `libnalloc.so` through `LD_PRELOAD`, and check that the preload actually
 provides malloc/free/calloc/realloc. Release builds retain all assertions.
 
