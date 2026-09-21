@@ -3,7 +3,7 @@
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
 above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
 is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI): 889 lines.
+malloc ABI): 920 lines.
 
 ## Structure
 
@@ -94,9 +94,13 @@ background thread: an idle process keeps what it holds until its next free.
 `na_heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
 already older than it, so `na_heap_retain(0)` gives everything back at once.
 
-**Fork.** Nothing is locked, so `fork` needs no handler. A child sees the blocks that
-other threads had claimed at that moment as in use for good, and spans of threads
-that do not survive stay abandoned to them.
+**Fork.** Only the calling thread exists in the child, so nothing is in flight there
+and a handler reclaims what the others held: it rebuilds the block bitmap from the
+spans and runs that exist plus the caller's block of recycled slots, which frees the
+blocks that vanished threads had claimed and their blocks of recycled slots, and it
+abandons their spans so that the child adopts and reuses them. What stays lost in the
+child is the recycled slots of those threads, which count as in use in their spans,
+and the run each of them kept for reuse. Only the process heap has a handler.
 
 ## Limits
 

@@ -217,12 +217,43 @@ static bool reserve(na_heap *heap, unsigned shift) {
   return heap->base != NULL;
 }
 
-static void boot_process(void) { reserve(&process, PROCESS_SHIFT); }
+/* After fork only the calling thread exists in the child, so nothing is in
+ * flight and what the others held can be reclaimed: the bitmap is rebuilt from
+ * the spans and runs that exist plus the caller's block of recycled slots, and
+ * the spans of the other threads are abandoned for the caller to adopt. */
+static void fork_child(void) {
+  na_heap *heap = &process;
+  memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
+  for (size_t i = 0; i < heap->top; ++i) {
+    span *s = heap->route[i];
+    if (s != &heap->desc[i]) {
+      continue;
+    }
+    claim(heap, i, s->blocks);
+    i += s->blocks - 1;
+    if (s->cls != LARGE && s->owner != &here) {
+      s->owner = NULL;
+      s->next = heap->orphans;
+      heap->orphans = s;
+    }
+  }
+  if (here.live) {
+    claim(heap, (size_t)((char *)here.rows - heap->base) >> SHIFT, 1);
+  }
+  heap->hint = 0;
+}
+
+static void boot_process(void) {
+  reserve(&process, PROCESS_SHIFT);
+  pthread_atfork(NULL, NULL, fork_child);
+}
 
 /* The process heap is reserved by its first allocation. */
 static bool boot(na_heap *heap) {
   static pthread_once_t once = PTHREAD_ONCE_INIT;
-  pthread_once(&once, boot_process);
+  if (heap == &process) {
+    pthread_once(&once, boot_process);
+  }
   return heap->base != NULL;
 }
 
@@ -434,7 +465,7 @@ static void thread_exit(void *argument) {
  * may allocate (glibc grows its key table); that reenters through the record
  * set up here. */
 static thread *attach(na_heap *heap, thread *t) {
-  if (heap->base == NULL && !boot(heap)) {
+  if (!boot(heap)) {
     return NULL;
   }
   size_t row = pool_take(heap, 1, 1);

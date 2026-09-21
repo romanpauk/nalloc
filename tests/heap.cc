@@ -602,3 +602,126 @@ TEST(ProcessHeap, NullSelectsTheProcessHeapWhichSurvivesFork) {
   stop = true;
   noise.join();
 }
+
+static long resident_kib() {
+  long pages = 0, ignored = 0;
+  FILE *file = fopen("/proc/self/statm", "r");
+  if (file != nullptr && fscanf(file, "%ld %ld", &ignored, &pages) != 2) {
+    pages = 0;
+  }
+  if (file != nullptr) {
+    fclose(file);
+  }
+  return pages * 4;
+}
+
+// Only the forking thread exists in the child. Objects of another thread are
+// freed there, and its spans are adopted, emptied and reused: resident memory
+// stays near what the child already had instead of doubling.
+TEST(ProcessHeap, ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork) {
+  constexpr int count = 20000;
+  static void *objects[count];
+  std::atomic<bool> ready = false, done = false;
+  std::thread other([&] {
+    for (void *&pointer : objects) {
+      pointer = na_heap_alloc(nullptr, 4000);
+      memset(pointer, 1, 4000);
+    }
+    ready = true;
+    while (!done) {
+      usleep(1000);
+    }
+  });
+  while (!ready) {
+    usleep(1000);
+  }
+  pid_t child = fork();
+  if (child == 0) {
+    long before = resident_kib();
+    for (void *pointer : objects) {
+      na_heap_free(nullptr, pointer);
+    }
+    for (int round = 0; round < 3; ++round) {
+      static void *again[count];
+      for (void *&pointer : again) {
+        pointer = na_heap_alloc(nullptr, 4000);
+        memset(pointer, 2, 4000);
+      }
+      for (void *pointer : again) {
+        na_heap_free(nullptr, pointer);
+      }
+    }
+    _exit(resident_kib() - before < 30000 ? 0 : 1);
+  }
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  done = true;
+  other.join();
+  for (void *pointer : objects) {
+    na_heap_free(nullptr, pointer);
+  }
+}
+
+// One thread of steady traffic through spans and large runs.
+static void churn(const std::atomic<bool> *stop, uint32_t seed) {
+  std::vector<void *> held;
+  while (!*stop) {
+    uint32_t r = next(&seed);
+    size_t size = r % 8 == 0 ? BLOCK * (1 + r % 20) : 1 + r % 5000;
+    held.push_back(na_heap_alloc(nullptr, size));
+    if (held.size() > 64) {
+      size_t k = r % held.size();
+      na_heap_free(nullptr, held[k]);
+      held[k] = held.back();
+      held.pop_back();
+    }
+  }
+  for (void *pointer : held) {
+    na_heap_free(nullptr, pointer);
+  }
+}
+
+// The child's work: allocate, fill, check and free spans and runs.
+static int child_work() {
+  uint32_t seed = 5;
+  for (int k = 0; k < 400; ++k) {
+    uint32_t r = next(&seed);
+    size_t size = r % 4 == 0 ? BLOCK * (1 + r % 8) : 1 + r % 3000;
+    unsigned char *p =
+        static_cast<unsigned char *>(na_heap_alloc(nullptr, size));
+    if (p == nullptr) {
+      return 1;
+    }
+    memset(p, k, size);
+    int wrong = p[size - 1] != static_cast<unsigned char>(k);
+    na_heap_free(nullptr, p);
+    if (wrong) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+// Forks taken while other threads churn must leave a child that works.
+TEST(ProcessHeap, ForkWhileThreadsChurnLeavesAWorkingChild) {
+  std::atomic<bool> stop = false;
+  std::vector<std::thread> churners;
+  for (unsigned id = 1; id <= 4; ++id) {
+    churners.emplace_back(churn, &stop, id * 977);
+  }
+  for (int i = 0; i < 30; ++i) {
+    usleep(2000);
+    pid_t child = fork();
+    if (child == 0) {
+      _exit(child_work());
+    }
+    int status = 0;
+    ASSERT_EQ(waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << status;
+  }
+  stop = true;
+  for (auto &churner : churners) {
+    churner.join();
+  }
+}
