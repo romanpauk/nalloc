@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
@@ -43,7 +44,7 @@ typedef struct span {
 _Static_assert(sizeof(span) == 64, "one cache line per descriptor");
 
 struct na_heap {
-  pthread_mutex_t lock;
+  atomic_flag lock;
   pthread_key_t key;
   char *base, *map;
   size_t size, blocks, hint, top, length;
@@ -67,9 +68,24 @@ typedef struct thread {
   bool live;
 } thread;
 
-static na_heap process = {.lock = PTHREAD_MUTEX_INITIALIZER, .delay = DELAY};
+static na_heap process = {.lock = ATOMIC_FLAG_INIT, .delay = DELAY};
 static _Thread_local thread here; /* This thread's state in the process heap. */
 static _Thread_local thread *last; /* ...and in the last other heap it used. */
+
+/* The lock guards the block pool and the abandoned spans. Its holders run for
+ * about a microsecond, so waiting threads spin and yield rather than sleep. */
+static void acquire(atomic_flag *lock) {
+  for (unsigned spins = 0;
+       atomic_flag_test_and_set_explicit(lock, memory_order_acquire); ++spins) {
+    if (spins % 256 == 255) {
+      sched_yield();
+    }
+  }
+}
+
+static void release_lock(atomic_flag *lock) {
+  atomic_flag_clear_explicit(lock, memory_order_release);
+}
 
 /* Bits of blocks i.. that lie in i's word, at most n (at least 1) of them. */
 static uint64_t word_mask(size_t i, size_t n) {
@@ -92,7 +108,7 @@ static void mark(na_heap *heap, size_t i, size_t n, bool set) {
 /* First aligned run of n free blocks; a busy block found inside a candidate
  * moves the search past the last busy block of that word. */
 static size_t pool_take(na_heap *heap, size_t n, size_t align) {
-  pthread_mutex_lock(&heap->lock);
+  acquire(&heap->lock);
   size_t i = heap->hint;
   while ((i = (i + align - 1) & ~(align - 1)) + n <= heap->blocks) {
     size_t j = i;
@@ -105,12 +121,12 @@ static size_t pool_take(na_heap *heap, size_t n, size_t align) {
       mark(heap, i, n, true);
       heap->hint = i == heap->hint ? i + n : heap->hint;
       heap->top = i + n > heap->top ? i + n : heap->top;
-      pthread_mutex_unlock(&heap->lock);
+      release_lock(&heap->lock);
       return i;
     }
     i = (j & ~(size_t)63) + 64 - (size_t)__builtin_clzll(taken);
   }
-  pthread_mutex_unlock(&heap->lock);
+  release_lock(&heap->lock);
   return SIZE_MAX;
 }
 
@@ -144,7 +160,7 @@ static void purge(na_heap *heap, uint32_t now) {
  * allocation does not fault them in again. Blocks that outlive it are given
  * back by the first free after that, at most once per quarter delay. */
 static void pool_give(na_heap *heap, size_t i, size_t n) {
-  pthread_mutex_lock(&heap->lock);
+  acquire(&heap->lock);
   mark(heap, i, n, false);
   heap->hint = i < heap->hint ? i : heap->hint;
   uint32_t now = now_ms();
@@ -154,7 +170,7 @@ static void pool_give(na_heap *heap, size_t i, size_t n) {
   if (now - heap->checked >= heap->delay / 4) {
     purge(heap, now);
   }
-  pthread_mutex_unlock(&heap->lock);
+  release_lock(&heap->lock);
 }
 
 static void thread_exit(void *);
@@ -188,17 +204,17 @@ static bool reserve(na_heap *heap, unsigned shift) {
   return heap->base != NULL;
 }
 
-static void fork_prepare(void) { pthread_mutex_lock(&process.lock); }
-static void fork_release(void) { pthread_mutex_unlock(&process.lock); }
+static void fork_prepare(void) { acquire(&process.lock); }
+static void fork_release(void) { release_lock(&process.lock); }
 
 /* The process heap is reserved by its first allocation. The lock is held across
  * fork, so the child never inherits it locked; spans of threads that do not
  * survive the fork stay abandoned to them. */
 static bool boot(na_heap *heap) {
-  pthread_mutex_lock(&heap->lock);
+  acquire(&heap->lock);
   bool fresh = heap->base == NULL;
   bool ok = !fresh || reserve(heap, PROCESS_SHIFT);
-  pthread_mutex_unlock(&heap->lock);
+  release_lock(&heap->lock);
   if (fresh && ok && heap == &process) {
     pthread_atfork(fork_prepare, fork_release, fork_release);
   }
@@ -367,11 +383,11 @@ static void flush(na_heap *heap, thread *t, bool exiting) {
         release(heap, s);
       } else if (exiting) {
         atomic_store_explicit(&s->owner, NULL, memory_order_release);
-        pthread_mutex_lock(&heap->lock);
+        acquire(&heap->lock);
         s->next = heap->orphans;
         heap->orphans = s;
         atomic_fetch_add_explicit(&heap->orphaned, 1, memory_order_relaxed);
-        pthread_mutex_unlock(&heap->lock);
+        release_lock(&heap->lock);
       } else {
         ring_add(t, s);
         t->cur[c] = s;
@@ -383,13 +399,13 @@ static void flush(na_heap *heap, thread *t, bool exiting) {
 
 /* Take over one abandoned span, if there is one. */
 static void adopt(na_heap *heap, thread *t) {
-  pthread_mutex_lock(&heap->lock);
+  acquire(&heap->lock);
   span *s = heap->orphans;
   if (s) {
     heap->orphans = s->next;
     atomic_fetch_sub_explicit(&heap->orphaned, 1, memory_order_relaxed);
   }
-  pthread_mutex_unlock(&heap->lock);
+  release_lock(&heap->lock);
   if (s == NULL) {
     return;
   }
@@ -714,10 +730,10 @@ void na_heap_collect(na_heap *heap) {
 void na_heap_retain(na_heap *heap, size_t milliseconds) {
   heap = pick(heap);
   na_heap_collect(heap);
-  pthread_mutex_lock(&heap->lock);
+  acquire(&heap->lock);
   heap->delay = milliseconds < UINT32_MAX ? (uint32_t)milliseconds : UINT32_MAX;
   purge(heap, now_ms());
-  pthread_mutex_unlock(&heap->lock);
+  release_lock(&heap->lock);
 }
 
 bool na_heap_detach(na_heap *heap) {
@@ -737,7 +753,6 @@ na_heap *na_heap_create(void) {
     errno = ENOMEM;
     return NULL;
   }
-  pthread_mutex_init(&heap->lock, NULL);
   heap->delay = DELAY;
   if (!reserve(heap, HEAP_SHIFT)) {
     munmap(heap, sizeof *heap);

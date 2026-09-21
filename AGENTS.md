@@ -7,7 +7,7 @@ order: minimal code, speed above jemalloc/tcmalloc/mimalloc, comparable RSS.
 
 ## Code size is a budget
 
-Current size: 881 source lines, 9.7 KB preload `.text`. Both must not grow
+Current size: 896 source lines, 10.0 KB preload `.text`. Both must not grow
 without a stated reason.
 
 - Report before and after for every change to `src/`: `wc -l src/*` and the

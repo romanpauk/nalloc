@@ -1,5 +1,4 @@
 #define _GNU_SOURCE
-#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -21,7 +20,9 @@ enum { SLOTS = 1 << 21, SHARED = 4096, PAGE = 4096 };
 static int threads, waves;
 static long allocations;
 static double peak_mb, trough_mb;
-static atomic_long live_bytes;
+static struct {
+  _Alignas(64) atomic_long bytes;
+} lanes[16];
 static _Atomic(void *) shared[SHARED];
 static atomic_bool finished;
 
@@ -59,20 +60,21 @@ static double uniform(uint64_t *state) {
   return (double)(next(state) >> 11) * (1.0 / 9007199254740992.0);
 }
 
-static size_t log_uniform(uint64_t *state, double low, double high) {
-  return (size_t)(low * pow(high / low, uniform(state)));
+/* A size between 2^low and 2^high, spread evenly over the powers of two. */
+static size_t log_uniform(uint64_t *state, unsigned low, unsigned high) {
+  unsigned power = low + (unsigned)(next(state) % (high - low));
+  return ((size_t)1 << power) + (size_t)(next(state) % ((size_t)1 << power));
 }
 
 static size_t choose_size(uint64_t *state) {
   double u = uniform(state);
   if (u < 0.70) {
-    return log_uniform(state, 16, 512);
+    return log_uniform(state, 4, 9);
   }
   if (u < 0.95) {
-    return log_uniform(state, 512, 65536);
+    return log_uniform(state, 9, 16);
   }
-  return u < 0.995 ? log_uniform(state, 65536, 1 << 20)
-                   : log_uniform(state, 1 << 20, 16 << 20);
+  return u < 0.995 ? log_uniform(state, 16, 20) : log_uniform(state, 20, 24);
 }
 
 static void *work(void *argument) {
@@ -81,12 +83,16 @@ static void *work(void *argument) {
   size_t count = 0;
   long mine = 0;
   long mine_allocations = allocations / threads;
+  double target = 0;
+  atomic_long *total = &lanes[(uintptr_t)argument].bytes;
   for (long i = 0; i < mine_allocations; ++i) {
-    double progress = (double)i / (double)mine_allocations;
-    double phase = fmod(progress * waves, 1.0);
-    double level = phase < 0.5 ? phase * 2 : 2 - phase * 2;
-    double target =
-        (trough_mb + (peak_mb - trough_mb) * level) * 1048576.0 / threads;
+    if (i % 1024 == 0) {
+      double progress = (double)i / (double)mine_allocations;
+      double phase = progress * waves - (double)(long)(progress * waves);
+      double level = phase < 0.5 ? phase * 2 : 2 - phase * 2;
+      target =
+          (trough_mb + (peak_mb - trough_mb) * level) * 1048576.0 / threads;
+    }
     size_t size = choose_size(&state);
     char *pointer = malloc(size);
     if (pointer == NULL) {
@@ -103,17 +109,17 @@ static void *work(void *argument) {
     } else {
       free(entry->pointer);
       mine -= (long)entry->size;
-      atomic_fetch_sub(&live_bytes, (long)entry->size);
+      atomic_fetch_sub_explicit(total, (long)entry->size, memory_order_relaxed);
     }
     *entry = (slot){pointer, size};
     mine += (long)size;
-    atomic_fetch_add(&live_bytes, (long)size);
+    atomic_fetch_add_explicit(total, (long)size, memory_order_relaxed);
     while ((double)mine > target && count > 0) {
       size_t k = next(&state) % count;
       slot victim = set[k];
       set[k] = set[--count];
       mine -= (long)victim.size;
-      atomic_fetch_sub(&live_bytes, (long)victim.size);
+      atomic_fetch_sub_explicit(total, (long)victim.size, memory_order_relaxed);
       if (threads > 1 && next(&state) % 20 == 0) {
         free(atomic_exchange(&shared[next(&state) % SHARED], victim.pointer));
       } else {
@@ -135,7 +141,11 @@ static void *sample(void *unused) {
   for (int tick = 1; !atomic_load(&finished); ++tick) {
     usleep(100000);
     long resident = resident_mb();
-    long live = atomic_load(&live_bytes) >> 20;
+    long live = 0;
+    for (int i = 0; i < 16; ++i) {
+      live += atomic_load_explicit(&lanes[i].bytes, memory_order_relaxed);
+    }
+    live >>= 20;
     peak = resident > peak ? resident : peak;
     if (live > 64) {
       ratios += (double)resident / (double)live;
