@@ -51,10 +51,6 @@ enum { IDLE_EPOCHS = 256 };
  * thread exit drain them all. Depth, room and base sit beside the counters
  * every allocation reads. */
 enum { SLOTS = 1024 };
-static const uint8_t stack_limit[CLASSES] = {
-    64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64,
-    64, 64, 64, 64, 64, 16, 16, 16, 16, 8,  8,  8,  8,  4,  4,  4,  4,  1,  1,
-    1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1};
 
 typedef struct na_local {
   _Alignas(64) na_owner owner;
@@ -229,6 +225,9 @@ static __attribute__((noinline, cold)) na_local *enter(na_heap *heap) {
   return local;
 }
 
+/* Class geometry. A size class is a key; these functions are its two-way
+ * mapping (small_class and class_stride), the shape of its spans (span_pages)
+ * and the depth of its recycle stack (stack_limit). */
 static __attribute__((always_inline)) inline uint32_t
 small_class(uint32_t size) {
   if (size <= 128) {
@@ -236,6 +235,35 @@ small_class(uint32_t size) {
   }
   uint32_t shift = 31U - (uint32_t)__builtin_clz(size - 1U) - 2U;
   return 4U * shift + ((size - 1U) >> shift) - 16U;
+}
+
+static uint32_t class_stride(uint32_t key, size_t page) {
+  return key < 8         ? (key + 1U) * 16U
+         : key < CLASSES ? (5U + key % 4U) << (key / 4U + 3U)
+                         : (uint32_t)page;
+}
+
+/* Sixteen slots, at least one page, within the limits named above. The run ends
+ * within a page of the last slot, as opening requires. */
+static uint32_t span_pages(uint32_t stride, size_t page) {
+  size_t bytes =
+      stride <= SMALL_STRIDE || page / stride - 1U < 2U ? page : stride * 16U;
+  bytes = bytes < BIG_SPAN && stride > BIG_STRIDE ? BIG_SPAN : bytes;
+  bytes = bytes < page ? page : bytes;
+  bytes = stride <= SHARED_STRIDE && bytes > SHARED_PAGES * page
+              ? SHARED_PAGES * page
+              : bytes;
+  return (uint32_t)((bytes / stride * stride - 1U) / page + 1U);
+}
+
+/* Slots of a fixed class's recycle stack, bounded in bytes. */
+static uint32_t stack_limit(uint32_t key) {
+  uint32_t stride = class_stride(key, 0);
+  return stride <= 2048    ? 64
+         : stride <= 4096  ? 16
+         : stride <= 8192  ? 8
+         : stride <= 16384 ? 4
+                           : 1;
 }
 
 static uint32_t block_class(const na_block *block) {
@@ -446,25 +474,6 @@ static __attribute__((noinline)) void *refill(na_local *local, uint32_t key,
   return pointer;
 }
 
-static uint32_t class_stride(uint32_t key, size_t page) {
-  return key < 8         ? (key + 1U) * 16U
-         : key < CLASSES ? (5U + key % 4U) << (key / 4U + 3U)
-                         : (uint32_t)page;
-}
-
-/* Sixteen slots, at least one page, within the limits named above. The run ends
- * within a page of the last slot, as opening requires. */
-static uint32_t span_pages(uint32_t stride, size_t page) {
-  size_t bytes =
-      stride <= SMALL_STRIDE || page / stride - 1U < 2U ? page : stride * 16U;
-  bytes = bytes < BIG_SPAN && stride > BIG_STRIDE ? BIG_SPAN : bytes;
-  bytes = bytes < page ? page : bytes;
-  bytes = stride <= SHARED_STRIDE && bytes > SHARED_PAGES * page
-              ? SHARED_PAGES * page
-              : bytes;
-  return (uint32_t)((bytes / stride * stride - 1U) / page + 1U);
-}
-
 /* Each span event advances the owner's clock; every eighth also looks at one
  * span for retirement or collection and halves one class's stack of recycled
  * slots. Hits never come here. */
@@ -531,13 +540,13 @@ static void *allocate(na_heap *heap, size_t size, uint32_t key,
     return NULL;
   }
   size_t page = heap->pool.page;
-  size_t pages = key < LARGE ? span_pages(class_stride(key, page), page)
-                             : (size - 1U) / page + 1U;
+  uint32_t stride = class_stride(key, page);
+  size_t pages =
+      key < LARGE ? span_pages(stride, page) : (size - 1U) / page + 1U;
   if (pages > UINT32_MAX - 63U) {
     errno = ENOMEM;
     return NULL;
   }
-  uint32_t stride = class_stride(key, page);
   uint32_t count = key < LARGE ? 1 : (uint32_t)((size - 1U) / stride + 1U);
   uint32_t units =
       key < LARGE || alignment <= stride ? 1 : (uint32_t)(alignment / stride);
@@ -729,7 +738,7 @@ static void drain(na_local *local) {
 
 /* Give a class its stack out of the thread's slot region, once. */
 static __attribute__((noinline)) void activate(na_local *local, uint32_t key) {
-  uint32_t want = stack_limit[key];
+  uint32_t want = stack_limit(key);
   if (local->used_slots + want <= SLOTS) {
     local->base[key] = (uint16_t)local->used_slots;
     local->used_slots += want;
