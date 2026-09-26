@@ -1,6 +1,6 @@
 # nalloc
 
-A small C17 allocator for Linux: 960 lines of source, 12.8 KB of code in the
+A small C17 allocator for Linux: 1,008 lines of source, 13.7 KB of code in the
 preload library. It aims to be faster than jemalloc, tcmalloc and mimalloc on the
 workloads in `benchmarks/`, with comparable resident memory, at a fraction of their
 code. It serves the whole malloc family, and its own [heap API](src/heap.h) has
@@ -16,6 +16,10 @@ cmake --preset release
 cmake --build --preset release
 LD_PRELOAD="$PWD/build/nano-release/libnalloc.so" your-program
 ```
+
+`NALLOC_HEAP_SIZE=64G` (bytes, or a K, M, G or T suffix; 1 MiB to 128 TiB) makes
+the process heap exactly that size, a hard limit on what it hands out. Unset, it
+reserves 256 GiB.
 
 Requires Linux, CMake 3.25+, Ninja, Clang, clang-format, clang-tidy, and GNU/LLVM
 size. The shared library uses full link-time optimization by default; the linker

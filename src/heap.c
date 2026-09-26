@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
@@ -45,7 +46,7 @@ _Static_assert(sizeof(span) == 64, "one cache line per descriptor");
 struct nalloc_heap {
   pthread_key_t key;
   char *base, *map;
-  size_t size, blocks, length;
+  size_t size, blocks, length, align; /* align: of the base */
   _Atomic size_t hint,
       top;        /* Lowest block that may be free; blocks ever used. */
   uint32_t delay; /* Milliseconds a free block stays. */
@@ -188,15 +189,28 @@ static void pool_give(nalloc_heap *heap, size_t i, size_t n) {
 
 static void thread_exit(void *);
 
-/* Reserve the region: the largest of 2^shift down to 1 GiB that maps. The
- * reservation is not memory: nothing is committed or touched until used. */
-static bool reserve(nalloc_heap *heap, unsigned shift) {
-  for (; heap->base == NULL && shift >= 30; --shift) {
-    size_t size = (size_t)1 << shift, blocks = size >> SHIFT;
+/* Reserve the region: size bytes rounded up to a block, 1 MiB to 128 TiB
+ * (EINVAL otherwise), or for size 0 the largest of fallback halved down to
+ * 1 GiB that maps. The base is aligned to the largest power of two up to 1 GiB
+ * that fits in the size. The reservation is not memory: nothing is committed
+ * or touched until used. */
+static bool reserve(nalloc_heap *heap, size_t size, size_t fallback) {
+  if (size != 0 && (size < (1 << 20) || size > (size_t)1 << 47)) {
+    errno = EINVAL;
+    return false;
+  }
+  size = (size + BLOCK - 1) & ~(size_t)(BLOCK - 1);
+  size_t least = size != 0 ? size : ALIGN;
+  for (size = size != 0 ? size : fallback; heap->base == NULL && size >= least;
+       size /= 2) {
+    size_t blocks = size >> SHIFT, align = ALIGN;
+    while (align > size) {
+      align /= 2;
+    }
     size_t meta =
         blocks * (sizeof(span *) + sizeof(span) + 512 + sizeof(uint32_t)) +
-        blocks / 8;
-    heap->length = meta + size + ALIGN;
+        (blocks + 63) / 64 * sizeof(uint64_t);
+    heap->length = meta + size + align;
     heap->map = mmap(NULL, heap->length, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (heap->map == MAP_FAILED) {
@@ -210,9 +224,10 @@ static bool reserve(nalloc_heap *heap, unsigned shift) {
     heap->bits = (_Atomic uint64_t *)(heap->freed + blocks);
     heap->blocks = blocks;
     heap->size = size;
+    heap->align = align;
     pthread_key_create(&heap->key, thread_exit);
-    heap->base = (char *)(((uintptr_t)heap->map + meta + ALIGN - 1) &
-                          ~(uintptr_t)(ALIGN - 1));
+    heap->base = (char *)(((uintptr_t)heap->map + meta + align - 1) &
+                          ~(uintptr_t)(align - 1));
   }
   return heap->base != NULL;
 }
@@ -243,8 +258,17 @@ static void fork_child(void) {
   heap->hint = 0;
 }
 
+/* NALLOC_HEAP_SIZE sizes the process heap: bytes, with an optional K, M, G or
+ * T suffix for powers of 1024. */
 static void boot_process(void) {
-  reserve(&process, PROCESS_SHIFT);
+  const char *text = getenv("NALLOC_HEAP_SIZE"), *unit;
+  char *end = NULL;
+  size_t size = text != NULL ? strtoull(text, &end, 10) : 0;
+  if (size != 0 && *end != '\0' && (unit = strchr("KMGT", *end)) != NULL) {
+    unsigned shift = (unsigned)(unit - "KMGT" + 1) * 10;
+    size = size <= SIZE_MAX >> shift ? size << shift : SIZE_MAX;
+  }
+  reserve(&process, size, (size_t)1 << PROCESS_SHIFT);
   pthread_atfork(NULL, NULL, fork_child);
 }
 
@@ -515,33 +539,6 @@ static span *open_span(nalloc_heap *heap, thread *t, unsigned c) {
   return s;
 }
 
-/* The recycled slots and current span had nothing: take returns, age the
- * spans, and find or open a span with room. Each event also visits one other
- * class and halves its recycled slots, so an idle class lets its spans go. */
-static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
-                                            unsigned c) {
-  if (!t->live && !attach(heap, t)) {
-    errno = ENOMEM;
-    return NULL;
-  }
-  ++t->tick;
-  if (heap->orphans != NULL) {
-    adopt(heap, t);
-  }
-  unsigned other = t->tick % CLASSES;
-  drain(heap, t, other, t->n[other] / 2U);
-  if (other != c) {
-    (void)visit(heap, t, other, 4, false);
-  }
-  span *s = visit(heap, t, c, 8, true);
-  if (s == NULL && (s = open_span(heap, t, c)) == NULL) {
-    errno = ENOMEM;
-    return NULL;
-  }
-  t->cur[c] = s;
-  return take(s);
-}
-
 /* A run of blocks. With zero, its bytes are zeroed, but only blocks that were
  * ever written: blocks never used or given back are zero pages already. */
 static void *large(nalloc_heap *heap, thread *t, size_t size, size_t align,
@@ -557,9 +554,13 @@ static void *large(nalloc_heap *heap, thread *t, size_t size, size_t align,
     char *run = heap->base + ((size_t)(keep - heap->desc) << SHIFT);
     return zero ? memset(run, 0, size) : run;
   }
-  size_t i = size > heap->size
-                 ? SIZE_MAX
-                 : pool_take(heap, n, align > BLOCK ? align >> SHIFT : 1);
+  bool fits = align <= heap->align && n <= 0xFFFFFF;
+  size_t step = align > BLOCK ? align >> SHIFT : 1;
+  size_t i = fits ? pool_take(heap, n, step) : SIZE_MAX;
+  if (i == SIZE_MAX && fits) { /* the pool is full: give back what is idle */
+    flush(heap, t, false);
+    i = pool_take(heap, n, step);
+  }
   if (i == SIZE_MAX) {
     errno = ENOMEM;
     return NULL;
@@ -575,6 +576,41 @@ static void *large(nalloc_heap *heap, thread *t, size_t size, size_t align,
     }
   }
   return run;
+}
+
+/* The recycled slots and current span had nothing: take returns, age the
+ * spans, and find or open a span with room. Each event also visits one other
+ * class and halves its recycled slots, so an idle class lets its spans go. A
+ * class whose span would take more than an eighth of the heap takes runs. */
+static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
+                                            unsigned c) {
+  if (!t->live && !attach(heap, t)) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  if ((size_t)stride_of(c) * 128 > heap->size) {
+    return large(heap, t, stride_of(c), 1, false);
+  }
+  ++t->tick;
+  if (heap->orphans != NULL) {
+    adopt(heap, t);
+  }
+  unsigned other = t->tick % CLASSES;
+  drain(heap, t, other, t->n[other] / 2U);
+  if (other != c) {
+    (void)visit(heap, t, other, 4, false);
+  }
+  span *s = visit(heap, t, c, 8, true);
+  if (s == NULL && (s = open_span(heap, t, c)) == NULL) {
+    flush(heap, t, false); /* the pool is full: give back what is idle */
+    s = open_span(heap, t, c);
+  }
+  if (s == NULL) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  t->cur[c] = s;
+  return take(s);
 }
 
 static inline __attribute__((always_inline)) void *alloc(nalloc_heap *heap,
@@ -708,7 +744,7 @@ static bool grow(nalloc_heap *heap, void *pointer, size_t size) {
   size_t i = ((uintptr_t)pointer - (uintptr_t)heap->base) >> SHIFT;
   span *s = heap->route[i];
   size_t n = (size >> SHIFT) + ((size & (BLOCK - 1)) != 0);
-  if (s->cls != LARGE || i + n > heap->blocks ||
+  if (s->cls != LARGE || i + n > heap->blocks || n > 0xFFFFFF ||
       !claim(heap, i + s->blocks, n - s->blocks)) {
     return false;
   }
@@ -753,8 +789,7 @@ void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
     return nalloc_heap_alloc(heap, (size + alignment - 1) & ~(alignment - 1));
   }
   heap = pick(heap);
-  thread *t = alignment > ALIGN ? NULL : mine(heap);
-  errno = alignment > ALIGN ? ENOMEM : errno;
+  thread *t = mine(heap);
   return t == NULL ? NULL : large(heap, t, size, alignment, false);
 }
 
@@ -784,17 +819,16 @@ bool nalloc_heap_detach(nalloc_heap *heap) {
   return true;
 }
 
-nalloc_heap *nalloc_heap_create(void) {
+/* A failed map sets ENOMEM. */
+nalloc_heap *nalloc_heap_create(size_t size) {
   nalloc_heap *heap = mmap(NULL, sizeof *heap, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (heap == MAP_FAILED) {
-    errno = ENOMEM;
     return NULL;
   }
   heap->delay = DELAY;
-  if (!reserve(heap, HEAP_SHIFT)) {
+  if (!reserve(heap, size, (size_t)1 << HEAP_SHIFT)) {
     munmap(heap, sizeof *heap);
-    errno = ENOMEM;
     return NULL;
   }
   return heap;

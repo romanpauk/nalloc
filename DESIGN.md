@@ -3,13 +3,16 @@
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
 above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
 is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI): 960 lines.
+malloc ABI): 1,008 lines.
 
 ## Structure
 
-A **heap** is one reservation of address space: 256 GiB for the process heap and
-16 GiB for each `nalloc_heap_create` heap, `MAP_NORESERVE`, no huge pages, aligned to
-1 GiB. If the map fails the size halves down to 1 GiB. Nothing is committed or
+A **heap** is one reservation of address space, `MAP_NORESERVE`, no huge pages. A
+heap given a size (`nalloc_heap_create(size)`, or `NALLOC_HEAP_SIZE` for the process
+heap) reserves exactly that, from 1 MiB to 128 TiB rounded up to a block, and never
+hands out more: a hard memory budget. Without one it reserves 256 GiB (process
+heap) or 16 GiB, halving down to 1 GiB if the map fails. The base is aligned to
+the largest power of two up to 1 GiB that fits in the size. Nothing is committed or
 touched until used. The region is cut into 64-KiB **blocks**. Five arrays sit
 beside it, 588 bytes per block, all untouched until a block is used:
 
@@ -90,7 +93,8 @@ libstdc++ and reach `malloc` and `free`.
 **Alignment.** Alignment above 16 up to 64 KiB rounds the size up to a multiple
 of it and takes a fixed class: every class stride at least the alignment is then a
 multiple of it, and spans start on a block. Anything else takes a large run
-placed on the alignment, up to 1 GiB (the region's own alignment).
+placed on the alignment, up to the base's own alignment (1 GiB in heaps of 1 GiB
+and more).
 
 **The block pool** is one bitmap of blocks in use, with no lock. A run is claimed
 one word at a time with a compare-and-swap of its bits, and the claim is undone if
@@ -117,8 +121,15 @@ and the run each of them kept for reuse. Only the process heap has a handler.
 
 ## Limits
 
-- The address space is fixed: 256 GiB (process heap) or 16 GiB (explicit heap), or
-  whatever the fallback reaches.
+- The address space is fixed when the heap is made. A request that finds no free
+  run first gives back the calling thread's kept run, recycled slots and empty
+  spans and tries again; what other threads hold idle still counts against the
+  size.
+- A heap below 1 MiB is refused: each thread takes one 64-KiB block of every heap it
+  uses for its recycled slots, and each class in use takes at least one block. In
+  a small heap, a class whose span would take more than an eighth of it takes
+  whole-block runs instead (in a 1 MiB heap, strides above 8 KiB).
+- A large run is at most 2^24 blocks (1 TiB), which matters only in larger heaps.
 - `nalloc_heap_destroy` refuses while threads are registered but does not count live
   allocations; destroying a heap invalidates them.
 - Spans are at least 64 KiB of address space, so a process with many threads and

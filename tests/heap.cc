@@ -38,7 +38,7 @@ static uint32_t next(uint32_t *seed) {
 class Heap : public testing::Test {
 protected:
   void SetUp() override {
-    heap = nalloc_heap_create();
+    heap = nalloc_heap_create(0);
     ASSERT_NE(heap, nullptr);
   }
   void TearDown() override {
@@ -513,7 +513,7 @@ TEST_F(Heap, ConcurrentRunsOfBlocksNeverOverlap) {
 }
 
 TEST_F(Heap, HeapsAreIndependent) {
-  nalloc_heap *other = nalloc_heap_create();
+  nalloc_heap *other = nalloc_heap_create(0);
   ASSERT_NE(other, nullptr);
   void *a = alloc(100), *b = nalloc_heap_alloc(other, 100);
   EXPECT_NE(a, b);
@@ -530,7 +530,7 @@ TEST_F(Heap, HeapsAreIndependent) {
 }
 
 TEST(Destroy, WaitsForThreadsToExitOrDetach) {
-  nalloc_heap *heap = nalloc_heap_create();
+  nalloc_heap *heap = nalloc_heap_create(0);
   ASSERT_NE(heap, nullptr);
   std::thread([&] {
     nalloc_heap_free(heap, nalloc_heap_alloc(heap, 100));
@@ -540,6 +540,77 @@ TEST(Destroy, WaitsForThreadsToExitOrDetach) {
   EXPECT_FALSE(nalloc_heap_destroy(heap));
   EXPECT_EQ(errno, EBUSY);
   nalloc_heap_free(heap, pointer); // the heap stays usable
+  EXPECT_TRUE(nalloc_heap_detach(heap));
+  EXPECT_TRUE(nalloc_heap_destroy(heap));
+}
+
+// A sized heap never hands out more than its size: every class still works,
+// classes whose spans would crowd a small heap take runs, alignment is bounded
+// by the size, and memory the thread holds idle is given back before a request
+// fails.
+TEST(SizedHeap, HoldsNoMoreThanItsSize) {
+  for (size_t size : {size_t(1), size_t(1) << 19, size_t(1) << 48}) {
+    errno = 0;
+    nalloc_heap *heap = nalloc_heap_create(size);
+    EXPECT_EQ(heap, nullptr) << size;
+    EXPECT_EQ(errno, EINVAL) << size;
+  }
+  const size_t size = size_t(4) << 20;
+  nalloc_heap *heap = nalloc_heap_create(size);
+  ASSERT_NE(heap, nullptr);
+  void *aligned = nalloc_heap_aligned_alloc(heap, size / 2, 1);
+  ASSERT_NE(aligned, nullptr);
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(aligned) % (size / 2), 0U);
+  nalloc_heap_free(heap, aligned);
+  errno = 0;
+  EXPECT_EQ(nalloc_heap_aligned_alloc(heap, size * 2, 1), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  std::vector<void *> live;
+  for (size_t request = 16; request <= MAX_FIXED; request *= 2) {
+    live.push_back(nalloc_heap_alloc(heap, request));
+    ASSERT_NE(live.back(), nullptr) << request;
+  }
+  errno = 0;
+  EXPECT_EQ(nalloc_heap_alloc(heap, size), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  for (void *pointer : live) {
+    nalloc_heap_free(heap, pointer);
+  }
+  live.clear();
+  size_t held = 0;
+  for (void *p; (p = nalloc_heap_alloc(heap, 1000)) != nullptr;) {
+    live.push_back(p);
+    held += 1000;
+  }
+  EXPECT_EQ(errno, ENOMEM);
+  EXPECT_GT(held, size / 10 * 9); // all but the thread's own block
+  EXPECT_LT(held, size);
+  for (void *pointer : live) {
+    nalloc_heap_free(heap, pointer);
+  }
+  void *again = nalloc_heap_alloc(heap, MAX_FIXED);
+  EXPECT_NE(again, nullptr); // the emptied spans serve other sizes
+  nalloc_heap_free(heap, again);
+  EXPECT_TRUE(nalloc_heap_detach(heap));
+  EXPECT_TRUE(nalloc_heap_destroy(heap));
+}
+
+// A run is at most 2^24 blocks (1 TiB) even in a heap that could hold more.
+TEST(SizedHeap, RunsLargerThanATebibyteFailInALargerHeap) {
+  const size_t tebibyte = size_t(1) << 40;
+  nalloc_heap *heap = nalloc_heap_create(2 * tebibyte);
+  if (heap == nullptr) {
+    GTEST_SKIP() << "no room for a 2 TiB reservation";
+  }
+  errno = 0;
+  EXPECT_EQ(nalloc_heap_alloc(heap, tebibyte), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  void *pointer = nalloc_heap_alloc(heap, tebibyte - BLOCK);
+  ASSERT_NE(pointer, nullptr);
+  EXPECT_EQ(nalloc_heap_usable_size(heap, pointer), tebibyte - BLOCK);
+  EXPECT_EQ(nalloc_heap_realloc(heap, pointer, tebibyte), nullptr);
+  EXPECT_EQ(nalloc_heap_usable_size(heap, pointer), tebibyte - BLOCK);
+  nalloc_heap_free(heap, pointer);
   EXPECT_TRUE(nalloc_heap_detach(heap));
   EXPECT_TRUE(nalloc_heap_destroy(heap));
 }
@@ -591,6 +662,20 @@ TEST_F(Heap, ThreadsExchangingBlocksNeverCorruptEachOther) {
     release(slot.load());
   }
   EXPECT_EQ(bad.load(), 0);
+}
+
+// Run with NALLOC_HEAP_SIZE=1M by its own ctest entry; skipped otherwise.
+TEST(ProcessHeap, SizeComesFromTheEnvironment) {
+  const char *size = getenv("NALLOC_HEAP_SIZE");
+  if (size == nullptr || strcmp(size, "1M") != 0) {
+    GTEST_SKIP() << "needs NALLOC_HEAP_SIZE=1M";
+  }
+  errno = 0;
+  EXPECT_EQ(nalloc_heap_alloc(nullptr, size_t(1) << 20), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  void *pointer = nalloc_heap_alloc(nullptr, MAX_FIXED);
+  EXPECT_NE(pointer, nullptr);
+  nalloc_heap_free(nullptr, pointer);
 }
 
 TEST(ProcessHeap, NullSelectsTheProcessHeapWhichSurvivesFork) {

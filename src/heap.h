@@ -13,15 +13,19 @@
  * rest for another thread of the heap to adopt. Failures set ENOMEM. */
 typedef struct nalloc_heap nalloc_heap;
 
-/* An explicit heap reserves 16 GiB of address space and no memory. Returns NULL
- * and sets ENOMEM if the reservation fails. */
-nalloc_heap *nalloc_heap_create(void);
+/* A heap reserves size bytes of address space, rounded up to 64 KiB, and no
+ * memory; it never holds more than that. Size 0 reserves 16 GiB, or less if
+ * that fails. Sizes below 1 MiB or above 128 TiB set EINVAL; a failed
+ * reservation sets ENOMEM. The process heap takes its size from the
+ * NALLOC_HEAP_SIZE environment variable (bytes, or a K, M, G or T suffix);
+ * unset, it reserves 256 GiB, or less if that fails. */
+nalloc_heap *nalloc_heap_create(size_t size);
 /* Unmaps the heap and everything in it. EBUSY, and the heap stays usable, while
  * a thread is still registered: detach or exit first. */
 bool nalloc_heap_destroy(nalloc_heap *heap);
 void *nalloc_heap_alloc(nalloc_heap *heap, size_t size);
 /* Alignment must be a nonzero power of two (EINVAL otherwise) and at most 1 GiB
- * (ENOMEM). */
+ * and the heap's size (ENOMEM). */
 void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
                                 size_t size);
 /* Checks count*size and zeros exactly that many bytes. */

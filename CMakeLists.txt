@@ -89,6 +89,9 @@ if(BUILD_TESTING)
   target_link_libraries(heap_test PRIVATE nalloc_core GTest::gtest_main Threads::Threads)
   gtest_discover_tests(heap_test DISCOVERY_MODE PRE_TEST
     DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 60)
+  add_test(NAME heap-size-environment COMMAND "${CMAKE_COMMAND}" -E env
+    NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
+    --gtest_filter=ProcessHeap.SizeComesFromTheEnvironment)
   list(APPEND nalloc_targets heap_test)
   list(APPEND nalloc_sources tests/heap.cc tests/support.h)
   if(TARGET nalloc)
