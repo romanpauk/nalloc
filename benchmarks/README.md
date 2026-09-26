@@ -1,94 +1,131 @@
-# Allocator benchmarks
+# nalloc bench
 
-Google Benchmark 1.9.5 is optional (`NALLOC_BUILD_BENCHMARKS=ON`) and fetched by
-archive SHA-256. The driver calls libc symbols directly from C++; the allocator
-remains C17. The [Google Benchmark guide](https://google.github.io/benchmark/user_guide.html)
-documents filtering, repetitions, JSON reports, and CPU/real-time timers.
-
-## Comparisons through LD_PRELOAD
-
-`malloc_bench` links only Google Benchmark and platform libraries. Every allocator
-runs the identical executable, calling malloc/free/realloc directly; there are no
-allocation adapters or `nalloc_heap_*` calls. Compilation disables builtin allocation
-optimizations. `dlsym`/`dladdr` only verify bindings before timing, checking all
-four basic allocation symbols and optionally the inode of `ALLOCATOR_EXPECT_LIBRARY`.
-The resolved provider is recorded in the JSON context.
+`nalloc_bench` is one Google Benchmark program (`NALLOC_BUILD_BENCHMARKS=ON`) that
+calls the standard allocation functions directly: the allocator under test is
+chosen by `LD_PRELOAD`, and every allocator runs the identical executable. Before
+any case runs, it checks which library provides malloc, free, calloc and realloc,
+and, with `ALLOCATOR_EXPECT_LIBRARY`, that it is that library. `run.py` runs it
+and `pressure_probe` under several allocators and writes a report.
 
 ```sh
 cmake --preset benchmark
 cmake --build --preset benchmark
-ctest --preset benchmark
-LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
-  ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
-  taskset -c 2 build/nano-benchmark/malloc_bench \
-  --benchmark_filter='^allocation/local/16/64/threads:1$' \
-  --benchmark_min_time=0.05s --benchmark_out=build/malloc.json
+benchmarks/run.py                  # every case; about an hour
+benchmarks/run.py --quick          # a minute and a half: one case of each kind
+benchmarks/run.py --filter 'larson|producer' -a nalloc=build/other/libnalloc.so -a jemalloc=/lib64/libjemalloc.so.2
 ```
 
-Run each case in a fresh process when comparing allocators: the process heap also
-serves Google Benchmark, the C++ runtime, and the loader. Pin to one CPU, alternate
-the allocators between repetitions and keep the best, because timings on a shared
-or virtualized host drift by up to 2x between minutes.
+## The report
+
+`run.py` runs every case in a fresh process for every allocator: the process
+heap also serves Google Benchmark, the C++ runtime and the loader, so a case must
+not inherit another's state. Each run is pinned (one CPU for a single thread,
+one CPU per core first for more), with address randomization off, and the order
+of the allocators rotates between repetitions. Time is the best repetition,
+because this host drifts by up to 2x between minutes; counters, latency and memory
+are the median.
+
+The benchmark build also builds mimalloc and jemalloc from source with the same
+compiler and their own default configuration, into
+`build/nano-benchmark/allocators/`. By default `run.py` compares nalloc, glibc,
+those two (or system copies if they are missing) and gperftools tcmalloc if the
+system has it, and skips a library that does not replace malloc when preloaded. `-a NAME=PATH` chooses them instead; an empty path is the system
+allocator.
+
+`build/reports/DATE-COMMIT/` holds:
+
+- `report.md`: the allocators and host; a **gap list**, every case where another
+  allocator is faster than nalloc by more than 3% and more than the spread of
+  either's runs, sorted by the ratio, with the counters where nalloc spends
+  noticeably more per operation (instructions, branch misses, L1d and dTLB misses,
+  faults); per group, time per operation, cycles, instructions, branches, branch
+  misses, cache and TLB misses, faults and resident memory; scaling tables
+  (million operations per second at each thread count); latency percentiles; the
+  pressure probe; noisy cases and failures.
+- `results.csv`, one row per run, `results.json`, the aggregates, and `raw/`, the
+  output of every run.
+
+To compare two builds of nalloc, name the candidate `nalloc` and the baseline
+anything else; the gap list then shows where the candidate is slower:
+
+```sh
+benchmarks/run.py -a nalloc=build/nano-benchmark/libnalloc.so -a base=/tmp/base/libnalloc.so
+```
+
+Build both with the same flags: code position alone moves the fast paths by several
+cycles.
+
+## Counters
+
+Every case reports per operation the user-mode instructions, cycles, branches,
+branch misses, L1d read misses and dTLB read misses of the timed loop, read with
+`perf_event_open` by each thread for itself and summed over threads (a thread
+that cannot open an event leaves it out), and minor faults. The first thread adds
+resident memory at the end of the case, after it has freed everything, and the
+process's peak (`VmHWM`). Opening counters needs `perf_event_paranoid` of 2 or
+less. An operation is an allocate/free pair unless the case says otherwise;
+multi-thread times are wall time over the operations of all threads, so a lower
+time with more threads means better scaling.
 
 ## Cases
 
-- `allocation/local/<size>/<batch>`: per allocate/free pair; a batch of objects is
-  allocated, then freed. Payload is left untouched. `allocation/small` covers the
-  24 strides through 2,048 bytes with batches of 64.
-- `allocation/touched/<size>/<batch>`: the same, writing one byte per native page
-  and the last byte of each object.
-- `allocation/phase/0/64`: batches cycle through 16, 80, 176, 2048, 2176, 8193 and
-  65537 bytes.
-- `allocation/resize/<size>/<batch>`: realloc to twice the size plus one, timed
-  with the allocation.
-- `rolling/<size>`: pseudorandom replacement among 256 live positions, touching
-  each new object's pages. Size `0` mixes 16 B through 262145 B.
-- `handoff/<size>/threads:2`: two workers allocate batches of 256 and free the
-  peer's batch. Two release/acquire rendezvous per batch prevent premature reuse;
-  their cost is included, which makes the case sensitive to where the OS places the
-  two threads.
+One thread:
 
-One- and four-thread cases use Google Benchmark's worker CPU timing: they measure
-independent per-thread traffic, not producer/consumer transfers. Minor faults per
-item come from thread `rusage` around the loop. Batches and pointer-array handling
-are included in the timing. These workloads are synthetic throughput tests, not
-application traces or tail-latency measurements.
+- `allocation/local/<size>/<batch>`: a batch of objects allocated, then freed;
+  payload untouched. `allocation/small` covers the 24 strides through 2,048 bytes.
+- `allocation/touched`: the same, writing one byte per page and the last byte.
+- `allocation/phase/0/64`: batches cycle through 16, 80, 176, 2048, 2176, 8193
+  and 65537 bytes.
+- `allocation/resize` and `allocation/shrink`: realloc to twice the size plus one,
+  or to half, after touching the object.
+- `allocation/calloc`, `allocation/aligned/<size>/<batch>/<alignment>` and
+  `allocation/usable` (`malloc_usable_size` of each object).
+- `rolling/<size>`: pseudorandom replacement among 256 live objects, touching each
+  new one. Size 0 mixes 16 B through 256 KiB.
+- `latency`: every malloc and free of a random replacement among 4,096 objects of
+  16 B to 4 MiB timed on its own with the time-stamp counter, for two seconds
+  (half a second with `--quick`), so that memory freed early is given back during
+  the run: p50, p99, p99.9, p99.99
+  and the maximum, in nanoseconds including the timer's own cost (reported).
+- Containers through `operator new` and `delete`: `std::list`, `set` and
+  `unordered_set` filled and drained (1,024 and 131,072 elements) or kept at a
+  steady size with one erase and one insert per step, an `unordered_map` of strings
+  longer than the small-string buffer, and 64 vectors growing one push at a time.
+  Operations are elements.
 
-## Hardware counters
+Threads (`threads:N`, 1 to 64 on this 32-CPU host):
 
-Timings alone cannot resolve differences under about 10% on a shared host. For
-code changes, count user-mode instructions, cycles, branches and mispredictions of
-the same pinned workload in both libraries, interleaved, best of three or more:
+- `allocation/local`, `allocation/touched` and `rolling` at representative sizes,
+  every thread on its own objects, and the steady-size containers at four threads.
+- `handoff/<size>/threads:2`: two threads allocate batches of 256 and free the
+  peer's batch, with two rendezvous per batch included in the time.
+- `producer_consumer`: N−1 threads allocate and write objects of 16 B to 1 KiB
+  and pass them through rings to one thread that frees them all, as in
+  xmalloc-test. Operations are objects.
+- `larson`: each thread replaces random objects in an array of its own; every
+  round the threads exit and new ones take over the arrays, so objects are freed
+  by threads that did not allocate them and exited threads leave memory behind.
+- `thread_churn`: N threads at a time start, allocate and free 64 objects, leave 16
+  for the main thread to free, and exit. Operations are threads; counters are the
+  main thread's only.
+- `false_sharing/scratch`: each thread frees a small object the main thread
+  allocated for it, then allocates, writes and frees one of the same size in a
+  loop; an allocator that hands out the freed object or its neighbours makes the
+  threads write one cache line. `false_sharing/thrash` does the same without the
+  objects from the main thread.
 
-```sh
-LD_PRELOAD=libA.so perf stat -x, -e instructions:u,cycles:u,branches:u,branch-misses:u \
-  taskset -c 5 ./probe
-```
-
-The probe is a loop over one size: a batch of 64 allocations then 64 frees, or
-replacement of random slots among 256 live objects, touching each new object.
-Divide the counts by the number of pairs. Cover 16, 176, 2048, 8192, 65537 and
-1000000 bytes. For hand-off, time only the allocation and free loops of two pinned
-threads, not the waits. For resident memory, read `/proc/self/statm` around
-allocating a size mix, freeing 90%, and allocating again, and per thread with
-100 threads each using ten classes.
-
-## Containers
-
-`containers_bench` runs standard containers through `operator new` and `operator
-delete`, which reach the allocator selected by the environment: `std::list`,
-`std::set` and `std::unordered_set` filled and drained in a different order
-(1,024 and 131,072 elements, and four threads each with its own containers), the
-same three with one erase and one insert per step over a container of steady size,
-an `unordered_map` of strings longer than the small-string buffer, and 64 vectors
-growing one push at a time. Time is per element; the multi-thread rows report the
-aggregate rate. Run it like `malloc_bench`, pinned and interleaved between allocators.
+Single cases by hand, pinned:
 
 ```sh
 LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
   ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
-  build/nano-benchmark/containers_bench --benchmark_filter='rolling'
+  taskset -c 2 build/nano-benchmark/nalloc_bench \
+  --benchmark_filter='^allocation/local/16/64/real_time/threads:1$' \
+  --benchmark_counters_tabular=true
 ```
+
+These workloads are synthetic throughput and latency tests, not application
+traces.
 
 ## Allocation pressure
 
@@ -99,7 +136,8 @@ to 1 MiB, 0.5% above), random lifetimes, one free in twenty crossing threads, an
 byte written per page of every allocation. It prints resident and live memory every
 two seconds, the mean resident/live ratio, CPU time, faults, and the memory left
 after everything is freed, 300 ms later and after one more large free. CTest runs a
-short version under both allocators. For a comparison:
+short version under both allocators, and `run.py` runs it at 1, 4, 8 and 16
+threads, or once at 4 threads with `--quick`. By hand:
 
 ```sh
 LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \

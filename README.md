@@ -24,8 +24,8 @@ reserves 256 GiB.
 Requires Linux, CMake 3.25+, Ninja, Clang, clang-format, clang-tidy, and GNU/LLVM
 size. The shared library uses full link-time optimization by default; the linker
 must support Clang LTO (LLVMgold or LLD). `-DNALLOC_LTO=OFF` builds without it.
-The core targets 64-bit C17 with lock-free 64-bit atomics. GoogleTest 1.17.0 and
-optional Google Benchmark 1.9.5 are fetched with pinned archive hashes; see the
+The core targets 64-bit C17 with lock-free 64-bit atomics. GoogleTest and, for
+benchmarks, Google Benchmark are fetched at configure time; see the
 [test guide](tests/README.md).
 
 ```sh
@@ -54,16 +54,17 @@ LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
   ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
   build/nano-benchmark/malloc_test
 LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
-  build/nano-benchmark/malloc_bench --benchmark_filter='allocation/local/'
+  build/nano-benchmark/nalloc_bench --benchmark_filter='allocation/local/'
 LD_PRELOAD=/lib64/libjemalloc.so.2 \
   ALLOCATOR_EXPECT_LIBRARY=/lib64/libjemalloc.so.2 \
-  build/nano-benchmark/malloc_bench --benchmark_filter='allocation/local/'
+  build/nano-benchmark/nalloc_bench --benchmark_filter='allocation/local/'
 env -u LD_PRELOAD -u ALLOCATOR_EXPECT_LIBRARY build/nano-benchmark/malloc_probe
 ```
 
 Use library paths available on your machine. Each program checks the actual
 providers of malloc/free/calloc/realloc; `ALLOCATOR_EXPECT_LIBRARY` additionally
-requires the expected library. See the [benchmark guide](benchmarks/README.md).
+requires the expected library. `benchmarks/run.py` runs every case under every
+allocator and writes a report; see the [benchmark guide](benchmarks/README.md).
 
 ## Layout
 

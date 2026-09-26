@@ -1,5 +1,4 @@
-#include "../experiments/binding.h"
-#include <benchmark/benchmark.h>
+#include "measure.h"
 #include <cstdint>
 #include <list>
 #include <map>
@@ -10,8 +9,8 @@
 #include <vector>
 
 // Standard containers through operator new and delete, which call the standard
-// allocation functions: the allocator is selected by the environment, as for
-// malloc_bench. Time is per element. Every thread owns its containers.
+// allocation functions: the allocator is selected by the environment. Time and
+// counters are per element. Every thread owns its containers.
 
 static std::vector<uint32_t> random_keys(size_t count, uint64_t seed) {
   std::vector<uint32_t> keys(count);
@@ -46,7 +45,8 @@ template <class T> static void remove(T &container, uint32_t key) {
 template <class T> static void fill_and_drain(benchmark::State &state) {
   auto keys = random_keys(static_cast<size_t>(state.range(0)),
                           static_cast<uint64_t>(state.thread_index()));
-  for (auto _ : state) {
+  Measure measure(state, static_cast<double>(keys.size()));
+  while (state.KeepRunning()) {
     T container;
     for (uint32_t key : keys) {
       add(container, key);
@@ -66,12 +66,13 @@ template <class T> static void rolling(benchmark::State &state) {
   const size_t count = static_cast<size_t>(state.range(0));
   auto keys =
       random_keys(count * 2, static_cast<uint64_t>(state.thread_index()));
+  Measure measure(state);
   T container;
   for (size_t i = 0; i < count; ++i) {
     add(container, keys[i]);
   }
   size_t oldest = 0, next = count;
-  for (auto _ : state) {
+  while (state.KeepRunning()) {
     remove(container, keys[oldest]);
     add(container, keys[next]);
     oldest = (oldest + 1) % keys.size();
@@ -84,7 +85,8 @@ template <class T> static void rolling(benchmark::State &state) {
 // element of different sizes, and rehashing that allocates large bucket arrays.
 static void map_of_strings(benchmark::State &state) {
   auto keys = random_keys(static_cast<size_t>(state.range(0)), 7);
-  for (auto _ : state) {
+  Measure measure(state, static_cast<double>(keys.size()));
+  while (state.KeepRunning()) {
     std::unordered_map<uint32_t, std::string> map;
     for (uint32_t key : keys) {
       map.emplace(key, std::string(24 + key % 40, 'x'));
@@ -98,7 +100,8 @@ static void map_of_strings(benchmark::State &state) {
 // Vectors that grow one push at a time, many of them, freed together.
 static void vectors_growing(benchmark::State &state) {
   const size_t count = static_cast<size_t>(state.range(0));
-  for (auto _ : state) {
+  Measure measure(state, static_cast<double>(count));
+  while (state.KeepRunning()) {
     std::vector<std::vector<uint32_t>> lists(64);
     for (size_t i = 0; i < count; ++i) {
       lists[i % lists.size()].push_back(static_cast<uint32_t>(i));
@@ -110,7 +113,7 @@ static void vectors_growing(benchmark::State &state) {
 
 #define CONTAINERS(name, function)                                             \
   BENCHMARK_TEMPLATE(function, name)->Arg(1 << 10)->Arg(1 << 17);              \
-  BENCHMARK_TEMPLATE(function, name)->Arg(1 << 17)->Threads(4)
+  BENCHMARK_TEMPLATE(function, name)->Arg(1 << 17)->Threads(4)->UseRealTime()
 
 using list_t = std::list<uint32_t>;
 using set_t = std::set<uint32_t>;
@@ -123,17 +126,3 @@ CONTAINERS(set_t, rolling);
 CONTAINERS(unordered_t, rolling);
 BENCHMARK(map_of_strings)->Arg(1 << 10)->Arg(1 << 17);
 BENCHMARK(vectors_growing)->Arg(1 << 10)->Arg(1 << 20);
-
-int main(int argc, char **argv) {
-  const char *provider = allocation_provider();
-  if (provider == nullptr) {
-    return 1;
-  }
-  benchmark::AddCustomContext("allocation_provider", provider);
-  benchmark::Initialize(&argc, argv);
-  if (benchmark::ReportUnrecognizedArguments(argc, argv)) {
-    return 1;
-  }
-  benchmark::RunSpecifiedBenchmarks();
-  benchmark::Shutdown();
-}

@@ -1,11 +1,24 @@
-#include "../experiments/binding.h"
+#include "measure.h"
 #include <array>
 #include <atomic>
-#include <benchmark/benchmark.h>
-#include <sys/resource.h>
+#include <cstdlib>
+#include <cstring>
+#include <malloc.h>
 #include <unistd.h>
 
-enum class Pattern { local, touched, phase, resize };
+// One size, or a cycle of sizes, allocated and freed by one thread: the local
+// fast paths and the API variants. Operations are allocate/free pairs.
+
+enum class Pattern {
+  local,
+  touched,
+  phase,
+  resize,
+  shrink,
+  calloc,
+  aligned,
+  usable
+};
 
 static void touch(void *pointer, size_t bytes, size_t page) {
   auto *data = static_cast<unsigned char *>(pointer);
@@ -15,36 +28,55 @@ static void touch(void *pointer, size_t bytes, size_t page) {
   data[bytes - 1] = 73;
 }
 
+// Allocates one object the pattern's way and does with it what the pattern
+// does; NULL if an allocation failed.
+static void *get(Pattern pattern, size_t bytes, size_t alignment, size_t page,
+                 size_t *capacity) {
+  if (pattern == Pattern::calloc) {
+    return calloc(1, bytes);
+  }
+  if (pattern == Pattern::aligned) {
+    return aligned_alloc(alignment, bytes);
+  }
+  void *pointer = malloc(bytes);
+  if (pointer == nullptr || pattern == Pattern::local ||
+      pattern == Pattern::phase) {
+    return pointer;
+  }
+  if (pattern == Pattern::usable) {
+    *capacity += malloc_usable_size(pointer);
+    return pointer;
+  }
+  touch(pointer, bytes, page);
+  if (pattern == Pattern::touched) {
+    return pointer;
+  }
+  void *next =
+      realloc(pointer, pattern == Pattern::resize ? bytes * 2 + 1 : bytes / 2);
+  if (next == nullptr) {
+    free(pointer);
+  }
+  return next;
+}
+
+// Arguments: size, batch, and for aligned the alignment.
 static void allocation(benchmark::State &state, Pattern pattern) {
   const auto size = static_cast<size_t>(state.range(0));
   const auto batch = static_cast<size_t>(state.range(1));
+  const auto alignment =
+      state.range(2) > 0 ? static_cast<size_t>(state.range(2)) : 16;
   const auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   std::array<void *, 256> pointers{};
   const size_t sizes[] = {16, 80, 176, 2048, 2176, 8193, 65537};
-  size_t phase = 0;
-  struct rusage before{}, after{};
-  (void)getrusage(RUSAGE_THREAD, &before);
+  size_t phase = 0, capacity = 0;
+  bool ok = true;
+  Measure measure(state);
   while (
       state.KeepRunningBatch(static_cast<benchmark::IterationCount>(batch))) {
     size_t bytes = pattern == Pattern::phase ? sizes[phase++ % 7U] : size;
-    bool ok = true;
-    for (size_t i = 0; i < batch; ++i) {
-      pointers[i] = malloc(bytes);
-      if (pointers[i] == nullptr) {
-        ok = false;
-        break;
-      }
-      if (pattern != Pattern::local) {
-        touch(pointers[i], bytes, page);
-      }
-      if (pattern == Pattern::resize) {
-        void *next = realloc(pointers[i], bytes * 2 + 1);
-        if (next == nullptr) {
-          ok = false;
-          break;
-        }
-        pointers[i] = next;
-      }
+    for (size_t i = 0; i < batch && ok; ++i) {
+      pointers[i] = get(pattern, bytes, alignment, page, &capacity);
+      ok = pointers[i] != nullptr;
       benchmark::DoNotOptimize(pointers[i]);
     }
     benchmark::ClobberMemory();
@@ -57,52 +89,68 @@ static void allocation(benchmark::State &state, Pattern pattern) {
       break;
     }
   }
-  (void)getrusage(RUSAGE_THREAD, &after);
+  benchmark::DoNotOptimize(capacity);
   state.SetItemsProcessed(state.iterations());
-  state.counters["minor_faults_per_item"] = benchmark::Counter(
-      static_cast<double>(after.ru_minflt - before.ru_minflt),
-      benchmark::Counter::kAvgIterations);
+}
+
+// Thread counts for the cases that scale: one to twice the host's threads.
+static void sweep(benchmark::Benchmark *b) {
+  b->ThreadRange(1, 64)->UseRealTime();
 }
 
 BENCHMARK_CAPTURE(allocation, local, Pattern::local)
     ->Args({16, 1})
-    ->Args({16, 64})
-    ->Args({80, 64})
     ->Args({176, 64})
+    ->Args({8192, 64})
+    ->Args({1000000, 16})
+    ->Args({2097152, 1})
+    ->Args({4000000, 1});
+BENCHMARK_CAPTURE(allocation, local, Pattern::local)
+    ->Args({16, 64})
     ->Args({2176, 64})
     ->Args({65537, 16})
-    ->Args({2097152, 1})
-    ->Threads(1)
-    ->Threads(4);
+    ->Apply(sweep);
 BENCHMARK_CAPTURE(allocation, small, Pattern::local)
     ->ArgsProduct({{16,  32,  48,  64,   80,   96,   112,  128,
                     160, 192, 224, 256,  320,  384,  448,  512,
                     640, 768, 896, 1024, 1280, 1536, 1792, 2048},
-                   {64}})
-    ->Threads(1);
+                   {64}});
 BENCHMARK_CAPTURE(allocation, touched, Pattern::touched)
     ->Args({16, 64})
-    ->Args({80, 64})
-    ->Args({176, 64})
     ->Args({2176, 64})
     ->Args({65537, 16})
-    ->Args({2097152, 1})
-    ->Threads(1)
-    ->Threads(4);
+    ->Args({2097152, 1});
+BENCHMARK_CAPTURE(allocation, touched, Pattern::touched)
+    ->Args({176, 64})
+    ->Apply(sweep);
 BENCHMARK_CAPTURE(allocation, phase, Pattern::phase)->Args({0, 64});
 BENCHMARK_CAPTURE(allocation, resize, Pattern::resize)
     ->Args({17, 64})
     ->Args({2177, 64})
-    ->Args({65537, 16});
+    ->Args({65537, 16})
+    ->Args({1048577, 4});
+BENCHMARK_CAPTURE(allocation, shrink, Pattern::shrink)
+    ->Args({4096, 64})
+    ->Args({1048576, 4});
+BENCHMARK_CAPTURE(allocation, calloc, Pattern::calloc)
+    ->Args({64, 64})
+    ->Args({4096, 64})
+    ->Args({1048576, 4});
+BENCHMARK_CAPTURE(allocation, aligned, Pattern::aligned)
+    ->Args({64, 64, 64})
+    ->Args({4096, 64, 4096})
+    ->Args({2097152, 4, 2097152});
+BENCHMARK_CAPTURE(allocation, usable, Pattern::usable)->Args({176, 64});
 
+// Pseudorandom replacement among 256 live objects, touching each new one.
+// Size 0 mixes 16 B through 256 KiB.
 static void rolling(benchmark::State &state) {
   const auto size = static_cast<size_t>(state.range(0));
   std::array<void *, 256> pointers{};
   const size_t sizes[] = {16, 80, 176, 2048, 2176, 8193, 65537, 262145};
-  uint32_t random = 17;
+  uint32_t random = 17 + static_cast<uint32_t>(state.thread_index());
   auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  struct rusage before{}, after{};
-  (void)getrusage(RUSAGE_THREAD, &before);
+  Measure measure(state);
   while (state.KeepRunning()) {
     random = random * 1664525U + 1013904223U;
     void *&pointer = pointers[(random >> 16U) % pointers.size()];
@@ -116,24 +164,17 @@ static void rolling(benchmark::State &state) {
     touch(pointer, bytes, page);
     benchmark::DoNotOptimize(pointer);
   }
-  (void)getrusage(RUSAGE_THREAD, &after);
   for (void *pointer : pointers) {
     free(pointer);
   }
   state.SetItemsProcessed(state.iterations());
-  state.counters["minor_faults_per_item"] = benchmark::Counter(
-      static_cast<double>(after.ru_minflt - before.ru_minflt),
-      benchmark::Counter::kAvgIterations);
 }
-BENCHMARK(rolling)
-    ->Arg(16)
-    ->Arg(80)
-    ->Arg(176)
-    ->Arg(2048)
-    ->Arg(0)
-    ->Threads(1)
-    ->Threads(4);
+BENCHMARK(rolling)->Arg(176)->Arg(2048);
+BENCHMARK(rolling)->Arg(16)->Arg(0)->Apply(sweep);
 
+// Two threads allocate batches of 256 and free the peer's batch. Two
+// release/acquire rendezvous per batch keep a batch from being reused early;
+// their cost is included.
 static void handoff(benchmark::State &state) {
   static struct alignas(64) {
     std::array<void *, 256> pointers{};
@@ -148,8 +189,7 @@ static void handoff(benchmark::State &state) {
     }
   };
   bool ok = true;
-  struct rusage before{}, after{};
-  (void)getrusage(RUSAGE_THREAD, &before);
+  Measure measure(state);
   while (state.KeepRunningBatch(256)) {
     for (void *&pointer : own.pointers) {
       pointer = malloc(static_cast<size_t>(state.range(0)));
@@ -160,30 +200,17 @@ static void handoff(benchmark::State &state) {
     for (void *pointer : peer.pointers) {
       free(pointer);
     }
-    synchronize(); // The peer has finished reading before we overwrite our
-                   // batch.
+    synchronize(); // the peer has finished reading before we overwrite ours
   }
-  (void)getrusage(RUSAGE_THREAD, &after);
   if (!ok) {
     state.SkipWithError("allocation failed");
   }
   state.SetItemsProcessed(state.iterations());
-  state.counters["minor_faults_per_item"] = benchmark::Counter(
-      static_cast<double>(after.ru_minflt - before.ru_minflt),
-      benchmark::Counter::kAvgIterations);
 }
-BENCHMARK(handoff)->Arg(16)->Arg(2176)->Threads(2);
-
-int main(int argc, char **argv) {
-  const char *provider = allocation_provider();
-  if (provider == nullptr) {
-    return 1;
-  }
-  benchmark::AddCustomContext("allocation_provider", provider);
-  benchmark::Initialize(&argc, argv);
-  if (benchmark::ReportUnrecognizedArguments(argc, argv)) {
-    return 1;
-  }
-  benchmark::RunSpecifiedBenchmarks();
-  benchmark::Shutdown();
-}
+BENCHMARK(handoff)
+    ->Arg(16)
+    ->Arg(176)
+    ->Arg(2176)
+    ->Arg(65537)
+    ->Threads(2)
+    ->UseRealTime();

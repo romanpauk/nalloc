@@ -123,22 +123,46 @@ if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc)
     URL_HASH SHA256=9631341c82bac4a288bef951f8b26b41f69021794184ece969f8473977eaa340
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
   FetchContent_MakeAvailable(googlebenchmark)
-  add_executable(malloc_bench benchmarks/malloc.cc)
-  target_compile_features(malloc_bench PRIVATE cxx_std_17)
-  target_compile_options(malloc_bench PRIVATE -fno-builtin)
-  target_link_libraries(malloc_bench PRIVATE benchmark::benchmark Threads::Threads ${CMAKE_DL_LIBS})
-  add_executable(containers_bench benchmarks/containers.cc)
-  target_compile_features(containers_bench PRIVATE cxx_std_17)
-  target_link_libraries(containers_bench PRIVATE benchmark::benchmark Threads::Threads ${CMAKE_DL_LIBS})
-  list(APPEND nalloc_targets malloc_bench containers_bench)
-  list(APPEND nalloc_sources benchmarks/malloc.cc benchmarks/containers.cc)
+  set(nalloc_bench_sources benchmarks/main.cc benchmarks/allocation.cc
+    benchmarks/threads.cc benchmarks/latency.cc benchmarks/containers.cc)
+  add_executable(nalloc_bench ${nalloc_bench_sources})
+  target_compile_features(nalloc_bench PRIVATE cxx_std_20)
+  set_target_properties(nalloc_bench PROPERTIES CXX_EXTENSIONS OFF)
+  # Keep direct allocation calls as calls: no builtin elision or merging.
+  set_source_files_properties(benchmarks/allocation.cc benchmarks/threads.cc
+    benchmarks/latency.cc PROPERTIES COMPILE_OPTIONS -fno-builtin)
+  target_link_libraries(nalloc_bench PRIVATE benchmark::benchmark Threads::Threads ${CMAKE_DL_LIBS})
+  list(APPEND nalloc_targets nalloc_bench)
+  list(APPEND nalloc_sources ${nalloc_bench_sources} benchmarks/measure.h)
   if(BUILD_TESTING)
-    add_allocator_test(malloc_bench-smoke malloc_bench --benchmark_dry_run)
-    add_allocator_test(containers_bench-smoke containers_bench --benchmark_dry_run)
+    add_allocator_test(nalloc_bench-smoke nalloc_bench --benchmark_dry_run)
   endif()
+  # Allocators to compare with, built by the same compiler with their own
+  # defaults into allocators/<name>/lib; run.py prefers them to system copies.
+  include(ExternalProject)
+  cmake_host_system_information(RESULT nalloc_jobs QUERY NUMBER_OF_LOGICAL_CORES)
+  ExternalProject_Add(mimalloc
+    URL https://github.com/microsoft/mimalloc/archive/refs/tags/v3.5.3.tar.gz
+    URL_HASH SHA256=3b4a15153a59905995f7070296ed604bb5ccc00cabb8b93446931aff77224d47
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    INSTALL_DIR "${CMAKE_BINARY_DIR}/allocators/mimalloc"
+    CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release
+      "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+      "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+      -DCMAKE_INSTALL_PREFIX=<INSTALL_DIR> -DCMAKE_INSTALL_LIBDIR=lib
+      -DMI_BUILD_STATIC=OFF -DMI_BUILD_OBJECT=OFF -DMI_BUILD_TESTS=OFF)
+  ExternalProject_Add(jemalloc
+    URL https://github.com/jemalloc/jemalloc/releases/download/5.4.0/jemalloc-5.4.0.tar.bz2
+    URL_HASH SHA256=200776fac271093e7c2f21edd6d62657ecd2be578d9328633f2a86bfa6ef4f1d
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    INSTALL_DIR "${CMAKE_BINARY_DIR}/allocators/jemalloc"
+    CONFIGURE_COMMAND <SOURCE_DIR>/configure "CC=${CMAKE_C_COMPILER}"
+      "CXX=${CMAKE_CXX_COMPILER}" --prefix=<INSTALL_DIR> --libdir=<INSTALL_DIR>/lib
+    BUILD_COMMAND make -j${nalloc_jobs} build_lib_shared
+    INSTALL_COMMAND make install_lib_shared)
 endif()
 
-if(TARGET malloc_test OR TARGET malloc_bench OR TARGET containers_bench)
+if(TARGET malloc_test OR TARGET nalloc_bench)
   list(APPEND nalloc_sources experiments/binding.h)
 endif()
 

@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""nalloc bench: run nalloc_bench and pressure_probe under several allocators
+and write a report.
+
+Every case runs in a fresh process for every allocator, selected by LD_PRELOAD
+and checked by the benchmark itself, pinned to fixed CPUs with address space
+randomization off. Repetitions rotate the order of allocators. Time is the best
+of the repetitions; counters, latency and memory are the median. The report
+lists every case where another allocator is faster than nalloc, with the
+counters that differ.
+
+    benchmarks/run.py                       # every case, default allocators
+    benchmarks/run.py --quick               # one repetition, short runs
+    benchmarks/run.py --filter 'larson|rolling' -a nalloc=build/x/libnalloc.so
+"""
+
+import argparse
+import csv
+import datetime
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SEARCH = ["/lib64", "/usr/lib64", "/usr/lib/x86_64-linux-gnu",
+          "/usr/lib/aarch64-linux-gnu", "/usr/local/lib", "/usr/lib"]
+# Allocators used when none are given: the copy the benchmark build made
+# (allocators/NAME/lib/FILE), else the system's. glibc is the system allocator,
+# without a preload.
+DEFAULTS = [("jemalloc", "libjemalloc.so", "libjemalloc.so.2"),
+            ("mimalloc", "libmimalloc.so", "libmimalloc.so.2"),
+            ("gperftools", None, "libtcmalloc_minimal.so.4")]
+COUNTERS = ["instructions", "cycles", "branches", "branch_misses",
+            "l1d_misses", "dtlb_misses", "minor_faults"]
+# A counter explains a gap when nalloc's exceeds the other's by this much per
+# operation, and by 10%.
+MEANINGFUL = {"instructions": 2, "cycles": 2, "branches": 1,
+              "branch_misses": 0.02, "l1d_misses": 0.05, "dtlb_misses": 0.01,
+              "minor_faults": 0.001}
+PRESSURE = [(1, "1 10000000 512 32 3"), (4, "4 10000000 512 32 3"),
+            (8, "8 10000000 512 32 3"), (16, "16 10000000 512 32 3")]
+# --quick: one case of each kind, about a minute for five allocators.
+QUICK = [
+    "allocation/local/16/64/real_time/threads:1",
+    "allocation/local/16/64/real_time/threads:4",
+    "allocation/local/176/64", "allocation/local/8192/64",
+    "allocation/local/2176/64/real_time/threads:1",
+    "allocation/local/65537/16/real_time/threads:1",
+    "allocation/local/1000000/16", "allocation/local/4000000/1",
+    "allocation/touched/176/64/real_time/threads:1", "allocation/phase/0/64",
+    "allocation/resize/2177/64", "allocation/calloc/4096/64",
+    "allocation/aligned/64/64/64", "rolling/16/real_time/threads:1",
+    "rolling/0/real_time/threads:1", "rolling/0/real_time/threads:4",
+    "handoff/176/real_time/threads:2", "producer_consumer/threads:4/manual_time",
+    "larson/threads:4/manual_time", "thread_churn/threads:4/manual_time",
+    "false_sharing/scratch/threads:4/manual_time",
+    "fill_and_drain<set_t>/1024", "rolling<unordered_t>/1024",
+    "map_of_strings/1024", "latency",
+]
+# Pressure in a quick run, once rather than every repetition.
+PRESSURE_QUICK = [(4, "4 1000000 128 16 2")]
+# Cases that need longer than --min-time, in full and quick runs: latency must
+# outlast the delays after which allocators give memory back.
+MIN_TIME = {"latency": ("2s", "0.5s")}
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--build", default=ROOT / "build/nano-benchmark", type=Path,
+                   help="build directory with nalloc_bench and libnalloc.so")
+    p.add_argument("-a", "--allocator", action="append", default=[],
+                   metavar="NAME=PATH",
+                   help="an allocator to preload; PATH empty for the system "
+                        "allocator (default: nalloc, glibc and those found of "
+                        "jemalloc, mimalloc and gperftools tcmalloc)")
+    p.add_argument("-r", "--repetitions", type=int, default=3)
+    p.add_argument("-f", "--filter", default="",
+                   help="regular expression selecting cases")
+    p.add_argument("--min-time", default="0.3s",
+                   help="minimum time per case (Google Benchmark syntax)")
+    p.add_argument("--quick", action="store_true",
+                   help="a minute and a half: one case of each kind, three "
+                        "repetitions of 0.1 s, one short pressure run")
+    p.add_argument("--no-pressure", action="store_true",
+                   help="skip the pressure_probe runs")
+    p.add_argument("--cpus", help="CPUs to use, as for taskset (default: all "
+                                  "this process may use)")
+    p.add_argument("--threshold", type=float, default=0.03,
+                   help="a gap is nalloc slower by more than this fraction "
+                        "and than the spread of its runs")
+    p.add_argument("--out", type=Path,
+                   help="report directory (default: build/reports/DATE-COMMIT)")
+    args = p.parse_args()
+    if args.quick:
+        args.repetitions = 3
+        args.min_time = "0.1s"
+    return args
+
+
+def run(command, **kwargs):
+    return subprocess.run(command, capture_output=True, text=True, **kwargs)
+
+
+def git(*arguments):
+    result = run(["git", "-C", str(ROOT), *arguments])
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def find_library(name):
+    for directory in SEARCH:
+        path = Path(directory) / name
+        if path.exists():
+            return str(path)
+    return None
+
+
+def serves_malloc(bench, path):
+    """Whether preloading path makes it the provider of malloc and free, as
+    the benchmark checks; some packages ship only prefixed functions."""
+    result = run([str(bench), "--benchmark_list_tests"], env=environment(path))
+    return result.returncode == 0
+
+
+def allocators(args, bench):
+    chosen = []
+    for spec in args.allocator:
+        name, _, path = spec.partition("=")
+        if path and not Path(path).exists():
+            sys.exit(f"no such library: {path}")
+        chosen.append((name, str(Path(path).resolve()) if path else ""))
+    if not chosen:
+        nalloc = args.build / "libnalloc.so"
+        if not nalloc.exists():
+            sys.exit(f"missing {nalloc}: cmake --preset benchmark && "
+                     "cmake --build --preset benchmark")
+        chosen = [("nalloc", str(nalloc.resolve())), ("glibc", "")]
+        for name, built, system in DEFAULTS:
+            path = args.build / "allocators" / name / "lib" / (built or "-")
+            path = str(path) if path.exists() else find_library(system)
+            if path:
+                chosen.append((name, path))
+    usable = []
+    for name, path in chosen:
+        if serves_malloc(bench, path):
+            usable.append((name, path))
+        else:
+            print(f"skipping {name}: preloading {path} does not replace "
+                  "malloc", file=sys.stderr)
+    return usable
+
+
+def describe(path):
+    """Hash and, where the package manager knows it, the package."""
+    if not path:
+        return {"sha256": "", "package": platform.libc_ver()[1] and
+                "glibc " + platform.libc_ver()[1]}
+    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    package = ""
+    for query in (["rpm", "-qf", path], ["dpkg", "-S", path]):
+        if shutil.which(query[0]):
+            result = run(query)
+            if result.returncode == 0:
+                package = result.stdout.strip().splitlines()[0]
+                break
+    return {"sha256": digest, "package": package}
+
+
+def cpu_order(allowed):
+    """Allowed CPUs, one per core first, then their siblings."""
+    by_core = {}
+    for cpu in sorted(allowed):
+        topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+        try:
+            key = ((topology / "physical_package_id").read_text().strip(),
+                   (topology / "core_id").read_text().strip())
+        except OSError:
+            key = ("", str(cpu))
+        by_core.setdefault(key, []).append(cpu)
+    order, level = [], 0
+    while len(order) < len(allowed):
+        order += [cpus[level] for cpus in by_core.values() if len(cpus) > level]
+        level += 1
+    return order
+
+
+def parse_cpus(text):
+    cpus = set()
+    for part in text.split(","):
+        low, _, high = part.partition("-")
+        cpus.update(range(int(low), int(high or low) + 1))
+    return cpus
+
+
+def threads_of(case):
+    match = re.search(r"threads:(\d+)", case)
+    return int(match.group(1)) if match else 1
+
+
+def pinned(order, threads):
+    # A single thread avoids the first core, which takes most interrupts.
+    cpus = order[1:2] if threads == 1 and len(order) > 1 else order[:threads]
+    return ",".join(map(str, cpus))
+
+
+def environment(path):
+    env = dict(os.environ)
+    env.pop("LD_PRELOAD", None)
+    env.pop("ALLOCATOR_EXPECT_LIBRARY", None)
+    if path:
+        env["LD_PRELOAD"] = path
+        env["ALLOCATOR_EXPECT_LIBRARY"] = path
+    return env
+
+
+def prefix(cpus):
+    command = ["taskset", "-c", cpus]
+    if shutil.which("setarch"):
+        command += ["setarch", platform.machine(), "-R"]
+    return command
+
+
+def list_cases(bench, pattern, quick):
+    result = run([str(bench), "--benchmark_list_tests"], env=environment(""))
+    if result.returncode != 0:
+        sys.exit(result.stderr)
+    cases = [c for c in result.stdout.split() if re.search(pattern, c)]
+    if quick:
+        cases = [c for c in cases if c in QUICK]
+    return cases
+
+
+def run_case(bench, case, path, cpus, min_time, raw):
+    command = prefix(cpus) + [
+        str(bench), f"--benchmark_filter=^{re.escape(case)}$",
+        "--benchmark_format=json", f"--benchmark_min_time={min_time}"]
+    result = run(command, env=environment(path), timeout=900)
+    raw.write_text(result.stdout + "\n--- stderr\n" + result.stderr)
+    if result.returncode != 0:
+        return {"error": result.stderr.strip().splitlines()[-1:]}
+    try:
+        report = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return {"error": "unreadable output"}
+    entries = [b for b in report["benchmarks"] if b.get("run_type") != "aggregate"]
+    if not entries:
+        return {"error": "no result"}
+    entry = entries[0]
+    if entry.get("error_occurred"):
+        return {"error": entry.get("error_message", "error")}
+    metrics = {k: v for k, v in entry.items() if isinstance(v, (int, float))
+               and not isinstance(v, bool)}
+    if metrics.get("items_per_second"):
+        metrics["ns_per_op"] = 1e9 / metrics["items_per_second"]
+    metrics["provider"] = report["context"].get("allocation_provider", "")
+    return metrics
+
+
+PRESSURE_LINE = re.compile(
+    r"wall ([\d.]+)s cpu user ([\d.]+)s sys ([\d.]+)s faults (\d+) peak (\d+) MB;"
+    r".*freed: (-?\d+), 300 ms and one alloc/free later: (-?\d+)")
+RATIO_LINE = re.compile(r"mean resident/live \(live above 64 MB\) ([\d.]+)")
+
+
+def run_pressure(probe, arguments, path, cpus, raw):
+    command = prefix(cpus) + [str(probe), *arguments.split()]
+    result = run(command, env=environment(path), timeout=900)
+    raw.write_text(result.stdout + "\n--- stderr\n" + result.stderr)
+    summary, ratio = PRESSURE_LINE.search(result.stdout), \
+        RATIO_LINE.search(result.stdout)
+    if result.returncode != 0 or not summary:
+        return {"error": "failed"}
+    keys = ["wall_s", "user_s", "sys_s", "faults", "peak_mb", "freed_mb",
+            "later_mb"]
+    metrics = {k: float(v) for k, v in zip(keys, summary.groups())}
+    metrics["cpu_s"] = metrics["user_s"] + metrics["sys_s"]
+    metrics["resident_per_live"] = float(ratio.group(1)) if ratio else None
+    return metrics
+
+
+def aggregate(runs):
+    """Best time, spread and medians over the repetitions of one case."""
+    good = [r for r in runs if "error" not in r]
+    if not good:
+        return {"error": runs[0]["error"] if runs else "not run"}
+    result = {}
+    for key in {k for r in good for k, v in r.items() if isinstance(v, (int, float))}:
+        values = [r[key] for r in good if isinstance(r.get(key), (int, float))]
+        result[key] = statistics.median(values)
+    for key in ("ns_per_op", "wall_s"):
+        values = [r[key] for r in good if key in r]
+        if values:
+            result[key] = min(values)
+            result[key + "_spread"] = max(values) / min(values) - 1
+    return result
+
+
+def group_of(case):
+    name = re.sub(r"<[^>]*>", "", case).split("/")
+    if name[0] == "allocation":
+        return "/".join(name[:2])
+    if name[0] in ("fill_and_drain", "rolling") and "<" in case:
+        return "containers"
+    if name[0] in ("map_of_strings", "vectors_growing"):
+        return "containers"
+    return name[0]
+
+
+def fmt(value, digits=3):
+    if value is None:
+        return "–"
+    if value == 0:
+        return "0"
+    magnitude = abs(value)
+    if magnitude >= 1000:
+        return f"{value:,.0f}"
+    return f"{value:.{max(0, digits - len(str(int(magnitude))))}f}" \
+        if magnitude >= 1 else f"{value:.{digits}g}"
+
+
+def table(header, rows):
+    lines = ["| " + " | ".join(header) + " |",
+             "|" + "|".join("---" if i == 0 else "---:"
+                            for i in range(len(header))) + "|"]
+    lines += ["| " + " | ".join(row) + " |" for row in rows]
+    return "\n".join(lines) + "\n"
+
+
+def gaps(cases, names, results, threshold):
+    found = []
+    others = [n for n in names if n != "nalloc"]
+    for case in cases:
+        ours = results[case].get("nalloc", {})
+        if "ns_per_op" not in ours:
+            continue
+        rivals = [(results[case][n]["ns_per_op"], n) for n in others
+                  if "ns_per_op" in results[case].get(n, {})]
+        if not rivals:
+            continue
+        best, who = min(rivals)
+        theirs = results[case][who]
+        noise = max(threshold, ours.get("ns_per_op_spread", 0),
+                    theirs.get("ns_per_op_spread", 0))
+        ratio = ours["ns_per_op"] / best
+        if ratio <= 1 + noise:
+            continue
+        reasons = []
+        for counter in COUNTERS[:1] + COUNTERS[3:]:
+            a, b = ours.get(counter), theirs.get(counter)
+            if a is None or b is None:
+                continue
+            if a - b > MEANINGFUL[counter] and a > b * 1.1:
+                reasons.append(f"{counter} {fmt(a)} vs {fmt(b)}")
+        found.append((ratio, case, who, ours, theirs, reasons))
+    return sorted(found, reverse=True)
+
+
+def report(out, meta, names, cases, results, pressure, threshold):
+    lines = [f"# nalloc bench — {meta['date']}\n",
+             f"nalloc commit `{meta['commit']}`{' (dirty)' if meta['dirty'] else ''}"
+             f", {meta['cpu']}, kernel {meta['kernel']}, CPUs {meta['cpus']}. "
+             f"{meta['repetitions']} repetitions, minimum time {meta['min_time']} "
+             "per case; every case in a fresh process per allocator, pinned, "
+             "address randomization off, allocator order rotated. Time is the "
+             "best repetition, per operation across all threads (lower is "
+             "better); counters are per operation, user mode, summed over "
+             "threads, median of repetitions.\n"]
+    lines.append("## Allocators\n")
+    lines.append(table(["name", "library", "package", "sha256"],
+                       [[n, f"`{meta['allocators'][n]['path'] or 'system'}`",
+                         meta['allocators'][n]['package'] or "–",
+                         meta['allocators'][n]['sha256'][:12] or "–"]
+                        for n in names]))
+
+    fastest = {n: 0 for n in names}
+    timed = 0
+    for case in cases:
+        times = [(results[case][n]["ns_per_op"], n) for n in names
+                 if "ns_per_op" in results[case].get(n, {})]
+        if times:
+            fastest[min(times)[1]] += 1
+            timed += 1
+    lines.append("## Summary\n")
+    lines.append(f"Fastest in {timed} cases: " + ", ".join(
+        f"{n} {fastest[n]}" for n in names) + ".\n")
+
+    found = gaps(cases, names, results, threshold)
+    lines.append(f"## Gaps: {len(found)} cases where another allocator is faster\n")
+    lines.append("Slower than the best other allocator by more than "
+                 f"{threshold:.0%} and more than either's spread. Counters "
+                 "listed are those where nalloc spends noticeably more per "
+                 "operation.\n")
+    lines.append(table(
+        ["case", "nalloc ns", "best", "their ns", "ratio", "cycles",
+         "instructions", "branch misses", "where nalloc spends more"],
+        [[f"`{case}`", fmt(ours["ns_per_op"]), who, fmt(theirs["ns_per_op"]),
+          f"{ratio:.2f}",
+          f"{fmt(ours.get('cycles'))} / {fmt(theirs.get('cycles'))}",
+          f"{fmt(ours.get('instructions'))} / {fmt(theirs.get('instructions'))}",
+          f"{fmt(ours.get('branch_misses'))} / {fmt(theirs.get('branch_misses'))}",
+          "; ".join(reasons) or "no counter stands out (layout, waiting or "
+          "kernel time)"]
+         for ratio, case, who, ours, theirs, reasons in found]))
+
+    groups = {}
+    for case in cases:
+        groups.setdefault(group_of(case), []).append(case)
+    lines.append("## Results\n")
+    for group, members in groups.items():
+        lines.append(f"### {group}\n")
+        if group == "latency":
+            rows = []
+            for n in names:
+                r = results[members[0]].get(n, {})
+                rows.append([n] + [fmt(r.get(f"{op}_{q}_ns")) for op in
+                                   ("malloc", "free") for q in
+                                   ("p50", "p99", "p999", "p9999", "max")])
+            lines.append(table(["allocator"] + [f"{op} {q}" for op in
+                                                ("malloc", "free") for q in
+                                                ("p50", "p99", "p99.9",
+                                                 "p99.99", "max")], rows))
+            timer = [results[members[0]].get(n, {}).get("timer_ns") for n in names]
+            timer = max((t for t in timer if t), default=0)
+            lines.append(f"Nanoseconds per call, including about {fmt(timer)} "
+                         "ns of the timer itself.\n")
+            continue
+        rows = []
+        for case in members:
+            times = {n: results[case].get(n, {}).get("ns_per_op") for n in names}
+            best = min((t for t in times.values() if t), default=None)
+            rows.append([f"`{case}`"] + [
+                ("**" + fmt(t) + "**" if t == best else fmt(t)) if t else
+                "error" if "error" in results[case].get(n, {}) else "–"
+                for n, t in times.items()])
+        lines.append("ns per operation:\n")
+        lines.append(table(["case"] + names, rows))
+        for title, keys in (("cycles / instructions / branches / branch misses",
+                             ("cycles", "instructions", "branches",
+                              "branch_misses")),
+                            ("L1d misses / dTLB misses / minor faults",
+                             ("l1d_misses", "dtlb_misses", "minor_faults")),
+                            ("resident MB at the end / peak",
+                             ("rss_mb", "peak_rss_mb"))):
+            rows = [[f"`{case}`"] + [" / ".join(
+                fmt(results[case].get(n, {}).get(k)) for k in keys)
+                for n in names] for case in members]
+            lines.append(f"{title} per operation:\n" if "MB" not in title
+                         else f"{title}:\n")
+            lines.append(table(["case"] + names, rows))
+
+    scaling = {}
+    for case in cases:
+        if threads_of(case) > 1 or "threads:1" in case:
+            family = re.sub(r"threads:\d+", "threads:N", case)
+            scaling.setdefault(family, {})[threads_of(case)] = case
+    scaling = {f: c for f, c in scaling.items() if len(c) > 2}
+    if scaling:
+        lines.append("## Scaling\n")
+        lines.append("Million operations per second over all threads; the "
+                     "host has " f"{meta['cpu_count']} CPUs.\n")
+        for family, by_threads in scaling.items():
+            counts = sorted(by_threads)
+            rows = []
+            for n in names:
+                rows.append([n] + [fmt(1e3 / results[by_threads[t]][n]["ns_per_op"])
+                                   if "ns_per_op" in results[by_threads[t]].get(n, {})
+                                   else "–" for t in counts])
+            lines.append(f"`{family}`:\n")
+            lines.append(table(["allocator"] + [str(t) for t in counts], rows))
+
+    if pressure:
+        lines.append("## Allocation pressure\n")
+        lines.append("`pressure_probe`: wall and CPU time, faults, mean "
+                     "resident/live, peak, and MB above the start after "
+                     "everything is freed and 300 ms plus one allocation "
+                     "later.\n")
+        rows = []
+        for (threads, arguments), by_name in pressure.items():
+            for n in names:
+                r = by_name.get(n, {})
+                rows.append([f"{threads}", n] + (
+                    [r.get("error", "error")] + ["–"] * 7 if "error" in r else
+                    [fmt(r.get("wall_s")), fmt(r.get("cpu_s")),
+                     fmt(r.get("faults")), fmt(r.get("resident_per_live")),
+                     fmt(r.get("peak_mb")), fmt(r.get("freed_mb")),
+                     fmt(r.get("later_mb")), f"{r.get('wall_s_spread', 0):.0%}"]))
+        lines.append(table(["threads", "allocator", "wall s", "cpu s", "faults",
+                            "resident/live", "peak MB", "freed MB", "later MB",
+                            "spread"], rows))
+
+    noisy = [(results[c][n]["ns_per_op_spread"], c, n) for c in cases
+             for n in names if results[c].get(n, {}).get("ns_per_op_spread", 0) > 0.1]
+    if noisy:
+        lines.append("## Noisy cases\n")
+        lines.append("Best and worst repetition more than 10% apart:\n")
+        lines.append(table(["case", "allocator", "spread"],
+                           [[f"`{c}`", n, f"{s:.0%}"] for s, c, n in
+                            sorted(noisy, reverse=True)]))
+    errors = [(c, n, results[c][n]["error"]) for c in cases for n in names
+              if "error" in results[c].get(n, {})]
+    if errors:
+        lines.append("## Failures\n")
+        lines.append(table(["case", "allocator", "error"],
+                           [[f"`{c}`", n, str(e)] for c, n, e in errors]))
+    (out / "report.md").write_text("\n".join(lines))
+
+
+def main():
+    args = parse_args()
+    bench = args.build / "nalloc_bench"
+    if not bench.exists():
+        sys.exit(f"missing {bench}: cmake --preset benchmark && "
+                 "cmake --build --preset benchmark")
+    chosen = allocators(args, bench)
+    names = [n for n, _ in chosen]
+    allowed = parse_cpus(args.cpus) if args.cpus else os.sched_getaffinity(0)
+    order = cpu_order(allowed)
+    commit = git("rev-parse", "--short", "HEAD")
+    now = datetime.datetime.now()
+    out = args.out or ROOT / "build/reports" / f"{now:%Y-%m-%d-%H%M}-{commit}"
+    (out / "raw").mkdir(parents=True, exist_ok=True)
+    cpu = next((line.split(":", 1)[1].strip() for line in
+                Path("/proc/cpuinfo").read_text().splitlines()
+                if line.startswith("model name")), platform.processor())
+    meta = {"date": f"{now:%Y-%m-%d %H:%M}", "commit": commit,
+            "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+            "cpu": cpu, "cpu_count": len(allowed), "kernel": platform.release(),
+            "cpus": ",".join(map(str, sorted(allowed))),
+            "repetitions": args.repetitions, "min_time": args.min_time,
+            "allocators": {n: {"path": p, **describe(p)} for n, p in chosen}}
+    cases = list_cases(bench, args.filter, args.quick)
+    pressure_runs = [] if args.no_pressure or args.filter else (
+        PRESSURE_QUICK if args.quick else PRESSURE)
+    total = (len(cases) * args.repetitions +
+             len(pressure_runs) * (1 if args.quick else args.repetitions)) \
+        * len(chosen)
+    print(f"{len(cases)} cases and {len(pressure_runs)} pressure runs, "
+          f"{len(chosen)} allocators, {args.repetitions} repetitions: "
+          f"{total} runs -> {out}", file=sys.stderr)
+
+    runs = {c: {n: [] for n in names} for c in cases}
+    pressure_raw = {p: {n: [] for n in names} for p in pressure_runs}
+    rows, done = [], 0
+    for repetition in range(args.repetitions):
+        for index, case in enumerate(cases):
+            shift = (repetition + index) % len(chosen)
+            for name, path in chosen[shift:] + chosen[:shift]:
+                raw = out / "raw" / f"{name}-{repetition}-{re.sub(r'[^\w.-]', '_', case)}.txt"
+                full, quick = MIN_TIME.get(case, (args.min_time, args.min_time))
+                metrics = run_case(bench, case, path,
+                                   pinned(order, threads_of(case)),
+                                   quick if args.quick else full, raw)
+                if "provider" in metrics and path and \
+                        Path(metrics["provider"]).resolve() != Path(path).resolve():
+                    metrics = {"error": f"served by {metrics['provider']}"}
+                runs[case][name].append(metrics)
+                rows.append({"case": case, "allocator": name,
+                             "repetition": repetition, **metrics})
+                done += 1
+                print(f"\r{done}/{total} {case[:60]:<60}", end="",
+                      file=sys.stderr, flush=True)
+        for threads, arguments in pressure_runs if repetition == 0 or \
+                not args.quick else []:
+            probe = args.build / "pressure_probe"
+            for name, path in chosen:
+                raw = out / "raw" / f"{name}-{repetition}-pressure-{threads}.txt"
+                metrics = run_pressure(probe, arguments, path,
+                                       pinned(order, threads), raw)
+                pressure_raw[(threads, arguments)][name].append(metrics)
+                rows.append({"case": f"pressure/{threads}", "allocator": name,
+                             "repetition": repetition, **metrics})
+                done += 1
+                print(f"\r{done}/{total} pressure {threads:<52}", end="",
+                      file=sys.stderr, flush=True)
+    print(file=sys.stderr)
+
+    results = {c: {n: aggregate(runs[c][n]) for n in names} for c in cases}
+    pressure = {p: {n: aggregate(pressure_raw[p][n]) for n in names}
+                for p in pressure_runs}
+    keys = sorted({k for r in rows for k in r} - {"case", "allocator", "repetition"})
+    with open(out / "results.csv", "w", newline="") as file:
+        writer = csv.DictWriter(file, ["case", "allocator", "repetition"] + keys)
+        writer.writeheader()
+        writer.writerows(rows)
+    (out / "results.json").write_text(json.dumps(
+        {"meta": meta, "cases": results,
+         "pressure": {f"{t}: {a}": v for (t, a), v in pressure.items()}},
+        indent=1))
+    report(out, meta, names, cases, results, pressure, args.threshold)
+    print(out / "report.md")
+
+
+if __name__ == "__main__":
+    main()
