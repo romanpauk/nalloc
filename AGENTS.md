@@ -62,8 +62,10 @@ without a stated reason.
   touches the span otherwise.
 - Nothing is written into freed objects: free slots are bits (`loc`, `ret`,
   `mask`), never a list through freed memory.
-- Spans are 16 slots or one block; alignment rounding depends on strides being
-  multiples of the alignment and spans starting on a block.
+- Spans are 16 slots or one block; alignment rounding depends on class sizes
+  being multiples of the alignment and spans starting on a block. Big strides are
+  a cache line longer than their size, so aligned requests beyond 64 bytes in big
+  classes use the thread's unpadded spans (`plain`).
 - Initialising a thread record with a compound literal touches the whole record;
   keep resident memory per thread near 70 KiB for ten classes.
 

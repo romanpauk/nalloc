@@ -68,6 +68,7 @@ typedef struct thread {
   uint32_t room[CLASSES];
   void **row[CLASSES]; /* Each class's recycled slots: rows of 64 in a block. */
   span *spare;         /* A large run kept for the next request of its size. */
+  span *plain[CLASSES]; /* Big classes' unpadded spans, for aligned requests. */
   _Atomic uint64_t *pend; /* Returns to another thread's span not posted yet: */
   uint64_t pend_bits;     /* bits of one word, posted when a return needs
                              another word or the slow path runs. */
@@ -297,8 +298,15 @@ static void release(nalloc_heap *heap, span *s) {
   pool_give(heap, i, s->blocks);
 }
 
-static inline uint32_t stride_of(unsigned c) {
+static inline uint32_t size_of(unsigned c) {
   return c < 8 ? (c + 1) * 16 : (5U + c % 4) << (c / 4 + 3);
+}
+
+/* Big strides are a cache line longer than their size, which is a multiple of
+ * 1 KiB: slots one stride apart then start on different cache sets, and the
+ * same offset in many equal objects, walked in turn, does not evict itself. */
+static inline uint32_t stride_of(unsigned c) {
+  return size_of(c) < BIG ? size_of(c) : size_of(c) + 64;
 }
 
 /* Classes of requests up to 1 KiB by (n + 15) / 16: every class boundary there
@@ -451,7 +459,7 @@ static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
   span *cur = t->cur[c], *prev = cur, *s = cur;
   while (s != NULL && budget-- != 0) {
     collect(heap, s);
-    if (s != cur && s->used == 0 && s->stamp != 0 &&
+    if (s != cur && s != t->plain[c] && s->used == 0 && s->stamp != 0 &&
         t->tick - s->stamp >= IDLE) {
       prev->next = s->next;
       release(heap, s);
@@ -503,6 +511,7 @@ static void flush(nalloc_heap *heap, thread *t, bool exiting) {
     drain(heap, t, c, 0);
     span *start = t->cur[c], *s = start;
     t->cur[c] = NULL;
+    t->plain[c] = NULL;
     while (s != NULL) {
       span *next = s->next;
       collect(heap, s);
@@ -568,7 +577,7 @@ static thread *attach(nalloc_heap *heap, thread *t) {
   *t = (thread){.heap = heap, .tick = 1, .live = true};
   for (unsigned c = 0; c < CLASSES; ++c) {
     t->row[c] = (void **)block + c * 64U;
-    uint32_t stride = stride_of(c);
+    uint32_t stride = size_of(c);
     uint32_t r = 65536 / stride;
     t->room[c] = stride <= 4096 ? 64 : r ? r : 1;
   }
@@ -578,9 +587,10 @@ static thread *attach(nalloc_heap *heap, thread *t) {
   return t;
 }
 
-/* Open a span of class c: sixteen slots, or one block, whichever is larger. */
-static span *open_span(nalloc_heap *heap, thread *t, unsigned c) {
-  uint32_t stride = stride_of(c);
+/* Open a span of class c with the given stride: sixteen slots, or one block,
+ * whichever is larger. */
+static __attribute__((noinline)) span *open_span(nalloc_heap *heap, thread *t,
+                                                 unsigned c, uint32_t stride) {
   size_t n = ((size_t)stride * 16 + BLOCK - 1) >> SHIFT;
   n = n ? n : 1;
   size_t i = pool_take(heap, n, 1);
@@ -670,9 +680,9 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
     (void)visit(heap, t, other, 4, false);
   }
   span *s = visit(heap, t, c, 8, true);
-  if (s == NULL && (s = open_span(heap, t, c)) == NULL) {
+  if (s == NULL && (s = open_span(heap, t, c, stride_of(c))) == NULL) {
     flush(heap, t, false); /* the pool is full: give back what is idle */
-    s = open_span(heap, t, c);
+    s = open_span(heap, t, c, stride_of(c));
   }
   if (s == NULL) {
     errno = ENOMEM;
@@ -851,9 +861,41 @@ void *nalloc_heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   return moved;
 }
 
+/* A slot of big class c aligned to align beyond 64 bytes: the newest recycled
+ * slot if it is, else one from a span whose stride is the class size, a
+ * multiple of the alignment, rather than the padded one. */
+static __attribute__((noinline)) void *plain(nalloc_heap *heap, thread *t,
+                                             unsigned c, size_t align) {
+  if (!t->live && !attach(heap, t)) {
+    errno = ENOMEM;
+    return NULL;
+  }
+  uint32_t n = t->n[c];
+  if (n != 0 && ((uintptr_t)t->row[c][n - 1] & (align - 1)) == 0) {
+    t->n[c] = n - 1;
+    return t->row[c][n - 1];
+  }
+  span *s = t->plain[c];
+  void *p = s ? take(heap, t, s) : NULL;
+  if (p == NULL && s != NULL) {
+    collect(heap, s);
+    p = take(heap, t, s);
+  }
+  if (p == NULL) {
+    if ((s = open_span(heap, t, c, size_of(c))) == NULL) {
+      errno = ENOMEM;
+      return NULL;
+    }
+    t->plain[c] = s;
+    t->cur[c] = t->cur[c] ? t->cur[c] : s; /* in the ring the thread flushes */
+    p = take(heap, t, s);
+  }
+  return p;
+}
+
 /* Fixed classes serve alignments up to a block by rounding the size up to a
- * multiple: every class stride at least the alignment is then a multiple of
- * it, and spans start on a block. */
+ * multiple: every class size at least the alignment is then a multiple of it,
+ * and spans start on a block. Big classes' padded strides keep only 64. */
 void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
                                 size_t size) {
   if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
@@ -865,7 +907,15 @@ void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
     return nalloc_heap_alloc(heap, size);
   }
   if (size <= MAX_FIXED && alignment <= BLOCK) {
-    return nalloc_heap_alloc(heap, (size + alignment - 1) & ~(alignment - 1));
+    size_t rounded = (size + alignment - 1) & ~(alignment - 1);
+    unsigned c =
+        rounded <= 1024 ? small_class[(rounded + 15) >> 4] : class_of(rounded);
+    if (rounded > MAX_FIXED || alignment <= 64 || size_of(c) < BIG) {
+      return nalloc_heap_alloc(heap, rounded);
+    }
+    heap = pick(heap);
+    thread *t = mine(heap);
+    return t == NULL ? NULL : plain(heap, t, c, alignment);
   }
   heap = pick(heap);
   thread *t = mine(heap);

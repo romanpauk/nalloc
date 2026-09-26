@@ -39,7 +39,11 @@ Two span kinds share one descriptor:
   which of them have any, and take remote frees as bits in the block's `ret`
   words. A slot number is the offset times a per-class reciprocal, not a division.
 - *Big* strides (1 KiB and up) have at most 64 slots per span, so one word of free
-  bits and one of returned bits in the descriptor hold them.
+  bits and one of returned bits in the descriptor hold them. A big stride is a
+  cache line longer than its class size, a multiple of 1 KiB: slots one stride
+  apart then start on different cache sets, where equal sizes one power-of-two
+  apart would all fall in one set, and walking the same offset in many equal
+  objects in turn would evict itself.
 
 Nothing is ever written into a freed object: no free list runs through freed
 memory, so a use after free cannot corrupt the allocator and allocation never
@@ -100,8 +104,11 @@ operator, which calls the new handler and throws. Aligned and nothrow forms stay
 libstdc++ and reach `malloc` and `free`.
 
 **Alignment.** Alignment above 16 up to 64 KiB rounds the size up to a multiple
-of it and takes a fixed class: every class stride at least the alignment is then a
-multiple of it, and spans start on a block. Anything else takes a large run
+of it and takes a fixed class: every class size at least the alignment is then a
+multiple of it, and spans start on a block. Padded big strides keep only 64-byte
+alignment, so a big class aligned beyond that takes a slot from a span of the
+thread's whose stride is the class size, or the newest recycled slot of the
+class when that one happens to be aligned. Anything else takes a large run
 placed on the alignment, up to the base's own alignment (1 GiB in heaps of 1 GiB
 and more).
 
@@ -188,6 +195,9 @@ Choices that carry measured weight, each with what dropping it costs:
   wrote, and slows hand-offs between threads.
 - **`-falign-functions=64`.** Code position alone moves the fast paths by several
   cycles with identical instructions; do not compare builds that differ in flags.
+- **A cache line of padding in big strides.** Without it, many equal buffers
+  appended to in turn miss the cache on nearly every write, and touching every
+  page of a batch of equal big objects runs several times slower.
 - **A 32-bit division for big strides' slot numbers.** A shift and a
   multiplication by the odd factor's inverse takes more instructions per
   operation. Small strides multiply by a table of reciprocals, which is exact

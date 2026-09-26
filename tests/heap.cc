@@ -72,8 +72,8 @@ TEST_F(Heap, EverySizeIsAlignedUsableAndDisjoint) {
     size_t capacity = usable(pointer);
     ASSERT_GE(capacity, std::max<size_t>(size, 16)) << size;
     if (size >= 129 && size <= MAX_FIXED) {
-      ASSERT_LE(capacity, size + size / 4 + 16)
-          << size; // classes are 25% apart
+      ASSERT_LE(capacity, size + size / 4 + 64)
+          << size; // classes are 25% apart; big strides add a cache line
     }
     if (size > MAX_FIXED) {
       ASSERT_EQ(capacity % BLOCK, 0U) << size;
@@ -95,6 +95,27 @@ TEST_F(Heap, SmallClassesAreSixteenBytesApartThroughOneTwentyEight) {
     void *pointer = alloc(size);
     EXPECT_EQ(usable(pointer), (size + 15) / 16 * 16);
     release(pointer);
+  }
+}
+
+// Big slots are a cache line longer than their size: equal objects allocated
+// one after another start on different cache sets, so walking the same offset
+// in each does not evict itself. Aligned requests still get aligned slots.
+TEST_F(Heap, EqualBigObjectsStartOnDifferentCacheSets) {
+  for (size_t size : {size_t(1024), size_t(4096), size_t(65536)}) {
+    std::set<uintptr_t> sets;
+    std::vector<void *> objects;
+    for (int i = 0; i < 16; ++i) {
+      objects.push_back(alloc(size));
+      sets.insert(reinterpret_cast<uintptr_t>(objects.back()) / 64 % 64);
+    }
+    EXPECT_EQ(sets.size(), 16U) << size;
+    void *aligned = nalloc_heap_aligned_alloc(heap, size, size);
+    EXPECT_EQ(reinterpret_cast<uintptr_t>(aligned) % size, 0U) << size;
+    objects.push_back(aligned);
+    for (void *p : objects) {
+      release(p);
+    }
   }
 }
 
