@@ -160,7 +160,7 @@ static void purge(nalloc_heap *heap, uint32_t now) {
       if (madvise(heap->base + (i << SHIFT), (j - i) << SHIFT, MADV_DONTNEED) ==
           0) {
         for (size_t k = i; k < j; ++k) {
-          heap->freed[k] = 0;
+          atomic_store_explicit(&heap->freed[k], 0, memory_order_relaxed);
         }
       }
       unclaim(heap, i, j - i);
@@ -173,8 +173,8 @@ static void purge(nalloc_heap *heap, uint32_t now) {
  * back by the first free after that, at most once per quarter delay. */
 static void pool_give(nalloc_heap *heap, size_t i, size_t n) {
   uint32_t now = now_ms();
-  for (size_t k = 0; k < n; ++k) {
-    heap->freed[i + k] = now;
+  for (size_t k = 0; k < n; ++k) { /* ordered by unclaim's read-modify-write */
+    atomic_store_explicit(&heap->freed[i + k], now, memory_order_relaxed);
   }
   unclaim(heap, i, n);
   size_t hint = heap->hint;
