@@ -65,9 +65,10 @@ struct nalloc_heap {
 typedef struct thread {
   nalloc_heap *heap;
   span *cur[CLASSES];
-  uint8_t n[CLASSES], room[CLASSES];
-  void **rows;
-  span *spare; /* A large run kept for the next request of its size. */
+  uint32_t n[CLASSES];
+  uint32_t room[CLASSES];
+  void **row[CLASSES]; /* Each class's recycled slots: rows of 64 in a block. */
+  span *spare;         /* A large run kept for the next request of its size. */
   uint32_t tick;
   bool live;
 } thread;
@@ -254,7 +255,7 @@ static void fork_child(void) {
     }
   }
   if (here.live) {
-    claim(heap, (size_t)((char *)here.rows - heap->base) >> SHIFT, 1);
+    claim(heap, (size_t)((char *)here.row[0] - heap->base) >> SHIFT, 1);
   }
   heap->hint = 0;
 }
@@ -294,12 +295,26 @@ static inline uint32_t stride_of(unsigned c) {
   return c < 8 ? (c + 1) * 16 : (5U + c % 4) << (c / 4 + 3);
 }
 
-static inline unsigned class_of(uint32_t n) {
-  if (n <= 128) {
-    return (n - 1) / 16;
-  }
-  unsigned shift = 31U - (unsigned)__builtin_clz(n - 1) - 2U;
-  return 4 * shift + ((n - 1) >> shift) - 16;
+/* Classes of requests up to 1 KiB by (n + 15) / 16: every class boundary there
+ * is a multiple of 16. */
+static const uint8_t small_class[65] = {
+    0,  0,  1,  2,  3,  4,  5,  6,  7,  8,  8,  9,  9,  10, 10, 11, 11,
+    12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15, 16,
+    16, 16, 16, 16, 16, 16, 16, 17, 17, 17, 17, 17, 17, 17, 17, 18, 18,
+    18, 18, 18, 18, 18, 18, 19, 19, 19, 19, 19, 19, 19, 19};
+
+/* The class of a request above 128 bytes. On x86 bsr keeps its destination for
+ * a zero source, so it waits for whatever that register held, often the result
+ * of the previous call: it starts from a cleared register instead. */
+static inline unsigned class_of(size_t n) {
+  size_t top = 0;
+#if defined(__x86_64__)
+  __asm__("bsr %1, %0" : "+r"(top) : "r"(n - 1));
+#else
+  top = 63U - (unsigned)__builtin_clzll(n - 1);
+#endif
+  unsigned shift = (unsigned)top - 2U;
+  return 4 * shift + (unsigned)((n - 1) >> shift) - 16;
 }
 
 static inline bool space(const span *s) {
@@ -421,7 +436,7 @@ static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
 /* Give a class's recycled slots back to their spans, keeping the newest. */
 static void drain(nalloc_heap *heap, thread *t, unsigned c, unsigned keep) {
   while (t->n[c] > keep) {
-    void *p = t->rows[c * 64U + --t->n[c]];
+    void *p = t->row[c][--t->n[c]];
     give(heap->route[(size_t)((char *)p - heap->base) >> SHIFT], p);
   }
 }
@@ -482,7 +497,7 @@ static void thread_exit(void *argument) {
   t->live = false;
   last = last == t ? NULL : last;
   atomic_fetch_sub_explicit(&heap->threads, 1, memory_order_relaxed);
-  pool_give(heap, (size_t)((char *)t->rows - heap->base) >> SHIFT, 1);
+  pool_give(heap, (size_t)((char *)t->row[0] - heap->base) >> SHIFT, 1);
 }
 
 /* Register the calling thread. The process heap keeps its record in TLS; any
@@ -499,10 +514,11 @@ static thread *attach(nalloc_heap *heap, thread *t) {
   }
   char *block = heap->base + (row << SHIFT);
   t = t ? t : (thread *)(block + BLOCK / 2);
-  *t = (thread){.heap = heap, .rows = (void **)block, .tick = 1, .live = true};
+  *t = (thread){.heap = heap, .tick = 1, .live = true};
   for (unsigned c = 0; c < CLASSES; ++c) {
+    t->row[c] = (void **)block + c * 64U;
     uint32_t stride = stride_of(c);
-    uint8_t r = (uint8_t)(65536 / stride);
+    uint32_t r = 65536 / stride;
     t->room[c] = stride <= 2048 ? 64 : r ? r : 1;
   }
   atomic_fetch_add_explicit(&heap->threads, 1, memory_order_relaxed);
@@ -616,12 +632,16 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
 
 static inline __attribute__((always_inline)) void *alloc(nalloc_heap *heap,
                                                          thread *t, size_t n) {
-  if (n > MAX_FIXED) {
+  unsigned c;
+  if (n <= 1024) {
+    c = small_class[(n + 15) >> 4];
+  } else if (n <= MAX_FIXED) {
+    c = class_of(n);
+  } else {
     return large(heap, t, n, 1, false);
   }
-  unsigned c = class_of(n ? (uint32_t)n : 1);
   if (t->n[c] != 0) {
-    return t->rows[c * 64U + --t->n[c]];
+    return t->row[c][--t->n[c]];
   }
   span *s = t->cur[c];
   void *p = s ? take(s) : NULL;
@@ -664,8 +684,8 @@ give_back(nalloc_heap *heap, thread *t, void *p) {
   if (t != NULL && atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
     unsigned c = s->cls, n = t->n[c];
     if (n < t->room[c]) {
-      t->rows[c * 64U + n] = p;
-      t->n[c] = (uint8_t)(n + 1);
+      t->row[c][n] = p;
+      t->n[c] = n + 1;
       return;
     }
     give(s, p);
