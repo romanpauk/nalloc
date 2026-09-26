@@ -43,8 +43,8 @@ allocator.
 - `report.md`: the allocators and host; a **gap list**, every case where another
   allocator's best is faster than nalloc's by more than 3% and more than nalloc's
   median is above its best, sorted by the ratio, with the counters where nalloc spends
-  noticeably more per operation (instructions, branch misses, L1d and dTLB misses,
-  faults); per group, time per operation, cycles, instructions, branches, branch
+  noticeably more per operation (instructions, branch misses, L1d, L2 and dTLB
+  misses, faults); per group, time per operation, cycles, instructions, branch
   misses, cache and TLB misses, faults and resident memory; scaling tables
   (million operations per second at each thread count); latency percentiles; the
   pressure probe; noisy cases and failures.
@@ -63,8 +63,9 @@ cycles.
 
 ## Counters
 
-Every case reports per operation the user-mode instructions, cycles, branches,
-branch misses, L1d read misses and dTLB read misses of the timed loop, read with
+Every case reports per operation the user-mode instructions, cycles, branch
+misses, L1d read misses, L2 misses (the generic cache-miss event, L2 demand
+misses on Zen) and dTLB read misses of the timed loop, read with
 `perf_event_open` by each thread for itself and summed over threads (a thread
 that cannot open an event leaves it out), and minor faults. The first thread adds
 resident memory at the end of the case, after it has freed everything, and the

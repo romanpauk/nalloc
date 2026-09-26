@@ -39,12 +39,12 @@ SEARCH = ["/lib64", "/usr/lib64", "/usr/lib/x86_64-linux-gnu",
 DEFAULTS = [("jemalloc", "libjemalloc.so", "libjemalloc.so.2"),
             ("mimalloc", "libmimalloc.so", "libmimalloc.so.2"),
             ("gperftools", None, "libtcmalloc_minimal.so.4")]
-COUNTERS = ["instructions", "cycles", "branches", "branch_misses",
-            "l1d_misses", "dtlb_misses", "minor_faults"]
+COUNTERS = ["instructions", "cycles", "branch_misses", "l1d_misses",
+            "l2_misses", "dtlb_misses", "minor_faults"]
 # A counter explains a gap when nalloc's exceeds the other's by this much per
 # operation, and by 10%.
-MEANINGFUL = {"instructions": 2, "cycles": 2, "branches": 1,
-              "branch_misses": 0.02, "l1d_misses": 0.05, "dtlb_misses": 0.01,
+MEANINGFUL = {"instructions": 2, "cycles": 2, "branch_misses": 0.02,
+              "l1d_misses": 0.05, "l2_misses": 0.02, "dtlb_misses": 0.01,
               "minor_faults": 0.001}
 PRESSURE = [(1, "1 10000000 512 32 3"), (4, "4 10000000 512 32 3"),
             (8, "8 10000000 512 32 3"), (16, "16 10000000 512 32 3")]
@@ -452,7 +452,7 @@ def gaps(cases, names, results, threshold):
         if ratio <= 1 + noise:
             continue
         reasons = []
-        for counter in COUNTERS[:1] + COUNTERS[3:]:
+        for counter in COUNTERS[:1] + COUNTERS[2:]:
             a, b = ours.get(counter), theirs.get(counter)
             if a is None or b is None:
                 continue
@@ -544,11 +544,11 @@ def report(out, meta, names, cases, results, pressure, threshold):
                 for n, t in times.items()])
         lines.append("ns per operation:\n")
         lines.append(table(["case"] + names, rows))
-        for title, keys in (("cycles / instructions / branches / branch misses",
-                             ("cycles", "instructions", "branches",
-                              "branch_misses")),
-                            ("L1d misses / dTLB misses / minor faults",
-                             ("l1d_misses", "dtlb_misses", "minor_faults")),
+        for title, keys in (("cycles / instructions / branch misses",
+                             ("cycles", "instructions", "branch_misses")),
+                            ("L1d / L2 / dTLB misses / minor faults",
+                             ("l1d_misses", "l2_misses", "dtlb_misses",
+                              "minor_faults")),
                             ("resident MB at the end / peak",
                              ("rss_mb", "peak_rss_mb"))):
             rows = [[f"`{case}`"] + [" / ".join(

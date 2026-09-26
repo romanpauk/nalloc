@@ -12,13 +12,14 @@
 #include <unistd.h>
 
 // User-mode hardware counters of the calling thread. An event the host does
-// not offer reads as -1 and is left out of the report.
+// not offer reads as -1 and is left out of the report. Six events fit the
+// core's counters without multiplexing; cache misses are L2 misses on Zen.
 class Counters {
 public:
   static constexpr size_t N = 6;
-  static constexpr const char *names[N] = {"instructions", "cycles",
-                                           "branches",     "branch_misses",
-                                           "l1d_misses",   "dtlb_misses"};
+  static constexpr const char *names[N] = {"instructions",  "cycles",
+                                           "branch_misses", "l1d_misses",
+                                           "l2_misses",     "dtlb_misses"};
 
   Counters() {
     constexpr uint64_t read_miss = PERF_COUNT_HW_CACHE_OP_READ << 8 |
@@ -26,9 +27,9 @@ public:
     const std::array<std::pair<uint32_t, uint64_t>, N> events = {{
         {PERF_TYPE_HARDWARE, PERF_COUNT_HW_INSTRUCTIONS},
         {PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES},
-        {PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_INSTRUCTIONS},
         {PERF_TYPE_HARDWARE, PERF_COUNT_HW_BRANCH_MISSES},
         {PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_L1D | read_miss},
+        {PERF_TYPE_HARDWARE, PERF_COUNT_HW_CACHE_MISSES},
         {PERF_TYPE_HW_CACHE, PERF_COUNT_HW_CACHE_DTLB | read_miss},
     }};
     for (size_t i = 0; i < N; ++i) {
