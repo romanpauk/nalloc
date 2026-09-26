@@ -4,10 +4,10 @@ and write a report.
 
 Every case runs in a fresh process for every allocator, selected by LD_PRELOAD
 and checked by the benchmark itself, pinned to fixed CPUs with address space
-randomization off. Repetitions rotate the order of allocators. Time is the best
-of the repetitions; counters, latency and memory are the median. The report
-lists every case where another allocator is faster than nalloc, with the
-counters that differ.
+randomization off. Repetitions rotate the order of allocators. Every number of
+a case comes from its best repetition. The report lists every case where
+another allocator's best is faster than nalloc's by more than nalloc's own
+noise, with the counters that differ.
 
     benchmarks/run.py                       # every case, default allocators
     benchmarks/run.py --quick               # one repetition, short runs
@@ -286,19 +286,22 @@ def run_pressure(probe, arguments, path, cpus, raw):
 
 
 def aggregate(runs):
-    """Best time, spread and medians over the repetitions of one case."""
+    """The best repetition of one case, all its metrics from that one run, with
+    the median time and the spread: max over best, and median over best, which
+    one runaway repetition does not move."""
     good = [r for r in runs if "error" not in r]
     if not good:
         return {"error": runs[0]["error"] if runs else "not run"}
-    result = {}
-    for key in {k for r in good for k, v in r.items() if isinstance(v, (int, float))}:
-        values = [r[key] for r in good if isinstance(r.get(key), (int, float))]
-        result[key] = statistics.median(values)
-    for key in ("ns_per_op", "wall_s"):
-        values = [r[key] for r in good if key in r]
-        if values:
-            result[key] = min(values)
-            result[key + "_spread"] = max(values) / min(values) - 1
+    key = "ns_per_op" if all("ns_per_op" in r for r in good) else "wall_s"
+    good = [r for r in good if key in r] or good
+    if key not in good[0]:
+        return dict(good[0])
+    good.sort(key=lambda r: r[key])
+    result = {k: v for k, v in good[0].items() if isinstance(v, (int, float))}
+    values = [r[key] for r in good]
+    result[key + "_median"] = statistics.median(values)
+    result[key + "_spread"] = values[-1] / values[0] - 1
+    result[key + "_noise"] = result[key + "_median"] / values[0] - 1
     return result
 
 
@@ -346,8 +349,7 @@ def gaps(cases, names, results, threshold):
             continue
         best, who = min(rivals)
         theirs = results[case][who]
-        noise = max(threshold, ours.get("ns_per_op_spread", 0),
-                    theirs.get("ns_per_op_spread", 0))
+        noise = max(threshold, ours.get("ns_per_op_noise", 0))
         ratio = ours["ns_per_op"] / best
         if ratio <= 1 + noise:
             continue
@@ -368,10 +370,11 @@ def report(out, meta, names, cases, results, pressure, threshold):
              f", {meta['cpu']}, kernel {meta['kernel']}, CPUs {meta['cpus']}. "
              f"{meta['repetitions']} repetitions, minimum time {meta['min_time']} "
              "per case; every case in a fresh process per allocator, pinned, "
-             "address randomization off, allocator order rotated. Time is the "
-             "best repetition, per operation across all threads (lower is "
+             "address randomization off, allocator order rotated. Every number "
+             "comes from the best repetition; time is per operation across all "
+             "threads (lower is "
              "better); counters are per operation, user mode, summed over "
-             "threads, median of repetitions.\n"]
+             "threads.\n"]
     lines.append("## Allocators\n")
     lines.append(table(["name", "library", "package", "sha256"],
                        [[n, f"`{meta['allocators'][n]['path'] or 'system'}`",
@@ -393,8 +396,9 @@ def report(out, meta, names, cases, results, pressure, threshold):
 
     found = gaps(cases, names, results, threshold)
     lines.append(f"## Gaps: {len(found)} cases where another allocator is faster\n")
-    lines.append("Slower than the best other allocator by more than "
-                 f"{threshold:.0%} and more than either's spread. Counters "
+    lines.append("nalloc's best repetition slower than the best other's by more "
+                 f"than {threshold:.0%} and more than nalloc's median is above "
+                 "its best. Counters "
                  "listed are those where nalloc spends noticeably more per "
                  "operation.\n")
     lines.append(table(

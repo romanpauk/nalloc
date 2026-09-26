@@ -21,9 +21,9 @@ benchmarks/run.py --filter 'larson|producer' -a nalloc=build/other/libnalloc.so 
 heap also serves Google Benchmark, the C++ runtime and the loader, so a case must
 not inherit another's state. Each run is pinned (one CPU for a single thread,
 one CPU per core first for more), with address randomization off, and the order
-of the allocators rotates between repetitions. Time is the best repetition,
-because this host drifts by up to 2x between minutes; counters, latency and memory
-are the median.
+of the allocators rotates between repetitions. Every number of a case comes from
+its best repetition, because this host drifts by up to 2x between minutes and an
+allocator can have a runaway run.
 
 The benchmark build also builds mimalloc and jemalloc from source with the same
 compiler and their own default configuration, into
@@ -35,8 +35,8 @@ allocator.
 `build/reports/DATE-COMMIT/` holds:
 
 - `report.md`: the allocators and host; a **gap list**, every case where another
-  allocator is faster than nalloc by more than 3% and more than the spread of
-  either's runs, sorted by the ratio, with the counters where nalloc spends
+  allocator's best is faster than nalloc's by more than 3% and more than nalloc's
+  median is above its best, sorted by the ratio, with the counters where nalloc spends
   noticeably more per operation (instructions, branch misses, L1d and dTLB misses,
   faults); per group, time per operation, cycles, instructions, branches, branch
   misses, cache and TLB misses, faults and resident memory; scaling tables
