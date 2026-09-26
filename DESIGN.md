@@ -8,7 +8,7 @@ malloc ABI): 960 lines.
 ## Structure
 
 A **heap** is one reservation of address space: 256 GiB for the process heap and
-16 GiB for each `na_heap_create` heap, `MAP_NORESERVE`, no huge pages, aligned to
+16 GiB for each `nalloc_heap_create` heap, `MAP_NORESERVE`, no huge pages, aligned to
 1 GiB. If the map fails the size halves down to 1 GiB. Nothing is committed or
 touched until used. The region is cut into 64-KiB **blocks**. Five arrays sit
 beside it, 588 bytes per block, all untouched until a block is used:
@@ -66,7 +66,7 @@ to the span (one atomic OR of the slot's bit) and never touches it again; the ow
 collects on its next visit, threads the returned slots into its free list or mask
 and counts them. A remote free never writes into the freed object, so the owner's
 collection does not read memory another core has written. At exit or
-`na_heap_detach` a thread returns its recycled slots, releases empty spans and
+`nalloc_heap_detach` a thread returns its recycled slots, releases empty spans and
 abandons the rest on the heap's list; any thread's slow path adopts one. Returns to
 an abandoned span accumulate until it is adopted.
 
@@ -104,8 +104,8 @@ older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
 the pages go, and a block reused later faults them in again (about 1.1 µs per 4 KiB
 page here, against 0.1 µs when resident). There is no timer and no
 background thread: an idle process keeps what it holds until its next free.
-`na_heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
-already older than it, so `na_heap_retain(0)` gives everything back at once.
+`nalloc_heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
+already older than it, so `nalloc_heap_retain(0)` gives everything back at once.
 
 **Fork.** Only the calling thread exists in the child, so nothing is in flight there
 and a handler reclaims what the others held: it rebuilds the block bitmap from the
@@ -119,7 +119,7 @@ and the run each of them kept for reuse. Only the process heap has a handler.
 
 - The address space is fixed: 256 GiB (process heap) or 16 GiB (explicit heap), or
   whatever the fallback reaches.
-- `na_heap_destroy` refuses while threads are registered but does not count live
+- `nalloc_heap_destroy` refuses while threads are registered but does not count live
   allocations; destroying a heap invalidates them.
 - Spans are at least 64 KiB of address space, so a process with many threads and
   classes reserves more address space than it touches.

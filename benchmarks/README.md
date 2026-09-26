@@ -9,7 +9,7 @@ documents filtering, repetitions, JSON reports, and CPU/real-time timers.
 
 `malloc_bench` links only Google Benchmark and platform libraries. Every allocator
 runs the identical executable, calling malloc/free/realloc directly; there are no
-allocation adapters or `na_heap_*` calls. Compilation disables builtin allocation
+allocation adapters or `nalloc_heap_*` calls. Compilation disables builtin allocation
 optimizations. `dlsym`/`dladdr` only verify bindings before timing, checking all
 four basic allocation symbols and optionally the inode of `ALLOCATOR_EXPECT_LIBRARY`.
 The resolved provider is recorded in the JSON context.

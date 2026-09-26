@@ -42,7 +42,7 @@ typedef struct span {
 } span;
 _Static_assert(sizeof(span) == 64, "one cache line per descriptor");
 
-struct na_heap {
+struct nalloc_heap {
   pthread_key_t key;
   char *base, *map;
   size_t size, blocks, length;
@@ -62,7 +62,7 @@ struct na_heap {
 /* One thread's state in one heap. Its recycled slots, up to room per class,
  * live in a block of the heap that stays untouched until used. */
 typedef struct thread {
-  na_heap *heap;
+  nalloc_heap *heap;
   span *cur[CLASSES];
   uint8_t n[CLASSES], room[CLASSES];
   void **rows;
@@ -71,7 +71,7 @@ typedef struct thread {
   bool live;
 } thread;
 
-static na_heap process = {.delay = DELAY};
+static nalloc_heap process = {.delay = DELAY};
 static _Thread_local thread here; /* This thread's state in the process heap. */
 static _Thread_local thread *last; /* ...and in the last other heap it used. */
 
@@ -81,13 +81,13 @@ static uint64_t word_mask(size_t i, size_t n) {
   return (UINT64_MAX >> (64 - (k ? k : 1))) << offset;
 }
 
-static bool busy(const na_heap *heap, size_t i) {
+static bool busy(const nalloc_heap *heap, size_t i) {
   return heap->bits[i >> 6] >> (i & 63) & 1;
 }
 
 /* The pool is a bitmap of blocks in use. A run is claimed word by word with a
  * compare-and-swap, and given back if a word of it turned out to be taken. */
-static void unclaim(na_heap *heap, size_t i, size_t n) {
+static void unclaim(nalloc_heap *heap, size_t i, size_t n) {
   for (uint64_t m; n != 0; i += (size_t)__builtin_popcountll(m),
                            n -= (size_t)__builtin_popcountll(m)) {
     m = word_mask(i, n);
@@ -95,7 +95,7 @@ static void unclaim(na_heap *heap, size_t i, size_t n) {
   }
 }
 
-static bool claim(na_heap *heap, size_t i, size_t n) {
+static bool claim(nalloc_heap *heap, size_t i, size_t n) {
   size_t k = i;
   for (uint64_t m = 0; k < i + n; k += (size_t)__builtin_popcountll(m)) {
     m = word_mask(k, i + n - k);
@@ -117,7 +117,7 @@ static bool claim(na_heap *heap, size_t i, size_t n) {
 
 /* First aligned run of n free blocks; a busy block found inside a candidate
  * moves the search past the last busy block of that word. */
-static size_t pool_take(na_heap *heap, size_t n, size_t align) {
+static size_t pool_take(nalloc_heap *heap, size_t n, size_t align) {
   size_t start = heap->hint, i = start;
   while ((i = (i + align - 1) & ~(align - 1)) + n <= heap->blocks) {
     size_t j = i;
@@ -146,7 +146,7 @@ static uint32_t now_ms(void) {
 
 /* Give back the free blocks that have been free for the delay, having claimed
  * them so that nobody takes them meanwhile. */
-static void purge(na_heap *heap, uint32_t now) {
+static void purge(nalloc_heap *heap, uint32_t now) {
   size_t top = heap->top;
   for (size_t i = 0, j; i < top; i = j) {
     for (j = i; j < top && !busy(heap, j) && heap->freed[j] != 0 &&
@@ -170,7 +170,7 @@ static void purge(na_heap *heap, uint32_t now) {
 /* Free blocks stay resident for the delay, so a burst of frees followed by
  * allocation does not fault them in again. Blocks that outlive it are given
  * back by the first free after that, at most once per quarter delay. */
-static void pool_give(na_heap *heap, size_t i, size_t n) {
+static void pool_give(nalloc_heap *heap, size_t i, size_t n) {
   uint32_t now = now_ms();
   for (size_t k = 0; k < n; ++k) {
     heap->freed[i + k] = now;
@@ -190,7 +190,7 @@ static void thread_exit(void *);
 
 /* Reserve the region: the largest of 2^shift down to 1 GiB that maps. The
  * reservation is not memory: nothing is committed or touched until used. */
-static bool reserve(na_heap *heap, unsigned shift) {
+static bool reserve(nalloc_heap *heap, unsigned shift) {
   for (; heap->base == NULL && shift >= 30; --shift) {
     size_t size = (size_t)1 << shift, blocks = size >> SHIFT;
     size_t meta =
@@ -222,7 +222,7 @@ static bool reserve(na_heap *heap, unsigned shift) {
  * the spans and runs that exist plus the caller's block of recycled slots, and
  * the spans of the other threads are abandoned for the caller to adopt. */
 static void fork_child(void) {
-  na_heap *heap = &process;
+  nalloc_heap *heap = &process;
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
   for (size_t i = 0; i < heap->top; ++i) {
     span *s = heap->route[i];
@@ -249,7 +249,7 @@ static void boot_process(void) {
 }
 
 /* The process heap is reserved by its first allocation. */
-static bool boot(na_heap *heap) {
+static bool boot(nalloc_heap *heap) {
   static pthread_once_t once = PTHREAD_ONCE_INIT;
   if (heap == &process) {
     pthread_once(&once, boot_process);
@@ -257,7 +257,7 @@ static bool boot(na_heap *heap) {
   return heap->base != NULL;
 }
 
-static void release(na_heap *heap, span *s) {
+static void release(nalloc_heap *heap, span *s) {
   size_t i = (size_t)(s - heap->desc);
   for (uint32_t k = 0; k < (s->cls == LARGE ? 1 : s->blocks); ++k) {
     heap->route[i + k] = NULL;
@@ -306,7 +306,7 @@ static inline void *take(span *s) {
 
 /* Take over what other threads returned to the span. Small spans return each
  * slot to the free list, which writes only to slots the owner used last. */
-static void collect(na_heap *heap, span *s) {
+static void collect(nalloc_heap *heap, span *s) {
   if (s->stride >= BIG) {
     if (atomic_load_explicit(&s->returned, memory_order_relaxed) != 0) {
       uint64_t m =
@@ -365,7 +365,7 @@ static void ring_add(thread *t, span *s) {
 
 /* Walk a class's ring: collect returns, release empties idle for IDLE ticks,
  * and, if wanted, stop at the first span with room. */
-static span *visit(na_heap *heap, thread *t, unsigned c, unsigned budget,
+static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
                    bool want) {
   span *cur = t->cur[c], *prev = cur, *s = cur;
   while (s != NULL && budget-- != 0) {
@@ -394,7 +394,7 @@ static span *visit(na_heap *heap, thread *t, unsigned c, unsigned budget,
 }
 
 /* Give a class's recycled slots back to their spans, keeping the newest. */
-static void drain(na_heap *heap, thread *t, unsigned c, unsigned keep) {
+static void drain(nalloc_heap *heap, thread *t, unsigned c, unsigned keep) {
   while (t->n[c] > keep) {
     void *p = t->rows[c * 64U + --t->n[c]];
     give(heap->route[(size_t)((char *)p - heap->base) >> SHIFT], p);
@@ -403,7 +403,7 @@ static void drain(na_heap *heap, thread *t, unsigned c, unsigned keep) {
 
 /* Return the thread's recycled slots, kept run and empty spans; on exit,
  * abandon the rest for another thread of the heap to adopt. */
-static void flush(na_heap *heap, thread *t, bool exiting) {
+static void flush(nalloc_heap *heap, thread *t, bool exiting) {
   if (t->spare) {
     release(heap, t->spare);
     t->spare = NULL;
@@ -432,7 +432,7 @@ static void flush(na_heap *heap, thread *t, bool exiting) {
 }
 
 /* Take over every abandoned span. */
-static void adopt(na_heap *heap, thread *t) {
+static void adopt(nalloc_heap *heap, thread *t) {
   span *s = atomic_exchange(&heap->orphans, NULL);
   for (span *next; s != NULL; s = next) {
     next = s->next;
@@ -452,7 +452,7 @@ static void adopt(na_heap *heap, thread *t) {
  * the block's own, so the block goes back last. */
 static void thread_exit(void *argument) {
   thread *t = argument;
-  na_heap *heap = t->heap;
+  nalloc_heap *heap = t->heap;
   flush(heap, t, true);
   t->live = false;
   last = last == t ? NULL : last;
@@ -464,7 +464,7 @@ static void thread_exit(void *argument) {
  * other heap's lives in the block that holds the recycled slots. Registering
  * may allocate (glibc grows its key table); that reenters through the record
  * set up here. */
-static thread *attach(na_heap *heap, thread *t) {
+static thread *attach(nalloc_heap *heap, thread *t) {
   if (!boot(heap)) {
     return NULL;
   }
@@ -487,7 +487,7 @@ static thread *attach(na_heap *heap, thread *t) {
 }
 
 /* Open a span of class c: sixteen slots, or one block, whichever is larger. */
-static span *open_span(na_heap *heap, thread *t, unsigned c) {
+static span *open_span(nalloc_heap *heap, thread *t, unsigned c) {
   uint32_t stride = stride_of(c);
   size_t n = ((size_t)stride * 16 + BLOCK - 1) >> SHIFT;
   n = n ? n : 1;
@@ -518,7 +518,7 @@ static span *open_span(na_heap *heap, thread *t, unsigned c) {
 /* The recycled slots and current span had nothing: take returns, age the
  * spans, and find or open a span with room. Each event also visits one other
  * class and halves its recycled slots, so an idle class lets its spans go. */
-static __attribute__((noinline)) void *slow(na_heap *heap, thread *t,
+static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
                                             unsigned c) {
   if (!t->live && !attach(heap, t)) {
     errno = ENOMEM;
@@ -544,7 +544,7 @@ static __attribute__((noinline)) void *slow(na_heap *heap, thread *t,
 
 /* A run of blocks. With zero, its bytes are zeroed, but only blocks that were
  * ever written: blocks never used or given back are zero pages already. */
-static void *large(na_heap *heap, thread *t, size_t size, size_t align,
+static void *large(nalloc_heap *heap, thread *t, size_t size, size_t align,
                    bool zero) {
   if (!t->live && !attach(heap, t)) {
     errno = ENOMEM;
@@ -577,7 +577,7 @@ static void *large(na_heap *heap, thread *t, size_t size, size_t align,
   return run;
 }
 
-static inline __attribute__((always_inline)) void *alloc(na_heap *heap,
+static inline __attribute__((always_inline)) void *alloc(nalloc_heap *heap,
                                                          thread *t, size_t n) {
   if (n > MAX_FIXED) {
     return large(heap, t, n, 1, false);
@@ -593,8 +593,8 @@ static inline __attribute__((always_inline)) void *alloc(na_heap *heap,
 
 /* A free by a thread that does not own the span: post it to the span, or, for
  * a large run, keep it for the next request of its size or give it back. */
-static __attribute__((noinline)) void post(na_heap *heap, thread *t, span *s,
-                                           void *p) {
+static __attribute__((noinline)) void post(nalloc_heap *heap, thread *t,
+                                           span *s, void *p) {
   if (s->cls == LARGE) {
     if (t != NULL && t->live && s->blocks <= CACHED_RUN && t->spare == NULL) {
       t->spare = s;
@@ -618,7 +618,7 @@ static __attribute__((noinline)) void post(na_heap *heap, thread *t, span *s,
 /* t is the caller's record in the heap, or NULL if it has none. The address
  * check lets NULL and pointers of no heap fall through. */
 static inline __attribute__((always_inline)) void
-give_back(na_heap *heap, thread *t, void *p) {
+give_back(nalloc_heap *heap, thread *t, void *p) {
   uintptr_t off = (uintptr_t)p - (uintptr_t)heap->base;
   if (off >= heap->size) {
     return;
@@ -638,7 +638,7 @@ give_back(na_heap *heap, thread *t, void *p) {
 }
 
 /* The calling thread's record in a heap, if it has one. */
-static thread *self(na_heap *heap) {
+static thread *self(nalloc_heap *heap) {
   if (heap == &process) {
     return &here;
   }
@@ -651,18 +651,18 @@ static thread *self(na_heap *heap) {
 }
 
 /* ...or a fresh one. The process heap registers in its slow path. */
-static thread *mine(na_heap *heap) {
+static thread *mine(nalloc_heap *heap) {
   thread *t = self(heap);
   t = t != NULL ? t : attach(heap, NULL);
   errno = t == NULL ? ENOMEM : errno;
   return t;
 }
 
-static inline na_heap *pick(na_heap *heap) {
+static inline nalloc_heap *pick(nalloc_heap *heap) {
   return heap != NULL ? heap : &process;
 }
 
-void *na_heap_alloc(na_heap *heap, size_t size) {
+void *nalloc_heap_alloc(nalloc_heap *heap, size_t size) {
   if (heap == NULL) {
     return alloc(&process, &here, size);
   }
@@ -670,7 +670,7 @@ void *na_heap_alloc(na_heap *heap, size_t size) {
   return t == NULL ? NULL : alloc(heap, t, size);
 }
 
-void na_heap_free(na_heap *heap, void *pointer) {
+void nalloc_heap_free(nalloc_heap *heap, void *pointer) {
   if (heap == NULL) {
     give_back(&process, &here, pointer);
   } else {
@@ -678,7 +678,7 @@ void na_heap_free(na_heap *heap, void *pointer) {
   }
 }
 
-size_t na_heap_usable_size(na_heap *heap, const void *pointer) {
+size_t nalloc_heap_usable_size(nalloc_heap *heap, const void *pointer) {
   heap = pick(heap);
   uintptr_t off = (uintptr_t)pointer - (uintptr_t)heap->base;
   if (off >= heap->size) {
@@ -688,7 +688,7 @@ size_t na_heap_usable_size(na_heap *heap, const void *pointer) {
   return s->cls == LARGE ? (size_t)s->blocks << SHIFT : s->stride;
 }
 
-void *na_heap_calloc(na_heap *heap, size_t count, size_t size) {
+void *nalloc_heap_calloc(nalloc_heap *heap, size_t count, size_t size) {
   size_t bytes;
   if (__builtin_mul_overflow(count, size, &bytes)) {
     errno = ENOMEM;
@@ -699,12 +699,12 @@ void *na_heap_calloc(na_heap *heap, size_t count, size_t size) {
     thread *t = mine(heap);
     return t == NULL ? NULL : large(heap, t, bytes, 1, true);
   }
-  void *p = na_heap_alloc(heap, bytes);
+  void *p = nalloc_heap_alloc(heap, bytes);
   return p ? memset(p, 0, bytes) : NULL;
 }
 
 /* A large run grows in place when the blocks after it are free. */
-static bool grow(na_heap *heap, void *pointer, size_t size) {
+static bool grow(nalloc_heap *heap, void *pointer, size_t size) {
   size_t i = ((uintptr_t)pointer - (uintptr_t)heap->base) >> SHIFT;
   span *s = heap->route[i];
   size_t n = (size >> SHIFT) + ((size & (BLOCK - 1)) != 0);
@@ -716,22 +716,22 @@ static bool grow(na_heap *heap, void *pointer, size_t size) {
   return true;
 }
 
-void *na_heap_realloc(na_heap *heap, void *pointer, size_t size) {
+void *nalloc_heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   if (pointer == NULL) {
-    return na_heap_alloc(heap, size);
+    return nalloc_heap_alloc(heap, size);
   }
   if (size == 0) {
-    na_heap_free(heap, pointer);
+    nalloc_heap_free(heap, pointer);
     return NULL;
   }
-  size_t have = na_heap_usable_size(heap, pointer);
+  size_t have = nalloc_heap_usable_size(heap, pointer);
   if (size <= have || grow(pick(heap), pointer, size)) {
     return pointer;
   }
-  void *moved = na_heap_alloc(heap, size);
+  void *moved = nalloc_heap_alloc(heap, size);
   if (moved) {
     memcpy(moved, pointer, have);
-    na_heap_free(heap, pointer);
+    nalloc_heap_free(heap, pointer);
   }
   return moved;
 }
@@ -739,17 +739,18 @@ void *na_heap_realloc(na_heap *heap, void *pointer, size_t size) {
 /* Fixed classes serve alignments up to a block by rounding the size up to a
  * multiple: every class stride at least the alignment is then a multiple of
  * it, and spans start on a block. */
-void *na_heap_aligned_alloc(na_heap *heap, size_t alignment, size_t size) {
+void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
+                                size_t size) {
   if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
     errno = EINVAL;
     return NULL;
   }
   size = size ? size : 1;
   if (alignment <= 16) {
-    return na_heap_alloc(heap, size);
+    return nalloc_heap_alloc(heap, size);
   }
   if (size <= MAX_FIXED && alignment <= BLOCK) {
-    return na_heap_alloc(heap, (size + alignment - 1) & ~(alignment - 1));
+    return nalloc_heap_alloc(heap, (size + alignment - 1) & ~(alignment - 1));
   }
   heap = pick(heap);
   thread *t = alignment > ALIGN ? NULL : mine(heap);
@@ -757,7 +758,7 @@ void *na_heap_aligned_alloc(na_heap *heap, size_t alignment, size_t size) {
   return t == NULL ? NULL : large(heap, t, size, alignment, false);
 }
 
-void na_heap_collect(na_heap *heap) {
+void nalloc_heap_collect(nalloc_heap *heap) {
   heap = pick(heap);
   thread *t = self(heap);
   if (t != NULL && t->live) {
@@ -766,14 +767,14 @@ void na_heap_collect(na_heap *heap) {
   }
 }
 
-void na_heap_retain(na_heap *heap, size_t milliseconds) {
+void nalloc_heap_retain(nalloc_heap *heap, size_t milliseconds) {
   heap = pick(heap);
-  na_heap_collect(heap);
+  nalloc_heap_collect(heap);
   heap->delay = milliseconds < UINT32_MAX ? (uint32_t)milliseconds : UINT32_MAX;
   purge(heap, now_ms());
 }
 
-bool na_heap_detach(na_heap *heap) {
+bool nalloc_heap_detach(nalloc_heap *heap) {
   heap = pick(heap);
   thread *t = self(heap);
   if (t != NULL && t->live) {
@@ -783,9 +784,9 @@ bool na_heap_detach(na_heap *heap) {
   return true;
 }
 
-na_heap *na_heap_create(void) {
-  na_heap *heap = mmap(NULL, sizeof *heap, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+nalloc_heap *nalloc_heap_create(void) {
+  nalloc_heap *heap = mmap(NULL, sizeof *heap, PROT_READ | PROT_WRITE,
+                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (heap == MAP_FAILED) {
     errno = ENOMEM;
     return NULL;
@@ -799,7 +800,7 @@ na_heap *na_heap_create(void) {
   return heap;
 }
 
-bool na_heap_destroy(na_heap *heap) {
+bool nalloc_heap_destroy(nalloc_heap *heap) {
   if (atomic_load_explicit(&heap->threads, memory_order_relaxed) != 0) {
     errno = EBUSY;
     return false;

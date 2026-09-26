@@ -38,19 +38,19 @@ static uint32_t next(uint32_t *seed) {
 class Heap : public testing::Test {
 protected:
   void SetUp() override {
-    heap = na_heap_create();
+    heap = nalloc_heap_create();
     ASSERT_NE(heap, nullptr);
   }
   void TearDown() override {
-    ASSERT_TRUE(na_heap_detach(heap));
-    ASSERT_TRUE(na_heap_destroy(heap));
+    ASSERT_TRUE(nalloc_heap_detach(heap));
+    ASSERT_TRUE(nalloc_heap_destroy(heap));
   }
-  void *alloc(size_t size) { return na_heap_alloc(heap, size); }
-  void release(void *pointer) { na_heap_free(heap, pointer); }
+  void *alloc(size_t size) { return nalloc_heap_alloc(heap, size); }
+  void release(void *pointer) { nalloc_heap_free(heap, pointer); }
   size_t usable(const void *pointer) {
-    return na_heap_usable_size(heap, pointer);
+    return nalloc_heap_usable_size(heap, pointer);
   }
-  na_heap *heap = nullptr;
+  nalloc_heap *heap = nullptr;
 };
 
 TEST_F(Heap, EverySizeIsAlignedUsableAndDisjoint) {
@@ -169,43 +169,43 @@ TEST_F(Heap, CallocZerosExactlyTheRequestAndChecksOverflow) {
     memset(dirty, 0xff, bytes);
     release(dirty);
     unsigned char *pointer =
-        static_cast<unsigned char *>(na_heap_calloc(heap, 1, bytes));
+        static_cast<unsigned char *>(nalloc_heap_calloc(heap, 1, bytes));
     ASSERT_NE(pointer, nullptr);
     EXPECT_EQ(std::count(pointer, pointer + bytes, 0),
               static_cast<ptrdiff_t>(bytes));
     release(pointer);
   }
   errno = 0;
-  EXPECT_EQ(na_heap_calloc(heap, SIZE_MAX / 2, 3), nullptr);
+  EXPECT_EQ(nalloc_heap_calloc(heap, SIZE_MAX / 2, 3), nullptr);
   EXPECT_EQ(errno, ENOMEM);
 }
 
 TEST_F(Heap, ReallocKeepsContentsAndCapacity) {
-  EXPECT_NE(na_heap_realloc(heap, nullptr, 10), nullptr);
+  EXPECT_NE(nalloc_heap_realloc(heap, nullptr, 10), nullptr);
   unsigned char *pointer = static_cast<unsigned char *>(alloc(100));
   size_t capacity = usable(pointer);
   memset(pointer, 0x33, 100);
-  EXPECT_EQ(na_heap_realloc(heap, pointer, capacity), pointer); // fits
-  EXPECT_EQ(na_heap_realloc(heap, pointer, 1), pointer); // shrink keeps it
+  EXPECT_EQ(nalloc_heap_realloc(heap, pointer, capacity), pointer); // fits
+  EXPECT_EQ(nalloc_heap_realloc(heap, pointer, 1), pointer); // shrink keeps it
   for (size_t size :
        {capacity + 1, size_t(5000), size_t(300000), 2 * MAX_FIXED}) {
     pointer =
-        static_cast<unsigned char *>(na_heap_realloc(heap, pointer, size));
+        static_cast<unsigned char *>(nalloc_heap_realloc(heap, pointer, size));
     ASSERT_NE(pointer, nullptr);
     ASSERT_EQ(std::count(pointer, pointer + 100, 0x33), 100);
   }
   errno = 0;
-  EXPECT_EQ(na_heap_realloc(heap, pointer, SIZE_MAX / 2), nullptr);
+  EXPECT_EQ(nalloc_heap_realloc(heap, pointer, SIZE_MAX / 2), nullptr);
   EXPECT_EQ(errno, ENOMEM);
-  EXPECT_EQ(std::count(pointer, pointer + 100, 0x33), 100); // untouched
-  EXPECT_EQ(na_heap_realloc(heap, pointer, 0), nullptr);    // frees
+  EXPECT_EQ(std::count(pointer, pointer + 100, 0x33), 100);  // untouched
+  EXPECT_EQ(nalloc_heap_realloc(heap, pointer, 0), nullptr); // frees
 }
 
 TEST_F(Heap, LargeRunsGrowInPlaceWhenTheBlocksAfterThemAreFree) {
   const size_t first = 10 * BLOCK;
   char *run = static_cast<char *>(alloc(first));
   memset(run, 0x42, first);
-  char *grown = static_cast<char *>(na_heap_realloc(heap, run, 25 * BLOCK));
+  char *grown = static_cast<char *>(nalloc_heap_realloc(heap, run, 25 * BLOCK));
   EXPECT_EQ(grown, run);
   EXPECT_GE(usable(grown), 25 * BLOCK);
   EXPECT_EQ(std::count(grown, grown + first, 0x42),
@@ -214,7 +214,8 @@ TEST_F(Heap, LargeRunsGrowInPlaceWhenTheBlocksAfterThemAreFree) {
   // With another run right behind it, growing moves the contents instead.
   char *blocker = static_cast<char *>(alloc(9 * BLOCK));
   ASSERT_EQ(blocker, grown + 25 * BLOCK);
-  char *moved = static_cast<char *>(na_heap_realloc(heap, grown, 40 * BLOCK));
+  char *moved =
+      static_cast<char *>(nalloc_heap_realloc(heap, grown, 40 * BLOCK));
   ASSERT_NE(moved, nullptr);
   EXPECT_NE(moved, grown);
   EXPECT_EQ(std::count(moved, moved + 25 * BLOCK, 0x24),
@@ -228,14 +229,14 @@ TEST_F(Heap, AlignedAllocationHonorsEveryAlignment) {
   for (size_t alignment = 1; alignment <= (1U << 20); alignment *= 2) {
     for (size_t size : {size_t(0), size_t(1), size_t(100), size_t(4096),
                         size_t(70000), size_t(600000)}) {
-      void *pointer = na_heap_aligned_alloc(heap, alignment, size);
+      void *pointer = nalloc_heap_aligned_alloc(heap, alignment, size);
       ASSERT_NE(pointer, nullptr) << alignment << " " << size;
       ASSERT_EQ(reinterpret_cast<uintptr_t>(pointer) % alignment, 0U);
       ASSERT_GE(usable(pointer), std::max<size_t>(size, 1));
       live.push_back(pointer);
     }
   }
-  void *huge = na_heap_aligned_alloc(heap, size_t(1) << 30, 1);
+  void *huge = nalloc_heap_aligned_alloc(heap, size_t(1) << 30, 1);
   ASSERT_NE(huge, nullptr);
   EXPECT_EQ(reinterpret_cast<uintptr_t>(huge) % (size_t(1) << 30), 0U);
   live.push_back(huge);
@@ -247,11 +248,11 @@ TEST_F(Heap, AlignedAllocationHonorsEveryAlignment) {
 TEST_F(Heap, AlignedRequestsValidateTheAlignment) {
   for (size_t alignment : {size_t(0), size_t(3), size_t(24)}) {
     errno = 0;
-    EXPECT_EQ(na_heap_aligned_alloc(heap, alignment, 8), nullptr);
+    EXPECT_EQ(nalloc_heap_aligned_alloc(heap, alignment, 8), nullptr);
     EXPECT_EQ(errno, EINVAL);
   }
   errno = 0;
-  EXPECT_EQ(na_heap_aligned_alloc(heap, size_t(1) << 31, 8), nullptr);
+  EXPECT_EQ(nalloc_heap_aligned_alloc(heap, size_t(1) << 31, 8), nullptr);
   EXPECT_EQ(errno, ENOMEM);
 }
 
@@ -275,14 +276,14 @@ TEST_F(Heap, NullIsIgnoredAndUsableSizeOfNullIsZero) {
 
 // Frees from another thread reach the owner and come back for reuse: with the
 // blocks reused, the address range of many rounds stays about one round's size.
-static void remote_rounds(na_heap *heap, size_t size, size_t count,
+static void remote_rounds(nalloc_heap *heap, size_t size, size_t count,
                           int rounds) {
   std::set<uintptr_t> seen;
   for (int round = 0; round < rounds; ++round) {
     std::vector<void *> objects(count);
     std::thread owner([&] {
       for (void *&pointer : objects) {
-        pointer = na_heap_alloc(heap, size);
+        pointer = nalloc_heap_alloc(heap, size);
         ASSERT_NE(pointer, nullptr);
         *static_cast<char *>(pointer) = 1;
       }
@@ -290,12 +291,12 @@ static void remote_rounds(na_heap *heap, size_t size, size_t count,
       // posted.
       std::thread other([&] {
         for (void *pointer : objects) {
-          na_heap_free(heap, pointer);
+          nalloc_heap_free(heap, pointer);
         }
       });
       other.join();
-      na_heap_collect(heap);
-      na_heap_detach(heap);
+      nalloc_heap_collect(heap);
+      nalloc_heap_detach(heap);
     });
     owner.join();
     for (void *pointer : objects) {
@@ -329,7 +330,7 @@ TEST_F(Heap, ThreadsThatExitLeaveSpansForOthersToAdopt) {
     // These allocations adopt the abandoned spans and find them empty.
     void *pointer = alloc(round % 2 == 0 ? 96 : 5000);
     release(pointer);
-    na_heap_collect(heap);
+    nalloc_heap_collect(heap);
   }
   EXPECT_LE(seen.size(), 3 * objects.size());
 }
@@ -360,7 +361,7 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
     }
     std::set<uintptr_t> before = blocks(first);
     if (collect) {
-      na_heap_collect(heap);
+      nalloc_heap_collect(heap);
     } else {
       // Span events in other classes age the empty spans out.
       std::vector<void *> churn;
@@ -370,7 +371,7 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
       for (void *pointer : churn) {
         release(pointer);
       }
-      na_heap_collect(heap); // the churn's own spans
+      nalloc_heap_collect(heap); // the churn's own spans
     }
     for (int i = 0; i < 4000; ++i) {
       second.push_back(alloc(400));
@@ -380,7 +381,7 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
     for (void *pointer : second) {
       release(pointer);
     }
-    na_heap_collect(heap);
+    nalloc_heap_collect(heap);
   }
 }
 
@@ -390,9 +391,9 @@ TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {
   memset(run, 1, size);
   ASSERT_EQ(resident(run, size), size / 4096);
   release(run);
-  na_heap_retain(heap, SIZE_MAX);
+  nalloc_heap_retain(heap, SIZE_MAX);
   EXPECT_EQ(resident(run, size), size / 4096);
-  na_heap_retain(heap, 0);
+  nalloc_heap_retain(heap, 0);
   EXPECT_EQ(resident(run, size), 0U);
   run = static_cast<char *>(alloc(size));
   EXPECT_EQ(std::count(run, run + size, 0), static_cast<ptrdiff_t>(size));
@@ -401,7 +402,7 @@ TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {
 
 TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
   const size_t size = 9 << 20; // above the run a thread keeps
-  na_heap_retain(heap, 50);
+  nalloc_heap_retain(heap, 50);
   char *old = static_cast<char *>(alloc(size));
   char *young = static_cast<char *>(alloc(size));
   memset(old, 1, size);
@@ -418,7 +419,7 @@ TEST_F(Heap, CallocOfLargeRunsWritesOnlyBlocksThatWereUsed) {
     return std::count(run, run + size, 0) == static_cast<ptrdiff_t>(size);
   };
   const size_t size = 16 << 20;
-  char *fresh = static_cast<char *>(na_heap_calloc(heap, 1, size));
+  char *fresh = static_cast<char *>(nalloc_heap_calloc(heap, 1, size));
   ASSERT_NE(fresh, nullptr);
   EXPECT_EQ(resident(fresh, size), 0U); // nothing was written
   EXPECT_TRUE(zeroed(fresh, size));
@@ -426,17 +427,17 @@ TEST_F(Heap, CallocOfLargeRunsWritesOnlyBlocksThatWereUsed) {
   char *dirty = static_cast<char *>(alloc(size));
   memset(dirty, 0xff, size);
   release(dirty);
-  char *again = static_cast<char *>(na_heap_calloc(heap, 1, size));
+  char *again = static_cast<char *>(nalloc_heap_calloc(heap, 1, size));
   EXPECT_TRUE(zeroed(again, size)); // the same blocks, written before
   release(again);
-  na_heap_retain(heap, 0);
-  char *given = static_cast<char *>(na_heap_calloc(heap, 1, size));
+  nalloc_heap_retain(heap, 0);
+  char *given = static_cast<char *>(nalloc_heap_calloc(heap, 1, size));
   EXPECT_EQ(resident(given, size), 0U); // given back: zero pages already
   release(given);
   char *kept = static_cast<char *>(alloc(3 * BLOCK + 1)); // a kept run
   memset(kept, 0xff, 3 * BLOCK + 1);
   release(kept);
-  kept = static_cast<char *>(na_heap_calloc(heap, 1, 3 * BLOCK + 1));
+  kept = static_cast<char *>(nalloc_heap_calloc(heap, 1, 3 * BLOCK + 1));
   EXPECT_TRUE(zeroed(kept, 3 * BLOCK + 1));
   release(kept);
 }
@@ -449,11 +450,11 @@ struct Held {
 // One run of half a block to twenty blocks, past one bitmap word of the pool
 // and past the run a thread keeps, sometimes aligned; every page carries the
 // id.
-static void take_run(na_heap *heap, uint32_t r, char id,
+static void take_run(nalloc_heap *heap, uint32_t r, char id,
                      std::vector<Held> *held) {
   size_t size = (1 + r % 40) * BLOCK / 2 + 1 + (r >> 8) % 4096;
   size_t alignment = (r >> 16) % 4 == 0 ? size_t(1) << (12 + (r >> 20) % 8) : 1;
-  char *run = static_cast<char *>(na_heap_aligned_alloc(
+  char *run = static_cast<char *>(nalloc_heap_aligned_alloc(
       heap, alignment < 16 ? 16 : alignment, alignment == 1 ? size : size + 1));
   ASSERT_NE(run, nullptr);
   ASSERT_EQ(reinterpret_cast<uintptr_t>(run) % alignment, 0U);
@@ -477,7 +478,7 @@ static long foreign_pages(const Held &held, char id) {
 // blocks age past a 1 ms delay and are purged. A run that two threads held at
 // once would show a foreign id before it is given back.
 TEST_F(Heap, ConcurrentRunsOfBlocksNeverOverlap) {
-  na_heap_retain(heap, 1);
+  nalloc_heap_retain(heap, 1);
   std::atomic<long> bad = 0;
   std::vector<std::thread> workers;
   for (unsigned id = 1; id <= 8; ++id) {
@@ -502,7 +503,7 @@ TEST_F(Heap, ConcurrentRunsOfBlocksNeverOverlap) {
       for (const Held &h : held) {
         release(h.run);
       }
-      na_heap_detach(heap);
+      nalloc_heap_detach(heap);
     });
   }
   for (auto &worker : workers) {
@@ -512,44 +513,46 @@ TEST_F(Heap, ConcurrentRunsOfBlocksNeverOverlap) {
 }
 
 TEST_F(Heap, HeapsAreIndependent) {
-  na_heap *other = na_heap_create();
+  nalloc_heap *other = nalloc_heap_create();
   ASSERT_NE(other, nullptr);
-  void *a = alloc(100), *b = na_heap_alloc(other, 100);
+  void *a = alloc(100), *b = nalloc_heap_alloc(other, 100);
   EXPECT_NE(a, b);
   memset(a, 1, 100);
   memset(b, 2, 100);
-  EXPECT_EQ(na_heap_usable_size(other, b), 112U);
-  na_heap_free(other, b);
+  EXPECT_EQ(nalloc_heap_usable_size(other, b), 112U);
+  nalloc_heap_free(other, b);
   EXPECT_EQ(static_cast<unsigned char *>(a)[99], 1);
   release(a);
-  EXPECT_FALSE(na_heap_destroy(other)); // this thread is registered
+  EXPECT_FALSE(nalloc_heap_destroy(other)); // this thread is registered
   EXPECT_EQ(errno, EBUSY);
-  EXPECT_TRUE(na_heap_detach(other));
-  EXPECT_TRUE(na_heap_destroy(other));
+  EXPECT_TRUE(nalloc_heap_detach(other));
+  EXPECT_TRUE(nalloc_heap_destroy(other));
 }
 
 TEST(Destroy, WaitsForThreadsToExitOrDetach) {
-  na_heap *heap = na_heap_create();
+  nalloc_heap *heap = nalloc_heap_create();
   ASSERT_NE(heap, nullptr);
-  std::thread([&] { na_heap_free(heap, na_heap_alloc(heap, 100)); }).join();
-  void *pointer = na_heap_alloc(heap, 100); // this thread registers
+  std::thread([&] {
+    nalloc_heap_free(heap, nalloc_heap_alloc(heap, 100));
+  }).join();
+  void *pointer = nalloc_heap_alloc(heap, 100); // this thread registers
   errno = 0;
-  EXPECT_FALSE(na_heap_destroy(heap));
+  EXPECT_FALSE(nalloc_heap_destroy(heap));
   EXPECT_EQ(errno, EBUSY);
-  na_heap_free(heap, pointer); // the heap stays usable
-  EXPECT_TRUE(na_heap_detach(heap));
-  EXPECT_TRUE(na_heap_destroy(heap));
+  nalloc_heap_free(heap, pointer); // the heap stays usable
+  EXPECT_TRUE(nalloc_heap_detach(heap));
+  EXPECT_TRUE(nalloc_heap_destroy(heap));
 }
 
 TEST_F(Heap, DetachedThreadRegistersAgain) {
   void *first = alloc(100);
   release(first);
-  ASSERT_TRUE(na_heap_detach(heap));
+  ASSERT_TRUE(nalloc_heap_detach(heap));
   void *second = alloc(100);
   ASSERT_NE(second, nullptr);
   release(second);
-  ASSERT_TRUE(na_heap_detach(heap));
-  ASSERT_TRUE(na_heap_detach(heap)); // and again is harmless
+  ASSERT_TRUE(nalloc_heap_detach(heap));
+  ASSERT_TRUE(nalloc_heap_detach(heap)); // and again is harmless
 }
 
 // Threads hand blocks to each other through shared slots and free what they
@@ -578,7 +581,7 @@ TEST_F(Heap, ThreadsExchangingBlocksNeverCorruptEachOther) {
           release(old);
         }
       }
-      na_heap_detach(heap);
+      nalloc_heap_detach(heap);
     });
   }
   for (auto &worker : workers) {
@@ -591,17 +594,17 @@ TEST_F(Heap, ThreadsExchangingBlocksNeverCorruptEachOther) {
 }
 
 TEST(ProcessHeap, NullSelectsTheProcessHeapWhichSurvivesFork) {
-  void *pointer = na_heap_alloc(nullptr, 100);
+  void *pointer = nalloc_heap_alloc(nullptr, 100);
   ASSERT_NE(pointer, nullptr);
-  EXPECT_EQ(na_heap_usable_size(nullptr, pointer), 112U);
-  na_heap_free(nullptr, pointer);
+  EXPECT_EQ(nalloc_heap_usable_size(nullptr, pointer), 112U);
+  nalloc_heap_free(nullptr, pointer);
   std::atomic<bool> stop = false;
   std::thread noise([&] {
     while (!stop) {
-      void *p = na_heap_alloc(nullptr, 1000);
-      na_heap_free(nullptr, p);
-      void *q = na_heap_alloc(nullptr, 3 * MAX_FIXED);
-      na_heap_free(nullptr, q);
+      void *p = nalloc_heap_alloc(nullptr, 1000);
+      nalloc_heap_free(nullptr, p);
+      void *q = nalloc_heap_alloc(nullptr, 3 * MAX_FIXED);
+      nalloc_heap_free(nullptr, q);
     }
   });
   for (int i = 0; i < 50; ++i) {
@@ -609,11 +612,11 @@ TEST(ProcessHeap, NullSelectsTheProcessHeapWhichSurvivesFork) {
     if (child == 0) {
       for (int k = 0; k < 2000; ++k) {
         void *p =
-            na_heap_alloc(nullptr, 1 + static_cast<size_t>(k) * 7 % 200000);
+            nalloc_heap_alloc(nullptr, 1 + static_cast<size_t>(k) * 7 % 200000);
         if (p == nullptr) {
           _exit(1);
         }
-        na_heap_free(nullptr, p);
+        nalloc_heap_free(nullptr, p);
       }
       _exit(0);
     }
@@ -646,7 +649,7 @@ TEST(ProcessHeap, ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork) {
   std::atomic<bool> ready = false, done = false;
   std::thread other([&] {
     for (void *&pointer : objects) {
-      pointer = na_heap_alloc(nullptr, 4000);
+      pointer = nalloc_heap_alloc(nullptr, 4000);
       memset(pointer, 1, 4000);
     }
     ready = true;
@@ -661,16 +664,16 @@ TEST(ProcessHeap, ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork) {
   if (child == 0) {
     long before = resident_kib();
     for (void *pointer : objects) {
-      na_heap_free(nullptr, pointer);
+      nalloc_heap_free(nullptr, pointer);
     }
     for (int round = 0; round < 3; ++round) {
       static void *again[count];
       for (void *&pointer : again) {
-        pointer = na_heap_alloc(nullptr, 4000);
+        pointer = nalloc_heap_alloc(nullptr, 4000);
         memset(pointer, 2, 4000);
       }
       for (void *pointer : again) {
-        na_heap_free(nullptr, pointer);
+        nalloc_heap_free(nullptr, pointer);
       }
     }
     _exit(resident_kib() - before < 30000 ? 0 : 1);
@@ -681,7 +684,7 @@ TEST(ProcessHeap, ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork) {
   done = true;
   other.join();
   for (void *pointer : objects) {
-    na_heap_free(nullptr, pointer);
+    nalloc_heap_free(nullptr, pointer);
   }
 }
 
@@ -691,16 +694,16 @@ static void churn(const std::atomic<bool> *stop, uint32_t seed) {
   while (!*stop) {
     uint32_t r = next(&seed);
     size_t size = r % 8 == 0 ? BLOCK * (1 + r % 20) : 1 + r % 5000;
-    held.push_back(na_heap_alloc(nullptr, size));
+    held.push_back(nalloc_heap_alloc(nullptr, size));
     if (held.size() > 64) {
       size_t k = r % held.size();
-      na_heap_free(nullptr, held[k]);
+      nalloc_heap_free(nullptr, held[k]);
       held[k] = held.back();
       held.pop_back();
     }
   }
   for (void *pointer : held) {
-    na_heap_free(nullptr, pointer);
+    nalloc_heap_free(nullptr, pointer);
   }
 }
 
@@ -711,13 +714,13 @@ static int child_work() {
     uint32_t r = next(&seed);
     size_t size = r % 4 == 0 ? BLOCK * (1 + r % 8) : 1 + r % 3000;
     unsigned char *p =
-        static_cast<unsigned char *>(na_heap_alloc(nullptr, size));
+        static_cast<unsigned char *>(nalloc_heap_alloc(nullptr, size));
     if (p == nullptr) {
       return 1;
     }
     memset(p, k, size);
     int wrong = p[size - 1] != static_cast<unsigned char>(k);
-    na_heap_free(nullptr, p);
+    nalloc_heap_free(nullptr, p);
     if (wrong) {
       return 2;
     }
