@@ -377,9 +377,10 @@ TEST_F(Heap, RemoteFreesAreReusedSmallBigAndLarge) {
 // word, on its slow path, on collect and at exit. Until then the owner cannot
 // take them back.
 TEST_F(Heap, GatheredRemoteFreesArePostedTogether) {
-  std::vector<void *> objects(64); // slots 0..63 of a fresh span: one word
+  std::vector<void *> objects(
+      64); // slots 0..63 of a fresh 16-byte span: one word
   for (void *&p : objects) {
-    p = alloc(176);
+    p = alloc(16);
   }
   std::atomic<int> step = 0;
   std::thread other([&] {
@@ -401,7 +402,7 @@ TEST_F(Heap, GatheredRemoteFreesArePostedTogether) {
   nalloc_heap_collect(heap);
   std::set<void *> freed(objects.begin(), objects.end()), fresh;
   for (int i = 0; i < 64; ++i) {
-    fresh.insert(alloc(176));
+    fresh.insert(alloc(16));
   }
   for (void *p : fresh) {
     EXPECT_EQ(freed.count(p), 0U); // still gathered by the other thread
@@ -411,7 +412,7 @@ TEST_F(Heap, GatheredRemoteFreesArePostedTogether) {
   nalloc_heap_collect(heap);
   std::set<void *> again;
   for (int i = 0; i < 64; ++i) {
-    again.insert(alloc(176));
+    again.insert(alloc(16));
   }
   EXPECT_EQ(again, freed);
   for (void *p : fresh) {
