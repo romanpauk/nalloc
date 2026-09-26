@@ -48,9 +48,9 @@ without a stated reason.
 - Instrumented builds (sanitize, tsan) are correctness checks only.
 - Keep raw experiment output and probes in `measurements/`, and reports in
   `build/reports/` (`benchmarks/run.py`), both git-ignored: never commit
-  benchmark numbers, in results or in the docs. Put the numbers that matter in
-  your summary, including what did not work and why; `DESIGN.md` states a choice
-  and what dropping it costs in words.
+  benchmark or size numbers, in results, docs or commit messages. Put the
+  numbers that matter in your summary, including what did not work and why;
+  `DESIGN.md` and commit messages state a change and why in words.
 
 ## Invariants worth knowing before editing
 
