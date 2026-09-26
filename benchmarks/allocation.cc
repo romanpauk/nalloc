@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <malloc.h>
+#include <thread>
 #include <unistd.h>
 
 // One size, or a cycle of sizes, allocated and freed by one thread: the local
@@ -143,13 +144,21 @@ BENCHMARK_CAPTURE(allocation, aligned, Pattern::aligned)
 BENCHMARK_CAPTURE(allocation, usable, Pattern::usable)->Args({176, 64});
 
 // Pseudorandom replacement among 256 live objects, touching each new one.
-// Size 0 mixes 16 B through 256 KiB.
+// Size 0 mixes 16 B through 256 KiB. The objects are allocated and touched
+// before timing starts, so a short run measures replacement, not the fill.
 static void rolling(benchmark::State &state) {
   const auto size = static_cast<size_t>(state.range(0));
   std::array<void *, 256> pointers{};
   const size_t sizes[] = {16, 80, 176, 2048, 2176, 8193, 65537, 262145};
   uint32_t random = 17 + static_cast<uint32_t>(state.thread_index());
   auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  for (size_t i = 0; i < pointers.size(); ++i) {
+    size_t bytes = size == 0 ? sizes[i % 8] : size;
+    pointers[i] = malloc(bytes);
+    if (pointers[i] != nullptr) {
+      touch(pointers[i], bytes, page);
+    }
+  }
   Measure measure(state);
   while (state.KeepRunning()) {
     random = random * 1664525U + 1013904223U;
@@ -183,9 +192,13 @@ static void handoff(benchmark::State &state) {
   auto &own = lanes[state.thread_index()];
   auto &peer = lanes[1 - state.thread_index()];
   uint64_t phase = own.phase.load(std::memory_order_relaxed);
-  auto synchronize = [&] {
+  auto synchronize = [&] { // yields when the peer is late, which it is when
+                           // the host stopped it, rather than spin a time slice
     own.phase.store(++phase, std::memory_order_release);
-    while (peer.phase.load(std::memory_order_acquire) < phase) {
+    for (int spins = 0; peer.phase.load(std::memory_order_acquire) < phase;) {
+      if (++spins > 1000) {
+        std::this_thread::yield();
+      }
     }
   };
   bool ok = true;

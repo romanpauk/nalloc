@@ -68,9 +68,12 @@ QUICK = [
 ]
 # Pressure in a quick run, once rather than every repetition.
 PRESSURE_QUICK = [(4, "4 1000000 128 16 2")]
-# Cases that need longer than --min-time, in full and quick runs: latency must
-# outlast the delays after which allocators give memory back.
-MIN_TIME = {"latency": ("2s", "0.5s")}
+# Cases that need longer than --min-time, by pattern, in full and quick runs:
+# latency must outlast the delays after which allocators give memory back, and
+# rolling over large sizes with more threads than cores spends a short run
+# touching fresh memory.
+MIN_TIME = {r"^latency$": ("2s", "0.5s"),
+            r"^rolling/0/real_time/threads:(32|64)$": ("1s", "1s")}
 
 
 def parse_args():
@@ -645,7 +648,8 @@ def main():
     for index, case in enumerate(cases):
         for repetition in range(args.repetitions):
             shift = (repetition + index) % len(chosen)
-            full, quick = MIN_TIME.get(case, (args.min_time, args.min_time))
+            full, quick = next((v for k, v in MIN_TIME.items() if re.search(k, case)),
+                               (args.min_time, args.min_time))
             for name, path in chosen[shift:] + chosen[:shift]:
                 raw = out / "raw" / f"{name}-{repetition}-{re.sub(r'[^\w.-]', '_', case)}.txt"
                 job = Job(("case", case, repetition), name, path, threads_of(case),
