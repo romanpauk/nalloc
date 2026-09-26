@@ -13,12 +13,13 @@ heap) reserves exactly that, from 1 MiB to 128 TiB rounded up to a block, and ne
 hands out more: a hard memory budget. Without one it reserves 256 GiB (process
 heap) or 16 GiB, halving down to 1 GiB if the map fails. The base is aligned to
 the largest power of two up to 1 GiB that fits in the size. Nothing is committed or
-touched until used. The region is cut into 64-KiB **blocks**. Five arrays sit
-beside it, 588 bytes per block, all untouched until a block is used:
+touched until used. The region is cut into 64-KiB **blocks**. Six arrays sit
+beside it, about 1.1 KiB per block, all untouched until a block is used:
 
 - `route[block]` points to the span that owns the block;
 - `desc[block]` holds the 64-byte descriptor of a span or large run starting there;
 - `ret[block]` holds 512 bytes of returned-slot bits for a small span there;
+- `loc[block]` holds 512 bytes of free-slot bits for a small span there;
 - `freed[block]` is when a free block was freed, in milliseconds, or 0 if it is clean;
 - `bits[]` marks blocks in use.
 
@@ -33,12 +34,16 @@ route entry, freed directly.
 
 Two span kinds share one descriptor:
 
-- *Small* strides (under 1 KiB) carve slots lazily with a bump pointer, chain
-  locally freed slots in a list through the slots, and take remote frees as bits
-  in the span's `ret` words.
-- *Big* strides (1 KiB and up) have at most 64 slots per span, so a word of free
-  bits and a word of returned bits replace the list too. Nothing is written into a
-  freed big object and allocation never chases a pointer into cold memory.
+- *Small* strides (under 1 KiB) carve slots lazily with a bump pointer, keep freed
+  slots as bits in the block's `loc` words, with a word in the descriptor marking
+  which of them have any, and take remote frees as bits in the block's `ret`
+  words. A slot number is the offset times a per-class reciprocal, not a division.
+- *Big* strides (1 KiB and up) have at most 64 slots per span, so one word of free
+  bits and one of returned bits in the descriptor hold them.
+
+Nothing is ever written into a freed object: no free list runs through freed
+memory, so a use after free cannot corrupt the allocator and allocation never
+chases a pointer into cold memory.
 
 A **thread record** holds, per class, the current span (and a ring of the thread's
 other spans of the class), a count of recycled slots, and the recycled slots
@@ -51,8 +56,9 @@ key with a one-entry TLS cache, and keeps it inside the block of recycled slots.
 
 ## Operations
 
-**Allocate**: pop the class's recycled slot; else take from the current span;
-else the slow path. **Free**: find the span; if the caller owns it, push on the
+**Allocate**: pop the class's recycled slot; else take from the current span, where
+freed slots of a small span come a word at a time onto the recycled row; else the
+slow path. **Free**: find the span; if the caller owns it, push on the
 class's stack, or, when the stack is full, give the slot to the span; if not, post
 to the span. Neither takes a lock, and a free that recycles writes nothing to the span.
 
@@ -66,8 +72,8 @@ idle class lets go of its memory.
 
 **Remote frees and exit.** A span records its owner. A free by another thread posts
 to the span (one atomic OR of the slot's bit) and never touches it again; the owner
-collects on its next visit, threads the returned slots into its free list or mask
-and counts them. A remote free never writes into the freed object, so the owner's
+collects on its next visit, moves the returned bits into its free bits and counts
+them. A remote free never writes into the freed object, so the owner's
 collection does not read memory another core has written. At exit or
 `nalloc_heap_detach` a thread returns its recycled slots, releases empty spans and
 abandons the rest on the heap's list; any thread's slow path adopts one. Returns to
@@ -142,8 +148,12 @@ and the run each of them kept for reuse. Only the process heap has a handler.
   of the old slot, up to 25% more than the request. Eight classes per power of two
   would copy less but raise resident memory with many threads, because each thread
   would hold partly used spans in twice as many classes.
-- A remote free of a small object costs a 32-bit division, and a small span that
-  receives remote frees touches 512 bytes of `ret` words.
+- A free that goes back to a small span, or an allocation from its freed slots,
+  does bit arithmetic where a free list through the slots would do two stores:
+  containers that fill and drain far more objects than the recycled rows hold
+  pay for it.
+- A small span that receives remote frees touches 512 bytes of `ret` words, and
+  one with freed slots 512 bytes of `loc` words.
 
 ## Measuring
 
@@ -174,8 +184,14 @@ Choices that carry measured weight, each with what dropping it costs:
   wrote, and slows hand-offs between threads.
 - **`-falign-functions=64`.** Code position alone moves the fast paths by several
   cycles with identical instructions; do not compare builds that differ in flags.
-- **A 32-bit division for slot numbers.** A shift and a multiplication by the odd
-  factor's inverse takes more instructions per operation.
+- **A 32-bit division for big strides' slot numbers.** A shift and a
+  multiplication by the odd factor's inverse takes more instructions per
+  operation. Small strides multiply by a table of reciprocals, which is exact
+  within a block.
+- **Moving freed slots a word at a time.** Taking them one call per allocation
+  costs a call and the bit arithmetic on every allocation after the recycled row
+  runs out; giving back half a full row at a time instead of one slot per free was
+  slower still.
 
 ## Prior art and novelty boundary
 

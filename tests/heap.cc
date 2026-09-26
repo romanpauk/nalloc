@@ -110,6 +110,44 @@ TEST_F(Heap, FreedSlotsComeBackNewestFirst) {
   }
 }
 
+// The allocator keeps no metadata in freed memory: freeing more slots than a
+// thread recycles, from its own thread and from another, and taking them back
+// through their spans leaves every freed byte as the program wrote it.
+TEST_F(Heap, FreedMemoryIsNeverWritten) {
+  for (size_t size : {size_t(16), size_t(200), size_t(3000)}) {
+    std::vector<unsigned char *> own, other;
+    for (int i = 0; i < 300; ++i) {
+      own.push_back(static_cast<unsigned char *>(alloc(size)));
+      other.push_back(static_cast<unsigned char *>(alloc(size)));
+      memset(own.back(), 0xA5, size);
+      memset(other.back(), 0x5A, size);
+    }
+    for (unsigned char *p : own) {
+      release(p);
+    }
+    std::thread([&] {
+      for (unsigned char *p : other) {
+        nalloc_heap_free(heap, p);
+      }
+      nalloc_heap_detach(heap);
+    }).join();
+    nalloc_heap_collect(heap); // takes the other thread's returns back
+    for (size_t i = 0; i < own.size(); ++i) {
+      ASSERT_EQ(std::count(own[i], own[i] + size, 0xA5), long(size)) << size;
+      ASSERT_EQ(std::count(other[i], other[i] + size, 0x5A), long(size))
+          << size;
+    }
+    std::set<void *> again;
+    for (size_t i = 0; i < 2 * own.size(); ++i) {
+      again.insert(alloc(size)); // the freed slots come back, each once
+    }
+    EXPECT_EQ(again.size(), 2 * own.size());
+    for (void *p : again) {
+      release(p);
+    }
+  }
+}
+
 TEST_F(Heap, LargeRunIsKeptForTheNextRequestOfItsSize) {
   void *first = alloc(3 * BLOCK + 1);
   release(first);

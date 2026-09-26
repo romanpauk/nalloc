@@ -58,7 +58,8 @@ without a stated reason.
   of the address check. Anything that breaks that breaks `free`.
 - A free by the owner writes only its own thread record (recycle stack) or its own
   span; a free by another thread posts one bit and never touches the span again.
-- Big strides (>= 1 KiB, at most 64 slots) never write into freed objects.
+- Nothing is written into freed objects: free slots are bits (`loc`, `ret`,
+  `mask`), never a list through freed memory.
 - Spans are 16 slots or one block; alignment rounding depends on strides being
   multiples of the alignment and spans starting on a block.
 - Initialising a thread record with a compound literal touches the whole record;

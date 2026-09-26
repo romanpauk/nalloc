@@ -27,13 +27,11 @@ enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 enum { IDLE = 64, DELAY = 100, CACHED_RUN = 128 };
 
 typedef struct span {
-  /* Big strides: bits of free slots, and bits returned by other threads.
-   * Small ones chain freed slots in a list threaded through the slots and
-   * take returns in a bitmap of their own, in the heap's ret array. */
-  union {
-    void *free;
-    uint64_t mask;
-  };
+  /* Free slots, never written into freed memory. Big strides: a bit per slot,
+   * and returned has the slots other threads gave back. Small strides: a bit
+   * per word of the block's free-slot bits (the heap's loc array) that has any
+   * set; other threads give back into the block's ret words. */
+  uint64_t mask;
   _Atomic uint64_t returned;
   char *bump, *last; /* Small: slots not yet carved. Big: bump is the data. */
   uint32_t used, stride, stamp;
@@ -54,6 +52,7 @@ struct nalloc_heap {
   span **route, *desc;
   _Atomic(span *) orphans;
   _Atomic uint64_t *ret; /* 64 words of returned-slot bits per block. */
+  uint64_t *loc;         /* 64 words of free-slot bits per block. */
   _Atomic uint64_t *bits;
   _Atomic uint32_t
       *freed; /* When each free block was freed, in ms; 0 if clean. */
@@ -209,7 +208,7 @@ static bool reserve(nalloc_heap *heap, size_t size, size_t fallback) {
       align /= 2;
     }
     size_t meta =
-        blocks * (sizeof(span *) + sizeof(span) + 512 + sizeof(uint32_t)) +
+        blocks * (sizeof(span *) + sizeof(span) + 1024 + sizeof(uint32_t)) +
         (blocks + 63) / 64 * sizeof(uint64_t);
     heap->length = meta + size + align;
     heap->map = mmap(NULL, heap->length, PROT_READ | PROT_WRITE,
@@ -221,7 +220,8 @@ static bool reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->route = (span **)heap->map;
     heap->desc = (span *)(heap->route + blocks);
     heap->ret = (_Atomic uint64_t *)(heap->desc + blocks);
-    heap->freed = (_Atomic uint32_t *)(heap->ret + blocks * 64);
+    heap->loc = (uint64_t *)(heap->ret + blocks * 64);
+    heap->freed = (_Atomic uint32_t *)(heap->loc + blocks * 64);
     heap->bits = (_Atomic uint64_t *)(heap->freed + blocks);
     heap->blocks = blocks;
     heap->size = size;
@@ -285,6 +285,9 @@ static bool boot(nalloc_heap *heap) {
 
 static void release(nalloc_heap *heap, span *s) {
   size_t i = (size_t)(s - heap->desc);
+  for (uint64_t m = s->stride < BIG ? s->mask : 0; m != 0; m &= m - 1) {
+    heap->loc[i * 64 + (size_t)__builtin_ctzll(m)] = 0; /* clean for reuse */
+  }
   for (uint32_t k = 0; k < (s->cls == LARGE ? 1 : s->blocks); ++k) {
     heap->route[i + k] = NULL;
   }
@@ -318,12 +321,33 @@ static inline unsigned class_of(size_t n) {
 }
 
 static inline bool space(const span *s) {
-  return s->free || (s->stride < BIG && s->bump <= s->last);
+  return s->mask || (s->stride < BIG && s->bump <= s->last);
 }
 
-static inline void *take(span *s) {
+/* Move the freed slots of one word of a small span, as many as the thread's
+ * recycled row of the class takes, onto that row, and return one of them. */
+static __attribute__((noinline, returns_nonnull)) void *
+take_freed(nalloc_heap *heap, thread *t, span *s, uint64_t m) {
+  unsigned c = s->cls;
+  size_t block = (size_t)(s - heap->desc), w = (size_t)__builtin_ctzll(m);
+  uint64_t *word = &heap->loc[block * 64 + w], bits = *word;
+  char *data = heap->base + (block << SHIFT) + w * 64 * s->stride;
+  uint32_t n = t->n[c], first = n;
+  do {
+    t->row[c][n++] = data + (size_t)__builtin_ctzll(bits) * s->stride;
+    bits &= bits - 1;
+  } while (bits != 0 && n < t->room[c]);
+  *word = bits;
+  s->mask = bits != 0 ? m : m & (m - 1);
+  s->used += n - first;
+  t->n[c] = n - 1;
+  return t->row[c][n - 1];
+}
+
+/* A free slot of the span, a freed one before a fresh one; NULL if none. */
+static inline void *take(nalloc_heap *heap, thread *t, span *s) {
+  uint64_t m = s->mask;
   if (s->stride >= BIG) {
-    uint64_t m = s->mask;
     if (m == 0) {
       return NULL;
     }
@@ -331,21 +355,19 @@ static inline void *take(span *s) {
     s->used++;
     return s->bump + (size_t)__builtin_ctzll(m) * s->stride;
   }
-  void *p = s->free;
-  if (p) {
-    s->free = *(void **)p;
-  } else if (s->bump <= s->last) {
-    p = s->bump;
-    s->bump += s->stride;
-  } else {
+  if (m != 0) {
+    return take_freed(heap, t, s, m);
+  }
+  if (s->bump > s->last) {
     return NULL;
   }
+  void *p = s->bump;
+  s->bump += s->stride;
   s->used++;
   return p;
 }
 
-/* Take over what other threads returned to the span. Small spans return each
- * slot to the free list, which writes only to slots the owner used last. */
+/* Take over what other threads returned to the span. */
 static void collect(nalloc_heap *heap, span *s) {
   if (s->stride >= BIG) {
     if (atomic_load_explicit(&s->returned, memory_order_relaxed) != 0) {
@@ -357,39 +379,55 @@ static void collect(nalloc_heap *heap, span *s) {
     return;
   }
   size_t block = (size_t)(s - heap->desc);
-  char *data = heap->base + (block << SHIFT);
   size_t words = (((size_t)BLOCK / s->stride) + 63) / 64;
-  void *head = s->free;
-  uint32_t count = 0;
   for (size_t w = 0; w < words; ++w) {
     _Atomic uint64_t *word = &heap->ret[block * 64 + w];
     if (atomic_load_explicit(word, memory_order_relaxed) == 0) {
       continue;
     }
     uint64_t bits = atomic_exchange_explicit(word, 0, memory_order_acquire);
-    count += (uint32_t)__builtin_popcountll(bits);
-    for (; bits != 0; bits &= bits - 1) {
-      void *slot = data + (w * 64 + (size_t)__builtin_ctzll(bits)) * s->stride;
-      *(void **)slot = head;
-      head = slot;
-    }
+    heap->loc[block * 64 + w] |= bits;
+    s->mask |= UINT64_C(1) << w;
+    s->used -= (uint32_t)__builtin_popcountll(bits);
   }
-  s->free = head;
-  s->used -= count;
 }
 
-static inline size_t slot_bit(const span *s, const void *p) {
+/* ceil(2^32 / stride) of the classes below BIG: for offsets within a block the
+ * product, shifted down by 32, is the exact quotient. */
+static const uint32_t small_inverse[19] = {
+    268435456, 134217728, 89478486, 67108864, 53687092, 44739243, 38347923,
+    33554432,  26843546,  22369622, 19173962, 16777216, 13421773, 11184811,
+    9586981,   8388608,   6710887,  5592406,  4793491};
+
+/* The slot number of p in its span: small spans are one block, and big ones
+ * start at their bump pointer. */
+static inline size_t slot_of(const nalloc_heap *heap, const span *s,
+                             const void *p) {
+  if (s->stride < BIG) {
+    uint64_t off = (uintptr_t)p - (uintptr_t)heap->base & (BLOCK - 1);
+    return (off * small_inverse[s->cls]) >> 32;
+  }
   return (uint32_t)((const char *)p - s->bump) / s->stride;
 }
 
+/* Return a slot of a small span to its free bits. Out of line, for the same
+ * reason as take_freed. */
+static __attribute__((noinline)) void give_small(nalloc_heap *heap, span *s,
+                                                 void *p) {
+  size_t slot = slot_of(heap, s, p);
+  heap->loc[(size_t)(s - heap->desc) * 64 + slot / 64] |= UINT64_C(1)
+                                                          << (slot % 64);
+  s->mask |= UINT64_C(1) << (slot / 64);
+  --s->used;
+}
+
 /* Return a slot to its span; the caller owns the span. */
-static inline void give(span *s, void *p) {
-  if (s->stride >= BIG) {
-    s->mask |= UINT64_C(1) << slot_bit(s, p);
-  } else {
-    *(void **)p = s->free;
-    s->free = p;
+static inline void give(nalloc_heap *heap, span *s, void *p) {
+  if (s->stride < BIG) {
+    give_small(heap, s, p);
+    return;
   }
+  s->mask |= UINT64_C(1) << slot_of(heap, s, p);
   --s->used;
 }
 
@@ -437,7 +475,7 @@ static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
 static void drain(nalloc_heap *heap, thread *t, unsigned c, unsigned keep) {
   while (t->n[c] > keep) {
     void *p = t->row[c][--t->n[c]];
-    give(heap->route[(size_t)((char *)p - heap->base) >> SHIFT], p);
+    give(heap, heap->route[(size_t)((char *)p - heap->base) >> SHIFT], p);
   }
 }
 
@@ -627,7 +665,7 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
     return NULL;
   }
   t->cur[c] = s;
-  return take(s);
+  return take(heap, t, s);
 }
 
 static inline __attribute__((always_inline)) void *alloc(nalloc_heap *heap,
@@ -644,7 +682,7 @@ static inline __attribute__((always_inline)) void *alloc(nalloc_heap *heap,
     return t->row[c][--t->n[c]];
   }
   span *s = t->cur[c];
-  void *p = s ? take(s) : NULL;
+  void *p = s ? take(heap, t, s) : NULL;
   return p ? p : slow(heap, t, c);
 }
 
@@ -660,16 +698,15 @@ static __attribute__((noinline)) void post(nalloc_heap *heap, thread *t,
     }
     return;
   }
+  size_t slot = slot_of(heap, s, p);
   if (s->stride >= BIG) {
-    atomic_fetch_or_explicit(&s->returned, UINT64_C(1) << slot_bit(s, p),
+    atomic_fetch_or_explicit(&s->returned, UINT64_C(1) << slot,
                              memory_order_release);
     return;
   }
-  size_t block = (size_t)(s - heap->desc);
-  size_t slot =
-      (uint32_t)((char *)p - (heap->base + (block << SHIFT))) / s->stride;
-  atomic_fetch_or_explicit(&heap->ret[block * 64 + slot / 64],
-                           UINT64_C(1) << (slot % 64), memory_order_release);
+  atomic_fetch_or_explicit(
+      &heap->ret[(size_t)(s - heap->desc) * 64 + slot / 64],
+      UINT64_C(1) << (slot % 64), memory_order_release);
 }
 
 /* t is the caller's record in the heap, or NULL if it has none. The address
@@ -688,7 +725,7 @@ give_back(nalloc_heap *heap, thread *t, void *p) {
       t->n[c] = n + 1;
       return;
     }
-    give(s, p);
+    give(heap, s, p);
   } else {
     post(heap, t, s, p);
   }
