@@ -10,7 +10,7 @@ and `pressure_probe` under several allocators and writes a report.
 ```sh
 cmake --preset benchmark
 cmake --build --preset benchmark
-benchmarks/run.py                  # every case; about an hour
+benchmarks/run.py                  # every case; a few minutes
 benchmarks/run.py --quick          # a minute and a half: one case of each kind
 benchmarks/run.py --filter 'larson|producer' -a nalloc=build/other/libnalloc.so -a jemalloc=/lib64/libjemalloc.so.2
 ```
@@ -19,11 +19,17 @@ benchmarks/run.py --filter 'larson|producer' -a nalloc=build/other/libnalloc.so 
 
 `run.py` runs every case in a fresh process for every allocator: the process
 heap also serves Google Benchmark, the C++ runtime and the loader, so a case must
-not inherit another's state. Each run is pinned (one CPU for a single thread,
-one CPU per core first for more), with address randomization off, and the order
-of the allocators rotates between repetitions. Every number of a case comes from
-its best repetition, because this host drifts by up to 2x between minutes and an
-allocator can have a runaway run.
+not inherit another's state. Runs go side by side on separate physical cores,
+with address randomization off. The runs of one case, every allocator and
+repetition, start together, so they share the host's conditions; single-thread
+runs take at most half the cores of a last-level cache, a run with more threads
+takes a whole cache group (groups of eight cores are assumed when the system
+reports one cache for all), and one with more threads than a group runs alone.
+Times come out a few percent higher than one at a time, from all-core clocks,
+alike for every allocator; cycle and instruction counts match. `--serial` runs
+one at a time. Every number of a case comes from its best repetition, because
+this host drifts by up to 2x between minutes and an allocator can have a runaway
+run.
 
 The benchmark build also builds mimalloc and jemalloc from source with the same
 compiler and their own default configuration, into

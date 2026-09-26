@@ -3,9 +3,10 @@
 and write a report.
 
 Every case runs in a fresh process for every allocator, selected by LD_PRELOAD
-and checked by the benchmark itself, pinned to fixed CPUs with address space
-randomization off. Repetitions rotate the order of allocators. Every number of
-a case comes from its best repetition. The report lists every case where
+and checked by the benchmark itself, with address space randomization off.
+Runs go side by side on separate cores (see schedule), the runs of one case
+together; --serial runs one at a time. Every number of a case comes from its
+best repetition. The report lists every case where
 another allocator's best is faster than nalloc's by more than nalloc's own
 noise, with the counters that differ.
 
@@ -26,6 +27,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -81,11 +83,14 @@ def parse_args():
                    help="an allocator to preload; PATH empty for the system "
                         "allocator (default: nalloc, glibc and those found of "
                         "jemalloc, mimalloc and gperftools tcmalloc)")
-    p.add_argument("-r", "--repetitions", type=int, default=3)
+    p.add_argument("-r", "--repetitions", type=int, default=2)
     p.add_argument("-f", "--filter", default="",
                    help="regular expression selecting cases")
-    p.add_argument("--min-time", default="0.3s",
+    p.add_argument("--min-time", default="0.1s",
                    help="minimum time per case (Google Benchmark syntax)")
+    p.add_argument("--serial", action="store_true",
+                   help="one run at a time instead of side by side on "
+                        "separate cores")
     p.add_argument("--quick", action="store_true",
                    help="a minute and a half: one case of each kind, three "
                         "repetitions of 0.1 s, one short pressure run")
@@ -173,8 +178,8 @@ def describe(path):
     return {"sha256": digest, "package": package}
 
 
-def cpu_order(allowed):
-    """Allowed CPUs, one per core first, then their siblings."""
+def cpu_cores(allowed):
+    """Allowed CPUs grouped by physical core."""
     by_core = {}
     for cpu in sorted(allowed):
         topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
@@ -184,9 +189,30 @@ def cpu_order(allowed):
         except OSError:
             key = ("", str(cpu))
         by_core.setdefault(key, []).append(cpu)
+    return list(by_core.values())
+
+
+def cache_groups(cores):
+    """Indexes of the cores that share a last-level cache. A virtual machine
+    may report one cache for many cores; groups of eight are then assumed, as
+    in one chiplet of current AMD processors."""
+    groups = {}
+    for index, cpus in enumerate(cores):
+        path = Path(f"/sys/devices/system/cpu/cpu{cpus[0]}/cache/index3/"
+                    "shared_cpu_list")
+        key = path.read_text().strip() if path.exists() else ""
+        groups.setdefault(key, []).append(index)
+    groups = list(groups.values())
+    if len(groups) == 1 and len(groups[0]) > 8:
+        groups = [groups[0][i:i + 8] for i in range(0, len(groups[0]), 8)]
+    return groups
+
+
+def cpu_order(cores):
+    """CPUs one per core first, then their siblings."""
     order, level = [], 0
-    while len(order) < len(allowed):
-        order += [cpus[level] for cpus in by_core.values() if len(cpus) > level]
+    while len(order) < sum(map(len, cores)):
+        order += [cpus[level] for cpus in cores if len(cpus) > level]
         level += 1
     return order
 
@@ -202,12 +228,6 @@ def parse_cpus(text):
 def threads_of(case):
     match = re.search(r"threads:(\d+)", case)
     return int(match.group(1)) if match else 1
-
-
-def pinned(order, threads):
-    # A single thread avoids the first core, which takes most interrupts.
-    cpus = order[1:2] if threads == 1 and len(order) > 1 else order[:threads]
-    return ",".join(map(str, cpus))
 
 
 def environment(path):
@@ -237,16 +257,16 @@ def list_cases(bench, pattern, quick):
     return cases
 
 
-def run_case(bench, case, path, cpus, min_time, raw):
-    command = prefix(cpus) + [
-        str(bench), f"--benchmark_filter=^{re.escape(case)}$",
-        "--benchmark_format=json", f"--benchmark_min_time={min_time}"]
-    result = run(command, env=environment(path), timeout=900)
-    raw.write_text(result.stdout + "\n--- stderr\n" + result.stderr)
-    if result.returncode != 0:
-        return {"error": result.stderr.strip().splitlines()[-1:]}
+def case_command(bench, case, min_time):
+    return [str(bench), f"--benchmark_filter=^{re.escape(case)}$",
+            "--benchmark_format=json", f"--benchmark_min_time={min_time}"]
+
+
+def parse_case(stdout, stderr, returncode):
+    if returncode != 0:
+        return {"error": stderr.strip().splitlines()[-1:]}
     try:
-        report = json.loads(result.stdout)
+        report = json.loads(stdout)
     except json.JSONDecodeError:
         return {"error": "unreadable output"}
     entries = [b for b in report["benchmarks"] if b.get("run_type") != "aggregate"]
@@ -269,13 +289,9 @@ PRESSURE_LINE = re.compile(
 RATIO_LINE = re.compile(r"mean resident/live \(live above 64 MB\) ([\d.]+)")
 
 
-def run_pressure(probe, arguments, path, cpus, raw):
-    command = prefix(cpus) + [str(probe), *arguments.split()]
-    result = run(command, env=environment(path), timeout=900)
-    raw.write_text(result.stdout + "\n--- stderr\n" + result.stderr)
-    summary, ratio = PRESSURE_LINE.search(result.stdout), \
-        RATIO_LINE.search(result.stdout)
-    if result.returncode != 0 or not summary:
+def parse_pressure(stdout, stderr, returncode):
+    summary, ratio = PRESSURE_LINE.search(stdout), RATIO_LINE.search(stdout)
+    if returncode != 0 or not summary:
         return {"error": "failed"}
     keys = ["wall_s", "user_s", "sys_s", "faults", "peak_mb", "freed_mb",
             "later_mb"]
@@ -283,6 +299,85 @@ def run_pressure(probe, arguments, path, cpus, raw):
     metrics["cpu_s"] = metrics["user_s"] + metrics["sys_s"]
     metrics["resident_per_live"] = float(ratio.group(1)) if ratio else None
     return metrics
+
+
+class Job:
+    """One run: a command under one allocator, pinned when it starts."""
+
+    def __init__(self, key, name, path, threads, command, parse, raw):
+        self.key, self.name, self.path, self.threads = key, name, path, threads
+        self.command, self.parse, self.raw = command, parse, raw
+
+
+def schedule(phases, cores, serial, progress):
+    """Run each phase's jobs, one phase after another. A single-thread job
+    takes a physical core, its first CPU, beside other such jobs, at most half
+    the cores of a cache group at once so that neighbours leave it some cache
+    and memory bandwidth. Jobs start in the order given. A job with
+    more threads takes a whole cache group, cores that share a last-level
+    cache, so its threads share that cache and no other job runs there; one
+    with more threads than a group gets the machine. Serial runs one job at a
+    time, pinned to the first cores."""
+    order, groups = cpu_order(cores), cache_groups(cores)
+    widest = max(map(len, groups))
+    for jobs in phases:
+        pending, running = list(jobs), []
+        free_cores, free_groups = set(range(len(cores))), list(range(len(groups)))
+        while pending or running:
+            while pending:
+                job = pending[0]
+                whole = serial or job.threads > widest
+                if whole:
+                    if running:
+                        break
+                    taken, groups_taken = set(free_cores), list(free_groups)
+                    cpus = (order if job.threads > len(cores) else
+                            order[1:2] if job.threads == 1 else
+                            order[:job.threads])
+                elif job.threads == 1:
+                    busy = [len(set(g) - free_cores) for g in groups]
+                    single = [k for gi, g in enumerate(groups)
+                              if busy[gi] < (len(g) + 1) // 2
+                              for k in g[::2] if k in free_cores]
+                    if not single:
+                        break
+                    taken, groups_taken = {single[0]}, []
+                    free_groups = [g for g in free_groups
+                                   if single[0] not in groups[g]]
+                    cpus = [cores[single[0]][0]]
+                else:
+                    whole_free = [g for g in free_groups
+                                  if set(groups[g]) <= free_cores]
+                    if not whole_free:
+                        break
+                    g = whole_free[0]
+                    taken, groups_taken = set(groups[g]), [g]
+                    free_groups.remove(g)
+                    cpus = [cores[k][0] for k in groups[g][:job.threads]]
+                pending.pop(0)
+                free_cores -= taken
+                free_groups = [g for g in free_groups if g not in groups_taken]
+                out = open(job.raw, "w")
+                process = subprocess.Popen(
+                    prefix(",".join(map(str, cpus))) + job.command,
+                    env=environment(job.path), stdout=out,
+                    stderr=subprocess.PIPE, text=True)
+                running.append((job, process, taken, out))
+            time.sleep(0.005)
+            for entry in list(running):
+                job, process, taken, out = entry
+                if process.poll() is None:
+                    continue
+                running.remove(entry)
+                free_cores |= taken
+                free_groups = sorted(g for g in range(len(groups))
+                                     if set(groups[g]) <= free_cores)
+                out.close()
+                stderr = process.stderr.read()
+                stdout = job.raw.read_text()
+                with open(job.raw, "a") as file:
+                    file.write("\n--- stderr\n" + stderr)
+                progress(job, job.parse(stdout, stderr, process.returncode))
 
 
 def aggregate(runs):
@@ -370,6 +465,7 @@ def report(out, meta, names, cases, results, pressure, threshold):
              f", {meta['cpu']}, kernel {meta['kernel']}, CPUs {meta['cpus']}. "
              f"{meta['repetitions']} repetitions, minimum time {meta['min_time']} "
              "per case; every case in a fresh process per allocator, pinned, "
+             f"{'one at a time' if meta.get('serial') else 'side by side'}, "
              "address randomization off, allocator order rotated. Every number "
              "comes from the best repetition; time is per operation across all "
              "threads (lower is "
@@ -525,7 +621,7 @@ def main():
     chosen = allocators(args, bench)
     names = [n for n, _ in chosen]
     allowed = parse_cpus(args.cpus) if args.cpus else os.sched_getaffinity(0)
-    order = cpu_order(allowed)
+    cores = cpu_cores(allowed)
     commit = git("rev-parse", "--short", "HEAD")
     now = datetime.datetime.now()
     out = args.out or ROOT / "build/reports" / f"{now:%Y-%m-%d-%H%M}-{commit}"
@@ -538,51 +634,54 @@ def main():
             "cpu": cpu, "cpu_count": len(allowed), "kernel": platform.release(),
             "cpus": ",".join(map(str, sorted(allowed))),
             "repetitions": args.repetitions, "min_time": args.min_time,
+            "serial": args.serial,
             "allocators": {n: {"path": p, **describe(p)} for n, p in chosen}}
     cases = list_cases(bench, args.filter, args.quick)
     pressure_runs = [] if args.no_pressure or args.filter else (
         PRESSURE_QUICK if args.quick else PRESSURE)
-    total = (len(cases) * args.repetitions +
-             len(pressure_runs) * (1 if args.quick else args.repetitions)) \
-        * len(chosen)
-    print(f"{len(cases)} cases and {len(pressure_runs)} pressure runs, "
-          f"{len(chosen)} allocators, {args.repetitions} repetitions: "
-          f"{total} runs -> {out}", file=sys.stderr)
-
     runs = {c: {n: [] for n in names} for c in cases}
     pressure_raw = {p: {n: [] for n in names} for p in pressure_runs}
-    rows, done = [], 0
-    for repetition in range(args.repetitions):
-        for index, case in enumerate(cases):
+    rows, fits, alone, heavy = [], [], [], []
+    for index, case in enumerate(cases):
+        for repetition in range(args.repetitions):
             shift = (repetition + index) % len(chosen)
+            full, quick = MIN_TIME.get(case, (args.min_time, args.min_time))
             for name, path in chosen[shift:] + chosen[:shift]:
                 raw = out / "raw" / f"{name}-{repetition}-{re.sub(r'[^\w.-]', '_', case)}.txt"
-                full, quick = MIN_TIME.get(case, (args.min_time, args.min_time))
-                metrics = run_case(bench, case, path,
-                                   pinned(order, threads_of(case)),
-                                   quick if args.quick else full, raw)
-                if "provider" in metrics and path and \
-                        Path(metrics["provider"]).resolve() != Path(path).resolve():
-                    metrics = {"error": f"served by {metrics['provider']}"}
-                runs[case][name].append(metrics)
-                rows.append({"case": case, "allocator": name,
-                             "repetition": repetition, **metrics})
-                done += 1
-                print(f"\r{done}/{total} {case[:60]:<60}", end="",
-                      file=sys.stderr, flush=True)
-        for threads, arguments in pressure_runs if repetition == 0 or \
-                not args.quick else []:
-            probe = args.build / "pressure_probe"
-            for name, path in chosen:
-                raw = out / "raw" / f"{name}-{repetition}-pressure-{threads}.txt"
-                metrics = run_pressure(probe, arguments, path,
-                                       pinned(order, threads), raw)
-                pressure_raw[(threads, arguments)][name].append(metrics)
-                rows.append({"case": f"pressure/{threads}", "allocator": name,
-                             "repetition": repetition, **metrics})
-                done += 1
-                print(f"\r{done}/{total} pressure {threads:<52}", end="",
-                      file=sys.stderr, flush=True)
+                job = Job(("case", case, repetition), name, path, threads_of(case),
+                          case_command(bench, case, quick if args.quick else full),
+                          parse_case, raw)
+                (fits if job.threads == 1 else alone).append(job)
+    for threads, arguments in pressure_runs:
+        for name, path in chosen:
+            raw = out / "raw" / f"{name}-pressure-{threads}.txt"
+            heavy.append(Job(("pressure", (threads, arguments), 0), name, path,
+                             threads, [str(args.build / "pressure_probe"),
+                                       *arguments.split()], parse_pressure, raw))
+    total = len(fits) + len(alone) + len(heavy)
+    print(f"{len(cases)} cases and {len(pressure_runs)} pressure runs, "
+          f"{len(chosen)} allocators, {args.repetitions} repetitions: "
+          f"{total} runs {'one at a time' if args.serial else 'side by side'} "
+          f"-> {out}", file=sys.stderr)
+    start, done = time.monotonic(), [0]
+
+    def progress(job, metrics):
+        kind, key, repetition = job.key
+        if kind == "case":
+            if "provider" in metrics and job.path and \
+                    Path(metrics["provider"]).resolve() != Path(job.path).resolve():
+                metrics = {"error": f"served by {metrics['provider']}"}
+            runs[key][job.name].append(metrics)
+        else:
+            pressure_raw[key][job.name].append(metrics)
+            key = f"pressure/{key[0]}"
+        rows.append({"case": key, "allocator": job.name,
+                     "repetition": repetition, **metrics})
+        done[0] += 1
+        print(f"\r{done[0]}/{total} {time.monotonic() - start:5.0f}s "
+              f"{key[:56]:<56}", end="", file=sys.stderr, flush=True)
+
+    schedule([fits, alone, heavy], cores, args.serial, progress)
     print(file=sys.stderr)
 
     results = {c: {n: aggregate(runs[c][n]) for n in names} for c in cases}
