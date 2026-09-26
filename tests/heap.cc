@@ -814,6 +814,24 @@ static int child_work() {
 }
 
 // Forks taken while other threads churn must leave a child that works.
+// Spans abandoned by a thread that exited before the fork are on the list for
+// adoption already; the child must not add them a second time, which would
+// make the list a cycle and its first adoption spin forever.
+TEST(ProcessHeap, ChildAdoptsSpansAbandonedBeforeTheFork) {
+  void *kept = nullptr;
+  std::thread([&] { kept = nalloc_heap_alloc(nullptr, 100); }).join();
+  pid_t child = fork();
+  if (child == 0) {
+    alarm(10);
+    void *pointer = nalloc_heap_alloc(nullptr, 100);
+    _exit(pointer != nullptr && pointer != kept ? 0 : 1);
+  }
+  int status = 0;
+  ASSERT_EQ(waitpid(child, &status, 0), child);
+  EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  nalloc_heap_free(nullptr, kept);
+}
+
 TEST(ProcessHeap, ForkWhileThreadsChurnLeavesAWorkingChild) {
   std::atomic<bool> stop = false;
   std::vector<std::thread> churners;

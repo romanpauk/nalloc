@@ -239,6 +239,7 @@ static bool reserve(nalloc_heap *heap, size_t size, size_t fallback) {
 static void fork_child(void) {
   nalloc_heap *heap = &process;
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
+  heap->orphans = NULL; /* rebuilt below, spans abandoned before included */
   for (size_t i = 0; i < heap->top; ++i) {
     span *s = heap->route[i];
     if (s != &heap->desc[i]) {
