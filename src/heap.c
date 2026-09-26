@@ -557,7 +557,7 @@ static thread *attach(nalloc_heap *heap, thread *t) {
     t->row[c] = (void **)block + c * 64U;
     uint32_t stride = stride_of(c);
     uint32_t r = 65536 / stride;
-    t->room[c] = stride <= 2048 ? 64 : r ? r : 1;
+    t->room[c] = stride <= 4096 ? 64 : r ? r : 1;
   }
   atomic_fetch_add_explicit(&heap->threads, 1, memory_order_relaxed);
   pthread_setspecific(heap->key, t);

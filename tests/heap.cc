@@ -148,6 +148,26 @@ TEST_F(Heap, FreedMemoryIsNeverWritten) {
   }
 }
 
+// A thread recycles up to 64 slots per class through 4 KiB strides: a batch of
+// 64 freed objects comes back whole, newest first.
+TEST_F(Heap, BatchesOf64ComeBackWholeThroughFourKiB) {
+  for (size_t size : {size_t(2176), size_t(4000)}) {
+    std::vector<void *> batch;
+    for (int i = 0; i < 64; ++i) {
+      batch.push_back(alloc(size));
+    }
+    for (void *p : batch) {
+      release(p);
+    }
+    for (int i = 63; i >= 0; --i) {
+      EXPECT_EQ(alloc(size), batch[size_t(i)]) << size << " " << i;
+    }
+    for (void *p : batch) {
+      release(p);
+    }
+  }
+}
+
 TEST_F(Heap, LargeRunIsKeptForTheNextRequestOfItsSize) {
   void *first = alloc(3 * BLOCK + 1);
   release(first);

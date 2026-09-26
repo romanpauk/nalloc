@@ -47,7 +47,7 @@ chases a pointer into cold memory.
 
 A **thread record** holds, per class, the current span (and a ring of the thread's
 other spans of the class), a count of recycled slots, and the recycled slots
-themselves: up to 64 per class through 2 KiB strides, `65536 / stride` above, and
+themselves: up to 64 per class through 4 KiB strides, `65536 / stride` above, and
 at least one. They live in a block of the heap of their own, which stays untouched
 until a class returns a slot; a thread that uses ten classes touches about 70 KiB.
 The process heap's record is a `_Thread_local` variable, so `malloc` and `free` compile
