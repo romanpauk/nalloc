@@ -40,7 +40,8 @@ without a stated reason.
   time and resident/live together, never by one. The method is in
   `benchmarks/README.md`.
 - Local hot paths (allocate, and free of the caller's own slot) take no lock, no
-  atomic RMW and no shared cache line; a remote free is one atomic OR. Count
+  atomic RMW and no shared cache line; remote frees into one word are gathered
+  and posted with one atomic OR. Count
   instructions before and after: a fix that adds instructions to a hit is wrong
   unless it removes a miss.
 - Layout moves cycles more than most edits. `-falign-functions=64` is on for that
@@ -57,7 +58,8 @@ without a stated reason.
 - Pointer to span is `route[(p - base) >> 16]`; foreign pointers and NULL fall out
   of the address check. Anything that breaks that breaks `free`.
 - A free by the owner writes only its own thread record (recycle stack) or its own
-  span; a free by another thread posts one bit and never touches the span again.
+  span; a free by another thread only posts bits, gathered per word, and never
+  touches the span otherwise.
 - Nothing is written into freed objects: free slots are bits (`loc`, `ret`,
   `mask`), never a list through freed memory.
 - Spans are 16 slots or one block; alignment rounding depends on strides being

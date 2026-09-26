@@ -70,10 +70,14 @@ first with room, or open a new one. Visiting releases empty spans that have been
 observed empty for 64 ticks, so alternating size phases keep their spans while an
 idle class lets go of its memory.
 
-**Remote frees and exit.** A span records its owner. A free by another thread posts
-to the span (one atomic OR of the slot's bit) and never touches it again; the owner
-collects on its next visit, moves the returned bits into its free bits and counts
-them. A remote free never writes into the freed object, so the owner's
+**Remote frees and exit.** A span records its owner. A free by another thread sets
+the slot's bit in the span's returned bits with an atomic OR and never touches the
+span otherwise. A thread registered in the heap gathers such frees that fall in
+one 64-bit word and posts them with one OR when a free needs another word, on its
+slow path, on collect and at exit, so a batch handed from one thread to another
+costs one atomic per word, not per object; until then the slots stay in use. The
+owner collects on its next visit, moves the returned bits into its free bits and
+counts them. A remote free never writes into the freed object, so the owner's
 collection does not read memory another core has written. At exit or
 `nalloc_heap_detach` a thread returns its recycled slots, releases empty spans and
 abandons the rest on the heap's list; any thread's slow path adopts one. Returns to

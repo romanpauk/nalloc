@@ -372,6 +372,56 @@ TEST_F(Heap, RemoteFreesAreReusedSmallBigAndLarge) {
   remote_rounds(heap, 3 * MAX_FIXED, 4, 20);
 }
 
+// A thread registered in the heap gathers its frees of another thread's slots
+// that fall in one word and posts them together, when it frees into another
+// word, on its slow path, on collect and at exit. Until then the owner cannot
+// take them back.
+TEST_F(Heap, GatheredRemoteFreesArePostedTogether) {
+  std::vector<void *> objects(64); // slots 0..63 of a fresh span: one word
+  for (void *&p : objects) {
+    p = alloc(176);
+  }
+  std::atomic<int> step = 0;
+  std::thread other([&] {
+    void *own = nalloc_heap_alloc(heap, 16); // a record to gather in
+    for (void *p : objects) {
+      nalloc_heap_free(heap, p);
+    }
+    step = 1;
+    while (step != 2) {
+      std::this_thread::yield();
+    }
+    nalloc_heap_collect(heap); // posts the gathered word
+    nalloc_heap_free(heap, own);
+    nalloc_heap_detach(heap);
+  });
+  while (step != 1) {
+    std::this_thread::yield();
+  }
+  nalloc_heap_collect(heap);
+  std::set<void *> freed(objects.begin(), objects.end()), fresh;
+  for (int i = 0; i < 64; ++i) {
+    fresh.insert(alloc(176));
+  }
+  for (void *p : fresh) {
+    EXPECT_EQ(freed.count(p), 0U); // still gathered by the other thread
+  }
+  step = 2;
+  other.join();
+  nalloc_heap_collect(heap);
+  std::set<void *> again;
+  for (int i = 0; i < 64; ++i) {
+    again.insert(alloc(176));
+  }
+  EXPECT_EQ(again, freed);
+  for (void *p : fresh) {
+    release(p);
+  }
+  for (void *p : again) {
+    release(p);
+  }
+}
+
 TEST_F(Heap, ThreadsThatExitLeaveSpansForOthersToAdopt) {
   std::set<uintptr_t> seen;
   std::vector<void *> objects(200);

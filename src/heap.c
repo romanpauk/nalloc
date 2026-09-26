@@ -68,6 +68,9 @@ typedef struct thread {
   uint32_t room[CLASSES];
   void **row[CLASSES]; /* Each class's recycled slots: rows of 64 in a block. */
   span *spare;         /* A large run kept for the next request of its size. */
+  _Atomic uint64_t *pend; /* Returns to another thread's span not posted yet: */
+  uint64_t pend_bits;     /* bits of one word, posted when a return needs
+                             another word or the slow path runs. */
   uint32_t tick;
   bool live;
 } thread;
@@ -479,9 +482,19 @@ static void drain(nalloc_heap *heap, thread *t, unsigned c, unsigned keep) {
   }
 }
 
+/* Post the returns the thread has gathered for one word of another's span. */
+static void publish(thread *t) {
+  if (t->pend != NULL) {
+    atomic_fetch_or_explicit(t->pend, t->pend_bits, memory_order_release);
+    t->pend = NULL;
+    t->pend_bits = 0;
+  }
+}
+
 /* Return the thread's recycled slots, kept run and empty spans; on exit,
  * abandon the rest for another thread of the heap to adopt. */
 static void flush(nalloc_heap *heap, thread *t, bool exiting) {
+  publish(t);
   if (t->spare) {
     release(heap, t->spare);
     t->spare = NULL;
@@ -646,6 +659,7 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
   if ((size_t)stride_of(c) * 128 > heap->size) {
     return large(heap, t, stride_of(c), 1, false);
   }
+  publish(t);
   ++t->tick;
   if (heap->orphans != NULL) {
     adopt(heap, t);
@@ -687,7 +701,9 @@ static inline __attribute__((always_inline)) void *alloc(nalloc_heap *heap,
 }
 
 /* A free by a thread that does not own the span: post it to the span, or, for
- * a large run, keep it for the next request of its size or give it back. */
+ * a large run, keep it for the next request of its size or give it back. A
+ * thread with a record gathers consecutive returns to one word of bits and
+ * posts them with one atomic OR. */
 static __attribute__((noinline)) void post(nalloc_heap *heap, thread *t,
                                            span *s, void *p) {
   if (s->cls == LARGE) {
@@ -699,14 +715,19 @@ static __attribute__((noinline)) void post(nalloc_heap *heap, thread *t,
     return;
   }
   size_t slot = slot_of(heap, s, p);
-  if (s->stride >= BIG) {
-    atomic_fetch_or_explicit(&s->returned, UINT64_C(1) << slot,
-                             memory_order_release);
+  _Atomic uint64_t *word =
+      s->stride >= BIG ? &s->returned
+                       : &heap->ret[(size_t)(s - heap->desc) * 64 + slot / 64];
+  uint64_t bit = UINT64_C(1) << (slot % 64);
+  if (t == NULL || !t->live) {
+    atomic_fetch_or_explicit(word, bit, memory_order_release);
     return;
   }
-  atomic_fetch_or_explicit(
-      &heap->ret[(size_t)(s - heap->desc) * 64 + slot / 64],
-      UINT64_C(1) << (slot % 64), memory_order_release);
+  if (word != t->pend) {
+    publish(t);
+    t->pend = word;
+  }
+  t->pend_bits |= bit;
 }
 
 /* t is the caller's record in the heap, or NULL if it has none. The address
