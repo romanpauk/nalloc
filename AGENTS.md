@@ -46,10 +46,11 @@ without a stated reason.
 - Layout moves cycles more than most edits. `-falign-functions=64` is on for that
   reason; do not compare across builds that differ in flags or LTO.
 - Instrumented builds (sanitize, tsan) are correctness checks only.
-- Keep raw experiment output and probes in `measurements/`, which is git-ignored:
-  never commit it. Put the numbers that matter in your summary, including what
-  did not work and why, and in `DESIGN.md` only if they support a current design
-  choice.
+- Keep raw experiment output and probes in `measurements/`, and reports in
+  `build/reports/` (`benchmarks/run.py`), both git-ignored: never commit
+  benchmark numbers, in results or in the docs. Put the numbers that matter in
+  your summary, including what did not work and why; `DESIGN.md` states a choice
+  and what dropping it costs in words.
 
 ## Invariants worth knowing before editing
 
@@ -77,8 +78,9 @@ threads, spans or retention. Tests use only the public API in `src/heap.h`; add 
 case in `tests/heap.cc` for every behavior change and every bug fixed. Format with
 the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
 
-- Update `DESIGN.md` when structure, limits or measured claims change; keep it
-  short and true. Do not leave a claim in the docs that you did not measure.
+- Update `DESIGN.md` when structure, limits or the reasons for a choice change;
+  keep it short and true. Do not leave a claim in the docs that you did not
+  measure.
 - Documentation (README, DESIGN, guides, comments) describes the code as it is now.
   Never record history: no "replaced", "formerly", "earlier version", "went from
   X to Y", no comparison with removed code, no changelog. State what the design

@@ -3,7 +3,7 @@
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
 above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
 is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI): 1,008 lines.
+malloc ABI).
 
 ## Structure
 
@@ -75,18 +75,17 @@ an abandoned span accumulate until it is adopted.
 
 **Large runs** are taken from the block pool. The last one
 a thread freed (up to 8 MiB) stays with the thread for the next request of its
-size, which keeps rolling large sizes at a few dozen cycles.
+size, which keeps a large size allocated and freed in turn off the pool.
 
 **Realloc.** A request that fits the slot's capacity keeps the pointer. A large run grows
 in place when the blocks after it are free, claimed in the pool like any run, so
-doubling a buffer from 1 MiB to 256 MiB copies nothing (43 ms against tcmalloc's 180,
-jemalloc's 867, mimalloc's 893 and glibc's 45 in a loop of six such doublings). Anything
-else allocates, copies the old capacity and frees.
+a buffer that keeps doubling is rarely copied. Anything else allocates, copies the
+old capacity and frees.
 
 **C++.** `operator new` and `operator delete` (scalar, array and sized) are defined in the
-preload library and go to the same fast paths, inlined into the entries, without libstdc++'s
-wrappers, which cost about 30 instructions and a call per new/delete pair (a `list`
-rolling over 1,024 elements takes 4.1 ns per element with them replaced, 5.3 ns without). A `new` that fails runs libstdc++'s own
+preload library and go to the same fast paths, inlined into the entries, without
+libstdc++'s wrappers, which add a call and their own checks to every pair. A `new`
+that fails runs libstdc++'s own
 operator, which calls the new handler and throws. Aligned and nothrow forms stay in
 libstdc++ and reach `malloc` and `free`.
 
@@ -105,8 +104,8 @@ empties in one exchange. Each block records when it was freed. A block stays res
 after that, so a burst of frees followed by allocation does not fault it back in;
 the first free after the delay (checked at most every 25 ms) gives every block
 older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
-the pages go, and a block reused later faults them in again (about 1.1 µs per 4 KiB
-page here, against 0.1 µs when resident). There is no timer and no
+the pages go, and a block reused later faults them in again, a page at a time. There
+is no timer and no
 background thread: an idle process keeps what it holds until its next free.
 `nalloc_heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
 already older than it, so `nalloc_heap_retain(0)` gives everything back at once.
@@ -138,100 +137,45 @@ and the run each of them kept for reuse. Only the process heap has a handler.
   last given back or created; a run freed within the delay is written again, where
   giving its pages back would fault them in again if the program uses them.
 - A large run costs four atomic read-modify-writes through the pool (claim, hint,
-  give, and the search hint again), where a lock cost two: batches of 64 runs of
-  1 MB and 4 MB take 97 and 169 cycles per pair.
+  give, and the search hint again), where a lock would cost two.
 - The requested size is not recorded, so a growing `realloc` copies the whole capacity
-  of the old slot. With four classes per power of two that is up to 25% more than the
-  request; eight per power of two cut a 2,177 to 4,355 byte resize by 9% and a 65,537
-  to 131,075 byte one by 10%, but raised resident memory at eight threads in the
-  pressure probe by half (7.5 against 5.0), because each thread's spans are shared by
-  twice as many classes.
+  of the old slot, up to 25% more than the request. Eight classes per power of two
+  would copy less but raise resident memory with many threads, because each thread
+  would hold partly used spans in twice as many classes.
 - A remote free of a small object costs a 32-bit division, and a small span that
   receives remote frees touches 512 bytes of `ret` words.
 
-## Measurements
+## Measuring
 
-Cycles and instructions come from `perf stat` on pinned, interleaved runs, best of
-three; wall-clock timings on the development host drift by up to 2x between
-minutes, so libraries are compared only within one interleaved session. Cycles per
-allocate/free pair (batch of 64 / rolling over 256 live objects):
-
-| size | nalloc | jemalloc | tcmalloc | mimalloc |
-| ---: | ---: | ---: | ---: | ---: |
-| 16 | 16.6 / 16.3 | 18.1 / 18.7 | 29.3 / 25.3 | 22.0 / 25.9 |
-| 2,048 | 17.2 / 16.7 | 20.2 / 22.8 | 35.0 / 27.2 | 40.4 / 65.4 |
-| 8,192 | 20.8 / 17.5 | 95.1 / 38.5 | 46.4 / 29.4 | 89.5 / 57.1 |
-| 65,537 | 21.4 / 17.6 | 336 / 205 | 85 / 71 | 424 / 577 |
-| 1,000,000 | 97 / 28 | 1,067 / 822 | 261 / 233 | 545 / 720 |
-| 4,000,000 | 169 / 21 | 1,317 / 824 | 257 / 258 | 861 / 1,299 |
-
-- The public driver (`benchmarks/malloc.cc`, 22 configurations): fastest of the four
-  in 17. It trails the best of the others in `rolling/16` (3.7 against 3.4 ns),
-  `resize/17` and `resize/2177` (9.2 against 6.9 ns; 40 against 36),
-  `touched/65537/threads:1` (by 4%) and `resize/65537` (by 9%).
-- Resident memory: right after freeing 90% of 1.2 GB, 1,195 MB (tcmalloc 1,193,
-  jemalloc 861, mimalloc 1,400), since freed blocks stay for the delay; 64 runs of
-  8 MiB touched, 62 freed, then 300 ms later one more free: 33 MB above the start
-  (jemalloc 16, tcmalloc 512, mimalloc 554). The 125 MB probe 131 MB (jemalloc
-  132); 100 threads using ten classes each, 70 KiB per thread (jemalloc 188,
-  tcmalloc 29, mimalloc 720).
-- A working set that shrinks: 128 runs of 8 MiB touched and freed, then 8 of them
-  allocated, touched and freed every millisecond. RSS above the start falls from
-  1,025 MB to 65 MB by 120 ms and the loop takes 2 faults; jemalloc holds 0 MB and
-  takes 262,273 faults, because it gives back the runs it is about to reuse.
-- Allocation pressure (`experiments/pressure.c`: 20 million allocations of 16 B to
-  16 MiB, a live set rising from 32 MB to 512 MB and falling back, random lifetimes,
-  one free in twenty crossing threads; every page touched). Wall time and mean
-  resident/live ratio, nalloc against tcmalloc and mimalloc: one thread 2.0 s, 2.2
-  (2.5 s, 2.9; 2.6 s, 3.0); four threads 1.1 s, 4.6 (1.8 s, 5.0; 1.3 s, 6.1); eight
-  threads 0.8 s, 5.3 (1.8 s, 6.3; 1.0 s, 6.8); sixteen threads 0.7 s, 6.7 (mimalloc
-  1.0 s, 8.8). CPU time at sixteen threads is 11 s (mimalloc 14 s). After everything
-  is freed and 300 ms have passed, one more free brings RSS to a few MB (one thread)
-  or 200 MB (four); tcmalloc and mimalloc keep 840 to 1,270 MB.
-- `calloc` of 64 MiB with one byte then written: 0 MB resident (jemalloc 0,
-  tcmalloc 64, mimalloc 66), where zeroing it would touch all 64.
-- Standard containers (`benchmarks/containers.cc`, ns per element, one thread unless
-  noted), nalloc against jemalloc, tcmalloc, mimalloc and glibc: `list` filled and
-  drained (131,072 elements) 5.9 (14.4; 10.7; 6.8; 18.4), `unordered_set` 31.2 (40.4;
-  36.1; 30.8; 54.2), `set` 163 (172; 169; 163; 197), `unordered_map` of strings 44
-  (57; 60; 41; 125), `list` rolling 4.1 (6.7; 5.7; 3.8; 6.7). It leads jemalloc,
-  tcmalloc and glibc in all but memory-bound `set` cases and is level with or up to
-  15% behind mimalloc.
-- Four threads on the mixed-size rolling case: 92 ns per pair (jemalloc 107,
-  mimalloc 193, tcmalloc 350).
+`benchmarks/run.py` compares nalloc with other allocators and writes a report
+under `build/reports/`; [the benchmark guide](benchmarks/README.md) describes the
+cases and the method. Results are not kept in the repository: they depend on the
+host, and this one drifts by up to 2x between minutes, so only runs of one session
+compare. Instrumented builds are correctness checks, never performance evidence.
 
 Choices that carry measured weight, each with what dropping it costs:
 
-- **Recycled slots per thread and class.** Without them, rolling from 512 B up is
-  three to four times slower, because frees scatter over spans while allocation
-  draws from one.
+- **Recycled slots per thread and class.** Without them, rolling over objects of
+  512 B and up is several times slower, because frees scatter over spans while
+  allocation draws from one.
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
-  batches of 64 cost 10 to 25 cycles more per operation, from the pointer chase into
-  cold memory.
+  allocation chase pointers into cold memory.
 - **Giving back by age, not at every free, and after 100 ms, not 10.** Giving back
-  at every free takes 229,379 faults against 2 in the shrinking-set probe. With a
-  delay of 10 ms, the pressure probe on one thread takes 11.6 million faults and
-  16 s of wall time against 0.4 million and 2.2 s at 100 ms, for a resident/live
-  ratio of 1.6 against 2.2: blocks that random churn leaves free for more than
-  10 ms are given back and then reused.
-- **A lock-free block pool.** 1.6% of the pressure probe's allocations are large
-  runs and each takes the pool twice. A futex-based mutex put about 100,000 threads
-  to sleep with four threads (2.0 s); a spin lock fixed that (1.1 s) but burned
-  33 s of CPU at sixteen threads (2.2 s); claiming blocks with compare-and-swap
-  takes 0.7 s and 10 s of CPU at sixteen threads.
-- **The kept large run.** Without it, rolling 1 MB costs about 640 cycles per pair
-  instead of 40.
+  at every free faults in again the memory a shrinking working set is about to
+  reuse. A delay of 10 ms gives back blocks that random churn leaves free for a
+  moment and then reuses, which multiplies faults and time for a lower
+  resident/live ratio.
+- **A lock-free block pool.** A mutex puts threads to sleep when several take large
+  runs, and a spin lock burns their CPU instead.
+- **The kept large run.** Without it, each large allocation and free goes through
+  the pool.
 - **Returned-slot bits for small spans.** Returning remote frees on an atomic list
   through the freed objects makes the owner's collection read memory another core
-  wrote, and makes a 176-byte hand-off 7% slower.
-- **`-falign-functions=64`.** Code position alone moves 16-byte rolling by up to 9
-  cycles per pair with identical instructions; do not compare builds that differ in
-  flags.
+  wrote, and slows hand-offs between threads.
+- **`-falign-functions=64`.** Code position alone moves the fast paths by several
+  cycles with identical instructions; do not compare builds that differ in flags.
 - **A 32-bit division for slot numbers.** A shift and a multiplication by the odd
-  factor's inverse costs 5 to 7 more instructions per operation in batches.
-
-Instrumented builds are correctness checks, never performance evidence. A win must
-include application-touch costs and comparable retention settings.
+  factor's inverse takes more instructions per operation.
 
 ## Prior art and novelty boundary
 
@@ -243,6 +187,6 @@ explicitly treats huge-page packing and release as allocator policy.
 
 Those ingredients are established. The claim here is narrower: one reservation
 with arithmetic routing, per-thread recycled slots over spans with a free-bit word
-for big strides, and a lock-free block pool, are enough to match them on the measured
-workloads with a small fraction of the code. Do not advertise it as a new
+for big strides, and a lock-free block pool, are enough to compete with them on
+the workloads in `benchmarks/` with a small fraction of the code. Do not advertise it as a new
 algorithm or as faster than those allocators outside those workloads.
