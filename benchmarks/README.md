@@ -4,8 +4,9 @@
 calls the standard allocation functions directly: the allocator under test is
 chosen by `LD_PRELOAD`, and every allocator runs the identical executable. Before
 any case runs, it checks which library provides malloc, free, calloc and realloc,
-and, with `ALLOCATOR_EXPECT_LIBRARY`, that it is that library. `run.py` runs it
-and `pressure_probe` under several allocators and writes a report.
+and, with `ALLOCATOR_EXPECT_LIBRARY`, that it is that library. `run.py` runs it,
+`pressure_probe` and a few real programs under several allocators and writes a
+report.
 
 ```sh
 cmake --preset benchmark
@@ -154,6 +155,25 @@ LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
 Read CPU time (system time is page faults) against the resident/live ratio: an
 allocator that returns memory quickly lowers the ratio and pays in faults, and one
 that never returns it does the opposite.
+
+## Programs
+
+`run.py` also runs real programs under each allocator, by `LD_PRELOAD` like the
+cases, their output discarded (skipped with `--filter`): clang++ and g++
+compiling `programs/compile.cc` (standard headers, containers, regex and variant
+instantiated over several types) with `-O2`; Python running
+`programs/objects.py` (dicts, lists and strings built and dropped, a JSON round
+trip, sorting), once with Python's own small-object allocator and once with
+`PYTHONMALLOC=malloc`, so that every object goes through the allocator under
+test; and gawk and perl counting the words of a generated text of 2.4 million
+words drawn from 200,000 distinct ones. They run one at a time, alone on the
+machine: side by side, a program bound by memory slows down with whatever else
+runs. Each runs under `/usr/bin/time` and, when there is one, `perf stat`; the
+report gives wall time of the best repetition and, for that run, user and system
+time, cycles, instructions and their ratio, L2, dTLB and branch misses and DRAM
+demand fills (user mode), minor and major faults, context switches and peak
+resident memory. Six hardware events fit the core's counters, so none are
+shared; where perf does not know the DRAM event, L1d misses take its place.
 
 ## Footprint probe
 

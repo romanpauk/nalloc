@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""nalloc bench: run nalloc_bench and pressure_probe under several allocators
-and write a report.
+"""nalloc bench: run nalloc_bench, pressure_probe and a few real programs
+under several allocators and write a report.
 
 Every case runs in a fresh process for every allocator, selected by LD_PRELOAD
 and checked by the benchmark itself, with address space randomization off.
@@ -66,6 +66,31 @@ QUICK = [
     "fill_and_drain<set_t>/1024", "rolling<unordered_t>/1024",
     "map_of_strings/1024", "latency",
 ]
+# Real programs, as shell commands; {programs} is benchmarks/programs and
+# {text} a generated text of many distinct words.
+PROGRAMS = [
+    ("clang++ -O2", "clang++ -std=c++20 -O2 -c {programs}/compile.cc "
+                    "-o /dev/null"),
+    ("g++ -O2", "g++ -std=c++20 -O2 -c {programs}/compile.cc -o /dev/null"),
+    ("python", "python3 {programs}/objects.py"),
+    ("python, PYTHONMALLOC=malloc",
+     "PYTHONMALLOC=malloc python3 {programs}/objects.py"),
+    ("gawk word count",
+     "gawk '{for (i = 1; i <= NF; i++) c[$i]++} END {print length(c)}' {text}"),
+    ("perl word count",
+     "perl -ne 'for (split) {$c{$_}++} END {print scalar keys %c}' {text}"),
+]
+# perf events for the programs, by report key, in order of preference: the
+# first six the host's perf knows, so that they fit the core's counters and
+# are counted without sharing them.
+PROGRAM_EVENTS = {"instructions": "instructions:u", "cycles": "cycles:u",
+                  "l2_misses": "cache-misses:u",
+                  "dtlb_misses": "dTLB-load-misses:u",
+                  "dram_fills": "ls_dmnd_fills_from_sys.dram_io_all:u",
+                  "branch_misses": "branch-misses:u",
+                  "l1d_misses": "L1-dcache-load-misses:u"}
+TIME_LINE = re.compile(r"^TIME ([\d.]+) ([\d.]+) ([\d.]+) (\d+) (\d+) (\d+) "
+                       r"(\d+) (\d+)$", re.M)
 # Pressure in a quick run, once rather than every repetition.
 PRESSURE_QUICK = [(4, "4 1000000 128 16 2")]
 # Cases that need longer than --min-time, by pattern, in full and quick runs:
@@ -304,12 +329,64 @@ def parse_pressure(stdout, stderr, returncode):
     return metrics
 
 
+def write_text(path):
+    """Two hundred thousand lines of twelve words drawn from 200,000 distinct
+    ones, the same every run."""
+    import random
+    import string
+    rng = random.Random(1)
+    vocabulary = ["".join(rng.choices(string.ascii_lowercase,
+                                      k=rng.randint(3, 10)))
+                  for _ in range(200_000)]
+    with open(path, "w") as file:
+        for _ in range(200_000):
+            file.write(" ".join(rng.choices(vocabulary, k=12)) + "\n")
+
+
+def perf_options():
+    """perf stat with the first six PROGRAM_EVENTS this host's perf accepts, or
+    nothing without perf."""
+    if not shutil.which("perf"):
+        return []
+    events = [e for e in PROGRAM_EVENTS.values()
+              if run(["perf", "stat", "-x,", "-e", e, "--", "true"]).returncode == 0]
+    return ["perf", "stat", "-x,", "-e", ",".join(events[:6]), "--"]
+
+
+def program_command(template, work, perf):
+    """The program under /usr/bin/time and perf stat, its output discarded."""
+    command = template.replace("{programs}", str(ROOT / "benchmarks/programs"))
+    command = command.replace("{text}", str(work / "text.txt")) + " > /dev/null"
+    return (["/usr/bin/time", "-f", "TIME %e %U %S %M %R %F %w %c"] + perf +
+            ["sh", "-c", command])
+
+
+def parse_program(stdout, stderr, returncode):
+    found = TIME_LINE.search(stderr)
+    if returncode != 0 or not found:
+        return {"error": (stderr.strip().splitlines() or ["failed"])[-1][:60]}
+    wall, user, system, rss, faults, major, waits, preempted = found.groups()
+    metrics = {"wall_s": float(wall), "user_s": float(user),
+               "sys_s": float(system), "peak_mb": int(rss) / 1024,
+               "faults": int(faults), "major_faults": int(major),
+               "switches": int(waits) + int(preempted)}
+    for key, event in PROGRAM_EVENTS.items():
+        counted = re.search(rf"^(\d+),[^,]*,{re.escape(event)}", stderr, re.M)
+        if counted:
+            metrics[key] = int(counted.group(1))
+    if metrics.get("cycles"):
+        metrics["ipc"] = metrics.get("instructions", 0) / metrics["cycles"]
+    return metrics
+
+
 class Job:
     """One run: a command under one allocator, pinned when it starts."""
 
-    def __init__(self, key, name, path, threads, command, parse, raw):
+    def __init__(self, key, name, path, threads, command, parse, raw,
+                 alone=False):
         self.key, self.name, self.path, self.threads = key, name, path, threads
         self.command, self.parse, self.raw = command, parse, raw
+        self.alone = alone
 
 
 def schedule(phases, cores, serial, progress):
@@ -319,8 +396,8 @@ def schedule(phases, cores, serial, progress):
     and memory bandwidth. Jobs start in the order given. A job with
     more threads takes a whole cache group, cores that share a last-level
     cache, so its threads share that cache and no other job runs there; one
-    with more threads than a group gets the machine. Serial runs one job at a
-    time, pinned to the first cores."""
+    with more threads than a group gets the machine, and so does a job marked
+    alone. Serial runs one job at a time, pinned to the first cores."""
     order, groups = cpu_order(cores), cache_groups(cores)
     widest = max(map(len, groups))
     for jobs in phases:
@@ -329,7 +406,7 @@ def schedule(phases, cores, serial, progress):
         while pending or running:
             while pending:
                 job = pending[0]
-                whole = serial or job.threads > widest
+                whole = serial or job.alone or job.threads > widest
                 if whole:
                     if running:
                         break
@@ -462,7 +539,12 @@ def gaps(cases, names, results, threshold):
     return sorted(found, reverse=True)
 
 
-def report(out, meta, names, cases, results, pressure, threshold):
+def programs_by(programs, names):
+    """Every allocator's result of every program."""
+    return [by_name.get(n, {}) for by_name in programs.values() for n in names]
+
+
+def report(out, meta, names, cases, results, pressure, programs, threshold):
     lines = [f"# nalloc bench — {meta['date']}\n",
              f"nalloc commit `{meta['commit']}`{' (dirty)' if meta['dirty'] else ''}"
              f", {meta['cpu']}, kernel {meta['kernel']}, CPUs {meta['cpus']}. "
@@ -598,6 +680,48 @@ def report(out, meta, names, cases, results, pressure, threshold):
                             "resident/live", "peak MB", "freed MB", "later MB",
                             "spread"], rows))
 
+    if programs:
+        lines.append("## Programs\n")
+        lines.append("Real programs under each allocator by LD_PRELOAD, their "
+                     "output discarded: wall seconds of the best repetition, "
+                     "then that run's times, user-mode counters, faults and "
+                     "peak resident memory.\n")
+        walls = []
+        for title, by_name in programs.items():
+            times = {n: by_name.get(n, {}).get("wall_s") for n in names}
+            best = min((t for t in times.values() if t), default=None)
+            walls.append([title] + [
+                ("**" + fmt(t) + "**" if t == best else fmt(t)) if t else
+                by_name.get(n, {}).get("error", "–") for n, t in times.items()])
+        lines.append("Wall seconds:\n")
+        lines.append(table(["program"] + names, walls))
+        for title, columns in (
+                ("seconds", [("user", "user_s", 1), ("system", "sys_s", 1)]),
+                ("billions", [("cycles", "cycles", 1e9),
+                              ("instructions", "instructions", 1e9)]),
+                ("", [("instructions per cycle", "ipc", 1)]),
+                ("millions", [("branch misses", "branch_misses", 1e6),
+                              ("L1d misses", "l1d_misses", 1e6),
+                              ("L2 misses", "l2_misses", 1e6),
+                              ("dTLB misses", "dtlb_misses", 1e6),
+                              ("DRAM fills", "dram_fills", 1e6)]),
+                ("", [("minor faults (thousands)", "faults", 1e3),
+                      ("major faults", "major_faults", 1),
+                      ("context switches", "switches", 1),
+                      ("peak resident MB", "peak_mb", 1)])):
+            columns = [c for c in columns if any(
+                c[1] in r for r in programs_by(programs, names))]
+            if not columns:
+                continue
+            rows = [[t] + [" / ".join(
+                fmt(v / f) if (v := by_name.get(n, {}).get(k)) is not None
+                else "–" for _, k, f in columns) for n in names]
+                for t, by_name in programs.items()]
+            label = " / ".join(c[0] for c in columns)
+            lines.append(f"{label[0].upper() + label[1:]}"
+                         f"{f' ({title})' if title else ''}:\n")
+            lines.append(table(["program"] + names, rows))
+
     noisy = [(results[c][n]["ns_per_op_spread"], c, n) for c in cases
              for n in names if results[c].get(n, {}).get("ns_per_op_spread", 0) > 0.1]
     if noisy:
@@ -662,8 +786,25 @@ def main():
             heavy.append(Job(("pressure", (threads, arguments), 0), name, path,
                              threads, [str(args.build / "pressure_probe"),
                                        *arguments.split()], parse_pressure, raw))
-    total = len(fits) + len(alone) + len(heavy)
-    print(f"{len(cases)} cases and {len(pressure_runs)} pressure runs, "
+    program_runs = [] if args.filter else PROGRAMS
+    work = out / "programs"
+    if program_runs:
+        work.mkdir(exist_ok=True)
+        write_text(work / "text.txt")
+    program_raw = {t: {n: [] for n in names} for t, _ in program_runs}
+    perf = perf_options() if program_runs else []
+    programs_jobs = []
+    for repetition in range(args.repetitions):
+        for title, template in program_runs:
+            for name, path in chosen:
+                raw = out / "raw" / f"{name}-{re.sub(r'[^\w.-]', '_', title)}-{repetition}.txt"
+                programs_jobs.append(Job(("program", title, repetition), name,
+                                         path, 1,
+                                         program_command(template, work, perf),
+                                         parse_program, raw, alone=True))
+    total = len(fits) + len(alone) + len(heavy) + len(programs_jobs)
+    print(f"{len(cases)} cases, {len(pressure_runs)} pressure runs and "
+          f"{len(program_runs)} programs, "
           f"{len(chosen)} allocators, {args.repetitions} repetitions: "
           f"{total} runs {'one at a time' if args.serial else 'side by side'} "
           f"-> {out}", file=sys.stderr)
@@ -676,6 +817,9 @@ def main():
                     Path(metrics["provider"]).resolve() != Path(job.path).resolve():
                 metrics = {"error": f"served by {metrics['provider']}"}
             runs[key][job.name].append(metrics)
+        elif kind == "program":
+            program_raw[key][job.name].append(metrics)
+            key = f"program/{key}"
         else:
             pressure_raw[key][job.name].append(metrics)
             key = f"pressure/{key[0]}"
@@ -685,12 +829,14 @@ def main():
         print(f"\r{done[0]}/{total} {time.monotonic() - start:5.0f}s "
               f"{key[:56]:<56}", end="", file=sys.stderr, flush=True)
 
-    schedule([fits, alone, heavy], cores, args.serial, progress)
+    schedule([fits, alone, heavy, programs_jobs], cores, args.serial, progress)
     print(file=sys.stderr)
 
     results = {c: {n: aggregate(runs[c][n]) for n in names} for c in cases}
     pressure = {p: {n: aggregate(pressure_raw[p][n]) for n in names}
                 for p in pressure_runs}
+    programs = {t: {n: aggregate(program_raw[t][n]) for n in names}
+                for t, _ in program_runs}
     keys = sorted({k for r in rows for k in r} - {"case", "allocator", "repetition"})
     with open(out / "results.csv", "w", newline="") as file:
         writer = csv.DictWriter(file, ["case", "allocator", "repetition"] + keys)
@@ -698,9 +844,11 @@ def main():
         writer.writerows(rows)
     (out / "results.json").write_text(json.dumps(
         {"meta": meta, "cases": results,
-         "pressure": {f"{t}: {a}": v for (t, a), v in pressure.items()}},
+         "pressure": {f"{t}: {a}": v for (t, a), v in pressure.items()},
+         "programs": programs},
         indent=1))
-    report(out, meta, names, cases, results, pressure, args.threshold)
+    report(out, meta, names, cases, results, pressure, programs,
+           args.threshold)
     print(out / "report.md")
 
 
