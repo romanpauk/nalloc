@@ -68,7 +68,8 @@ allocator and writes a report; see the [benchmark guide](benchmarks/README.md).
 
 ## Layout
 
-- `src/heap.c`, `heap.h`: the allocator and its API; `src/preload.c`: the malloc
+- `src/heap.h`: the API; `src/heap.c`, `pool.c`, `region.c`, `stack.c`,
+  `class.h`, `internal.h`: the allocator; `src/preload.c`: the malloc
   ABI (`libnalloc.so`, exported through `src/preload.map`).
 - `tests/`: GoogleTest cases for the API and for the preload library.
 - `benchmarks/`, `experiments/`: the public allocator benchmark driver and the

@@ -10,23 +10,21 @@
 
 /* Inline the process heap's fast paths into their ABI entries. */
 __attribute__((flatten)) void *malloc(size_t size) {
-  return nalloc_heap_alloc(NULL, size);
+  return heap_alloc(NULL, size);
 }
 
-__attribute__((flatten)) void free(void *pointer) {
-  nalloc_heap_free(NULL, pointer);
-}
+__attribute__((flatten)) void free(void *pointer) { heap_free(NULL, pointer); }
 
 void *calloc(size_t count, size_t size) {
-  return nalloc_heap_calloc(NULL, count, size);
+  return heap_calloc(NULL, count, size);
 }
 
 void *realloc(void *pointer, size_t size) {
-  return nalloc_heap_realloc(NULL, pointer, size);
+  return heap_realloc(NULL, pointer, size);
 }
 
 void *aligned_alloc(size_t alignment, size_t size) {
-  return nalloc_heap_aligned_alloc(NULL, alignment, size);
+  return heap_aligned_alloc(NULL, alignment, size);
 }
 
 void *memalign(size_t alignment, size_t size)
@@ -48,7 +46,7 @@ int posix_memalign(void **result, size_t alignment, size_t size) {
 }
 
 size_t malloc_usable_size(void *pointer) {
-  return nalloc_heap_usable_size(NULL, pointer);
+  return heap_usable_size(NULL, pointer);
 }
 
 void *valloc(size_t size) {
@@ -81,7 +79,7 @@ static __attribute__((noinline, cold)) void *new_failed(size_t size) {
 
 void *new_scalar(size_t size) __asm__("_Znwm");
 __attribute__((flatten)) void *new_scalar(size_t size) {
-  void *pointer = nalloc_heap_alloc(NULL, size);
+  void *pointer = heap_alloc(NULL, size);
   return pointer != NULL ? pointer : new_failed(size);
 }
 

@@ -1,9 +1,12 @@
 # Design
 
 nalloc is a small C17 allocator for Linux. The aims, in order: minimal code, speed
-above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source
-is `src/heap.c` (the allocator), `src/heap.h` (its API) and `src/preload.c` (the
-malloc ABI).
+above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The source,
+in `src/`, is one file per part, each function named after its file: `heap.c`
+(spans, threads and the allocation paths), `pool.c` (a heap's blocks, taken,
+given back and purged), `region.c` (a heap's reservation), `stack.c` (the
+threads' recycled slots), `class.h` (size classes), `internal.h` (the types
+shared by them), `heap.h` (the API) and `preload.c` (the malloc ABI).
 
 ## Structure
 
@@ -21,7 +24,7 @@ page would be much of its memory. Either part lends to the
 other when full. From the huge part, free blocks go back only as whole huge pages
 (32 blocks all free for the delay), so the collector has nothing to refill; the
 free blocks of a partly used one stay resident for reuse. A
-heap given a size (`nalloc_heap_create(size)`, or `NALLOC_HEAP_SIZE` for the process
+heap given a size (`heap_create(size)`, or `NALLOC_HEAP_SIZE` for the process
 heap) reserves exactly that, from 1 MiB to 128 TiB rounded up to a block, and never
 hands out more: a hard memory budget. Without one it reserves 256 GiB (process
 heap) or 16 GiB, halving down to 1 GiB if the map fails. The base is aligned to
@@ -137,7 +140,7 @@ costs one atomic per word, not per object; until then the slots stay in use. The
 owner collects on its next visit, moves the returned bits into its free bits and
 counts them. A remote free never writes into the freed object, so the owner's
 collection does not read memory another core has written. At exit or
-`nalloc_heap_detach` a thread returns its recycled slots, releases empty spans and
+`heap_detach` a thread returns its recycled slots, releases empty spans and
 abandons the rest on the heap's list; any thread's slow path adopts one. Returns to
 an abandoned span accumulate until it is adopted.
 
@@ -181,8 +184,8 @@ older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
 the pages go, and a block reused later faults them in again, a page at a time. There
 is no timer and no
 background thread: an idle process keeps what it holds until its next free.
-`nalloc_heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
-already older than it, so `nalloc_heap_retain(0)` gives everything back at once.
+`heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
+already older than it, so `heap_retain(0)` gives everything back at once.
 
 **Fork.** Only the calling thread exists in the child, so nothing is in flight there
 and a handler reclaims what the others held: it rebuilds the block bitmap from the
@@ -203,7 +206,7 @@ them kept for reuse. Only the process heap has a handler.
   a small heap, a class whose span would take more than an eighth of it takes
   whole-block runs instead (in a 1 MiB heap, strides above 8 KiB).
 - A large run is at most 2^24 blocks (1 TiB), which matters only in larger heaps.
-- `nalloc_heap_destroy` refuses while threads are registered but does not count live
+- `heap_destroy` refuses while threads are registered but does not count live
   allocations; destroying a heap invalidates them.
 - Spans are at least 64 KiB of address space, so a process with many threads and
   classes reserves more address space than it touches.

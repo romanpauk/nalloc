@@ -1,9 +1,10 @@
 # nalloc
 
-A small C17 allocator for Linux (`src/heap.c`, `heap.h`, `preload.c`). Goals, in
-order: minimal code, speed above jemalloc/tcmalloc/mimalloc, comparable RSS.
+A small C17 allocator for Linux (`src/`, `heap.h` its API, `preload.c` the malloc
+ABI). Goals, in order: minimal code, speed above jemalloc/tcmalloc/mimalloc,
+comparable RSS.
 [DESIGN.md](DESIGN.md) is the structure and its limits; read it before changing
-`heap.c`.
+the allocator.
 
 ## Code size is a budget
 
