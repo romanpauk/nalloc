@@ -157,6 +157,19 @@ Read CPU time (system time is page faults) against the resident/live ratio: an
 allocator that returns memory quickly lowers the ratio and pays in faults, and one
 that never returns it does the opposite.
 
+## Thread memory
+
+`thread_probe threads batch` starts the threads at once; each allocates and
+frees batches of `batch` objects in five small sizes (16 to 256 bytes, every
+object written), twelve rounds, waits until all have, and exits. It prints
+resident memory above the start while the threads are alive, after they exit,
+and 300 ms plus two large allocations later, and the huge pages the process holds
+then. `run.py` runs it at 64 threads with batches of 16 and at 128 threads with
+batches of 4096, or only the second with `--quick`, alone on the machine and
+skipped with `--no-pressure`. It shows an allocator whose memory grows past what
+many threads with little data use, or outlives them: huge pages over memory
+given back in small pieces, deep per-thread caches kept after the threads exit.
+
 ## Programs
 
 `run.py` also runs real programs under each allocator, by `LD_PRELOAD` like the

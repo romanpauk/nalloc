@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""nalloc bench: run nalloc_bench, pressure_probe and a few real programs
-under several allocators and write a report.
+"""nalloc bench: run nalloc_bench, pressure_probe, thread_probe and a few real
+programs under several allocators and write a report.
 
 Every case runs in a fresh process for every allocator, selected by LD_PRELOAD
 and checked by the benchmark itself, with address space randomization off.
@@ -94,6 +94,9 @@ TIME_LINE = re.compile(r"^TIME ([\d.]+) ([\d.]+) ([\d.]+) (\d+) (\d+) (\d+) "
 # Single-thread cases bound by memory, run alone: side by side, they slow down
 # with whatever runs next to them.
 SOLO = r"^(fill_and_drain|rolling|map_of_strings)\b.*/(65536|131072)$"
+# thread_probe: threads and objects per batch, few and many.
+THREAD_RUNS = [(64, 16), (128, 4096)]
+THREAD_RUNS_QUICK = [(128, 4096)]
 # Pressure in a quick run, once rather than every repetition.
 PRESSURE_QUICK = [(4, "4 1000000 128 16 2")]
 # Cases that need longer than --min-time, by pattern, in full and quick runs:
@@ -126,7 +129,7 @@ def parse_args():
                    help="a minute and a half: one case of each kind, three "
                         "repetitions of 0.1 s, one short pressure run")
     p.add_argument("--no-pressure", action="store_true",
-                   help="skip the pressure_probe runs")
+                   help="skip the pressure_probe and thread_probe runs")
     p.add_argument("--cpus", help="CPUs to use, as for taskset (default: all "
                                   "this process may use)")
     p.add_argument("--threshold", type=float, default=0.03,
@@ -330,6 +333,18 @@ def parse_pressure(stdout, stderr, returncode):
     metrics["cpu_s"] = metrics["user_s"] + metrics["sys_s"]
     metrics["resident_per_live"] = float(ratio.group(1)) if ratio else None
     return metrics
+
+
+THREAD_LINE = re.compile(r"alive (-?[\d.]+), after exit (-?[\d.]+), 300 ms later "
+                         r"(-?[\d.]+), huge pages (-?[\d.]+)")
+
+
+def parse_threads(stdout, stderr, returncode):
+    found = THREAD_LINE.search(stdout)
+    if returncode != 0 or not found:
+        return {"error": "failed"}
+    return dict(zip(("alive_mb", "exited_mb", "later_mb", "huge_mb"),
+                    map(float, found.groups())))
 
 
 def write_text(path):
@@ -547,7 +562,8 @@ def programs_by(programs, names):
     return [by_name.get(n, {}) for by_name in programs.values() for n in names]
 
 
-def report(out, meta, names, cases, results, pressure, programs, threshold):
+def report(out, meta, names, cases, results, pressure, thread_memory,
+           programs, threshold):
     lines = [f"# nalloc bench — {meta['date']}\n",
              f"nalloc commit `{meta['commit']}`{' (dirty)' if meta['dirty'] else ''}"
              f", {meta['cpu']}, kernel {meta['kernel']}, CPUs {meta['cpus']}. "
@@ -683,6 +699,22 @@ def report(out, meta, names, cases, results, pressure, programs, threshold):
                             "resident/live", "peak MB", "freed MB", "later MB",
                             "spread"], rows))
 
+    if thread_memory:
+        lines.append("## Thread memory\n")
+        lines.append("`thread_probe`: threads that each allocate and free "
+                     "batches of objects in five small sizes, then exit; MB "
+                     "above the start while they are alive, after they exit "
+                     "and 300 ms plus two large allocations later, and the "
+                     "huge pages held then.\n")
+        rows = [[f"{threads}", f"{batch}", n] + (
+            [r.get("error", "error")] + ["–"] * 3 if "error" in r else
+            [fmt(r.get(k)) for k in ("alive_mb", "exited_mb", "later_mb",
+                                      "huge_mb")])
+            for (threads, batch), by_name in thread_memory.items()
+            for n in names for r in [by_name.get(n, {})]]
+        lines.append(table(["threads", "batch", "allocator", "alive MB",
+                            "exited MB", "later MB", "huge pages MB"], rows))
+
     if programs:
         lines.append("## Programs\n")
         lines.append("Real programs under each allocator by LD_PRELOAD, their "
@@ -771,6 +803,9 @@ def main():
         PRESSURE_QUICK if args.quick else PRESSURE)
     runs = {c: {n: [] for n in names} for c in cases}
     pressure_raw = {p: {n: [] for n in names} for p in pressure_runs}
+    thread_runs = [] if args.no_pressure or args.filter else (
+        THREAD_RUNS_QUICK if args.quick else THREAD_RUNS)
+    thread_raw = {r: {n: [] for n in names} for r in thread_runs}
     rows, fits, alone, heavy, solo = [], [], [], [], []
     for index, case in enumerate(cases):
         for repetition in range(args.repetitions):
@@ -793,6 +828,13 @@ def main():
             heavy.append(Job(("pressure", (threads, arguments), 0), name, path,
                              threads, [str(args.build / "pressure_probe"),
                                        *arguments.split()], parse_pressure, raw))
+    for threads, batch in thread_runs:
+        for name, path in chosen:
+            raw = out / "raw" / f"{name}-threads-{threads}-{batch}.txt"
+            heavy.append(Job(("threads", (threads, batch), 0), name, path,
+                             threads, [str(args.build / "thread_probe"),
+                                       str(threads), str(batch)],
+                             parse_threads, raw, alone=True))
     program_runs = [] if args.filter else PROGRAMS
     work = out / "programs"
     if program_runs:
@@ -828,6 +870,9 @@ def main():
         elif kind == "program":
             program_raw[key][job.name].append(metrics)
             key = f"program/{key}"
+        elif kind == "threads":
+            thread_raw[key][job.name].append(metrics)
+            key = f"threads/{key[0]}/{key[1]}"
         else:
             pressure_raw[key][job.name].append(metrics)
             key = f"pressure/{key[0]}"
@@ -846,6 +891,8 @@ def main():
                 for p in pressure_runs}
     programs = {t: {n: aggregate(program_raw[t][n]) for n in names}
                 for t, _ in program_runs}
+    thread_memory = {r: {n: aggregate(thread_raw[r][n]) for n in names}
+                     for r in thread_runs}
     keys = sorted({k for r in rows for k in r} - {"case", "allocator", "repetition"})
     with open(out / "results.csv", "w", newline="") as file:
         writer = csv.DictWriter(file, ["case", "allocator", "repetition"] + keys)
@@ -854,9 +901,10 @@ def main():
     (out / "results.json").write_text(json.dumps(
         {"meta": meta, "cases": results,
          "pressure": {f"{t}: {a}": v for (t, a), v in pressure.items()},
+         "threads": {f"{t} {b}": v for (t, b), v in thread_memory.items()},
          "programs": programs},
         indent=1))
-    report(out, meta, names, cases, results, pressure, programs,
+    report(out, meta, names, cases, results, pressure, thread_memory, programs,
            args.threshold)
     print(out / "report.md")
 
