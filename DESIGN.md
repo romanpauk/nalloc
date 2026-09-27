@@ -7,14 +7,13 @@ malloc ABI).
 
 ## Structure
 
-A **heap** is one reservation of address space, `MAP_NORESERVE`. Its metadata and
-first 32 MiB use small pages; beyond that it asks for huge pages (`MADV_HUGEPAGE`,
-which a kernel set to `madvise` honours). A process whose heap grows past 32 MiB
-then takes far fewer page faults and TLB misses, where the allocators differed
-most in the benchmark report's programs; a small process keeps 4 KiB pages,
-since huge pages from the start would commit 2 MiB wherever a thread's recycled
-slots or first span land, several times the resident memory of a process with
-many threads and little data. Returning a block inside a huge page splits it. A
+A **heap** is one reservation of address space, `MAP_NORESERVE`, on small pages
+(`MADV_NOHUGEPAGE`). Huge pages would save page faults and TLB misses where a heap
+is dense, but the heap takes and returns memory in 64-KiB blocks: the first touch
+of a 2-MiB range would commit all of it, returning a block does not free the
+huge page around it, and the kernel's collector refills a sparse range into a
+huge page again. A process with many threads that each touch a few blocks would
+hold many times its live memory, and keep it after they exit. A
 heap given a size (`nalloc_heap_create(size)`, or `NALLOC_HEAP_SIZE` for the process
 heap) reserves exactly that, from 1 MiB to 128 TiB rounded up to a block, and never
 hands out more: a hard memory budget. Without one it reserves 256 GiB (process

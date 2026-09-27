@@ -826,14 +826,15 @@ static std::string page_flags(const void *address) {
   return "";
 }
 
-// Past its first 32 MiB a heap asks for huge pages; below, it keeps small ones.
-TEST(SizedHeap, AsksForHugePagesPastItsFirst32MiB) {
+// A heap refuses huge pages throughout: returning its blocks could not free
+// them, and the kernel would refill sparse ranges.
+TEST(SizedHeap, RefusesHugePages) {
   nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
   ASSERT_NE(heap, nullptr);
   auto *run = static_cast<char *>(nalloc_heap_alloc(heap, size_t(64) << 20));
   ASSERT_NE(run, nullptr);
   EXPECT_NE(page_flags(run).find(" nh"), std::string::npos);
-  EXPECT_NE(page_flags(run + (size_t(48) << 20)).find(" hg"),
+  EXPECT_NE(page_flags(run + (size_t(48) << 20)).find(" nh"),
             std::string::npos);
   nalloc_heap_free(heap, run);
   EXPECT_TRUE(nalloc_heap_detach(heap));
