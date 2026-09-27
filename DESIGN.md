@@ -7,13 +7,20 @@ malloc ABI).
 
 ## Structure
 
-A **heap** is one reservation of address space, `MAP_NORESERVE`, on small pages
-(`MADV_NOHUGEPAGE`). Huge pages would save page faults and TLB misses where a heap
-is dense, but the heap takes and returns memory in 64-KiB blocks: the first touch
-of a 2-MiB range would commit all of it, returning a block does not free the
-huge page around it, and the kernel's collector refills a sparse range into a
-huge page again. A process with many threads that each touch a few blocks would
-hold many times its live memory, and keep it after they exit. A
+A **heap** is one reservation of address space, `MAP_NORESERVE`, in two parts. The
+first sixteenth, at least 64 MiB and at most 4 GiB, and the metadata stay on small
+pages (`MADV_NOHUGEPAGE`); the rest asks for huge pages (`MADV_HUGEPAGE`), unless
+fewer than four would fit. Huge pages save page faults and TLB misses where memory
+is used densely, and cost where it is not: the first touch of a 2-MiB range
+commits all of it, and the kernel's collector refills a partly returned huge page.
+So a thread's first span of each class stays on small pages: many threads with
+little data each have only those, barely written. What has shown itself dense
+takes the huge part, the spans of a class that needs more than one and large
+runs, once the heap has used 16 MiB: in a smaller process, one mostly empty huge
+page would be much of its memory. Either part lends to the
+other when full. From the huge part, free blocks go back only as whole huge pages
+(32 blocks all free for the delay), so the collector has nothing to refill; the
+free blocks of a partly used one stay resident for reuse. A
 heap given a size (`nalloc_heap_create(size)`, or `NALLOC_HEAP_SIZE` for the process
 heap) reserves exactly that, from 1 MiB to 128 TiB rounded up to a block, and never
 hands out more: a hard memory budget. Without one it reserves 256 GiB (process
@@ -161,7 +168,8 @@ and more).
 one word at a time with a compare-and-swap of its bits, and the claim is undone if
 any word of it turned out to be taken; a run is given back by clearing its bits. The
 search is first fit from a hint, the lowest block that may be free, which a give
-lowers and a take advances. Abandoned spans are a lock-free stack that a thread
+lowers and a take advances: first in the part wanted, from its own hint, then
+anywhere, so a run that fits nowhere else may cross the split. Abandoned spans are a lock-free stack that a thread
 empties in one exchange. Each block records when it was freed. A block stays resident for 100 ms
 after that, so a burst of frees followed by allocation does not fault it back in;
 the first free after the delay (checked at most every 25 ms) gives every block

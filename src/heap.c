@@ -14,7 +14,10 @@
  * holding slots of one size class, owned by one thread; a large allocation is
  * a run of blocks of its own. route maps a block to its span, desc holds the
  * span descriptors and bits marks blocks in use. */
-enum { SHIFT = 16, BLOCK = 1 << SHIFT };
+enum { SHIFT = 16, BLOCK = 1 << SHIFT, CHUNK = 32 }; /* CHUNK: a huge page */
+/* Blocks a heap uses before dense memory asks for huge pages: below, a mostly
+ * empty huge page would be much of the process. */
+enum { DENSE_AFTER = 256 };
 
 /* Keys 0..CLASSES-1 are strides: multiples of 16 through 128, then four per
  * power of two up to MAX_FIXED. Larger requests are large runs. */
@@ -49,9 +52,10 @@ struct nalloc_heap {
   pthread_key_t key;
   char *base, *map;
   size_t size, blocks, length, align; /* align: of the base */
-  _Atomic size_t hint,
-      top;        /* Lowest block that may be free; blocks ever used. */
-  uint32_t delay; /* Milliseconds a free block stays. */
+  size_t split; /* Blocks from here up may be huge pages, or none if blocks. */
+  _Atomic size_t hint[2],   /* Lowest block that may be free, and from split. */
+      top;                  /* Blocks ever used. */
+  uint32_t delay;           /* Milliseconds a free block stays. */
   _Atomic uint32_t checked; /* When free blocks were last given back. */
   span **route, *desc;
   _Atomic(span *) orphans;
@@ -144,25 +148,32 @@ static bool claim(nalloc_heap *heap, size_t i, size_t n) {
   return true;
 }
 
-/* First aligned run of n free blocks; a busy block found inside a candidate
+/* First aligned run of n free blocks, in the part wanted (below split, or on
+ * huge pages from it) and then anywhere; a busy block found inside a candidate
  * moves the search past the last busy block of that word. */
-static size_t pool_take(nalloc_heap *heap, size_t n, size_t align) {
-  size_t start = heap->hint, i = start;
-  while ((i = (i + align - 1) & ~(align - 1)) + n <= heap->blocks) {
-    size_t j = i;
-    uint64_t taken = 0;
-    while (j < i + n &&
-           (taken = heap->bits[j >> 6] & word_mask(j, i + n - j)) == 0) {
-      j += (size_t)__builtin_popcountll(word_mask(j, i + n - j));
-    }
-    if (taken == 0 && claim(heap, i, n)) {
-      if (i == start) {
-        atomic_compare_exchange_strong(&heap->hint, &start, i + n);
+static size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
+  huge = huge && heap->top >= DENSE_AFTER;
+#pragma GCC unroll 1
+  for (int pass = 0; pass < 2; ++pass) {
+    _Atomic size_t *hint = &heap->hint[pass == 0 && huge];
+    size_t end = pass == 0 && !huge ? heap->split : heap->blocks;
+    size_t start = *hint, i = start;
+    while ((i = (i + align - 1) & ~(align - 1)) + n <= end) {
+      size_t j = i;
+      uint64_t taken = 0;
+      while (j < i + n &&
+             (taken = heap->bits[j >> 6] & word_mask(j, i + n - j)) == 0) {
+        j += (size_t)__builtin_popcountll(word_mask(j, i + n - j));
       }
-      return i;
+      if (taken == 0 && claim(heap, i, n)) {
+        if (i == start) {
+          atomic_compare_exchange_strong(hint, &start, i + n);
+        }
+        return i;
+      }
+      i = taken != 0 ? (j & ~(size_t)63) + 64 - (size_t)__builtin_clzll(taken)
+                     : i + 1;
     }
-    i = taken != 0 ? (j & ~(size_t)63) + 64 - (size_t)__builtin_clzll(taken)
-                   : i + 1;
   }
   return SIZE_MAX;
 }
@@ -174,24 +185,28 @@ static uint32_t now_ms(void) {
 }
 
 /* Give back the free blocks that have been free for the delay, having claimed
- * them so that nobody takes them meanwhile. */
+ * them so that nobody takes them meanwhile; from split, only whole huge pages,
+ * since the kernel would fill a partly given back one again. */
 static void purge(nalloc_heap *heap, uint32_t now) {
   size_t top = heap->top;
   for (size_t i = 0, j; i < top; i = j) {
-    for (j = i; j < top && !busy(heap, j) && heap->freed[j] != 0 &&
+    size_t end = i < heap->split && heap->split < top ? heap->split : top;
+    for (j = i; j < end && !busy(heap, j) && heap->freed[j] != 0 &&
                 now - heap->freed[j] >= heap->delay;) {
       ++j;
     }
+    size_t whole = i < heap->split ? 0 : CHUNK - 1; /* round in to huge pages */
+    size_t from = (i + whole) & ~whole, to = j & ~whole;
     if (j == i) {
       j = i + (i % 64 == 0 && heap->bits[i / 64] == UINT64_MAX ? 64 : 1);
-    } else if (claim(heap, i, j - i)) {
-      if (madvise(heap->base + (i << SHIFT), (j - i) << SHIFT, MADV_DONTNEED) ==
-          0) {
-        for (size_t k = i; k < j; ++k) {
+    } else if (from < to && claim(heap, from, to - from)) {
+      if (madvise(heap->base + (from << SHIFT), (to - from) << SHIFT,
+                  MADV_DONTNEED) == 0) {
+        for (size_t k = from; k < to; ++k) {
           atomic_store_explicit(&heap->freed[k], 0, memory_order_relaxed);
         }
       }
-      unclaim(heap, i, j - i);
+      unclaim(heap, from, to - from);
     }
   }
 }
@@ -205,8 +220,11 @@ static void pool_give(nalloc_heap *heap, size_t i, size_t n) {
     atomic_store_explicit(&heap->freed[i + k], now, memory_order_relaxed);
   }
   unclaim(heap, i, n);
-  size_t hint = heap->hint;
-  while (i < hint && !atomic_compare_exchange_weak(&heap->hint, &hint, i)) {
+  for (int part = 0; part < 1 + (i >= heap->split); ++part) {
+    size_t hint = heap->hint[part];
+    while (i < hint &&
+           !atomic_compare_exchange_weak(&heap->hint[part], &hint, i)) {
+    }
   }
   uint32_t last = heap->checked;
   if (now - last >= heap->delay / 4 &&
@@ -257,6 +275,14 @@ static bool reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     pthread_key_create(&heap->key, thread_exit);
     heap->base = (char *)(((uintptr_t)heap->map + meta + align - 1) &
                           ~(uintptr_t)(align - 1));
+    /* Past a sixteenth, between 64 MiB and 4 GiB, blocks ask for huge pages;
+     * a heap with fewer than four huge pages left has none. */
+    size_t small = blocks / 16 < 1024    ? 1024
+                   : blocks / 16 > 65536 ? 65536
+                                         : blocks / 16 & ~(size_t)(CHUNK - 1);
+    heap->split = heap->hint[1] = small + 4 * CHUNK <= blocks ? small : blocks;
+    madvise(heap->base + (heap->split << SHIFT),
+            (blocks - heap->split) << SHIFT, MADV_HUGEPAGE);
   }
   return heap->base != NULL;
 }
@@ -282,7 +308,8 @@ static void fork_child(void) {
       heap->orphans = s;
     }
   }
-  heap->hint = 0;
+  heap->hint[0] = 0;
+  heap->hint[1] = heap->split;
 }
 
 /* NALLOC_HEAP_SIZE sizes the process heap: bytes, with an optional K, M, G or
@@ -659,7 +686,9 @@ static __attribute__((noinline)) span *open_span(nalloc_heap *heap, thread *t,
                                                  unsigned c, uint32_t stride) {
   size_t n = ((size_t)stride * 16 + BLOCK - 1) >> SHIFT;
   n = n ? n : 1;
-  size_t i = pool_take(heap, n, 1);
+  /* A thread's first span of a class stays on small pages; one that needs
+   * another has shown it fills them, and goes where huge pages are asked. */
+  size_t i = pool_take(heap, n, 1, t->cur[c] != NULL);
   if (i == SIZE_MAX) {
     return NULL;
   }
@@ -700,10 +729,10 @@ static void *large(nalloc_heap *heap, thread *t, size_t size, size_t align,
   }
   bool fits = align <= heap->align && n <= 0xFFFFFF;
   size_t step = align > BLOCK ? align >> SHIFT : 1;
-  size_t i = fits ? pool_take(heap, n, step) : SIZE_MAX;
+  size_t i = fits ? pool_take(heap, n, step, true) : SIZE_MAX;
   if (i == SIZE_MAX && fits) { /* the pool is full: give back what is idle */
     flush(heap, t, false);
-    i = pool_take(heap, n, step);
+    i = pool_take(heap, n, step, true);
   }
   if (i == SIZE_MAX) {
     errno = ENOMEM;

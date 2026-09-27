@@ -250,8 +250,7 @@ TEST_F(Heap, FreshSlotsAndLargeRunsAreNeverTouched) {
   EXPECT_EQ(resident(objects[0], 100 * 16), 0U);
   void *large = alloc(16 * BLOCK);
   ASSERT_NE(large, nullptr);
-  *static_cast<char *>(large) = 1;
-  EXPECT_EQ(resident(large, 16 * BLOCK), 1U);
+  EXPECT_EQ(resident(large, 16 * BLOCK), 0U);
   release(large);
   for (void *pointer : objects) {
     release(pointer);
@@ -530,7 +529,7 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
   };
   for (bool collect : {true, false}) {
     std::vector<void *> first, second;
-    for (int i = 0; i < 40000; ++i) {
+    for (int i = 0; i < 400000; ++i) { // past 16 MiB, where the rest will be
       first.push_back(alloc(100));
     }
     for (void *pointer : first) {
@@ -643,8 +642,30 @@ TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
   release(old);
   usleep(150000);
   release(young); // this free finds `old` past the delay and gives it back
-  EXPECT_EQ(resident(old, size), 0U);
+  // On huge pages, all but the one `old` shares with `young`.
+  EXPECT_LE(resident(old, size), size_t(2 << 20) / 4096);
   EXPECT_EQ(resident(young, size), size / 4096);
+}
+
+// On huge pages blocks go back only as whole huge pages, since the kernel
+// would fill a partly given back one again: the one a freed run shares with a
+// live run stays until that is freed too.
+TEST_F(Heap, HugePagesGoBackWhole) {
+  const size_t size = 9 << 20, huge = 2 << 20; // runs past the one kept
+  void *filler = alloc(16 << 20); // a heap that used 16 MiB asks for huge pages
+  char *first = static_cast<char *>(alloc(size));
+  char *second = static_cast<char *>(alloc(size));
+  ASSERT_EQ(second, first + size);
+  memset(first, 1, size);
+  memset(second, 1, size);
+  release(first);
+  nalloc_heap_retain(heap, 0);
+  size_t shared = (reinterpret_cast<uintptr_t>(second) % huge) / 4096;
+  EXPECT_EQ(resident(first, size), shared);
+  release(second);
+  nalloc_heap_retain(heap, 0);
+  EXPECT_EQ(resident(first, 2 * size), 0U);
+  release(filler);
 }
 
 TEST_F(Heap, CallocOfLargeRunsWritesOnlyBlocksThatWereUsed) {
@@ -846,16 +867,31 @@ static std::string page_flags(const void *address) {
   return "";
 }
 
-// A heap refuses huge pages throughout: returning its blocks could not free
-// them, and the kernel would refill sparse ranges.
-TEST(SizedHeap, RefusesHugePages) {
+// Small spans stay on small pages; once the heap has used 16 MiB, large runs
+// go where it asks for huge pages, past its first 64 MiB here. A small heap
+// has no huge part.
+TEST(SizedHeap, LargeRunsGoOnHugePagesSmallSpansDoNot) {
   nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
   ASSERT_NE(heap, nullptr);
-  auto *run = static_cast<char *>(nalloc_heap_alloc(heap, size_t(64) << 20));
+  void *small = nalloc_heap_alloc(heap, 16);
+  auto *early = static_cast<char *>(nalloc_heap_alloc(heap, size_t(16) << 20));
+  auto *run = static_cast<char *>(nalloc_heap_alloc(heap, size_t(8) << 20));
+  ASSERT_NE(small, nullptr);
+  ASSERT_NE(early, nullptr);
+  ASSERT_NE(run, nullptr);
+  EXPECT_NE(page_flags(small).find(" nh"), std::string::npos);
+  EXPECT_NE(page_flags(early).find(" nh"), std::string::npos);
+  EXPECT_NE(page_flags(run).find(" hg"), std::string::npos);
+  nalloc_heap_free(heap, run);
+  nalloc_heap_free(heap, early);
+  nalloc_heap_free(heap, small);
+  EXPECT_TRUE(nalloc_heap_detach(heap));
+  EXPECT_TRUE(nalloc_heap_destroy(heap));
+  heap = nalloc_heap_create(size_t(16) << 20);
+  ASSERT_NE(heap, nullptr);
+  run = static_cast<char *>(nalloc_heap_alloc(heap, size_t(8) << 20));
   ASSERT_NE(run, nullptr);
   EXPECT_NE(page_flags(run).find(" nh"), std::string::npos);
-  EXPECT_NE(page_flags(run + (size_t(48) << 20)).find(" nh"),
-            std::string::npos);
   nalloc_heap_free(heap, run);
   EXPECT_TRUE(nalloc_heap_detach(heap));
   EXPECT_TRUE(nalloc_heap_destroy(heap));
