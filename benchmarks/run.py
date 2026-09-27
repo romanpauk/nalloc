@@ -521,6 +521,18 @@ def fmt(value, digits=3):
         if magnitude >= 1 else f"{value:.{digits}g}"
 
 
+def rel(value, base):
+    """value relative to nalloc's base: nalloc is 1, absolute without one."""
+    if value is None:
+        return "–"
+    if base is None:
+        return fmt(value)
+    if base == 0:
+        return "1.00" if value == 0 else "–"
+    ratio = value / base
+    return fmt(ratio) if ratio >= 1 or ratio < 0.001 else f"{ratio:.3f}"
+
+
 def table(header, rows):
     lines = ["| " + " | ".join(header) + " |",
              "|" + "|".join("---" if i == 0 else "---:"
@@ -572,9 +584,12 @@ def report(out, meta, names, cases, results, pressure, thread_memory,
              f"{'one at a time' if meta.get('serial') else 'side by side'}, "
              "address randomization off, allocator order rotated. Every number "
              "comes from the best repetition; time is per operation across all "
-             "threads (lower is "
-             "better); counters are per operation, user mode, summed over "
-             "threads.\n"]
+             "threads; counters are per operation, user mode, summed over "
+             "threads. Outside the gap list every number is relative to "
+             "nalloc's for the same row and measure: nalloc is 1, 2 is twice "
+             "nalloc's value (twice the time, the misses or the memory; for "
+             "scaling, twice the throughput). results.csv and results.json "
+             "hold the absolute values.\n"]
     lines.append("## Allocators\n")
     lines.append(table(["name", "library", "package", "sha256"],
                        [[n, f"`{meta['allocators'][n]['path'] or 'system'}`",
@@ -621,29 +636,33 @@ def report(out, meta, names, cases, results, pressure, thread_memory,
         lines.append(f"### {group}\n")
         if group == "latency":
             rows = []
+            ours = results[members[0]].get("nalloc", {})
             for n in names:
                 r = results[members[0]].get(n, {})
-                rows.append([n] + [fmt(r.get(f"{op}_{q}_ns")) for op in
+                rows.append([n] + [rel(r.get(k), ours.get(k)) for op in
                                    ("malloc", "free") for q in
-                                   ("p50", "p99", "p999", "p9999", "max")])
+                                   ("p50", "p99", "p999", "p9999", "max")
+                                   for k in [f"{op}_{q}_ns"]])
             lines.append(table(["allocator"] + [f"{op} {q}" for op in
                                                 ("malloc", "free") for q in
                                                 ("p50", "p99", "p99.9",
                                                  "p99.99", "max")], rows))
             timer = [results[members[0]].get(n, {}).get("timer_ns") for n in names]
             timer = max((t for t in timer if t), default=0)
-            lines.append(f"Nanoseconds per call, including about {fmt(timer)} "
-                         "ns of the timer itself.\n")
+            lines.append(f"Time per call, including about {fmt(timer)} ns of "
+                         "the timer itself.\n")
             continue
         rows = []
         for case in members:
             times = {n: results[case].get(n, {}).get("ns_per_op") for n in names}
             best = min((t for t in times.values() if t), default=None)
+            ours = times.get("nalloc")
             rows.append([f"`{case}`"] + [
-                ("**" + fmt(t) + "**" if t == best else fmt(t)) if t else
+                ("**" + rel(t, ours) + "**" if t == best else rel(t, ours))
+                if t else
                 "error" if "error" in results[case].get(n, {}) else "–"
                 for n, t in times.items()])
-        lines.append("ns per operation:\n")
+        lines.append("Time per operation:\n")
         lines.append(table(["case"] + names, rows))
         for title, keys in (("cycles / instructions / branch misses",
                              ("cycles", "instructions", "branch_misses")),
@@ -653,7 +672,8 @@ def report(out, meta, names, cases, results, pressure, thread_memory,
                             ("resident MB at the end / peak",
                              ("rss_mb", "peak_rss_mb"))):
             rows = [[f"`{case}`"] + [" / ".join(
-                fmt(results[case].get(n, {}).get(k)) for k in keys)
+                rel(results[case].get(n, {}).get(k),
+                    results[case].get("nalloc", {}).get(k)) for k in keys)
                 for n in names] for case in members]
             lines.append(f"{title} per operation:\n" if "MB" not in title
                          else f"{title}:\n")
@@ -667,15 +687,15 @@ def report(out, meta, names, cases, results, pressure, thread_memory,
     scaling = {f: c for f, c in scaling.items() if len(c) > 2}
     if scaling:
         lines.append("## Scaling\n")
-        lines.append("Million operations per second over all threads; the "
-                     "host has " f"{meta['cpu_count']} CPUs.\n")
+        lines.append("Operations per second over all threads; the host has "
+                     f"{meta['cpu_count']} CPUs.\n")
         for family, by_threads in scaling.items():
             counts = sorted(by_threads)
-            rows = []
-            for n in names:
-                rows.append([n] + [fmt(1e3 / results[by_threads[t]][n]["ns_per_op"])
-                                   if "ns_per_op" in results[by_threads[t]].get(n, {})
-                                   else "–" for t in counts])
+            rate = {(n, t): 1e3 / results[by_threads[t]][n]["ns_per_op"]
+                    for n in names for t in counts
+                    if "ns_per_op" in results[by_threads[t]].get(n, {})}
+            rows = [[n] + [rel(rate.get((n, t)), rate.get(("nalloc", t)))
+                           for t in counts] for n in names]
             lines.append(f"`{family}`:\n")
             lines.append(table(["allocator"] + [str(t) for t in counts], rows))
 
@@ -687,16 +707,17 @@ def report(out, meta, names, cases, results, pressure, thread_memory,
                      "later.\n")
         rows = []
         for (threads, arguments), by_name in pressure.items():
+            ours = by_name.get("nalloc", {})
             for n in names:
                 r = by_name.get(n, {})
                 rows.append([f"{threads}", n] + (
                     [r.get("error", "error")] + ["–"] * 7 if "error" in r else
-                    [fmt(r.get("wall_s")), fmt(r.get("cpu_s")),
-                     fmt(r.get("faults")), fmt(r.get("resident_per_live")),
-                     fmt(r.get("peak_mb")), fmt(r.get("freed_mb")),
-                     fmt(r.get("later_mb")), f"{r.get('wall_s_spread', 0):.0%}"]))
-        lines.append(table(["threads", "allocator", "wall s", "cpu s", "faults",
-                            "resident/live", "peak MB", "freed MB", "later MB",
+                    [rel(r.get(k), ours.get(k)) for k in
+                     ("wall_s", "cpu_s", "faults", "resident_per_live",
+                      "peak_mb", "freed_mb", "later_mb")] +
+                    [f"{r.get('wall_s_spread', 0):.0%}"]))
+        lines.append(table(["threads", "allocator", "wall", "cpu", "faults",
+                            "resident/live", "peak", "freed", "later",
                             "spread"], rows))
 
     if thread_memory:
@@ -708,12 +729,12 @@ def report(out, meta, names, cases, results, pressure, thread_memory,
                      "huge pages held then.\n")
         rows = [[f"{threads}", f"{batch}", n] + (
             [r.get("error", "error")] + ["–"] * 3 if "error" in r else
-            [fmt(r.get(k)) for k in ("alive_mb", "exited_mb", "later_mb",
-                                      "huge_mb")])
+            [rel(r.get(k), by_name.get("nalloc", {}).get(k)) for k in
+             ("alive_mb", "exited_mb", "later_mb", "huge_mb")])
             for (threads, batch), by_name in thread_memory.items()
             for n in names for r in [by_name.get(n, {})]]
-        lines.append(table(["threads", "batch", "allocator", "alive MB",
-                            "exited MB", "later MB", "huge pages MB"], rows))
+        lines.append(table(["threads", "batch", "allocator", "alive",
+                            "exited", "later", "huge pages"], rows))
 
     if programs:
         lines.append("## Programs\n")
@@ -725,36 +746,33 @@ def report(out, meta, names, cases, results, pressure, thread_memory,
         for title, by_name in programs.items():
             times = {n: by_name.get(n, {}).get("wall_s") for n in names}
             best = min((t for t in times.values() if t), default=None)
+            ours = times.get("nalloc")
             walls.append([title] + [
-                ("**" + fmt(t) + "**" if t == best else fmt(t)) if t else
+                ("**" + rel(t, ours) + "**" if t == best else rel(t, ours))
+                if t else
                 by_name.get(n, {}).get("error", "–") for n, t in times.items()])
-        lines.append("Wall seconds:\n")
+        lines.append("Wall time:\n")
         lines.append(table(["program"] + names, walls))
-        for title, columns in (
-                ("seconds", [("user", "user_s", 1), ("system", "sys_s", 1)]),
-                ("billions", [("cycles", "cycles", 1e9),
-                              ("instructions", "instructions", 1e9)]),
-                ("", [("instructions per cycle", "ipc", 1)]),
-                ("millions", [("branch misses", "branch_misses", 1e6),
-                              ("L1d misses", "l1d_misses", 1e6),
-                              ("L2 misses", "l2_misses", 1e6),
-                              ("dTLB misses", "dtlb_misses", 1e6),
-                              ("DRAM fills", "dram_fills", 1e6)]),
-                ("", [("minor faults (thousands)", "faults", 1e3),
-                      ("major faults", "major_faults", 1),
-                      ("context switches", "switches", 1),
-                      ("peak resident MB", "peak_mb", 1)])):
+        for columns in (
+                [("user", "user_s"), ("system", "sys_s")],
+                [("cycles", "cycles"), ("instructions", "instructions")],
+                [("instructions per cycle", "ipc")],
+                [("branch misses", "branch_misses"), ("L1d misses", "l1d_misses"),
+                 ("L2 misses", "l2_misses"), ("dTLB misses", "dtlb_misses"),
+                 ("DRAM fills", "dram_fills")],
+                [("minor faults", "faults"), ("major faults", "major_faults"),
+                 ("context switches", "switches"),
+                 ("peak resident memory", "peak_mb")]):
             columns = [c for c in columns if any(
                 c[1] in r for r in programs_by(programs, names))]
             if not columns:
                 continue
             rows = [[t] + [" / ".join(
-                fmt(v / f) if (v := by_name.get(n, {}).get(k)) is not None
-                else "–" for _, k, f in columns) for n in names]
+                rel(by_name.get(n, {}).get(k), by_name.get("nalloc", {}).get(k))
+                for _, k in columns) for n in names]
                 for t, by_name in programs.items()]
             label = " / ".join(c[0] for c in columns)
-            lines.append(f"{label[0].upper() + label[1:]}"
-                         f"{f' ({title})' if title else ''}:\n")
+            lines.append(f"{label[0].upper() + label[1:]}:\n")
             lines.append(table(["program"] + names, rows))
 
     noisy = [(results[c][n]["ns_per_op_spread"], c, n) for c in cases

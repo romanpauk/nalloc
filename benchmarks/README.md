@@ -48,10 +48,14 @@ allocator.
   noticeably more per operation (instructions, branch misses, L1d, L2 and dTLB
   misses, faults); per group, time per operation, cycles, instructions, branch
   misses, cache and TLB misses, faults and resident memory; scaling tables
-  (million operations per second at each thread count); latency percentiles; the
-  pressure probe; noisy cases and failures.
-- `results.csv`, one row per run, `results.json`, the aggregates, and `raw/`, the
-  output of every run.
+  (operations per second at each thread count); latency percentiles; the
+  pressure and thread probes; the programs; noisy cases and failures. Outside
+  the gap list every number is relative to nalloc's for the same row and
+  measure: nalloc is 1, and 1.3 is 30% more time, misses or memory (or
+  throughput, in the scaling tables); "–" where nalloc's value is 0 and the
+  other's is not.
+- `results.csv`, one row per run, and `results.json`, the aggregates, with the
+  absolute values, and `raw/`, the output of every run.
 
 To compare two builds of nalloc, name the candidate `nalloc` and the baseline
 anything else; the gap list then shows where the candidate is slower:
