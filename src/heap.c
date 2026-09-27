@@ -31,7 +31,7 @@ enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 /* Span events an empty span may stay, and within which a class that opens a
  * span again after releasing its spans at once should have kept them; the free
  * blocks kept resident. */
-enum { IDLE = 64, REUSE = 32, DELAY = 100, CACHED_RUN = 128 };
+enum { IDLE = 64, REUSE = 32, DELAY = 20, CACHED_RUN = 128 };
 
 typedef struct span {
   /* Free slots, never written into freed memory. Big strides: a bit per slot,

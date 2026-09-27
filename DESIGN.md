@@ -170,9 +170,9 @@ any word of it turned out to be taken; a run is given back by clearing its bits.
 search is first fit from a hint, the lowest block that may be free, which a give
 lowers and a take advances: first in the part wanted, from its own hint, then
 anywhere, so a run that fits nowhere else may cross the split. Abandoned spans are a lock-free stack that a thread
-empties in one exchange. Each block records when it was freed. A block stays resident for 100 ms
+empties in one exchange. Each block records when it was freed. A block stays resident for 20 ms
 after that, so a burst of frees followed by allocation does not fault it back in;
-the first free after the delay (checked at most every 25 ms) gives every block
+the first free after the delay (checked at most every 5 ms) gives every block
 older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
 the pages go, and a block reused later faults them in again, a page at a time. There
 is no timer and no
@@ -234,11 +234,14 @@ Choices that carry measured weight, each with what dropping it costs:
   allocation draws from one.
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
   allocation chase pointers into cold memory.
-- **Giving back by age, not at every free, and after 100 ms, not 10.** Giving back
-  at every free faults in again the memory a shrinking working set is about to
-  reuse. A delay of 10 ms gives back blocks that random churn leaves free for a
-  moment and then reuses, which multiplies faults and time for a lower
-  resident/live ratio.
+- **Giving back by age, not at every free, and after 20 ms.** Giving back at every
+  free faults in again the memory a shrinking working set is about to reuse, and
+  a delay of a few milliseconds gives back blocks that random churn leaves free
+  for a moment and then reuses, which multiplies faults and time. Shorter than
+  20 ms also costs with many threads even without refaults: every return makes
+  the kernel flush the TLBs of the process's threads. Longer holds memory for no
+  measured saving, since the huge part gives back only whole huge pages, which
+  churn rarely empties.
 - **A lock-free block pool.** A mutex puts threads to sleep when several take large
   runs, and a spin lock burns their CPU instead.
 - **The kept large run.** Without it, each large allocation and free goes through

@@ -41,7 +41,7 @@ void nalloc_heap_free(nalloc_heap *heap, void *pointer);
  * spans; other threads keep theirs. */
 void nalloc_heap_collect(nalloc_heap *heap);
 /* Collects, sets how long a free block stays resident before it is given back
- * to the system (SIZE_MAX: forever; the default is 100 ms) and gives back the
+ * to the system (SIZE_MAX: forever; the default is 20 ms) and gives back the
  * blocks already free for that long now. Blocks that outlive the delay are
  * given back by a later free, not by a timer. */
 void nalloc_heap_retain(nalloc_heap *heap, size_t milliseconds);
