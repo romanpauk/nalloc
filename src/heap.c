@@ -21,10 +21,8 @@ enum { SHIFT = 16, BLOCK = 1 << SHIFT };
 enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 
 /* Strides from BIG up have at most 64 slots per span and track them as bits.
- * The SMALL classes below it keep up to DEEP recycled slots, the rest 64, in
- * ROWS blocks per thread that also hold the record of a heap other than the
- * process heap. */
-enum { SMALL = 19, DEEP = 1024, ROWS = 3 };
+ * The SMALL classes below it keep up to DEEP recycled slots, the rest 64. */
+enum { SMALL = 19, DEEP = 4096 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Span events an empty span may stay, and within which a class that opens a
@@ -85,10 +83,22 @@ typedef struct thread {
   uint32_t released[CLASSES]; /* The tick of each class's last such release. */
   bool live;
 } thread;
-_Static_assert((SMALL * DEEP + (CLASSES - SMALL) * 64) * sizeof(void *) +
-                       sizeof(struct thread) <=
-                   (size_t)ROWS * BLOCK,
-               "recycled slots and a record fit their blocks");
+/* Every thread's recycled slots, followed by the record of a heap other than
+ * the process heap, take STACKS bytes of one reservation outside the heaps, up
+ * to THREADS of them, halved while the map fails: untouched until used, no part
+ * of a heap's budget, and neither mapped nor unmapped per thread. A bit per
+ * slot marks it in use; a thread claims the lowest free one, so the memory
+ * touched follows the most threads alive at once. */
+#define STACKS                                                                 \
+  (((SMALL * DEEP + (CLASSES - SMALL) * 64) * sizeof(void *) +                 \
+    sizeof(thread) + 4095) &                                                   \
+   ~(size_t)4095)
+enum { THREADS = 1 << 16 };
+static struct {
+  char *base;
+  size_t count;
+  _Atomic uint64_t used[THREADS / 64];
+} stacks;
 
 static nalloc_heap process = {.delay = DELAY};
 static _Thread_local thread here; /* This thread's state in the process heap. */
@@ -253,8 +263,8 @@ static bool reserve(nalloc_heap *heap, size_t size, size_t fallback) {
 
 /* After fork only the calling thread exists in the child, so nothing is in
  * flight and what the others held can be reclaimed: the bitmap is rebuilt from
- * the spans and runs that exist plus the caller's block of recycled slots, and
- * the spans of the other threads are abandoned for the caller to adopt. */
+ * the spans and runs that exist, and the spans of the other threads are
+ * abandoned for the caller to adopt. */
 static void fork_child(void) {
   nalloc_heap *heap = &process;
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
@@ -271,9 +281,6 @@ static void fork_child(void) {
       s->next = heap->orphans;
       heap->orphans = s;
     }
-  }
-  if (here.live) {
-    claim(heap, (size_t)((char *)here.row[0] - heap->base) >> SHIFT, ROWS);
   }
   heap->hint = 0;
 }
@@ -569,31 +576,71 @@ static void adopt(nalloc_heap *heap, thread *t) {
   }
 }
 
+/* Give back the pages of class c's recycled slots past keep, up to its depth:
+ * only a class that went deep has any. */
+static __attribute__((noinline)) void trim(thread *t, unsigned c,
+                                           uint32_t keep) {
+  uintptr_t from = ((uintptr_t)(t->row[c] + keep) + 4095) & ~(uintptr_t)4095;
+  uintptr_t to =
+      ((uintptr_t)(t->row[c] + t->room[c]) + 4095) & ~(uintptr_t)4095;
+  if (to > from) {
+    madvise((void *)from, to - from, MADV_DONTNEED);
+  }
+}
+
 /* Runs at thread exit, and on detach, on the exiting thread. The record may be
- * the blocks' own, so the blocks go back last. */
+ * the mapping's own, so the mapping goes last. */
 static void thread_exit(void *argument) {
   thread *t = argument;
   nalloc_heap *heap = t->heap;
   flush(heap, t, true);
+#pragma GCC unroll 1
+  for (unsigned c = 0; c < SMALL; ++c) { /* the next thread starts shallow */
+    trim(t, c, 4096 / sizeof(void *));
+  }
   t->live = false;
   last = last == t ? NULL : last;
   atomic_fetch_sub_explicit(&heap->threads, 1, memory_order_relaxed);
-  pool_give(heap, (size_t)((char *)t->row[0] - heap->base) >> SHIFT, ROWS);
+  size_t i = (size_t)((char *)t->row[0] - stacks.base) / STACKS;
+  atomic_fetch_and(&stacks.used[i / 64], ~(UINT64_C(1) << (i % 64)));
+}
+
+static void reserve_stacks(void) {
+  for (size_t n = THREADS; stacks.base == NULL && n >= 64; n /= 2) {
+    void *map = mmap(NULL, n * STACKS, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (map != MAP_FAILED) {
+      madvise(map, n * STACKS, MADV_NOHUGEPAGE);
+      stacks.base = map;
+      stacks.count = n;
+    }
+  }
 }
 
 /* Register the calling thread. The process heap keeps its record in TLS; any
- * other heap's lives in the blocks that hold the recycled slots. Registering
+ * other heap's lives in the mapping of its recycled slots. Registering
  * may allocate (glibc grows its key table); that reenters through the record
  * set up here. */
 static thread *attach(nalloc_heap *heap, thread *t) {
   if (!boot(heap)) {
     return NULL;
   }
-  size_t row = pool_take(heap, ROWS, 1);
-  if (row == SIZE_MAX) {
+  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  pthread_once(&once, reserve_stacks);
+  void **rows = NULL;
+  for (size_t w = 0; w < stacks.count / 64 && rows == NULL; ++w) {
+    uint64_t bits = stacks.used[w]; /* claim the lowest clear bit */
+    while (~bits != 0 && !atomic_compare_exchange_weak(&stacks.used[w], &bits,
+                                                       bits | (bits + 1))) {
+    }
+    if (~bits != 0) {
+      size_t i = w * 64 + (size_t)__builtin_ctzll(~bits);
+      rows = (void **)(stacks.base + i * STACKS);
+    }
+  }
+  if (rows == NULL) {
     return NULL;
   }
-  void **rows = (void **)(heap->base + (row << SHIFT));
   t = t ? t : (thread *)(rows + SMALL * DEEP + (CLASSES - SMALL) * 64);
   *t = (thread){.heap = heap, .tick = 1, .live = true};
   for (unsigned c = 0; c < CLASSES; ++c) {
@@ -703,6 +750,7 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
   t->emptied &= ~(UINT64_C(1) << other | UINT64_C(1) << c);
   drain(heap, t, other, gone ? 0 : t->n[other] / 2U);
   uint32_t least = least_room(other), half = t->room[other] / 2;
+  trim(t, other, half > least ? half : least);
   t->room[other] = half > least ? half : least;
   if (other != c) {
     bool left = gone && t->cur[other] && t->cur[other]->used == 0;

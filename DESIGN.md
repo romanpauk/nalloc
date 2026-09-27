@@ -60,19 +60,29 @@ chases a pointer into cold memory.
 A **thread record** holds, per class, the current span (and a ring of the thread's
 other spans of the class), a count of recycled slots, and the recycled slots
 themselves. A class starts with 64 of them through 4 KiB strides; above,
-`65536 / stride` and at least one. It doubles its depth, up to 1024 below 1 KiB
+`65536 / stride` and at least one. It doubles its depth, up to 4096 below 1 KiB
 strides and 64 from there, each time a free overflows its recycled slots after an
 allocation found them empty: frees and allocations in batches deepen it within a
-few rounds, so a container filled and drained a thousand nodes at a time pushes
-and pops them all, while a single burst of frees deepens it once and leaves the
+few rounds, so a container filled and drained a few thousand nodes at a time
+pushes and pops them all, while a single burst of frees deepens it once and leaves the
 rest in the spans, which can then be released. The depth halves again, down to
-where it started, when the slow path's rotation halves the class's slots. They
-live in three blocks of the heap of their own, which stay untouched until a class
-returns a slot; each class below 1 KiB starts its slots on a page of its own, so
-a thread that allocates ten classes touches about 60 KiB.
+where it started, when the slow path's rotation halves the class's slots. Every
+thread's recycled slots take a slot of one reservation outside the heaps, made
+once (for 65536 threads, halved while the map fails), on small pages: untouched
+until a class returns a slot and no part of any heap's budget. A bit per slot
+marks it in use, a thread claims the lowest free one and clears it at exit, so
+threads that come and go never map or unmap anything, and the memory touched
+follows the most threads alive at once. Each class below 1 KiB starts its slots
+on a page of its own, so a thread that allocates ten classes touches about
+60 KiB. A class whose depth the rotation halves gives back the pages of slots past
+its new depth, and so does every class of an exiting thread past its first page,
+so a thread that goes quiet or exits keeps no deep slots. Inside the heap, the
+slots would count against its budget and take blocks from the pool at every
+thread's start.
 The process heap's record is a `_Thread_local` variable, so `malloc` and `free` compile
 with both addresses constant; another heap finds its record through a `pthread`
-key with a one-entry TLS cache, and keeps it inside the blocks of recycled slots.
+key with a one-entry TLS cache, and keeps it in its slot, after its recycled
+slots.
 
 ## Operations
 
@@ -164,11 +174,12 @@ already older than it, so `nalloc_heap_retain(0)` gives everything back at once.
 
 **Fork.** Only the calling thread exists in the child, so nothing is in flight there
 and a handler reclaims what the others held: it rebuilds the block bitmap from the
-spans and runs that exist plus the caller's block of recycled slots, which frees the
-blocks that vanished threads had claimed and their blocks of recycled slots, and it
-abandons their spans so that the child adopts and reuses them. What stays lost in the
-child is the recycled slots of those threads, which count as in use in their spans,
-and the run each of them kept for reuse. Only the process heap has a handler.
+spans and runs that exist, which frees the blocks that vanished threads had
+claimed, and it abandons their spans so that the child adopts and reuses them. What
+stays lost in the child is the recycled slots of those threads, which count as in
+use in their spans, their shares of the reservation for recycled slots, which
+the handler cannot tell from the caller's own in other heaps, and the run each of
+them kept for reuse. Only the process heap has a handler.
 
 ## Limits
 
@@ -176,8 +187,7 @@ and the run each of them kept for reuse. Only the process heap has a handler.
   run first gives back the calling thread's kept run, recycled slots and empty
   spans and tries again; what other threads hold idle still counts against the
   size.
-- A heap below 1 MiB is refused: each thread takes three 64-KiB blocks of every heap
-  it uses for its recycled slots, and each class in use takes at least one block. In
+- A heap below 1 MiB is refused: each class in use takes at least one block. In
   a small heap, a class whose span would take more than an eighth of it takes
   whole-block runs instead (in a 1 MiB heap, strides above 8 KiB).
 - A large run is at most 2^24 blocks (1 TiB), which matters only in larger heaps.

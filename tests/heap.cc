@@ -215,6 +215,27 @@ TEST_F(Heap, BatchesOfLargerStridesComeBackWholeOnceLearned) {
   }
 }
 
+// Below 1 KiB a class deepens its recycled slots to 4096, so a container of a
+// few thousand nodes filled and drained in turn pushes and pops them all.
+TEST_F(Heap, BatchesOfThousandsOfSmallObjectsComeBackWholeOnceLearned) {
+  std::vector<void *> batch;
+  for (int round = 0; round < 12; ++round) {
+    batch.clear();
+    for (int i = 0; i < 4096; ++i) {
+      batch.push_back(alloc(32));
+    }
+    for (void *p : batch) {
+      release(p);
+    }
+  }
+  for (size_t i = batch.size(); i-- > 0;) {
+    ASSERT_EQ(alloc(32), batch[i]) << i;
+  }
+  for (void *p : batch) {
+    release(p);
+  }
+}
+
 TEST_F(Heap, LargeRunIsKeptForTheNextRequestOfItsSize) {
   void *first = alloc(3 * BLOCK + 1);
   release(first);
@@ -795,8 +816,7 @@ TEST(SizedHeap, HoldsNoMoreThanItsSize) {
     held += 1000;
   }
   EXPECT_EQ(errno, ENOMEM);
-  // all but the thread's blocks of recycled slots, and spans' last slots
-  EXPECT_GT(held, (size - 3 * BLOCK) / 10 * 9);
+  EXPECT_GT(held, size / 10 * 9); // all but spans' last slots
   EXPECT_LT(held, size);
   for (void *pointer : live) {
     nalloc_heap_free(heap, pointer);
@@ -916,8 +936,12 @@ TEST(ProcessHeap, SizeComesFromTheEnvironment) {
     GTEST_SKIP() << "needs NALLOC_HEAP_SIZE=1M";
   }
   errno = 0;
-  EXPECT_EQ(nalloc_heap_alloc(nullptr, size_t(1) << 20), nullptr);
+  EXPECT_EQ(nalloc_heap_alloc(nullptr, (size_t(1) << 20) + 1), nullptr);
   EXPECT_EQ(errno, ENOMEM);
+  // The whole budget is there: recycled slots live outside the heap.
+  void *whole = nalloc_heap_alloc(nullptr, size_t(1) << 20);
+  EXPECT_NE(whole, nullptr);
+  nalloc_heap_free(nullptr, whole);
   void *pointer = nalloc_heap_alloc(nullptr, MAX_FIXED);
   EXPECT_NE(pointer, nullptr);
   nalloc_heap_free(nullptr, pointer);
