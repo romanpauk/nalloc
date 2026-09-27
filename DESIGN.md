@@ -16,7 +16,9 @@ the largest power of two up to 1 GiB that fits in the size. Nothing is committed
 touched until used. The region is cut into 64-KiB **blocks**. Six arrays sit
 beside it, about 1.1 KiB per block, all untouched until a block is used:
 
-- `route[block]` points to the span that owns the block;
+- `route[block]` points to the span that owns the block; releasing a span clears
+  only its first block's entry, the one fork recovery reads, since nothing reads
+  the entry of a free block;
 - `desc[block]` holds the 64-byte descriptor of a span or large run starting there;
 - `ret[block]` holds 512 bytes of returned-slot bits for a small span there;
 - `loc[block]` holds 512 bytes of free-slot bits for a small span there;
@@ -67,12 +69,22 @@ class's stack, or, when the stack is full, give the slot to the span; if not, po
 to the span. Neither takes a lock, and a free that recycles writes nothing to the span.
 
 **Slow path**, once per span event (a full current span): register the thread if
-needed, advance the thread's tick, adopt one abandoned span if any exist, halve the
-recycled slots of one other class (rotating), visit up to four of its spans, then
-visit up to eight spans of the wanted class to collect posted returns and take the
-first with room, or open a new one. Visiting releases empty spans that have been
-observed empty for 64 ticks, so alternating size phases keep their spans while an
-idle class lets go of its memory.
+needed, advance the thread's tick, adopt one abandoned span if any exist, then
+tend one other class and visit up to eight spans of the wanted class to collect
+posted returns and take the first with room, or open a new one. The other class
+is one whose span a free left empty, if any: a free that gives a slot back to its
+span sets the class's bit in a per-thread mask, without a branch. That class's
+recycled slots are all given back; if that leaves its current span empty too, the
+class has been left behind, and its empty spans go to the pool at once, which
+hands the blocks, still resident and in cache, to the next span opened for any
+class. Buffers that grow through the classes by realloc then reuse one class's
+memory in the next instead of keeping a set per class. A class still in use keeps
+its spans: releasing them would only move blocks between classes of different
+span lengths and leave holes in the pool. Otherwise the other class is the next
+in turn, and it has its recycled slots halved, so an idle class lets go of its
+memory. Spans that stay are released once observed empty for 64 ticks. The cost
+is paid by sizes that alternate in phases: a class left behind reopens its spans
+from the pool when its phase returns.
 
 **Remote frees and exit.** A span records its owner. A free by another thread sets
 the slot's bit in the span's returned bits with an atomic OR and never touches the

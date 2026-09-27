@@ -73,6 +73,7 @@ typedef struct thread {
   uint64_t pend_bits;     /* bits of one word, posted when a return needs
                              another word or the slow path runs. */
   uint32_t tick;
+  uint64_t emptied; /* Classes whose spans a free left empty. */
   bool live;
 } thread;
 
@@ -292,9 +293,7 @@ static void release(nalloc_heap *heap, span *s) {
   for (uint64_t m = s->stride < BIG ? s->mask : 0; m != 0; m &= m - 1) {
     heap->loc[i * 64 + (size_t)__builtin_ctzll(m)] = 0; /* clean for reuse */
   }
-  for (uint32_t k = 0; k < (s->cls == LARGE ? 1 : s->blocks); ++k) {
-    heap->route[i + k] = NULL;
-  }
+  heap->route[i] = NULL; /* the rest name s until reused, but are never read */
   pool_give(heap, i, s->blocks);
 }
 
@@ -423,23 +422,24 @@ static inline size_t slot_of(const nalloc_heap *heap, const span *s,
 
 /* Return a slot of a small span to its free bits. Out of line, for the same
  * reason as take_freed. */
-static __attribute__((noinline)) void give_small(nalloc_heap *heap, span *s,
-                                                 void *p) {
+static __attribute__((noinline)) void give_small(nalloc_heap *heap, thread *t,
+                                                 span *s, void *p) {
   size_t slot = slot_of(heap, s, p);
   heap->loc[(size_t)(s - heap->desc) * 64 + slot / 64] |= UINT64_C(1)
                                                           << (slot % 64);
   s->mask |= UINT64_C(1) << (slot / 64);
-  --s->used;
+  t->emptied |= (uint64_t)(--s->used == 0) << s->cls;
 }
 
-/* Return a slot to its span; the caller owns the span. */
-static inline void give(nalloc_heap *heap, span *s, void *p) {
+/* Return a slot to its span; the caller owns the span. A span left empty
+ * names its class for the next slow path to release. */
+static inline void give(nalloc_heap *heap, thread *t, span *s, void *p) {
   if (s->stride < BIG) {
-    give_small(heap, s, p);
+    give_small(heap, t, s, p);
     return;
   }
   s->mask |= UINT64_C(1) << slot_of(heap, s, p);
-  --s->used;
+  t->emptied |= (uint64_t)(--s->used == 0) << s->cls;
 }
 
 static void ring_add(thread *t, span *s) {
@@ -452,22 +452,22 @@ static void ring_add(thread *t, span *s) {
   }
 }
 
-/* Walk a class's ring: collect returns, release empties idle for IDLE ticks,
- * and, if wanted, stop at the first span with room. */
+/* Walk a class's ring: collect returns, release empties observed empty for
+ * idle ticks, and, if wanted, stop at the first span with room. */
 static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
-                   bool want) {
+                   bool want, uint32_t idle) {
   span *cur = t->cur[c], *prev = cur, *s = cur;
   while (s != NULL && budget-- != 0) {
     collect(heap, s);
-    if (s != cur && s != t->plain[c] && s->used == 0 && s->stamp != 0 &&
-        t->tick - s->stamp >= IDLE) {
+    if (s != cur) {
+      s->stamp = s->used != 0 ? 0 : s->stamp != 0 ? s->stamp : t->tick;
+    }
+    if (s != cur && s != t->plain[c] && s->used == 0 &&
+        t->tick - s->stamp >= idle) {
       prev->next = s->next;
       release(heap, s);
       s = prev->next;
     } else {
-      if (s != cur) {
-        s->stamp = s->used != 0 ? 0 : s->stamp != 0 ? s->stamp : t->tick;
-      }
       if (want && space(s)) {
         s->stamp = 0;
         return s;
@@ -486,7 +486,7 @@ static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
 static void drain(nalloc_heap *heap, thread *t, unsigned c, unsigned keep) {
   while (t->n[c] > keep) {
     void *p = t->row[c][--t->n[c]];
-    give(heap, heap->route[(size_t)((char *)p - heap->base) >> SHIFT], p);
+    give(heap, t, heap->route[(size_t)((char *)p - heap->base) >> SHIFT], p);
   }
 }
 
@@ -658,8 +658,12 @@ static void *large(nalloc_heap *heap, thread *t, size_t size, size_t align,
 
 /* The recycled slots and current span had nothing: take returns, age the
  * spans, and find or open a span with room. Each event also visits one other
- * class and halves its recycled slots, so an idle class lets its spans go. A
- * class whose span would take more than an eighth of the heap takes runs. */
+ * class: one whose span a free left empty, if any, whose recycled slots it
+ * drains and, if that empties the current span too, the class was left
+ * behind and its empty spans go to the pool at once, for other classes to
+ * reuse while in cache; or else the next in turn, whose recycled slots it
+ * halves, so an idle class lets its spans go. A class whose span would take
+ * more than an eighth of the heap takes runs. */
 static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
                                             unsigned c) {
   if (!t->live && !attach(heap, t)) {
@@ -674,12 +678,15 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
   if (heap->orphans != NULL) {
     adopt(heap, t);
   }
-  unsigned other = t->tick % CLASSES;
-  drain(heap, t, other, t->n[other] / 2U);
+  uint64_t gone = t->emptied & ~(UINT64_C(1) << c);
+  unsigned other = gone ? (unsigned)__builtin_ctzll(gone) : t->tick % CLASSES;
+  t->emptied &= ~(UINT64_C(1) << other | UINT64_C(1) << c);
+  drain(heap, t, other, gone ? 0 : t->n[other] / 2U);
   if (other != c) {
-    (void)visit(heap, t, other, 4, false);
+    (void)visit(heap, t, other, 4, false,
+                gone && t->cur[other] && t->cur[other]->used == 0 ? 0 : IDLE);
   }
-  span *s = visit(heap, t, c, 8, true);
+  span *s = visit(heap, t, c, 8, true, IDLE);
   if (s == NULL && (s = open_span(heap, t, c, stride_of(c))) == NULL) {
     flush(heap, t, false); /* the pool is full: give back what is idle */
     s = open_span(heap, t, c, stride_of(c));
@@ -756,7 +763,7 @@ give_back(nalloc_heap *heap, thread *t, void *p) {
       t->n[c] = n + 1;
       return;
     }
-    give(heap, s, p);
+    give(heap, t, s, p);
   } else {
     post(heap, t, s, p);
   }

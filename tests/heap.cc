@@ -515,6 +515,31 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
   }
 }
 
+// Buffers that grow through the classes leave each class behind: the spans a
+// free left empty go to the next class opened, not after idling.
+TEST_F(Heap, SpansAFreeLeftEmptyGoToTheNextClassOpened) {
+  std::set<uintptr_t> before, after;
+  std::vector<void *> first, second;
+  for (int i = 0; i < 64; ++i) {
+    first.push_back(alloc(20000));
+    before.insert(reinterpret_cast<uintptr_t>(first.back()) / BLOCK);
+  }
+  for (void *pointer : first) {
+    release(pointer);
+  }
+  for (int i = 0; i < 64; ++i) {
+    second.push_back(alloc(24000));
+  }
+  size_t common = 0;
+  for (void *pointer : second) {
+    common += before.count(reinterpret_cast<uintptr_t>(pointer) / BLOCK);
+  }
+  EXPECT_GT(common, second.size() / 2);
+  for (void *pointer : second) {
+    release(pointer);
+  }
+}
+
 TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {
   const size_t size = 32 * BLOCK;
   char *run = static_cast<char *>(alloc(size));
