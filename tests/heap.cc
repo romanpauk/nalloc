@@ -1,7 +1,10 @@
 #include "support.h"
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
+#include <fstream>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -806,6 +809,37 @@ TEST(SizedHeap, HoldsNoMoreThanItsSize) {
 }
 
 // A run is at most 2^24 blocks (1 TiB) even in a heap that could hold more.
+// The kernel's flags for the mapping that holds an address: "hg" when it asks
+// for huge pages, "nh" when it refuses them.
+static std::string page_flags(const void *address) {
+  std::ifstream smaps("/proc/self/smaps");
+  auto at = reinterpret_cast<uintptr_t>(address);
+  bool inside = false;
+  for (std::string line; std::getline(smaps, line);) {
+    uintptr_t low = 0, high = 0;
+    if (std::sscanf(line.c_str(), "%lx-%lx ", &low, &high) == 2) {
+      inside = low <= at && at < high;
+    } else if (inside && line.rfind("VmFlags:", 0) == 0) {
+      return line;
+    }
+  }
+  return "";
+}
+
+// Past its first 32 MiB a heap asks for huge pages; below, it keeps small ones.
+TEST(SizedHeap, AsksForHugePagesPastItsFirst32MiB) {
+  nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
+  ASSERT_NE(heap, nullptr);
+  auto *run = static_cast<char *>(nalloc_heap_alloc(heap, size_t(64) << 20));
+  ASSERT_NE(run, nullptr);
+  EXPECT_NE(page_flags(run).find(" nh"), std::string::npos);
+  EXPECT_NE(page_flags(run + (size_t(48) << 20)).find(" hg"),
+            std::string::npos);
+  nalloc_heap_free(heap, run);
+  EXPECT_TRUE(nalloc_heap_detach(heap));
+  EXPECT_TRUE(nalloc_heap_destroy(heap));
+}
+
 TEST(SizedHeap, RunsLargerThanATebibyteFailInALargerHeap) {
   const size_t tebibyte = size_t(1) << 40;
   nalloc_heap *heap = nalloc_heap_create(2 * tebibyte);

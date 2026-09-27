@@ -32,6 +32,10 @@ enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
  * blocks kept resident. */
 enum { IDLE = 64, REUSE = 32, DELAY = 100, CACHED_RUN = 128 };
 
+/* The heap from this offset up asks for huge pages: a process that grows past
+ * it pays fewer faults and TLB misses, one that stays below keeps its pages. */
+enum { HUGE = 32 << 20 };
+
 typedef struct span {
   /* Free slots, never written into freed memory. Big strides: a bit per slot,
    * and returned has the slots other threads gave back. Small strides: a bit
@@ -247,6 +251,9 @@ static bool reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     pthread_key_create(&heap->key, thread_exit);
     heap->base = (char *)(((uintptr_t)heap->map + meta + align - 1) &
                           ~(uintptr_t)(align - 1));
+    if (size > HUGE) { /* the metadata stays on small pages */
+      madvise(heap->base + HUGE, size - HUGE, MADV_HUGEPAGE);
+    }
   }
   return heap->base != NULL;
 }
