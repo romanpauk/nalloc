@@ -91,6 +91,9 @@ PROGRAM_EVENTS = {"instructions": "instructions:u", "cycles": "cycles:u",
                   "l1d_misses": "L1-dcache-load-misses:u"}
 TIME_LINE = re.compile(r"^TIME ([\d.]+) ([\d.]+) ([\d.]+) (\d+) (\d+) (\d+) "
                        r"(\d+) (\d+)$", re.M)
+# Single-thread cases bound by memory, run alone: side by side, they slow down
+# with whatever runs next to them.
+SOLO = r"^(fill_and_drain|rolling|map_of_strings)\b.*/(65536|131072)$"
 # Pressure in a quick run, once rather than every repetition.
 PRESSURE_QUICK = [(4, "4 1000000 128 16 2")]
 # Cases that need longer than --min-time, by pattern, in full and quick runs:
@@ -768,7 +771,7 @@ def main():
         PRESSURE_QUICK if args.quick else PRESSURE)
     runs = {c: {n: [] for n in names} for c in cases}
     pressure_raw = {p: {n: [] for n in names} for p in pressure_runs}
-    rows, fits, alone, heavy = [], [], [], []
+    rows, fits, alone, heavy, solo = [], [], [], [], []
     for index, case in enumerate(cases):
         for repetition in range(args.repetitions):
             shift = (repetition + index) % len(chosen)
@@ -779,7 +782,11 @@ def main():
                 job = Job(("case", case, repetition), name, path, threads_of(case),
                           case_command(bench, case, quick if args.quick else full),
                           parse_case, raw)
-                (fits if job.threads == 1 else alone).append(job)
+                if re.search(SOLO, case):
+                    job.alone = True
+                    solo.append(job)
+                else:
+                    (fits if job.threads == 1 else alone).append(job)
     for threads, arguments in pressure_runs:
         for name, path in chosen:
             raw = out / "raw" / f"{name}-pressure-{threads}.txt"
@@ -802,7 +809,8 @@ def main():
                                          path, 1,
                                          program_command(template, work, perf),
                                          parse_program, raw, alone=True))
-    total = len(fits) + len(alone) + len(heavy) + len(programs_jobs)
+    total = (len(fits) + len(alone) + len(heavy) + len(solo) +
+             len(programs_jobs))
     print(f"{len(cases)} cases, {len(pressure_runs)} pressure runs and "
           f"{len(program_runs)} programs, "
           f"{len(chosen)} allocators, {args.repetitions} repetitions: "
@@ -829,7 +837,8 @@ def main():
         print(f"\r{done[0]}/{total} {time.monotonic() - start:5.0f}s "
               f"{key[:56]:<56}", end="", file=sys.stderr, flush=True)
 
-    schedule([fits, alone, heavy, programs_jobs], cores, args.serial, progress)
+    schedule([fits, alone, heavy, solo, programs_jobs], cores, args.serial,
+             progress)
     print(file=sys.stderr)
 
     results = {c: {n: aggregate(runs[c][n]) for n in names} for c in cases}

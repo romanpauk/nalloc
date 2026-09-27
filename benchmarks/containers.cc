@@ -112,7 +112,9 @@ static void vectors_growing(benchmark::State &state) {
 }
 
 #define CONTAINERS(name, function)                                             \
-  BENCHMARK_TEMPLATE(function, name)->Arg(1 << 10)->Arg(1 << 17);              \
+  BENCHMARK_TEMPLATE(function, name)                                           \
+      ->RangeMultiplier(4)                                                     \
+      ->Range(1 << 10, 1 << 17);                                               \
   BENCHMARK_TEMPLATE(function, name)->Arg(1 << 17)->Threads(4)->UseRealTime()
 
 using list_t = std::list<uint32_t>;
@@ -124,5 +126,5 @@ CONTAINERS(unordered_t, fill_and_drain);
 CONTAINERS(list_t, rolling);
 CONTAINERS(set_t, rolling);
 CONTAINERS(unordered_t, rolling);
-BENCHMARK(map_of_strings)->Arg(1 << 10)->Arg(1 << 17);
+BENCHMARK(map_of_strings)->RangeMultiplier(4)->Range(1 << 10, 1 << 17);
 BENCHMARK(vectors_growing)->Arg(1 << 10)->Arg(1 << 20);
