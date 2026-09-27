@@ -23,8 +23,10 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 /* Strides from BIG up have at most 64 slots per span and track them as bits. */
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
-/* Span events an empty span may stay, and the free blocks kept resident. */
-enum { IDLE = 64, DELAY = 100, CACHED_RUN = 128 };
+/* Span events an empty span may stay, and within which a class that opens a
+ * span again after releasing its spans at once should have kept them; the free
+ * blocks kept resident. */
+enum { IDLE = 64, REUSE = 32, DELAY = 100, CACHED_RUN = 128 };
 
 typedef struct span {
   /* Free slots, never written into freed memory. Big strides: a bit per slot,
@@ -74,6 +76,8 @@ typedef struct thread {
                              another word or the slow path runs. */
   uint32_t tick;
   uint64_t emptied; /* Classes whose spans a free left empty. */
+  uint64_t keep;    /* Classes that came back soon after releasing at once. */
+  uint32_t released[CLASSES]; /* The tick of each class's last such release. */
   bool live;
 } thread;
 
@@ -466,6 +470,7 @@ static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
         t->tick - s->stamp >= idle) {
       prev->next = s->next;
       release(heap, s);
+      t->keep &= ~(UINT64_C(1) << c); /* idled out: it did not come back */
       s = prev->next;
     } else {
       if (want && space(s)) {
@@ -662,8 +667,9 @@ static void *large(nalloc_heap *heap, thread *t, size_t size, size_t align,
  * drains and, if that empties the current span too, the class was left
  * behind and its empty spans go to the pool at once, for other classes to
  * reuse while in cache; or else the next in turn, whose recycled slots it
- * halves, so an idle class lets its spans go. A class whose span would take
- * more than an eighth of the heap takes runs. */
+ * halves, so an idle class lets its spans go. A class that comes back soon
+ * after releasing at once keeps its spans from then on, until they idle out.
+ * A class whose span would take more than an eighth of the heap takes runs. */
 static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
                                             unsigned c) {
   if (!t->live && !attach(heap, t)) {
@@ -678,16 +684,23 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
   if (heap->orphans != NULL) {
     adopt(heap, t);
   }
-  uint64_t gone = t->emptied & ~(UINT64_C(1) << c);
+  uint64_t gone = t->emptied & ~(t->keep | UINT64_C(1) << c);
   unsigned other = gone ? (unsigned)__builtin_ctzll(gone) : t->tick % CLASSES;
   t->emptied &= ~(UINT64_C(1) << other | UINT64_C(1) << c);
   drain(heap, t, other, gone ? 0 : t->n[other] / 2U);
   if (other != c) {
-    (void)visit(heap, t, other, 4, false,
-                gone && t->cur[other] && t->cur[other]->used == 0 ? 0 : IDLE);
+    bool left = gone && t->cur[other] && t->cur[other]->used == 0;
+    t->released[other] = left ? t->tick : t->released[other];
+    (void)visit(heap, t, other, 4, false, left ? 0 : IDLE);
   }
   span *s = visit(heap, t, c, 8, true, IDLE);
-  if (s == NULL && (s = open_span(heap, t, c, stride_of(c))) == NULL) {
+  if (s == NULL) {
+    t->keep |=
+        (uint64_t)(t->released[c] != 0 && t->tick - t->released[c] < REUSE)
+        << c;
+    s = open_span(heap, t, c, stride_of(c));
+  }
+  if (s == NULL) {
     flush(heap, t, false); /* the pool is full: give back what is idle */
     s = open_span(heap, t, c, stride_of(c));
   }

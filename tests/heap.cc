@@ -540,6 +540,37 @@ TEST_F(Heap, SpansAFreeLeftEmptyGoToTheNextClassOpened) {
   }
 }
 
+// Classes that alternate come back soon after releasing their spans: at first
+// the second class reuses the first one's blocks, then both learn to keep them.
+TEST_F(Heap, ClassesThatComeBackSoonKeepTheirSpans) {
+  auto round = [&] {
+    std::vector<void *> first, second;
+    std::set<uintptr_t> blocks;
+    for (int i = 0; i < 64; ++i) {
+      first.push_back(alloc(20000));
+      blocks.insert(reinterpret_cast<uintptr_t>(first.back()) / BLOCK);
+    }
+    for (void *pointer : first) {
+      release(pointer);
+    }
+    size_t common = 0;
+    for (int i = 0; i < 64; ++i) {
+      second.push_back(alloc(24000));
+      common +=
+          blocks.count(reinterpret_cast<uintptr_t>(second.back()) / BLOCK);
+    }
+    for (void *pointer : second) {
+      release(pointer);
+    }
+    return common;
+  };
+  EXPECT_GT(round(), 0U);
+  for (int i = 0; i < 6; ++i) {
+    round();
+  }
+  EXPECT_EQ(round(), 0U);
+}
+
 TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {
   const size_t size = 32 * BLOCK;
   char *run = static_cast<char *>(alloc(size));

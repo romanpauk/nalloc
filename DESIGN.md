@@ -82,9 +82,16 @@ memory in the next instead of keeping a set per class. A class still in use keep
 its spans: releasing them would only move blocks between classes of different
 span lengths and leave holes in the pool. Otherwise the other class is the next
 in turn, and it has its recycled slots halved, so an idle class lets go of its
-memory. Spans that stay are released once observed empty for 64 ticks. The cost
-is paid by sizes that alternate in phases: a class left behind reopens its spans
-from the pool when its phase returns.
+memory. Spans that stay are released once observed empty for 64 ticks.
+
+Whether a class left behind should release at once depends on how soon it comes
+back, so each thread learns it per class. A class that opens a span again within
+32 ticks of releasing its spans at once, as sizes that alternate in phases do, is
+marked to keep them: it is no longer tended when a span empties, and its spans
+wait the 64 ticks like any other. The mark clears when such a wait releases a span
+of the class, that is, when it did not come back. Buffers growing through many
+classes come back to a class only after many other spans have opened, too late
+for the mark, so they keep releasing.
 
 **Remote frees and exit.** A span records its owner. A free by another thread sets
 the slot's bit in the span's returned bits with an atomic OR and never touches the
