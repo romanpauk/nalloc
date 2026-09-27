@@ -53,9 +53,15 @@ chases a pointer into cold memory.
 
 A **thread record** holds, per class, the current span (and a ring of the thread's
 other spans of the class), a count of recycled slots, and the recycled slots
-themselves: up to 64 per class through 4 KiB strides, `65536 / stride` above, and
-at least one. They live in a block of the heap of their own, which stays untouched
-until a class returns a slot; a thread that uses ten classes touches about 70 KiB.
+themselves: up to 64 per class through 4 KiB strides; above, `65536 / stride` and
+at least one to begin with. A larger class doubles its depth, up to 64, each time
+a free overflows its recycled slots after an allocation found them empty: frees
+and allocations in batches deepen it within a few rounds, while a single burst of
+frees deepens it once and leaves the rest in the spans, which can then be
+released. The depth halves again when the slow path's rotation halves the class's
+slots, so an idle class holds 64 KiB of them again. They live in a block of the
+heap of their own, which stays untouched until a class returns a slot; a thread
+that uses ten classes touches about 70 KiB.
 The process heap's record is a `_Thread_local` variable, so `malloc` and `free` compile
 with both addresses constant; another heap finds its record through a `pthread`
 key with a one-entry TLS cache, and keeps it inside the block of recycled slots.
@@ -113,7 +119,9 @@ size, which keeps a large size allocated and freed in turn off the pool.
 **Realloc.** A request that fits the slot's capacity keeps the pointer. A large run grows
 in place when the blocks after it are free, claimed in the pool like any run, so
 a buffer that keeps doubling is rarely copied. Anything else allocates, copies the
-old capacity and frees.
+old capacity and frees; the owner gives an outgrown slot of 1 KiB and more back to
+its span rather than its recycled slots, so that buffers growing through the
+classes leave empty spans behind for the pool.
 
 **C++.** `operator new` and `operator delete` (scalar, array and sized) are defined in the
 preload library and go to the same fast paths, inlined into the entries, without

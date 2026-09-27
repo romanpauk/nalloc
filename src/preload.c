@@ -31,7 +31,7 @@ void *aligned_alloc(size_t alignment, size_t size) {
 
 void *memalign(size_t alignment, size_t size)
     __attribute__((alias("aligned_alloc")));
-void cfree(void *pointer) { free(pointer); }
+void cfree(void *pointer) __attribute__((alias("free")));
 
 int posix_memalign(void **result, size_t alignment, size_t size) {
   if (alignment < sizeof(void *) || (alignment & (alignment - 1U)) != 0) {
@@ -65,16 +65,10 @@ void *pvalloc(size_t size) {
                        size == 0 ? page : (size + page - 1U) & ~(page - 1U));
 }
 
-void free_sized(void *pointer, size_t size) {
-  (void)size;
-  free(pointer);
-}
-
-void free_aligned_sized(void *pointer, size_t alignment, size_t size) {
-  (void)alignment;
-  (void)size;
-  free(pointer);
-}
+/* The sizes are not needed: aliases of free, which ignores extra arguments. */
+void free_sized(void *pointer, size_t size) __attribute__((alias("free")));
+void free_aligned_sized(void *pointer, size_t alignment, size_t size)
+    __attribute__((alias("free")));
 
 /* C++ new and delete go straight to the same fast paths, without libstdc++'s
  * wrappers. When an allocation fails, libstdc++'s own operator runs the new
@@ -91,8 +85,8 @@ __attribute__((flatten)) void *new_scalar(size_t size) {
   return pointer != NULL ? pointer : new_failed(size);
 }
 
-void delete_scalar(void *pointer) __asm__("_ZdlPv");
-void delete_scalar(void *pointer) { nalloc_heap_free(NULL, pointer); }
+void delete_scalar(void *pointer) __asm__("_ZdlPv")
+    __attribute__((alias("free")));
 
 void *new_array(size_t size) __asm__("_Znam") __attribute__((alias("_Znwm")));
 void delete_array(void *pointer) __asm__("_ZdaPv")

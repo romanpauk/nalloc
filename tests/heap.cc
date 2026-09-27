@@ -189,6 +189,29 @@ TEST_F(Heap, BatchesOf64ComeBackWholeThroughFourKiB) {
   }
 }
 
+// Above 4 KiB a class starts with 64 KiB of recycled slots and deepens to 64
+// while batches of frees overflow them, so batches come back whole.
+TEST_F(Heap, BatchesOfLargerStridesComeBackWholeOnceLearned) {
+  for (size_t size : {size_t(8192), size_t(65537)}) {
+    std::vector<void *> batch;
+    for (int round = 0; round < 10; ++round) {
+      batch.clear();
+      for (int i = 0; i < 64; ++i) {
+        batch.push_back(alloc(size));
+      }
+      for (void *p : batch) {
+        release(p);
+      }
+    }
+    for (int i = 63; i >= 0; --i) {
+      EXPECT_EQ(alloc(size), batch[size_t(i)]) << size << " " << i;
+    }
+    for (void *p : batch) {
+      release(p);
+    }
+  }
+}
+
 TEST_F(Heap, LargeRunIsKeptForTheNextRequestOfItsSize) {
   void *first = alloc(3 * BLOCK + 1);
   release(first);
@@ -937,7 +960,7 @@ TEST(ProcessHeap, ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork) {
     for (void *pointer : objects) {
       nalloc_heap_free(nullptr, pointer);
     }
-    for (int round = 0; round < 3; ++round) {
+    for (int round = 0; round < 10; ++round) {
       static void *again[count];
       for (void *&pointer : again) {
         pointer = nalloc_heap_alloc(nullptr, 4000);

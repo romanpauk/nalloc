@@ -77,6 +77,7 @@ typedef struct thread {
   uint32_t tick;
   uint64_t emptied; /* Classes whose spans a free left empty. */
   uint64_t keep;    /* Classes that came back soon after releasing at once. */
+  uint64_t dry;     /* Classes whose recycled slots ran out since they grew. */
   uint32_t released[CLASSES]; /* The tick of each class's last such release. */
   bool live;
 } thread;
@@ -314,6 +315,13 @@ static inline uint32_t stride_of(unsigned c) {
 
 /* Classes of requests up to 1 KiB by (n + 15) / 16: every class boundary there
  * is a multiple of 16. */
+/* A class's recycled slots start at 64, or 64 KiB of them for larger strides,
+ * and double up to 64 each time frees overflow them after they ran out. */
+static uint32_t least_room(unsigned c) {
+  uint32_t r = 65536 / size_of(c);
+  return size_of(c) <= 4096 ? 64 : r ? r : 1;
+}
+
 static const uint8_t small_class[65] = {
     0,  0,  1,  2,  3,  4,  5,  6,  7,  8,  8,  9,  9,  10, 10, 11, 11,
     12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15, 16,
@@ -582,9 +590,7 @@ static thread *attach(nalloc_heap *heap, thread *t) {
   *t = (thread){.heap = heap, .tick = 1, .live = true};
   for (unsigned c = 0; c < CLASSES; ++c) {
     t->row[c] = (void **)block + c * 64U;
-    uint32_t stride = size_of(c);
-    uint32_t r = 65536 / stride;
-    t->room[c] = stride <= 4096 ? 64 : r ? r : 1;
+    t->room[c] = least_room(c);
   }
   atomic_fetch_add_explicit(&heap->threads, 1, memory_order_relaxed);
   pthread_setspecific(heap->key, t);
@@ -688,6 +694,8 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
   unsigned other = gone ? (unsigned)__builtin_ctzll(gone) : t->tick % CLASSES;
   t->emptied &= ~(UINT64_C(1) << other | UINT64_C(1) << c);
   drain(heap, t, other, gone ? 0 : t->n[other] / 2U);
+  uint32_t least = least_room(other), half = t->room[other] / 2;
+  t->room[other] = half > least ? half : least;
   if (other != c) {
     bool left = gone && t->cur[other] && t->cur[other]->used == 0;
     t->released[other] = left ? t->tick : t->released[other];
@@ -725,6 +733,7 @@ static inline __attribute__((always_inline)) void *alloc(nalloc_heap *heap,
   if (t->n[c] != 0) {
     return t->row[c][--t->n[c]];
   }
+  t->dry |= UINT64_C(1) << c;
   span *s = t->cur[c];
   void *p = s ? take(heap, t, s) : NULL;
   return p ? p : slow(heap, t, c);
@@ -760,6 +769,19 @@ static __attribute__((noinline)) void post(nalloc_heap *heap, thread *t,
   t->pend_bits |= bit;
 }
 
+/* A free by the owner that overflows the recycled slots of a big stride goes
+ * to the span; if the slots ran out since they last grew, they deepen. Out of
+ * line: a free that recycles saves no registers. */
+static __attribute__((noinline)) void spill(nalloc_heap *heap, thread *t,
+                                            span *s, void *p) {
+  unsigned c = s->cls, n = t->n[c];
+  if (t->dry >> c & 1) {
+    t->dry &= ~(UINT64_C(1) << c);
+    t->room[c] = n < 32 ? 2 * n : 64;
+  }
+  give(heap, t, s, p);
+}
+
 /* t is the caller's record in the heap, or NULL if it has none. The address
  * check lets NULL and pointers of no heap fall through. */
 static inline __attribute__((always_inline)) void
@@ -776,7 +798,11 @@ give_back(nalloc_heap *heap, thread *t, void *p) {
       t->n[c] = n + 1;
       return;
     }
-    give(heap, t, s, p);
+    if (s->stride < BIG) {
+      give_small(heap, t, s, p); /* its recycled slots never deepen */
+    } else {
+      spill(heap, t, s, p);
+    }
   } else {
     post(heap, t, s, p);
   }
@@ -861,6 +887,22 @@ static bool grow(nalloc_heap *heap, void *pointer, size_t size) {
   return true;
 }
 
+/* Free a slot realloc moved out of. The owner gives one of 1 KiB and more to
+ * its span rather than its recycled slots: its class was outgrown, and a span
+ * it empties is released for other classes. */
+static __attribute__((noinline)) void outgrown(nalloc_heap *heap, void *pointer,
+                                               size_t have) {
+  nalloc_heap *h = pick(heap);
+  thread *t = heap == NULL ? &here : self(h);
+  span *s = h->route[(size_t)((char *)pointer - h->base) >> SHIFT];
+  if (have >= BIG && t != NULL && s->cls != LARGE &&
+      atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
+    give(h, t, s, pointer);
+  } else {
+    nalloc_heap_free(heap, pointer);
+  }
+}
+
 void *nalloc_heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   if (pointer == NULL) {
     return nalloc_heap_alloc(heap, size);
@@ -876,7 +918,7 @@ void *nalloc_heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   void *moved = nalloc_heap_alloc(heap, size);
   if (moved) {
     memcpy(moved, pointer, have);
-    nalloc_heap_free(heap, pointer);
+    outgrown(heap, pointer, have);
   }
   return moved;
 }
