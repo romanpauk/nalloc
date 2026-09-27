@@ -792,7 +792,8 @@ TEST(SizedHeap, HoldsNoMoreThanItsSize) {
     held += 1000;
   }
   EXPECT_EQ(errno, ENOMEM);
-  EXPECT_GT(held, size / 10 * 9); // all but the thread's own block
+  // all but the thread's blocks of recycled slots, and spans' last slots
+  EXPECT_GT(held, (size - 3 * BLOCK) / 10 * 9);
   EXPECT_LT(held, size);
   for (void *pointer : live) {
     nalloc_heap_free(heap, pointer);

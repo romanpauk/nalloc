@@ -20,7 +20,11 @@ enum { SHIFT = 16, BLOCK = 1 << SHIFT };
  * power of two up to MAX_FIXED. Larger requests are large runs. */
 enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 
-/* Strides from BIG up have at most 64 slots per span and track them as bits. */
+/* Strides from BIG up have at most 64 slots per span and track them as bits.
+ * The SMALL classes below it keep up to DEEP recycled slots, the rest 64, in
+ * ROWS blocks per thread that also hold the record of a heap other than the
+ * process heap. */
+enum { SMALL = 19, DEEP = 1024, ROWS = 3 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Span events an empty span may stay, and within which a class that opens a
@@ -62,7 +66,7 @@ struct nalloc_heap {
 };
 
 /* One thread's state in one heap. Its recycled slots, up to room per class,
- * live in a block of the heap that stays untouched until used. */
+ * live in blocks of the heap that stay untouched until used. */
 typedef struct thread {
   nalloc_heap *heap;
   span *cur[CLASSES];
@@ -81,6 +85,10 @@ typedef struct thread {
   uint32_t released[CLASSES]; /* The tick of each class's last such release. */
   bool live;
 } thread;
+_Static_assert((SMALL * DEEP + (CLASSES - SMALL) * 64) * sizeof(void *) +
+                       sizeof(struct thread) <=
+                   (size_t)ROWS * BLOCK,
+               "recycled slots and a record fit their blocks");
 
 static nalloc_heap process = {.delay = DELAY};
 static _Thread_local thread here; /* This thread's state in the process heap. */
@@ -265,7 +273,7 @@ static void fork_child(void) {
     }
   }
   if (here.live) {
-    claim(heap, (size_t)((char *)here.row[0] - heap->base) >> SHIFT, 1);
+    claim(heap, (size_t)((char *)here.row[0] - heap->base) >> SHIFT, ROWS);
   }
   heap->hint = 0;
 }
@@ -313,15 +321,16 @@ static inline uint32_t stride_of(unsigned c) {
   return size_of(c) < BIG ? size_of(c) : size_of(c) + 64;
 }
 
-/* Classes of requests up to 1 KiB by (n + 15) / 16: every class boundary there
- * is a multiple of 16. */
 /* A class's recycled slots start at 64, or 64 KiB of them for larger strides,
- * and double up to 64 each time frees overflow them after they ran out. */
+ * and double, up to DEEP below BIG strides and 64 from there, each time frees
+ * overflow them after they ran out. */
 static uint32_t least_room(unsigned c) {
   uint32_t r = 65536 / size_of(c);
   return size_of(c) <= 4096 ? 64 : r ? r : 1;
 }
 
+/* Classes of requests up to 1 KiB by (n + 15) / 16: every class boundary there
+ * is a multiple of 16. */
 static const uint8_t small_class[65] = {
     0,  0,  1,  2,  3,  4,  5,  6,  7,  8,  8,  9,  9,  10, 10, 11, 11,
     12, 12, 12, 12, 13, 13, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15, 16,
@@ -416,7 +425,7 @@ static void collect(nalloc_heap *heap, span *s) {
 
 /* ceil(2^32 / stride) of the classes below BIG: for offsets within a block the
  * product, shifted down by 32, is the exact quotient. */
-static const uint32_t small_inverse[19] = {
+static const uint32_t small_inverse[CLASSES] = {
     268435456, 134217728, 89478486, 67108864, 53687092, 44739243, 38347923,
     33554432,  26843546,  22369622, 19173962, 16777216, 13421773, 11184811,
     9586981,   8388608,   6710887,  5592406,  4793491};
@@ -432,11 +441,10 @@ static inline size_t slot_of(const nalloc_heap *heap, const span *s,
   return (uint32_t)((const char *)p - s->bump) / s->stride;
 }
 
-/* Return a slot of a small span to its free bits. Out of line, for the same
- * reason as take_freed. */
-static __attribute__((noinline)) void give_small(nalloc_heap *heap, thread *t,
-                                                 span *s, void *p) {
-  size_t slot = slot_of(heap, s, p);
+/* Return a slot of a small span to its free bits. */
+static inline void give_small(nalloc_heap *heap, thread *t, span *s, void *p) {
+  uint64_t off = (uintptr_t)p - (uintptr_t)heap->base & (BLOCK - 1);
+  size_t slot = (off * small_inverse[s->cls]) >> 32;
   heap->loc[(size_t)(s - heap->desc) * 64 + slot / 64] |= UINT64_C(1)
                                                           << (slot % 64);
   s->mask |= UINT64_C(1) << (slot / 64);
@@ -562,7 +570,7 @@ static void adopt(nalloc_heap *heap, thread *t) {
 }
 
 /* Runs at thread exit, and on detach, on the exiting thread. The record may be
- * the block's own, so the block goes back last. */
+ * the blocks' own, so the blocks go back last. */
 static void thread_exit(void *argument) {
   thread *t = argument;
   nalloc_heap *heap = t->heap;
@@ -570,26 +578,26 @@ static void thread_exit(void *argument) {
   t->live = false;
   last = last == t ? NULL : last;
   atomic_fetch_sub_explicit(&heap->threads, 1, memory_order_relaxed);
-  pool_give(heap, (size_t)((char *)t->row[0] - heap->base) >> SHIFT, 1);
+  pool_give(heap, (size_t)((char *)t->row[0] - heap->base) >> SHIFT, ROWS);
 }
 
 /* Register the calling thread. The process heap keeps its record in TLS; any
- * other heap's lives in the block that holds the recycled slots. Registering
+ * other heap's lives in the blocks that hold the recycled slots. Registering
  * may allocate (glibc grows its key table); that reenters through the record
  * set up here. */
 static thread *attach(nalloc_heap *heap, thread *t) {
   if (!boot(heap)) {
     return NULL;
   }
-  size_t row = pool_take(heap, 1, 1);
+  size_t row = pool_take(heap, ROWS, 1);
   if (row == SIZE_MAX) {
     return NULL;
   }
-  char *block = heap->base + (row << SHIFT);
-  t = t ? t : (thread *)(block + BLOCK / 2);
+  void **rows = (void **)(heap->base + (row << SHIFT));
+  t = t ? t : (thread *)(rows + SMALL * DEEP + (CLASSES - SMALL) * 64);
   *t = (thread){.heap = heap, .tick = 1, .live = true};
   for (unsigned c = 0; c < CLASSES; ++c) {
-    t->row[c] = (void **)block + c * 64U;
+    t->row[c] = rows + (c < SMALL ? c * DEEP : SMALL * DEEP + (c - SMALL) * 64);
     t->room[c] = least_room(c);
   }
   atomic_fetch_add_explicit(&heap->threads, 1, memory_order_relaxed);
@@ -769,15 +777,15 @@ static __attribute__((noinline)) void post(nalloc_heap *heap, thread *t,
   t->pend_bits |= bit;
 }
 
-/* A free by the owner that overflows the recycled slots of a big stride goes
- * to the span; if the slots ran out since they last grew, they deepen. Out of
- * line: a free that recycles saves no registers. */
+/* A free by the owner that overflows the class's recycled slots goes to the
+ * span; if the slots ran out since they last grew, they deepen. Out of line: a
+ * free that recycles saves no registers. */
 static __attribute__((noinline)) void spill(nalloc_heap *heap, thread *t,
                                             span *s, void *p) {
-  unsigned c = s->cls, n = t->n[c];
+  unsigned c = s->cls, n = t->n[c], most = c < SMALL ? DEEP : 64;
   if (t->dry >> c & 1) {
     t->dry &= ~(UINT64_C(1) << c);
-    t->room[c] = n < 32 ? 2 * n : 64;
+    t->room[c] = 2 * n < most ? 2 * n : most;
   }
   give(heap, t, s, p);
 }
@@ -798,11 +806,7 @@ give_back(nalloc_heap *heap, thread *t, void *p) {
       t->n[c] = n + 1;
       return;
     }
-    if (s->stride < BIG) {
-      give_small(heap, t, s, p); /* its recycled slots never deepen */
-    } else {
-      spill(heap, t, s, p);
-    }
+    spill(heap, t, s, p);
   } else {
     post(heap, t, s, p);
   }

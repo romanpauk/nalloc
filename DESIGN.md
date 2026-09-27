@@ -53,18 +53,20 @@ chases a pointer into cold memory.
 
 A **thread record** holds, per class, the current span (and a ring of the thread's
 other spans of the class), a count of recycled slots, and the recycled slots
-themselves: up to 64 per class through 4 KiB strides; above, `65536 / stride` and
-at least one to begin with. A larger class doubles its depth, up to 64, each time
-a free overflows its recycled slots after an allocation found them empty: frees
-and allocations in batches deepen it within a few rounds, while a single burst of
-frees deepens it once and leaves the rest in the spans, which can then be
-released. The depth halves again when the slow path's rotation halves the class's
-slots, so an idle class holds 64 KiB of them again. They live in a block of the
-heap of their own, which stays untouched until a class returns a slot; a thread
-that uses ten classes touches about 70 KiB.
+themselves. A class starts with 64 of them through 4 KiB strides; above,
+`65536 / stride` and at least one. It doubles its depth, up to 1024 below 1 KiB
+strides and 64 from there, each time a free overflows its recycled slots after an
+allocation found them empty: frees and allocations in batches deepen it within a
+few rounds, so a container filled and drained a thousand nodes at a time pushes
+and pops them all, while a single burst of frees deepens it once and leaves the
+rest in the spans, which can then be released. The depth halves again, down to
+where it started, when the slow path's rotation halves the class's slots. They
+live in three blocks of the heap of their own, which stay untouched until a class
+returns a slot; each class below 1 KiB starts its slots on a page of its own, so
+a thread that allocates ten classes touches about 60 KiB.
 The process heap's record is a `_Thread_local` variable, so `malloc` and `free` compile
 with both addresses constant; another heap finds its record through a `pthread`
-key with a one-entry TLS cache, and keeps it inside the block of recycled slots.
+key with a one-entry TLS cache, and keeps it inside the blocks of recycled slots.
 
 ## Operations
 
@@ -168,8 +170,8 @@ and the run each of them kept for reuse. Only the process heap has a handler.
   run first gives back the calling thread's kept run, recycled slots and empty
   spans and tries again; what other threads hold idle still counts against the
   size.
-- A heap below 1 MiB is refused: each thread takes one 64-KiB block of every heap it
-  uses for its recycled slots, and each class in use takes at least one block. In
+- A heap below 1 MiB is refused: each thread takes three 64-KiB blocks of every heap
+  it uses for its recycled slots, and each class in use takes at least one block. In
   a small heap, a class whose span would take more than an eighth of it takes
   whole-block runs instead (in a 1 MiB heap, strides above 8 KiB).
 - A large run is at most 2^24 blocks (1 TiB), which matters only in larger heaps.
