@@ -122,7 +122,11 @@ marked to keep them: it is no longer tended when a span empties, and its spans
 wait the 64 ticks like any other. The mark clears when such a wait releases a span
 of the class, that is, when it did not come back. Buffers growing through many
 classes come back to a class only after many other spans have opened, too late
-for the mark, so they keep releasing.
+for the mark, so they keep releasing. What a class keeps is charged to the heap,
+as the blocks it let go of when it last released at once, and a class keeps
+only while the charges of all threads stay within 8 MiB: a program that
+alternates sizes keeps them, but many threads each doing so do not multiply
+what is held by their number.
 
 **Remote frees and exit.** A span records its owner. A free by another thread sets
 the slot's bit in the span's returned bits with an atomic OR and never touches the

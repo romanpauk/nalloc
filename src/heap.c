@@ -32,6 +32,9 @@ enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
  * span again after releasing its spans at once should have kept them; the free
  * blocks kept resident. */
 enum { IDLE = 64, REUSE = 32, DELAY = 20, CACHED_RUN = 128 };
+/* Blocks the classes of all threads may keep: keeping pays in a program, not
+ * again in every thread. */
+enum { KEPT = 128 };
 
 typedef struct span {
   /* Free slots, never written into freed memory. Big strides: a bit per slot,
@@ -65,6 +68,7 @@ struct nalloc_heap {
   _Atomic uint32_t
       *freed; /* When each free block was freed, in ms; 0 if clean. */
   _Atomic size_t threads;
+  _Atomic size_t kept; /* Blocks the keeping classes of all threads hold. */
 };
 
 /* One thread's state in one heap. Its recycled slots, up to room per class,
@@ -83,7 +87,9 @@ typedef struct thread {
   uint32_t tick;
   uint64_t emptied; /* Classes whose spans a free left empty. */
   uint64_t keep;    /* Classes that came back soon after releasing at once. */
-  uint64_t dry;     /* Classes whose recycled slots ran out since they grew. */
+  uint32_t charge[CLASSES]; /* Blocks a class let go of when it last did at
+                               once: what keeping holds, charged to the heap. */
+  uint64_t dry; /* Classes whose recycled slots ran out since they grew. */
   uint32_t released[CLASSES]; /* The tick of each class's last such release. */
   bool live;
 } thread;
@@ -508,6 +514,24 @@ static void ring_add(thread *t, span *s) {
 
 /* Walk a class's ring: collect returns, release empties observed empty for
  * idle ticks, and, if wanted, stop at the first span with room. */
+static void unkeep(nalloc_heap *heap, thread *t, unsigned c) {
+  if (t->keep >> c & 1) {
+    atomic_fetch_sub_explicit(&heap->kept, t->charge[c], memory_order_relaxed);
+    t->keep &= ~(UINT64_C(1) << c);
+  }
+}
+
+/* A class that opens a span soon after releasing its spans at once keeps them
+ * from now on, if the heap's budget for kept blocks has room for what it let
+ * go of. */
+static void keep(nalloc_heap *heap, thread *t, unsigned c) {
+  if (t->released[c] != 0 && t->tick - t->released[c] < REUSE &&
+      (t->keep >> c & 1) == 0 && heap->kept + t->charge[c] <= KEPT) {
+    atomic_fetch_add_explicit(&heap->kept, t->charge[c], memory_order_relaxed);
+    t->keep |= UINT64_C(1) << c;
+  }
+}
+
 static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
                    bool want, uint32_t idle) {
   span *cur = t->cur[c], *prev = cur, *s = cur;
@@ -520,7 +544,7 @@ static span *visit(nalloc_heap *heap, thread *t, unsigned c, unsigned budget,
         t->tick - s->stamp >= idle) {
       prev->next = s->next;
       release(heap, s);
-      t->keep &= ~(UINT64_C(1) << c); /* idled out: it did not come back */
+      unkeep(heap, t, c); /* idled out: it did not come back */
       s = prev->next;
     } else {
       if (want && space(s)) {
@@ -563,6 +587,7 @@ static void flush(nalloc_heap *heap, thread *t, bool exiting) {
     t->spare = NULL;
   }
   for (unsigned c = 0; c < CLASSES; ++c) {
+    unkeep(heap, t, c);
     drain(heap, t, c, 0);
     span *start = t->cur[c], *s = start;
     t->cur[c] = NULL;
@@ -782,15 +807,20 @@ static __attribute__((noinline)) void *slow(nalloc_heap *heap, thread *t,
   trim(t, other, half > least ? half : least);
   t->room[other] = half > least ? half : least;
   if (other != c) {
-    bool left = gone && t->cur[other] && t->cur[other]->used == 0;
-    t->released[other] = left ? t->tick : t->released[other];
+    span *cur = t->cur[other];
+    if (gone && cur && cur->used == 0) { /* left behind: it lets go at once */
+      t->released[other] = t->tick;
+      t->charge[other] = 0;
+      for (span *s = cur->next; s != cur; s = s->next) {
+        t->charge[other] += s->used == 0 ? s->blocks : 0;
+      }
+    }
+    bool left = gone && cur && cur->used == 0;
     (void)visit(heap, t, other, 4, false, left ? 0 : IDLE);
   }
   span *s = visit(heap, t, c, 8, true, IDLE);
   if (s == NULL) {
-    t->keep |=
-        (uint64_t)(t->released[c] != 0 && t->tick - t->released[c] < REUSE)
-        << c;
+    keep(heap, t, c);
     s = open_span(heap, t, c, stride_of(c));
   }
   if (s == NULL) {
