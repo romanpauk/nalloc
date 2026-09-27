@@ -3,7 +3,14 @@
 #include <errno.h>
 #include <string.h>
 
-static _Thread_local thread here; /* This thread's state in the process heap. */
+/* This thread's state in the process heap. Until it registers, every class's
+ * recycled slots are empty: they end at a word that reads NULL. */
+static void *none[1];
+#define NONE                                                                   \
+  none + 1, none + 1, none + 1, none + 1, none + 1, none + 1, none + 1
+_Static_assert(CLASSES == 7 * 8, "one NONE per class");
+static _Thread_local thread here = {
+    .top = {NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE}};
 static _Thread_local thread *last; /* ...and in the last other heap it used. */
 
 /* After fork only the calling thread exists in the child, so nothing is in
@@ -52,16 +59,16 @@ heap_take_freed(nalloc_heap *heap, thread *t, span *s, uint64_t m) {
   size_t block = (size_t)(s - heap->desc), w = (size_t)__builtin_ctzll(m);
   uint64_t *word = &heap->loc[block * 64 + w], bits = *word;
   char *data = heap->base + (block << SHIFT) + w * 64 * s->stride;
-  uint32_t n = t->n[c], first = n;
+  void **first = t->top[c], **q = first;
   do {
-    t->row[c][n++] = data + (size_t)__builtin_ctzll(bits) * s->stride;
+    *q++ = data + (size_t)__builtin_ctzll(bits) * s->stride;
     bits &= bits - 1;
-  } while (bits != 0 && n < t->room[c]);
+  } while (bits != 0 && q < t->end[c]);
   *word = bits;
   s->mask = bits != 0 ? m : m & (m - 1);
-  s->used += n - first;
-  t->n[c] = n - 1;
-  return t->row[c][n - 1];
+  s->used += (uint32_t)(q - first);
+  t->top[c] = q - 1;
+  return q[-1];
 }
 
 /* A free slot of the span, a freed one before a fresh one; NULL if none. */
@@ -123,26 +130,19 @@ static inline size_t heap_slot(const nalloc_heap *heap, const span *s,
   return (uint32_t)((const char *)p - s->bump) / s->stride;
 }
 
-/* Return a slot of a small span to its free bits. */
-static inline void heap_give_small(nalloc_heap *heap, thread *t, span *s,
-                                   void *p) {
-  uint64_t off = (uintptr_t)p - (uintptr_t)heap->base & (BLOCK - 1);
-  size_t slot = (off * class_inverse[s->cls]) >> 32;
-  heap->loc[(size_t)(s - heap->desc) * 64 + slot / 64] |= UINT64_C(1)
-                                                          << (slot % 64);
-  s->mask |= UINT64_C(1) << (slot / 64);
-  t->emptied |= (uint64_t)(--s->used == 0) << s->cls;
-}
-
 /* Return a slot to its span; the caller owns the span. A span left empty
  * names its class for the next slow path to release. */
 static inline void heap_give(nalloc_heap *heap, thread *t, span *s, void *p) {
-  if (s->stride < BIG) {
-    heap_give_small(heap, t, s, p);
-    return;
+  size_t slot = heap_slot(heap, s, p);
+  if (s->stride < BIG) { /* a bit of the block's words, and one for the word */
+    heap->loc[(size_t)(s - heap->desc) * 64 + slot / 64] |= UINT64_C(1)
+                                                            << (slot % 64);
+    slot /= 64;
   }
-  s->mask |= UINT64_C(1) << heap_slot(heap, s, p);
-  t->emptied |= (uint64_t)(--s->used == 0) << s->cls;
+  s->mask |= UINT64_C(1) << slot;
+  if (--s->used == 0) {
+    t->emptied |= UINT64_C(1) << s->cls;
+  }
 }
 
 static void heap_ring_add(thread *t, span *s) {
@@ -207,8 +207,8 @@ static span *heap_visit(nalloc_heap *heap, thread *t, unsigned c,
 /* Give a class's recycled slots back to their spans, keeping the newest. */
 static void heap_drain(nalloc_heap *heap, thread *t, unsigned c,
                        unsigned keep) {
-  while (t->n[c] > keep) {
-    void *p = t->row[c][--t->n[c]];
+  while (t->top[c] > t->row[c] + keep) {
+    void *p = *--t->top[c];
     heap_give(heap, t, heap->route[(size_t)((char *)p - heap->base) >> SHIFT],
               p);
   }
@@ -294,11 +294,14 @@ static thread *heap_attach(nalloc_heap *heap, thread *t) {
   if (rows == NULL) {
     return NULL;
   }
-  t = t ? t : (thread *)(rows + SMALL * DEEP + (CLASSES - SMALL) * 64);
+  size_t big = SMALL * (512 + DEEP); /* below 1 KiB, a page ends in the NULL */
+  t = t ? t : (thread *)(rows + big + (CLASSES - SMALL) * 65);
   *t = (thread){.heap = heap, .tick = 1, .live = true};
   for (unsigned c = 0; c < CLASSES; ++c) {
-    t->row[c] = rows + (c < SMALL ? c * DEEP : SMALL * DEEP + (c - SMALL) * 64);
-    t->room[c] = class_room(c);
+    t->row[c] = rows + (c < SMALL ? c * (512 + DEEP) + 512
+                                  : big + (c - SMALL) * 65 + 1);
+    t->top[c] = t->row[c];
+    t->end[c] = t->row[c] + class_room(c);
   }
   atomic_fetch_add_explicit(&heap->threads, 1, memory_order_relaxed);
   pthread_setspecific(heap->key, t);
@@ -403,10 +406,12 @@ static __attribute__((noinline)) void *heap_slow(nalloc_heap *heap, thread *t,
   uint64_t gone = t->emptied & ~(t->keep | UINT64_C(1) << c);
   unsigned other = gone ? (unsigned)__builtin_ctzll(gone) : t->tick % CLASSES;
   t->emptied &= ~(UINT64_C(1) << other | UINT64_C(1) << c);
-  heap_drain(heap, t, other, gone ? 0 : t->n[other] / 2U);
-  uint32_t least = class_room(other), half = t->room[other] / 2;
+  heap_drain(heap, t, other,
+             gone ? 0 : (unsigned)(t->top[other] - t->row[other]) / 2U);
+  uint32_t least = class_room(other);
+  uint32_t half = (uint32_t)(t->end[other] - t->row[other]) / 2;
   stack_trim(t, other, half > least ? half : least);
-  t->room[other] = half > least ? half : least;
+  t->end[other] = t->row[other] + (half > least ? half : least);
   if (other != c) {
     span *cur = t->cur[other];
     if (gone && cur && cur->used == 0) { /* left behind: it lets go at once */
@@ -446,8 +451,10 @@ heap_serve(nalloc_heap *heap, thread *t, size_t n) {
   } else {
     return heap_large(heap, t, n, 1, false);
   }
-  if (t->n[c] != 0) {
-    return t->row[c][--t->n[c]];
+  void **q = t->top[c];
+  if (q[-1] != NULL) {
+    t->top[c] = q - 1;
+    return q[-1];
   }
   t->dry |= UINT64_C(1) << c;
   span *s = t->cur[c];
@@ -490,10 +497,11 @@ static __attribute__((noinline)) void heap_post(nalloc_heap *heap, thread *t,
  * free that recycles saves no registers. */
 static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
                                                  span *s, void *p) {
-  unsigned c = s->cls, n = t->n[c], most = c < SMALL ? DEEP : 64;
-  if (t->dry >> c & 1) {
+  unsigned c = s->cls, most = c < SMALL ? DEEP : 64;
+  unsigned n = (unsigned)(t->top[c] - t->row[c]);
+  if (__builtin_expect(t->dry >> c & 1, 0)) {
     t->dry &= ~(UINT64_C(1) << c);
-    t->room[c] = 2 * n < most ? 2 * n : most;
+    t->end[c] = t->row[c] + (2 * n < most ? 2 * n : most);
   }
   heap_give(heap, t, s, p);
 }
@@ -508,10 +516,11 @@ heap_give_back(nalloc_heap *heap, thread *t, void *p) {
   }
   span *s = heap->route[off >> SHIFT];
   if (t != NULL && atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
-    unsigned c = s->cls, n = t->n[c];
-    if (n < t->room[c]) {
-      t->row[c][n] = p;
-      t->n[c] = n + 1;
+    unsigned c = s->cls;
+    void **q = t->top[c];
+    if (q < t->end[c]) {
+      *q = p;
+      t->top[c] = q + 1;
       return;
     }
     heap_spill(heap, t, s, p);
@@ -541,13 +550,24 @@ static thread *heap_mine(nalloc_heap *heap) {
   return t;
 }
 
+/* The record reached through one address: the compiler would otherwise add the
+ * thread pointer to a reloaded offset for every field. */
+static inline thread *heap_here(void) {
+  thread *t = &here;
+  __asm__("" : "+r"(t));
+  if (t == NULL) {
+    __builtin_unreachable();
+  }
+  return t;
+}
+
 static inline nalloc_heap *heap_pick(nalloc_heap *heap) {
   return heap != NULL ? heap : &process;
 }
 
 void *heap_alloc(nalloc_heap *heap, size_t size) {
   if (heap == NULL) {
-    return heap_serve(&process, &here, size);
+    return heap_serve(&process, heap_here(), size);
   }
   thread *t = heap_mine(heap);
   return t == NULL ? NULL : heap_serve(heap, t, size);
@@ -555,7 +575,7 @@ void *heap_alloc(nalloc_heap *heap, size_t size) {
 
 void heap_free(nalloc_heap *heap, void *pointer) {
   if (heap == NULL) {
-    heap_give_back(&process, &here, pointer);
+    heap_give_back(&process, heap_here(), pointer);
   } else {
     heap_give_back(heap, heap_self(heap), pointer);
   }
@@ -644,10 +664,10 @@ static __attribute__((noinline)) void *heap_plain(nalloc_heap *heap, thread *t,
     errno = ENOMEM;
     return NULL;
   }
-  uint32_t n = t->n[c];
-  if (n != 0 && ((uintptr_t)t->row[c][n - 1] & (align - 1)) == 0) {
-    t->n[c] = n - 1;
-    return t->row[c][n - 1];
+  void **q = t->top[c];
+  if (q[-1] != NULL && ((uintptr_t)q[-1] & (align - 1)) == 0) {
+    t->top[c] = q - 1;
+    return q[-1];
   }
   span *s = t->plain[c];
   void *p = s ? heap_take(heap, t, s) : NULL;

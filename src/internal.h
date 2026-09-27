@@ -24,7 +24,7 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 
 /* Strides from BIG up have at most 64 slots per span and track them as bits.
  * The SMALL classes below it keep up to DEEP recycled slots, the rest 64. */
-enum { SMALL = 19, DEEP = 4096 };
+enum { SMALL = 19, DEEP = 65536 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Span events an empty span may stay, and within which a class that opens a
@@ -75,10 +75,10 @@ struct nalloc_heap {
 typedef struct thread {
   nalloc_heap *heap;
   span *cur[CLASSES];
-  uint32_t n[CLASSES];
-  uint32_t room[CLASSES];
-  void **row[CLASSES]; /* Each class's recycled slots: rows of 64 in a block. */
-  span *spare;         /* A large run kept for the next request of its size. */
+  /* Each class's recycled slots: row[c] up to top[c], room up to end[c]. The
+   * word below each row is never written, so it reads NULL. */
+  void **top[CLASSES], **end[CLASSES], **row[CLASSES];
+  span *spare;          /* A large run kept for the next request of its size. */
   span *plain[CLASSES]; /* Big classes' unpadded spans, for aligned requests. */
   _Atomic uint64_t *pend; /* Returns to another thread's span not posted yet: */
   uint64_t pend_bits;     /* bits of one word, posted when a return needs

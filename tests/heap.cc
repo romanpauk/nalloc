@@ -213,13 +213,14 @@ TEST_F(Heap, BatchesOfLargerStridesComeBackWholeOnceLearned) {
   }
 }
 
-// Below 1 KiB a class deepens its recycled slots to 4096, so a container of a
-// few thousand nodes filled and drained in turn pushes and pops them all.
+// Below 1 KiB a class deepens its recycled slots to 65536, a doubling each
+// time they run out and then overflow, so a container of tens of thousands of
+// nodes filled and drained over and over comes to push and pop them all.
 TEST_F(Heap, BatchesOfThousandsOfSmallObjectsComeBackWholeOnceLearned) {
   std::vector<void *> batch;
-  for (int round = 0; round < 12; ++round) {
+  for (int round = 0; round < 40; ++round) {
     batch.clear();
-    for (int i = 0; i < 4096; ++i) {
+    for (int i = 0; i < 65536; ++i) {
       batch.push_back(alloc(32));
     }
     for (void *p : batch) {
@@ -230,6 +231,45 @@ TEST_F(Heap, BatchesOfThousandsOfSmallObjectsComeBackWholeOnceLearned) {
     ASSERT_EQ(alloc(32), batch[i]) << i;
   }
   for (void *p : batch) {
+    release(p);
+  }
+}
+
+// A class at full depth that goes idle gives back the pages of its recycled
+// slots, and none of the next class's.
+TEST_F(Heap, TrimmingADeepClassLeavesTheNextClassItsSlots) {
+  std::vector<void *> batch, kept;
+  for (int round = 0; round < 40; ++round) {
+    batch.clear();
+    for (int i = 0; i < 65536; ++i) {
+      batch.push_back(alloc(16));
+    }
+    for (void *p : batch) {
+      release(p);
+    }
+  }
+  for (int i = 0; i < 100; ++i) {
+    kept.push_back(alloc(32));
+  }
+  for (void *p : kept) {
+    release(p);
+  }
+  std::vector<void *> spans; // a slow path per span: the rotation of 56 classes
+                             // comes round to 16 bytes
+  for (int i = 0; i < 16 * 2 * 56; ++i) {
+    spans.push_back(alloc(8192));
+  }
+  for (void *p : spans) {
+    release(p);
+  }
+  std::vector<void *> again; // the kept slots, recycled or in their span
+  for (size_t i = 0; i < kept.size(); ++i) {
+    again.push_back(alloc(32));
+  }
+  std::sort(kept.begin(), kept.end());
+  std::sort(again.begin(), again.end());
+  EXPECT_EQ(again, kept);
+  for (void *p : again) {
     release(p);
   }
 }
@@ -1114,6 +1154,24 @@ static int child_work() {
 // Spans abandoned by a thread that exited before the fork are on the list for
 // adoption already; the child must not add them a second time, which would
 // make the list a cycle and its first adoption spin forever.
+// Every class's recycled slots read as empty before a thread registers and
+// after it detaches, whatever the thread's first call is.
+TEST(ProcessHeap, EveryClassWorksBeforeRegisteringAndAfterDetaching) {
+  void *foreign = heap_alloc(nullptr, 100);
+  std::thread([foreign] {
+    heap_free(nullptr, foreign);
+    for (int pass = 0; pass < 2; ++pass) {
+      for (size_t size = 16; size <= MAX_FIXED; size += size / 4) {
+        void *pointer = heap_alloc(nullptr, size);
+        ASSERT_NE(pointer, nullptr) << size;
+        memset(pointer, 1, size);
+        heap_free(nullptr, pointer);
+      }
+      EXPECT_TRUE(heap_detach(nullptr));
+    }
+  }).join();
+}
+
 TEST(ProcessHeap, ChildAdoptsSpansAbandonedBeforeTheFork) {
   void *kept = nullptr;
   std::thread([&] { kept = heap_alloc(nullptr, 100); }).join();

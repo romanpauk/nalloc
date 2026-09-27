@@ -68,13 +68,17 @@ memory, so a use after free cannot corrupt the allocator and allocation never
 chases a pointer into cold memory.
 
 A **thread record** holds, per class, the current span (and a ring of the thread's
-other spans of the class), a count of recycled slots, and the recycled slots
-themselves. A class starts with 64 of them through 4 KiB strides; above,
-`65536 / stride` and at least one. It doubles its depth, up to 4096 below 1 KiB
-strides and 64 from there, each time a free overflows its recycled slots after an
-allocation found them empty: frees and allocations in batches deepen it within a
-few rounds, so a container filled and drained a few thousand nodes at a time
-pushes and pops them all, while a single burst of frees deepens it once and leaves the
+other spans of the class) and three pointers into its recycled slots: where they
+start, the top, and the end of their room. The word below each class's slots is
+never written, so it reads NULL: an allocation pops the word below the top and
+finds its class empty when that is NULL, and a free compares the top with the
+end, one load each and no count. A class starts with 64 slots through 4 KiB
+strides; above, `65536 / stride` and at least one. It doubles its depth, up to
+65536 below 1 KiB strides and 64 from there, each time a free overflows its
+recycled slots after an allocation found them empty: frees and allocations in
+batches deepen it round by round, so a container filled and drained tens of
+thousands of nodes at a time comes to push and pop them all, at eight bytes of
+slot per node where a free list would store its pointer in the node, while a single burst of frees deepens it once and leaves the
 rest in the spans, which can then be released. The depth halves again, down to
 where it started, when the slow path's rotation halves the class's slots. Every
 thread's recycled slots take a slot of one reservation outside the heaps, made
@@ -89,8 +93,10 @@ its new depth, and so does every class of an exiting thread past its first page,
 so a thread that goes quiet or exits keeps no deep slots. Inside the heap, the
 slots would count against its budget and take blocks from the pool at every
 thread's start.
-The process heap's record is a `_Thread_local` variable, so `malloc` and `free` compile
-with both addresses constant; another heap finds its record through a `pthread`
+The process heap's record is a `_Thread_local` variable, initialised with every
+class's top just above one shared NULL word, so a thread's first allocation finds
+its classes empty and registers; `malloc` and `free` compute its address once
+and address every field from it; another heap finds its record through a `pthread`
 key with a one-entry TLS cache, and keeps it in its slot, after its recycled
 slots.
 
@@ -221,8 +227,8 @@ them kept for reuse. Only the process heap has a handler.
   would hold partly used spans in twice as many classes.
 - A free that goes back to a small span, or an allocation from its freed slots,
   does bit arithmetic where a free list through the slots would do two stores:
-  containers that fill and drain far more objects than the recycled rows hold
-  pay for it.
+  containers that fill and drain more objects of one class than the recycled
+  slots hold, 65536, pay for it.
 - A small span that receives remote frees touches 512 bytes of `ret` words, and
   one with freed slots 512 bytes of `loc` words.
 

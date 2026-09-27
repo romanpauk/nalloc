@@ -9,7 +9,7 @@
  * slot marks it in use; a thread claims the lowest free one, so the memory
  * touched follows the most threads alive at once. */
 #define STACKS                                                                 \
-  (((SMALL * DEEP + (CLASSES - SMALL) * 64) * sizeof(void *) +                 \
+  (((SMALL * (512 + DEEP) + (CLASSES - SMALL) * 65) * sizeof(void *) +         \
     sizeof(thread) + 4095) &                                                   \
    ~(size_t)4095)
 enum { THREADS = 1 << 16 };
@@ -48,13 +48,13 @@ void **stack_claim(void) {
   return NULL;
 }
 
-/* Give back the pages of class c's recycled slots past keep, up to its depth:
- * only a class that went deep has any. */
+/* Give back the whole pages of class c's recycled slots past keep, up to its
+ * depth: only a class that went deep has any, and the page it shares with the
+ * next class stays. */
 __attribute__((noinline)) void stack_trim(thread *t, unsigned c,
                                           uint32_t keep) {
   uintptr_t from = ((uintptr_t)(t->row[c] + keep) + 4095) & ~(uintptr_t)4095;
-  uintptr_t to =
-      ((uintptr_t)(t->row[c] + t->room[c]) + 4095) & ~(uintptr_t)4095;
+  uintptr_t to = (uintptr_t)t->end[c] & ~(uintptr_t)4095;
   if (to > from) {
     madvise((void *)from, to - from, MADV_DONTNEED);
   }
