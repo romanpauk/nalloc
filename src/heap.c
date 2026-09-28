@@ -651,9 +651,8 @@ void *heap_calloc(nalloc_heap *heap, size_t count, size_t size) {
 }
 
 /* A large run grows in place when the blocks after it are free. */
-static bool heap_grow(nalloc_heap *heap, void *pointer, size_t size) {
-  size_t i = ((uintptr_t)pointer - (uintptr_t)heap->base) >> SHIFT;
-  span *s = heap->route[i];
+static bool heap_grow(nalloc_heap *heap, span *s, size_t size) {
+  size_t i = (size_t)(s - heap->desc);
   size_t n = (size >> SHIFT) + ((size & (BLOCK - 1)) != 0);
   if (s->cls != LARGE || i + n > heap->blocks || n > 0xFFFFFF ||
       !pool_claim(heap, i + s->blocks, n - s->blocks)) {
@@ -667,10 +666,9 @@ static bool heap_grow(nalloc_heap *heap, void *pointer, size_t size) {
  * its span rather than its recycled slots: its class was outgrown, and a span
  * it empties is released for other classes. */
 static __attribute__((noinline)) void
-heap_outgrown(nalloc_heap *heap, void *pointer, size_t have) {
+heap_outgrown(nalloc_heap *heap, span *s, void *pointer, size_t have) {
   nalloc_heap *h = heap_pick(heap);
   thread *t = heap == NULL ? &here : heap_self(h);
-  span *s = h->route[(size_t)((char *)pointer - h->base) >> SHIFT];
   if (have >= BIG && t != NULL && s->cls != LARGE &&
       atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
     heap_give(h, t, s, pointer);
@@ -687,14 +685,16 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
     heap_free(heap, pointer);
     return NULL;
   }
-  size_t have = heap_usable_size(heap, pointer);
-  if (size <= have || heap_grow(heap_pick(heap), pointer, size)) {
+  nalloc_heap *h = heap_pick(heap);
+  span *s = h->route[((uintptr_t)pointer - (uintptr_t)h->base) >> SHIFT];
+  size_t have = s->cls == LARGE ? (size_t)s->blocks << SHIFT : s->stride;
+  if (size <= have || heap_grow(h, s, size)) {
     return pointer;
   }
   void *moved = heap_alloc(heap, size);
   if (moved) {
     memcpy(moved, pointer, have);
-    heap_outgrown(heap, pointer, have);
+    heap_outgrown(heap, s, pointer, have);
   }
   return moved;
 }
