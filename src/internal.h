@@ -60,6 +60,7 @@ struct nalloc_heap {
   uint32_t delay;           /* Milliseconds a free block stays. */
   _Atomic uint32_t checked; /* When free blocks were last given back. */
   span **route, *desc;
+  _Atomic uint64_t *tag; /* Per block, its span's owner's address + class. */
   _Atomic(span *) orphans;
   _Atomic uint64_t *ret; /* 64 words of returned-slot bits per block. */
   uint64_t *loc;         /* 64 words of free-slot bits per block. */
@@ -73,7 +74,7 @@ struct nalloc_heap {
 /* One thread's state in one heap. Its recycled slots, up to room per class,
  * live in blocks of the heap that stay untouched until used. */
 typedef struct thread {
-  nalloc_heap *heap;
+  _Alignas(64) nalloc_heap *heap; /* aligned: a tag is its address + class */
   span *cur[CLASSES];
   /* Each class's recycled slots: row[c] up to top[c], room up to end[c]. The
    * word below each row is never written, so it reads NULL. */

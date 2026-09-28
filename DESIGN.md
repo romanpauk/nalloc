@@ -29,12 +29,17 @@ heap) reserves exactly that, from 1 MiB to 128 TiB rounded up to a block, and ne
 hands out more: a hard memory budget. Without one it reserves 256 GiB (process
 heap) or 16 GiB, halving down to 1 GiB if the map fails. The base is aligned to
 the largest power of two up to 1 GiB that fits in the size. Nothing is committed or
-touched until used. The region is cut into 64-KiB **blocks**. Six arrays sit
+touched until used. The region is cut into 64-KiB **blocks**. Seven arrays sit
 beside it, about 1.1 KiB per block, all untouched until a block is used:
 
 - `route[block]` points to the span that owns the block; releasing a span clears
   only its first block's entry, the one fork recovery reads, since nothing reads
   the entry of a free block;
+- `tag[block]` is the address of the owning thread's record plus the span's
+  class; records are aligned to 64 bytes, so a free subtracts its own record's
+  address and has, in one load, whether it owns the slot (the difference is below
+  64) and the class (the difference itself, or its low six bits for another
+  thread's slot);
 - `desc[block]` holds the 64-byte descriptor of a span or large run starting there;
 - `ret[block]` holds 512 bytes of returned-slot bits for a small span there;
 - `loc[block]` holds 512 bytes of free-slot bits for a small span there;
@@ -104,9 +109,9 @@ slots.
 
 **Allocate**: pop the class's recycled slot; else take from the current span, where
 freed slots of a small span come a word at a time onto the recycled row; else the
-slow path. **Free**: find the span; if the caller owns it, push on the
-class's stack, or, when the stack is full, give the slot to the span; if not, post
-to the span. Neither takes a lock, and a free that recycles writes nothing to the span.
+slow path. **Free**: read the block's tag; if the caller owns the span, push on
+the class's stack, or, when the stack is full, give the slot to the span; if not,
+find the span and post to it. Neither takes a lock, and a free that recycles writes nothing to the span.
 
 **Slow path**, once per span event (a full current span): register the thread if
 needed, advance the thread's tick, adopt one abandoned span if any exist, then

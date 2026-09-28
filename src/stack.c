@@ -9,7 +9,8 @@
  * slot marks it in use; a thread claims the lowest free one, so the memory
  * touched follows the most threads alive at once. */
 #define STACKS                                                                 \
-  (((SMALL * (512 + DEEP) + (CLASSES - SMALL) * 65) * sizeof(void *) +         \
+  (((SMALL * (512 + DEEP) + ((CLASSES - SMALL) * 65 + 7) / 8 * 8) *            \
+        sizeof(void *) +                                                       \
     sizeof(thread) + 4095) &                                                   \
    ~(size_t)4095)
 enum { THREADS = 1 << 16 };

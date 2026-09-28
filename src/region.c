@@ -26,7 +26,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
       align /= 2;
     }
     size_t meta =
-        blocks * (sizeof(span *) + sizeof(span) + 1024 + sizeof(uint32_t)) +
+        blocks * (sizeof(span *) + 8 + sizeof(span) + 1024 + sizeof(uint32_t)) +
         (blocks + 63) / 64 * sizeof(uint64_t);
     heap->length = meta + size + align;
     heap->map = mmap(NULL, heap->length, PROT_READ | PROT_WRITE,
@@ -36,7 +36,8 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     }
     madvise(heap->map, heap->length, MADV_NOHUGEPAGE);
     heap->route = (span **)heap->map;
-    heap->desc = (span *)(heap->route + blocks);
+    heap->tag = (_Atomic uint64_t *)(heap->route + blocks);
+    heap->desc = (span *)(heap->tag + blocks);
     heap->ret = (_Atomic uint64_t *)(heap->desc + blocks);
     heap->loc = (uint64_t *)(heap->ret + blocks * 64);
     heap->freed = (_Atomic uint32_t *)(heap->loc + blocks * 64);
