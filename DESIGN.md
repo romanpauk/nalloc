@@ -175,9 +175,10 @@ size, which keeps a large size allocated and freed in turn off the pool.
 **Realloc.** A request that fits the slot's capacity keeps the pointer. A large run grows
 in place when the blocks after it are free, claimed in the pool like any run, so
 a buffer that keeps doubling is rarely copied. Anything else allocates, copies the
-old capacity and frees; the owner gives an outgrown slot of 1 KiB and more back to
-its span rather than its recycled slots, so that buffers growing through the
-classes leave empty spans behind for the pool.
+old capacity and frees, into a run when the new size is more than a block, so that
+the next growth is in place; the owner gives an outgrown slot of 1 KiB and more
+back to its span rather than its recycled slots, so that buffers growing through
+the classes leave empty spans behind for the pool.
 
 **C++.** `operator new` and `operator delete` (scalar, array and sized) are defined in the
 preload library and go to the same fast paths, inlined into the entries, without
@@ -244,8 +245,9 @@ them kept for reuse. Only the process heap has a handler.
   would copy less but raise resident memory with many threads, because each thread
   would hold partly used spans in twice as many classes.
 - A slot of a fixed class never grows in place; only a large run does, so a `realloc`
-  that outgrows a slot moves and copies it, which costs most from 64 KiB to 512 KiB.
-  Serving those sizes as runs would let them grow in place, but every allocation and free of them
+  that outgrows a slot moves and copies it, once, into a run when it ends above a
+  block; that costs most from 64 KiB to 512 KiB. Serving those sizes as runs from
+  the start would let them grow in place, but every allocation and free of them
   would then pay the pool's atomic operations and lose the recycled slots that local
   and rolling patterns at those sizes rely on.
 - A free that goes back to a small span, or an allocation from its freed slots,

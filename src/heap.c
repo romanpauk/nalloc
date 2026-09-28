@@ -712,7 +712,10 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   if (size <= have || heap_grow(h, s, size)) {
     return pointer;
   }
-  void *moved = heap_alloc(heap, size);
+  thread *t = size > BLOCK ? heap_mine(h) : NULL; /* a run, to grow in place */
+  void *moved = size <= BLOCK ? heap_alloc(heap, size)
+                : t           ? heap_large(h, t, size, 1, false)
+                              : NULL;
   if (moved) {
     memcpy(moved, pointer, have);
     heap_outgrown(heap, s, pointer, have);

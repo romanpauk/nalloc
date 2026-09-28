@@ -385,6 +385,24 @@ TEST_F(Heap, LargeRunsGrowInPlaceWhenTheBlocksAfterThemAreFree) {
   release(blocker);
 }
 
+TEST_F(Heap, ASlotOutgrownPastOneBlockMovesToARunThatGrowsInPlace) {
+  const size_t first = 70000; // a fixed class slot
+  char *slot = static_cast<char *>(alloc(first));
+  memset(slot, 0x42, first);
+  char *run = static_cast<char *>(heap_realloc(heap, slot, 2 * first));
+  ASSERT_NE(run, nullptr);
+  EXPECT_NE(run, slot); // a slot cannot grow
+  char *grown = run;
+  for (size_t size = 4 * first; size <= 16 * first; size *= 2) {
+    grown = static_cast<char *>(heap_realloc(heap, grown, size));
+    EXPECT_EQ(grown, run) << size; // a run does
+    EXPECT_GE(usable(grown), size);
+  }
+  EXPECT_EQ(std::count(grown, grown + first, 0x42),
+            static_cast<ptrdiff_t>(first));
+  release(grown);
+}
+
 TEST_F(Heap, AlignedAllocationHonorsEveryAlignment) {
   std::vector<void *> live;
   for (size_t alignment = 1; alignment <= (1U << 20); alignment *= 2) {
