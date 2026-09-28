@@ -91,9 +91,10 @@ PROGRAM_EVENTS = {"instructions": "instructions:u", "cycles": "cycles:u",
                   "l1d_misses": "L1-dcache-load-misses:u"}
 TIME_LINE = re.compile(r"^TIME ([\d.]+) ([\d.]+) ([\d.]+) (\d+) (\d+) (\d+) "
                        r"(\d+) (\d+)$", re.M)
-# Single-thread cases bound by memory, run alone: side by side, they slow down
-# with whatever runs next to them.
-SOLO = r"^(fill_and_drain|rolling|map_of_strings)\b.*/(65536|131072)$"
+# Single-thread cases bound by memory, and latency, which faults pages in, run
+# alone: side by side, they slow down with whatever runs next to them.
+SOLO = (r"^(fill_and_drain|rolling|map_of_strings)\b.*/(65536|131072)$"
+        r"|^latency$")
 # thread_probe: threads and objects per batch, few and many.
 THREAD_RUNS = [(64, 16), (128, 4096)]
 THREAD_RUNS_QUICK = [(128, 4096)]

@@ -28,7 +28,7 @@ takes a whole cache group (groups of eight cores are assumed when the system
 reports one cache for all), and one with more threads than a group runs alone.
 Times come out a few percent higher than one at a time, from all-core clocks,
 alike for every allocator; cycle and instruction counts match. Containers of
-65536 elements and more run alone, as the programs do: bound by memory, they
+65536 elements and more, and `latency`, run alone, as the programs do: bound by memory, they
 slow down with whatever runs beside them. `--serial` runs one at a time. Every number of a case comes from its best repetition, because
 this host drifts by up to 2x between minutes and an allocator can have a runaway
 run.

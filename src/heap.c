@@ -763,9 +763,12 @@ void *heap_aligned_alloc(nalloc_heap *heap, size_t alignment, size_t size) {
   }
   if (size <= MAX_FIXED && alignment <= BLOCK) {
     size_t rounded = (size + alignment - 1) & ~(alignment - 1);
+    if (rounded > MAX_FIXED || alignment <= 64) { /* padding is 64 bytes */
+      return heap_alloc(heap, rounded);
+    }
     unsigned c =
         rounded <= 1024 ? class_small[(rounded + 15) >> 4] : class_of(rounded);
-    if (rounded > MAX_FIXED || alignment <= 64 || class_size(c) < BIG) {
+    if (class_size(c) < BIG) {
       return heap_alloc(heap, rounded);
     }
     heap = heap_pick(heap);
