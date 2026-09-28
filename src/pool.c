@@ -43,9 +43,21 @@ bool pool_claim(nalloc_heap *heap, size_t i, size_t n) {
   return true;
 }
 
+/* The first free block from k on, a word of busy blocks at a time; end if
+ * there is none before it. */
+static size_t pool_free_from(const nalloc_heap *heap, size_t k, size_t end) {
+  uint64_t free = 0;
+  while (k < end &&
+         (free = ~heap->bits[k >> 6] & UINT64_MAX << (k & 63)) == 0) {
+    k = (k | 63) + 1;
+  }
+  return free != 0 ? (k & ~(size_t)63) + (size_t)__builtin_ctzll(free) : k;
+}
+
 /* First aligned run of n free blocks, in the part wanted (below split, or on
  * huge pages from it) and then anywhere; a busy block found inside a candidate
- * moves the search past the last busy block of that word. */
+ * moves the search past the last busy block of that word, to the next free
+ * block. */
 size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
   huge = huge && heap->top >= DENSE_AFTER;
 #pragma GCC unroll 1
@@ -66,8 +78,11 @@ size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
         }
         return i;
       }
-      i = taken != 0 ? (j & ~(size_t)63) + 64 - (size_t)__builtin_clzll(taken)
-                     : i + 1;
+      i = pool_free_from(heap,
+                         taken != 0 ? (j & ~(size_t)63) + 64 -
+                                          (size_t)__builtin_clzll(taken)
+                                    : i + 1,
+                         end);
     }
   }
   return SIZE_MAX;
