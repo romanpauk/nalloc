@@ -79,13 +79,15 @@ never written, so it reads NULL: an allocation pops the word below the top and
 finds its class empty when that is NULL, and a free compares the top with the
 end, one load each and no count. A class starts with 64 slots through 4 KiB
 strides; above, `65536 / stride` and at least one. It doubles its depth, up to
-65536 below 1 KiB strides and 64 from there, each time a free overflows its
+262144 below 1 KiB strides and 64 from there, each time a free overflows its
 recycled slots after an allocation found them empty: frees and allocations in
 batches deepen it round by round, so a container filled and drained tens of
 thousands of nodes at a time comes to push and pop them all, at eight bytes of
 slot per node where a free list would store its pointer in the node, while a single burst of frees deepens it once and leaves the
 rest in the spans, which can then be released. The depth halves again, down to
-where it started, when the slow path's rotation halves the class's slots. Every
+where it started, when the slow path's rotation halves the class's slots; the
+rotation skips the class the slow path is serving, so a container that takes
+more span events to fill than the rotation has classes keeps its depth. Every
 thread's recycled slots take a slot of one reservation outside the heaps, made
 once (for 65536 threads, halved while the map fails), on small pages: untouched
 until a class returns a slot and no part of any heap's budget. A bit per slot
@@ -253,7 +255,7 @@ them kept for reuse. Only the process heap has a handler.
 - A free that goes back to a small span, or an allocation from its freed slots,
   does bit arithmetic where a free list through the slots would do two stores:
   containers that fill and drain more objects of one class than the recycled
-  slots hold, 65536, pay for it.
+  slots hold, 262144, pay for it.
 - A small span that receives remote frees touches 512 bytes of `ret` words, and
   one with freed slots 512 bytes of `loc` words.
 

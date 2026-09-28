@@ -213,7 +213,7 @@ TEST_F(Heap, BatchesOfLargerStridesComeBackWholeOnceLearned) {
   }
 }
 
-// Below 1 KiB a class deepens its recycled slots to 65536, a doubling each
+// Below 1 KiB a class deepens its recycled slots to 262144, a doubling each
 // time they run out and then overflow, so a container of tens of thousands of
 // nodes filled and drained over and over comes to push and pop them all.
 TEST_F(Heap, BatchesOfThousandsOfSmallObjectsComeBackWholeOnceLearned) {
@@ -237,6 +237,25 @@ TEST_F(Heap, BatchesOfThousandsOfSmallObjectsComeBackWholeOnceLearned) {
 
 // A class at full depth that goes idle gives back the pages of its recycled
 // slots, and none of the next class's.
+TEST_F(Heap, HundredsOfThousandsOfSmallObjectsComeBackWholeOnceLearned) {
+  std::vector<void *> batch;
+  for (int round = 0; round < 40; ++round) {
+    batch.clear();
+    for (int i = 0; i < 200000; ++i) { // more span events than one rotation
+      batch.push_back(alloc(32));
+    }
+    for (void *p : batch) {
+      release(p);
+    }
+  }
+  for (size_t i = batch.size(); i-- > 0;) {
+    ASSERT_EQ(alloc(32), batch[i]) << i;
+  }
+  for (void *p : batch) {
+    release(p);
+  }
+}
+
 TEST_F(Heap, TrimmingADeepClassLeavesTheNextClassItsSlots) {
   std::vector<void *> batch, kept;
   for (int round = 0; round < 40; ++round) {

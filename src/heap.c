@@ -450,13 +450,13 @@ static __attribute__((noinline)) void *heap_slow(nalloc_heap *heap, thread *t,
   uint64_t gone = t->emptied & ~(t->keep | UINT64_C(1) << c);
   unsigned other = gone ? (unsigned)__builtin_ctzll(gone) : t->tick % CLASSES;
   t->emptied &= ~(UINT64_C(1) << other | UINT64_C(1) << c);
-  heap_drain(heap, t, other,
-             gone ? 0 : (unsigned)(t->top[other] - t->row[other]) / 2U);
-  uint32_t least = class_room(other);
-  uint32_t half = (uint32_t)(t->end[other] - t->row[other]) / 2;
-  stack_trim(t, other, half > least ? half : least);
-  t->end[other] = t->row[other] + (half > least ? half : least);
-  if (other != c) {
+  if (other != c) { /* the class in use keeps its slots */
+    heap_drain(heap, t, other,
+               gone ? 0 : (unsigned)(t->top[other] - t->row[other]) / 2U);
+    uint32_t least = class_room(other);
+    uint32_t half = (uint32_t)(t->end[other] - t->row[other]) / 2;
+    stack_trim(t, other, half > least ? half : least);
+    t->end[other] = t->row[other] + (half > least ? half : least);
     heap_tend(heap, t, other, gone);
   }
   span *s = heap_visit(heap, t, c, 8, true, IDLE);

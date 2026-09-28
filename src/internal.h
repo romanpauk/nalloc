@@ -24,7 +24,7 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 
 /* Strides from BIG up have at most 64 slots per span and track them as bits.
  * The SMALL classes below it keep up to DEEP recycled slots, the rest 64. */
-enum { SMALL = 19, DEEP = 65536 };
+enum { SMALL = 19, DEEP = 262144 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Span events an empty span may stay, and within which a class that opens a
