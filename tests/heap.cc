@@ -622,6 +622,31 @@ TEST_F(Heap, SpansAFreeLeftEmptyGoToTheNextClassOpened) {
   }
 }
 
+// A class left behind lets go of every span, its current one too, so a thread
+// that moves on to another size holds one size's spans, not both.
+TEST_F(Heap, AClassLeftBehindGivesBackItsLastSpan) {
+  std::set<uintptr_t> before, reused;
+  std::vector<void *> first, second;
+  for (int i = 0; i < 64; ++i) {
+    first.push_back(alloc(20000));
+    before.insert(reinterpret_cast<uintptr_t>(first.back()) / BLOCK);
+  }
+  for (void *pointer : first) {
+    release(pointer);
+  }
+  for (int i = 0; i < 96; ++i) {
+    second.push_back(alloc(24000));
+    uintptr_t block = reinterpret_cast<uintptr_t>(second.back()) / BLOCK;
+    if (before.count(block) != 0) {
+      reused.insert(block);
+    }
+  }
+  EXPECT_EQ(reused, before);
+  for (void *pointer : second) {
+    release(pointer);
+  }
+}
+
 // Classes that alternate come back soon after releasing their spans: at first
 // the second class reuses the first one's blocks, then both learn to keep them.
 TEST_F(Heap, ClassesThatComeBackSoonKeepTheirSpans) {

@@ -113,12 +113,14 @@ needed, advance the thread's tick, adopt one abandoned span if any exist, then
 tend one other class and visit up to eight spans of the wanted class to collect
 posted returns and take the first with room, or open a new one. The other class
 is one whose span a free left empty, if any: a free that gives a slot back to its
-span sets the class's bit in a per-thread mask, without a branch. That class's
+span and empties it sets the class's bit in a per-thread mask. That class's
 recycled slots are all given back; if that leaves its current span empty too, the
-class has been left behind, and its empty spans go to the pool at once, which
-hands the blocks, still resident and in cache, to the next span opened for any
-class. Buffers that grow through the classes by realloc then reuse one class's
-memory in the next instead of keeping a set per class. A class still in use keeps
+class has been left behind, and its empty spans, the current one too once it is
+the last, go to the pool at once, which hands the blocks, still resident and in
+cache, to the next span opened for any class. Buffers that grow through the
+classes by realloc then reuse one class's memory in the next instead of keeping a
+set per class, and a thread that works through sizes in turn holds the spans of
+the size in use, not one span of every size it passed through. A class still in use keeps
 its spans: releasing them would only move blocks between classes of different
 span lengths and leave holes in the pool. Otherwise the other class is the next
 in turn, and it has its recycled slots halved, so an idle class lets go of its

@@ -380,6 +380,26 @@ static void *heap_large(nalloc_heap *heap, thread *t, size_t size, size_t align,
   return run;
 }
 
+/* Visit class c's spans for the slow path of another. A class a free left
+ * behind, whose current span is empty, lets go of its empty spans at once, and
+ * of the current one too once it is the last. */
+static void heap_tend(nalloc_heap *heap, thread *t, unsigned c, bool gone) {
+  span *cur = t->cur[c];
+  bool left = gone && cur && cur->used == 0;
+  if (left) {
+    t->released[c] = t->tick;
+    t->charge[c] = 0;
+    for (span *s = cur->next; s != cur; s = s->next) {
+      t->charge[c] += s->used == 0 ? s->blocks : 0;
+    }
+  }
+  (void)heap_visit(heap, t, c, 4, false, left ? 0 : IDLE);
+  if (left && cur->next == cur && t->plain[c] != cur) {
+    heap_release(heap, cur);
+    t->cur[c] = NULL;
+  }
+}
+
 /* The recycled slots and current span had nothing: take returns, age the
  * spans, and find or open a span with room. Each event also visits one other
  * class: one whose span a free left empty, if any, whose recycled slots it
@@ -413,16 +433,7 @@ static __attribute__((noinline)) void *heap_slow(nalloc_heap *heap, thread *t,
   stack_trim(t, other, half > least ? half : least);
   t->end[other] = t->row[other] + (half > least ? half : least);
   if (other != c) {
-    span *cur = t->cur[other];
-    if (gone && cur && cur->used == 0) { /* left behind: it lets go at once */
-      t->released[other] = t->tick;
-      t->charge[other] = 0;
-      for (span *s = cur->next; s != cur; s = s->next) {
-        t->charge[other] += s->used == 0 ? s->blocks : 0;
-      }
-    }
-    bool left = gone && cur && cur->used == 0;
-    (void)heap_visit(heap, t, other, 4, false, left ? 0 : IDLE);
+    heap_tend(heap, t, other, gone);
   }
   span *s = heap_visit(heap, t, c, 8, true, IDLE);
   if (s == NULL) {
