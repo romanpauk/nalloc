@@ -243,6 +243,11 @@ them kept for reuse. Only the process heap has a handler.
   of the old slot, up to 25% more than the request. Eight classes per power of two
   would copy less but raise resident memory with many threads, because each thread
   would hold partly used spans in twice as many classes.
+- A slot of a fixed class never grows in place; only a large run does, so a `realloc`
+  that outgrows a slot moves and copies it, which costs most from 64 KiB to 512 KiB.
+  Serving those sizes as runs would let them grow in place, but every allocation and free of them
+  would then pay the pool's atomic operations and lose the recycled slots that local
+  and rolling patterns at those sizes rely on.
 - A free that goes back to a small span, or an allocation from its freed slots,
   does bit arithmetic where a free list through the slots would do two stores:
   containers that fill and drain more objects of one class than the recycled
