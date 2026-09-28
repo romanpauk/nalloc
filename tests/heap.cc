@@ -647,6 +647,93 @@ TEST_F(Heap, AClassLeftBehindGivesBackItsLastSpan) {
   }
 }
 
+// A thread that frees a stream of another thread's objects keeps them and
+// hands them out itself, as when two threads pass batches back and forth.
+TEST_F(Heap, AStreamOfForeignFreesIsReusedByTheFreeingThread) {
+  std::vector<void *> theirs;
+  std::atomic<bool> ready = false, done = false;
+  std::thread owner([&] { // alive throughout, so its span stays its own
+    for (int i = 0; i < 256; ++i) {
+      theirs.push_back(alloc(32));
+    }
+    ready = true;
+    while (!done) {
+      std::this_thread::yield();
+    }
+  });
+  std::vector<void *> mine; // its own batch, live, as each side's in a handoff
+  for (int i = 0; i < 256; ++i) {
+    mine.push_back(alloc(32));
+  }
+  while (!ready) {
+    std::this_thread::yield();
+  }
+  for (void *pointer : theirs) {
+    release(pointer);
+  }
+  std::set<void *> given(theirs.begin(), theirs.end());
+  void *next = alloc(32);
+  EXPECT_EQ(given.count(next), 1U);
+  release(next);
+  for (void *pointer : mine) {
+    release(pointer);
+  }
+  done = true;
+  owner.join();
+}
+
+// One foreign object freed among a thread's own is not handed out again by
+// that thread: it goes back to its span, away from the neighbours other
+// threads may be writing.
+TEST_F(Heap, AStrayForeignFreeIsNotReused) {
+  std::atomic<void *> stray = nullptr;
+  std::atomic<bool> done = false;
+  std::thread owner([&] { // alive throughout, so its span stays its own
+    stray = alloc(32);
+    while (!done) {
+      std::this_thread::yield();
+    }
+  });
+  while (stray == nullptr) {
+    std::this_thread::yield();
+  }
+  for (int round = 0; round < 100; ++round) {
+    void *own = alloc(32);
+    if (round == 50) {
+      release(stray);
+    }
+    void *next = alloc(32);
+    EXPECT_NE(next, stray) << round;
+    release(next);
+    release(own);
+  }
+  done = true;
+  owner.join();
+}
+
+// Slots a thread adopted go back to their spans when it exits, so the owner
+// gets every one of them back.
+TEST_F(Heap, AdoptedSlotsGoHomeWhenTheThreadExits) {
+  std::vector<void *> mine;
+  for (int i = 0; i < 256; ++i) {
+    mine.push_back(alloc(48));
+  }
+  std::thread([&] {
+    for (void *pointer : mine) {
+      release(pointer);
+    }
+  }).join();
+  heap_collect(heap);
+  std::set<void *> given(mine.begin(), mine.end()), again;
+  for (int i = 0; i < 256; ++i) {
+    again.insert(alloc(48));
+  }
+  EXPECT_EQ(again, given);
+  for (void *pointer : again) {
+    release(pointer);
+  }
+}
+
 // Classes that alternate come back soon after releasing their spans: at first
 // the second class reuses the first one's blocks, then both learn to keep them.
 TEST_F(Heap, ClassesThatComeBackSoonKeepTheirSpans) {

@@ -204,13 +204,21 @@ static span *heap_visit(nalloc_heap *heap, thread *t, unsigned c,
   return NULL;
 }
 
-/* Give a class's recycled slots back to their spans, keeping the newest. */
+static void heap_post(nalloc_heap *heap, thread *t, span *s, void *p,
+                      bool adopt);
+
+/* Give a class's recycled slots back to their spans, keeping the oldest; one
+ * of another thread's spans is posted to it. */
 static void heap_drain(nalloc_heap *heap, thread *t, unsigned c,
                        unsigned keep) {
   while (t->top[c] > t->row[c] + keep) {
     void *p = *--t->top[c];
-    heap_give(heap, t, heap->route[(size_t)((char *)p - heap->base) >> SHIFT],
-              p);
+    span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
+    if (atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
+      heap_give(heap, t, s, p);
+    } else {
+      heap_post(heap, t, s, p, false);
+    }
   }
 }
 
@@ -254,6 +262,7 @@ static void heap_flush(nalloc_heap *heap, thread *t, bool exiting) {
       s = next == start ? NULL : next;
     }
   }
+  heap_publish(t); /* what draining posted */
 }
 
 /* Take over every abandoned span. */
@@ -473,12 +482,24 @@ heap_serve(nalloc_heap *heap, thread *t, size_t n) {
   return p ? p : heap_slow(heap, t, c);
 }
 
+/* Full recycled slots deepen if they ran out since they last grew. */
+static void heap_deepen(thread *t, unsigned c) {
+  unsigned most = c < SMALL ? DEEP : 64;
+  unsigned n = (unsigned)(t->top[c] - t->row[c]);
+  if (__builtin_expect(t->dry >> c & 1, 0)) {
+    t->dry &= ~(UINT64_C(1) << c);
+    t->end[c] = t->row[c] + (2 * n < most ? 2 * n : most);
+  }
+}
+
 /* A free by a thread that does not own the span: post it to the span, or, for
  * a large run, keep it for the next request of its size or give it back. A
  * thread with a record gathers consecutive returns to one word of bits and
- * posts them with one atomic OR. */
+ * posts them with one atomic OR. One that frees a stream of other threads'
+ * slots of a class, a row of them with none of its own in between, adopts
+ * them: they go on its recycled slots, still in use in their spans. */
 static __attribute__((noinline)) void heap_post(nalloc_heap *heap, thread *t,
-                                                span *s, void *p) {
+                                                span *s, void *p, bool adopt) {
   if (s->cls == LARGE) {
     if (t != NULL && t->live && s->blocks <= CACHED_RUN && t->spare == NULL) {
       t->spare = s;
@@ -486,6 +507,23 @@ static __attribute__((noinline)) void heap_post(nalloc_heap *heap, thread *t,
       heap_release(heap, s);
     }
     return;
+  }
+  unsigned c = s->cls;
+  if (adopt && c < SMALL && t != NULL && t->live) {
+    void **q = t->top[c];
+    t->foreign[c] = q > t->mark[c] ? 0 : t->foreign[c] + 1;
+    if (t->foreign[c] > 64 && q == t->end[c]) {
+      heap_deepen(t, c);
+    }
+    bool room = t->foreign[c] > 64 && q < t->end[c];
+    if (room) {
+      *q++ = p;
+      t->top[c] = q;
+    }
+    t->mark[c] = q;
+    if (room) {
+      return;
+    }
   }
   size_t slot = heap_slot(heap, s, p);
   _Atomic uint64_t *word =
@@ -508,12 +546,7 @@ static __attribute__((noinline)) void heap_post(nalloc_heap *heap, thread *t,
  * free that recycles saves no registers. */
 static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
                                                  span *s, void *p) {
-  unsigned c = s->cls, most = c < SMALL ? DEEP : 64;
-  unsigned n = (unsigned)(t->top[c] - t->row[c]);
-  if (__builtin_expect(t->dry >> c & 1, 0)) {
-    t->dry &= ~(UINT64_C(1) << c);
-    t->end[c] = t->row[c] + (2 * n < most ? 2 * n : most);
-  }
+  heap_deepen(t, s->cls);
   heap_give(heap, t, s, p);
 }
 
@@ -536,7 +569,7 @@ heap_give_back(nalloc_heap *heap, thread *t, void *p) {
     }
     heap_spill(heap, t, s, p);
   } else {
-    heap_post(heap, t, s, p);
+    heap_post(heap, t, s, p, true);
   }
 }
 

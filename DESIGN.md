@@ -147,7 +147,14 @@ slow path, on collect and at exit, so a batch handed from one thread to another
 costs one atomic per word, not per object; until then the slots stay in use. The
 owner collects on its next visit, moves the returned bits into its free bits and
 counts them. A remote free never writes into the freed object, so the owner's
-collection does not read memory another core has written. At exit or
+collection does not read memory another core has written. A thread that frees a
+stream of another thread's objects below 1 KiB, more than a row of them with
+none of its own freed in between, keeps them on its own recycled slots instead
+and hands them out itself: in their span they simply stay in use until a thread
+frees them for good, and draining or exiting posts them home. Two threads that
+pass batches back and forth then touch no span at all; a single foreign free
+among a thread's own, the neighbour of objects other threads may be writing, is
+still posted, so it is not handed out next to them. At exit or
 `heap_detach` a thread returns its recycled slots, releases empty spans and
 abandons the rest on the heap's list; any thread's slow path adopts one. Returns to
 an abandoned span accumulate until it is adopted.

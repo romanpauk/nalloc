@@ -89,6 +89,10 @@ typedef struct thread {
   uint32_t charge[CLASSES]; /* Blocks a class let go of when it last did at
                                once: what keeping holds, charged to the heap. */
   uint64_t dry; /* Classes whose recycled slots ran out since they grew. */
+  /* Other threads' slots each class freed in a row, and where its recycled
+   * slots stood after the last: its own frees since move them up. */
+  uint32_t foreign[CLASSES];
+  void **mark[CLASSES];
   uint32_t released[CLASSES]; /* The tick of each class's last such release. */
   bool live;
 } thread;
