@@ -115,8 +115,9 @@ find the span and post to it. Neither takes a lock, and a free that recycles wri
 
 **Slow path**, once per span event (a full current span): register the thread if
 needed, advance the thread's tick, tend one other class and visit up to eight
-spans of the wanted class to collect posted returns and take the first with room,
-then adopt one abandoned span of the class that has room, or open a new one.
+spans of the wanted class to collect posted returns and take the first with room;
+if none has room, adopt the abandoned spans of the wanted class and visit again,
+or open a new one.
 The other class is one whose span a free left empty, if any: a free that gives a
 slot back to its span and empties it sets the class's bit in a per-thread mask. That class's
 recycled slots are all given back; if that leaves its current span empty too, the
@@ -161,12 +162,11 @@ pass batches back and forth then touch no span at all; a single foreign free
 among a thread's own, the neighbour of objects other threads may be writing, is
 still posted, so it is not handed out next to them. At exit or
 `heap_detach` a thread returns its recycled slots, releases empty spans and
-abandons the rest on the heap's list; a slow path whose own spans have no room
-adopts one span of the class it wants that has room once its returns are
-collected, and leaves the others. A thread that took spans of classes it does not
-use, or full ones, or adopted before it visited its own, would hold them, and the
-returns posted to them, without visiting them. Returns to an abandoned span
-accumulate until it is adopted.
+abandons the rest on the list of its class; a slow path whose own spans have no
+room adopts the abandoned spans of the class it wants and no others. A thread that
+took the spans of classes it does not use, or adopted before it visited its own,
+would hold them, and the returns posted to them, without visiting them. Returns
+to an abandoned span accumulate until it is adopted.
 
 **Large runs** are taken from the block pool. The last one
 a thread freed (up to 8 MiB) stays with the thread for the next request of its

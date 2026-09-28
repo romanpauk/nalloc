@@ -30,7 +30,7 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
 void heap_fork(void) {
   nalloc_heap *heap = &process;
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
-  heap->orphans = NULL; /* rebuilt below, spans abandoned before included */
+  memset((void *)heap->orphans, 0, sizeof heap->orphans); /* rebuilt below */
   for (size_t i = 0; i < heap->top; ++i) {
     span *s = heap->route[i];
     if (s != &heap->desc[i]) {
@@ -41,8 +41,8 @@ void heap_fork(void) {
     if (s->cls != LARGE && s->owner != &here) {
       s->owner = NULL;
       heap_tag(heap, s, NULL);
-      s->next = heap->orphans;
-      heap->orphans = s;
+      s->next = heap->orphans[s->cls];
+      heap->orphans[s->cls] = s;
     }
   }
   heap->hint[0] = 0;
@@ -265,8 +265,8 @@ static void heap_flush(nalloc_heap *heap, thread *t, bool exiting) {
       } else if (exiting) {
         atomic_store_explicit(&s->owner, NULL, memory_order_release);
         heap_tag(heap, s, NULL);
-        s->next = heap->orphans;
-        while (!atomic_compare_exchange_weak(&heap->orphans, &s->next, s)) {
+        s->next = heap->orphans[c];
+        while (!atomic_compare_exchange_weak(&heap->orphans[c], &s->next, s)) {
         }
       } else {
         heap_ring_add(t, s);
@@ -278,41 +278,24 @@ static void heap_flush(nalloc_heap *heap, thread *t, bool exiting) {
   heap_publish(t); /* what draining posted */
 }
 
-/* Take over an abandoned span of class c that has room after its returns are
- * collected and return it, or take every one for CLASSES; the rest stay
- * abandoned. A thread that took full spans, or spans of classes it does not
- * use, would hold them, and the returns to them, without visiting. */
-static span *heap_adopt(nalloc_heap *heap, thread *t, unsigned c) {
-  span *s = atomic_exchange(&heap->orphans, NULL), *left = NULL, *last = NULL;
-  span *taken = NULL;
+/* Take over every abandoned span of class c. A thread that took the spans of
+ * classes it does not use would hold them, and the returns posted to them,
+ * without visiting. */
+static void heap_adopt(nalloc_heap *heap, thread *t, unsigned c) {
+  span *s = atomic_exchange(&heap->orphans[c], NULL);
   for (span *next; s != NULL; s = next) {
     next = s->next;
-    if (c == CLASSES || (!taken && s->cls == c)) {
-      heap_reclaim(heap, s);
-      if (s->used == 0) {
-        heap_release(heap, s);
-        continue;
-      }
-      if (c == CLASSES || heap_space(s)) {
-        atomic_store_explicit(&s->owner, t, memory_order_relaxed);
-        heap_tag(heap, s, t);
-        s->stamp = 0;
-        heap_ring_add(t, s);
-        t->cur[s->cls] = s;
-        taken = s;
-        continue;
-      }
-    }
-    s->next = left;
-    left = s;
-    last = last ? last : s;
-  }
-  if (left != NULL) {
-    last->next = heap->orphans;
-    while (!atomic_compare_exchange_weak(&heap->orphans, &last->next, left)) {
+    atomic_store_explicit(&s->owner, t, memory_order_relaxed);
+    heap_tag(heap, s, t);
+    heap_reclaim(heap, s);
+    s->stamp = 0;
+    if (s->used == 0) {
+      heap_release(heap, s);
+    } else {
+      heap_ring_add(t, s);
+      t->cur[s->cls] = s;
     }
   }
-  return taken;
 }
 
 /* Runs at thread exit, and on detach, on the exiting thread. The record may be
@@ -477,8 +460,9 @@ static __attribute__((noinline)) void *heap_slow(nalloc_heap *heap, thread *t,
     heap_tend(heap, t, other, gone);
   }
   span *s = heap_visit(heap, t, c, 8, true, IDLE);
-  if (s == NULL && heap->orphans != NULL) {
-    s = heap_adopt(heap, t, c);
+  if (s == NULL && heap->orphans[c] != NULL) {
+    heap_adopt(heap, t, c);
+    s = heap_visit(heap, t, c, 8, true, IDLE);
   }
   if (s == NULL) {
     heap_keep(heap, t, c);
@@ -804,7 +788,9 @@ void heap_collect(nalloc_heap *heap) {
   thread *t = heap_self(heap);
   if (t != NULL && t->live) {
     heap_flush(heap, t, false);
-    heap_adopt(heap, t, CLASSES);
+    for (unsigned c = 0; c < CLASSES; ++c) {
+      heap_adopt(heap, t, c);
+    }
   }
 }
 

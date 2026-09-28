@@ -61,7 +61,7 @@ struct nalloc_heap {
   _Atomic uint32_t checked; /* When free blocks were last given back. */
   span **route, *desc;
   _Atomic uint64_t *tag; /* Per block, its span's owner's address + class. */
-  _Atomic(span *) orphans;
+  _Atomic(span *) orphans[CLASSES];
   _Atomic uint64_t *ret; /* 64 words of returned-slot bits per block. */
   uint64_t *loc;         /* 64 words of free-slot bits per block. */
   _Atomic uint64_t *bits;
