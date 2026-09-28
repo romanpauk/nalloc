@@ -580,6 +580,43 @@ TEST(SizedHeap, AThreadThatAllocatesLittleAdoptsOnlyTheSpansItNeeds) {
   ASSERT_TRUE(heap_destroy(heap));
 }
 
+TEST(SizedHeap, ASpanOfOneClassIsCollectedBeforeAnotherIsAdopted) {
+  nalloc_heap *heap = heap_create(size_t(8) << 20);
+  ASSERT_NE(heap, nullptr);
+  std::vector<void *> objects(2000, nullptr), mine;
+  for (int round = 0; round < 1000; ++round) {
+    std::thread([&] { // frees what the last one and this one's owner left
+      for (void *&pointer : objects) {
+        heap_free(heap, pointer);
+      }
+      for (void *pointer : mine) {
+        heap_free(heap, pointer);
+      }
+      for (void *&pointer : objects) {
+        pointer = heap_alloc(heap, 48);
+      }
+    })
+        .join(); // its spans of the class are full when they are abandoned
+    mine.clear();
+    // This thread's objects of the class come back from other threads. It
+    // must collect the spans it holds before it takes another, or it holds
+    // every span it took, full of returns it never sees.
+    for (int i = 0; i < 200; ++i) {
+      mine.push_back(heap_alloc(heap, 48));
+      ASSERT_NE(mine.back(), nullptr) << round;
+    }
+    ASSERT_NE(objects.back(), nullptr) << round;
+  }
+  for (void *pointer : mine) {
+    heap_free(heap, pointer);
+  }
+  for (void *pointer : objects) {
+    heap_free(heap, pointer);
+  }
+  ASSERT_TRUE(heap_detach(heap));
+  ASSERT_TRUE(heap_destroy(heap));
+}
+
 TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
   auto blocks = [](const std::vector<void *> &objects) {
     std::set<uintptr_t> set;
