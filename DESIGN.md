@@ -114,10 +114,10 @@ the class's stack, or, when the stack is full, give the slot to the span; if not
 find the span and post to it. Neither takes a lock, and a free that recycles writes nothing to the span.
 
 **Slow path**, once per span event (a full current span): register the thread if
-needed, advance the thread's tick, adopt one abandoned span if any exist, then
-tend one other class and visit up to eight spans of the wanted class to collect
-posted returns and take the first with room, or open a new one. The other class
-is one whose span a free left empty, if any: a free that gives a slot back to its
+needed, advance the thread's tick, adopt one abandoned span of the wanted class if
+any exists, then tend one other class and visit up to eight spans of the wanted
+class to collect posted returns and take the first with room, or open a new one.
+The other class is one whose span a free left empty, if any: a free that gives a slot back to its
 span and empties it sets the class's bit in a per-thread mask. That class's
 recycled slots are all given back; if that leaves its current span empty too, the
 class has been left behind, and its empty spans, the current one too once it is
@@ -161,8 +161,10 @@ pass batches back and forth then touch no span at all; a single foreign free
 among a thread's own, the neighbour of objects other threads may be writing, is
 still posted, so it is not handed out next to them. At exit or
 `heap_detach` a thread returns its recycled slots, releases empty spans and
-abandons the rest on the heap's list; any thread's slow path adopts one. Returns to
-an abandoned span accumulate until it is adopted.
+abandons the rest on the heap's list; a slow path adopts one span of the class it
+wants and leaves the others, because a thread that took spans of classes it does
+not use would hold them, and the returns posted to them, without ever visiting.
+Returns to an abandoned span accumulate until it is adopted.
 
 **Large runs** are taken from the block pool. The last one
 a thread freed (up to 8 MiB) stays with the thread for the next request of its

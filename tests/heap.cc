@@ -547,6 +547,39 @@ TEST_F(Heap, ThreadsThatExitLeaveSpansForOthersToAdopt) {
   EXPECT_LE(seen.size(), 3 * objects.size());
 }
 
+TEST(SizedHeap, AThreadThatAllocatesLittleAdoptsOnlyTheSpansItNeeds) {
+  nalloc_heap *heap = heap_create(size_t(8) << 20);
+  ASSERT_NE(heap, nullptr);
+  std::vector<void *> objects(400, nullptr), kept;
+  for (int round = 0; round < 300; ++round) {
+    std::thread([&] { // frees the last thread's objects and leaves its own
+      for (void *&pointer : objects) {
+        heap_free(heap, pointer);
+      }
+      for (size_t i = 0; i < objects.size(); ++i) {
+        objects[i] = heap_alloc(heap, 16 + i * 37 % 1000);
+      }
+    })
+        .join();
+    ASSERT_NE(objects[0], nullptr) << round;
+    ASSERT_NE(objects.back(), nullptr) << round;
+    // This thread needs one class: it must not take the spans of the rest,
+    // which it would never visit, and which the next thread needs.
+    for (int i = 0; i < 40; ++i) {
+      kept.push_back(heap_alloc(heap, 64));
+      ASSERT_NE(kept.back(), nullptr) << round;
+    }
+  }
+  for (void *pointer : kept) {
+    heap_free(heap, pointer);
+  }
+  for (void *pointer : objects) {
+    heap_free(heap, pointer);
+  }
+  ASSERT_TRUE(heap_detach(heap));
+  ASSERT_TRUE(heap_destroy(heap));
+}
+
 TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
   auto blocks = [](const std::vector<void *> &objects) {
     std::set<uintptr_t> set;
