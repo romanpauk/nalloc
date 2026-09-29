@@ -167,7 +167,10 @@ returns, so a post reads nothing after its last OR but the group it already
 has.
 At exit or `heap_detach` a thread gives back its rows and cells, releases empty
 spans and abandons the rest on the list of its class; a refill whose own spans
-have no word adopts the abandoned spans of the class it wants and no others. A
+have no word adopts the abandoned spans of the class it wants and no others,
+until one has a word to take, and leaves the rest for other threads: one that
+took them all would hold room it does not use while the others opened spans of
+their own, and those would pile up between rounds of threads that come and go. A
 thread that took the spans of classes it does not use, or adopted before it
 visited its own, would hold them, and the returns posted to them, without
 visiting them. Returns to an abandoned span accumulate until it is adopted.

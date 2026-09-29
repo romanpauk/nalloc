@@ -414,12 +414,15 @@ static void heap_classinit(thread *t, unsigned c) {
   t->end[c] = row + class_room(c);
 }
 
-/* Take over every abandoned span of class c. */
+/* Take over abandoned spans of class c until one has a word of free slots; the
+ * rest stay for other threads, which would otherwise open spans of their own
+ * while this one holds room it does not use. */
 static void heap_adopt(nalloc_heap *heap, thread *t, unsigned c) {
   span *s = atomic_exchange(&heap->orphans[c], NULL);
+  bool found = false;
   for (span *next; s != NULL; s = next) {
     next = s->next;
-    if (!heap_join(heap, t, s)) {
+    if (found || !heap_join(heap, t, s)) {
       heap_abandon(heap, s);
       continue;
     }
@@ -429,6 +432,8 @@ static void heap_adopt(nalloc_heap *heap, thread *t, unsigned c) {
     heap_returns(heap, t, s);
     if (s->used == 0) {
       heap_drop(heap, t, s);
+    } else {
+      found = s->mask != 0 && !heap_plain_span(s);
     }
   }
 }

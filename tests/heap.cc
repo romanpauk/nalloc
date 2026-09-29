@@ -783,6 +783,49 @@ TEST_F(Heap, AStrayForeignFreeIsNotReused) {
   owner.join();
 }
 
+// A thread that takes over the spans an exited thread left does not take more
+// than it needs: another thread starting meanwhile finds spans with room to
+// take too, instead of opening its own.
+TEST_F(Heap, ASpanLeftByAnExitedThreadIsNotHoardedByTheFirstToAdopt) {
+  std::set<uintptr_t> left;
+  std::vector<void *> leaked;
+  std::thread([&] {
+    std::vector<void *> objects;
+    for (int i = 0; i < 8192; ++i) {
+      objects.push_back(alloc(48));
+      left.insert(reinterpret_cast<uintptr_t>(objects.back()) / BLOCK);
+    }
+    for (size_t i = 0; i < objects.size(); i += 2) {
+      release(objects[i]);
+    }
+    for (size_t i = 1; i < objects.size(); i += 2) {
+      leaked.push_back(objects[i]);
+    }
+  }).join();
+  ASSERT_GT(left.size(), 2U);
+  std::atomic<bool> first_has = false, done = false;
+  std::thread first([&] {
+    void *p = alloc(48);
+    first_has = true;
+    while (!done) {
+      std::this_thread::yield();
+    }
+    release(p);
+  });
+  while (!first_has) {
+    std::this_thread::yield();
+  }
+  void *p = alloc(48);
+  EXPECT_EQ(left.count(reinterpret_cast<uintptr_t>(p) / BLOCK), 1U);
+  release(p);
+  done = true;
+  first.join();
+  for (void *pointer : leaked) {
+    release(pointer);
+  }
+  leaked.clear();
+}
+
 // Slots a thread adopted go back to their spans when it exits, so the owner
 // gets every one of them back.
 TEST_F(Heap, AdoptedSlotsGoHomeWhenTheThreadExits) {
