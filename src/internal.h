@@ -119,10 +119,12 @@ typedef struct thread {
   char *slot;           /* The thread's slot in the reservation. */
   char *sp[CLASSES]; /* The last slot each class could not keep on its row. */
   uint64_t emptied;  /* Classes with a span left empty. */
-  /* The last slot of another thread's span the thread gave back: its span and
-   * word, and the bits of the word not posted yet. */
+  /* Slots of another thread's span the thread gave back and has not posted:
+   * the bits and the range of their word, in a cell, and its span and number.
+   */
+  cell out;
   span *ps;
-  uint64_t pwi, pb;
+  uint64_t pwi;
   uint32_t tick, slows;
   bool live;
 } thread;

@@ -197,10 +197,10 @@ static void heap_post(nalloc_heap *heap, span *s, size_t w, uint64_t bits) {
 
 /* Post the slots the thread has gathered for one word of another's span. */
 static void heap_publish(nalloc_heap *heap, thread *t) {
-  if (t->pb != 0) {
-    heap_post(heap, t->ps, t->pwi, t->pb);
-    t->pb = 0;
+  if (t->out.m != 0) {
+    heap_post(heap, t->ps, t->pwi, t->out.m);
   }
+  t->out = (cell){0};
 }
 
 /* Take over what other threads returned to the span. */
@@ -776,18 +776,21 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
  * back to their spans. */
 /* A free of another thread's slot: it is not kept, since the thread would hand
  * it out again and its objects would come to live in spans of others, which
- * they pin. Consecutive slots of one word are gathered and posted together. */
+ * they pin. It is gathered with the others of its word, which are posted
+ * together when a slot of another word comes. */
 static __attribute__((noinline)) void
 heap_free_foreign(nalloc_heap *heap, thread *t, void *p, unsigned c) {
   if (t != NULL && t->live && c < CLASSES) {
+    heap_publish(heap, t);
     span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
-    size_t slot = heap_slot(heap, s, p);
-    if (t->pb != 0 && (t->ps != s || t->pwi != slot / 64)) {
-      heap_publish(heap, t);
-    }
+    size_t slot = heap_slot(heap, s, p), w = slot / 64;
     t->ps = s;
-    t->pwi = slot / 64;
-    t->pb |= UINT64_C(1) << (slot % 64);
+    t->pwi = w;
+    t->out = (cell){.m = UINT64_C(1) << (slot % 64),
+                    .p = heap_start(heap, s) + w * 64 * s->stride,
+                    .inv = s->inv,
+                    .stride = s->stride,
+                    .len = heap_span_len(s, w)};
     return;
   }
   heap_free_bare(heap, t, p, c);
@@ -819,6 +822,13 @@ heap_give_back(nalloc_heap *heap, thread *t, void *p) {
     }
     heap_spill(heap, t, p, (unsigned)c);
   } else {
+    if (t != NULL) { /* a slot of the word gathered joins it */
+      uint64_t d = (uintptr_t)p - (uintptr_t)t->out.p;
+      if (d < t->out.len) {
+        t->out.m |= UINT64_C(1) << ((d * t->out.inv) >> 48);
+        return;
+      }
+    }
     heap_free_foreign(heap, t, p, (unsigned)(tag & 63));
   }
 }
