@@ -190,13 +190,12 @@ TEST_F(Heap, BatchesOf64ComeBackWholeThroughFourKiB) {
   }
 }
 
-// Above 4 KiB a class starts with 64 KiB of recycled slots and deepens to 64
-// while batches of frees overflow them, so batches come back whole.
-// Disabled: asserts behaviour this design replaced; to be rewritten.
-TEST_F(Heap, DISABLED_BatchesOfLargerStridesComeBackWholeOnceLearned) {
+// A batch that fits the row of recycled slots comes back whole, the newest
+// slot first.
+TEST_F(Heap, BatchesThatFitTheRowComeBackWhole) {
   for (size_t size : {size_t(8192), size_t(65537)}) {
     std::vector<void *> batch;
-    for (int round = 0; round < 10; ++round) {
+    for (int round = 0; round < 3; ++round) {
       batch.clear();
       for (int i = 0; i < 64; ++i) {
         batch.push_back(alloc(size));
@@ -214,50 +213,34 @@ TEST_F(Heap, DISABLED_BatchesOfLargerStridesComeBackWholeOnceLearned) {
   }
 }
 
-// Below 1 KiB a class deepens its recycled slots to 262144, a doubling each
-// time they run out and then overflow, so a container of tens of thousands of
-// nodes filled and drained over and over comes to push and pop them all.
-// Disabled: asserts behaviour this design replaced; to be rewritten.
-TEST_F(Heap,
-       DISABLED_BatchesOfThousandsOfSmallObjectsComeBackWholeOnceLearned) {
-  std::vector<void *> batch;
-  for (int round = 0; round < 40; ++round) {
+// A container filled and drained over and over reuses the memory it had:
+// slots freed in order go back a word at a time, and the next round takes them
+// again without opening spans.
+TEST_F(Heap, SmallObjectsFilledAndDrainedAreTakenAgain) {
+  for (int count : {65536, 200000}) {
+    std::vector<void *> batch;
+    for (int round = 0; round < 10; ++round) {
+      batch.clear();
+      for (int i = 0; i < count; ++i) {
+        batch.push_back(alloc(32));
+      }
+      for (void *p : batch) {
+        release(p);
+      }
+    }
+    std::set<void *> first(batch.begin(), batch.end());
     batch.clear();
-    for (int i = 0; i < 65536; ++i) {
+    for (int i = 0; i < count; ++i) {
       batch.push_back(alloc(32));
     }
+    size_t common = 0;
+    for (void *p : batch) {
+      common += first.count(p);
+    }
+    EXPECT_GT(common, size_t(count) / 100 * 99) << count;
     for (void *p : batch) {
       release(p);
     }
-  }
-  for (size_t i = batch.size(); i-- > 0;) {
-    ASSERT_EQ(alloc(32), batch[i]) << i;
-  }
-  for (void *p : batch) {
-    release(p);
-  }
-}
-
-// A class at full depth that goes idle gives back the pages of its recycled
-// slots, and none of the next class's.
-// Disabled: asserts behaviour this design replaced; to be rewritten.
-TEST_F(Heap,
-       DISABLED_HundredsOfThousandsOfSmallObjectsComeBackWholeOnceLearned) {
-  std::vector<void *> batch;
-  for (int round = 0; round < 40; ++round) {
-    batch.clear();
-    for (int i = 0; i < 200000; ++i) { // more span events than one rotation
-      batch.push_back(alloc(32));
-    }
-    for (void *p : batch) {
-      release(p);
-    }
-  }
-  for (size_t i = batch.size(); i-- > 0;) {
-    ASSERT_EQ(alloc(32), batch[i]) << i;
-  }
-  for (void *p : batch) {
-    release(p);
   }
 }
 
@@ -709,20 +692,21 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
   }
 }
 
-// Buffers that grow through the classes leave each class behind: the spans a
-// free left empty go to the next class opened, not after idling.
-// Disabled: asserts behaviour this design replaced; to be rewritten.
-TEST_F(Heap, DISABLED_SpansAFreeLeftEmptyGoToTheNextClassOpened) {
-  std::set<uintptr_t> before, after;
+// Buffers that grow through the classes leave each class behind: the spans that
+// frees emptied go to the pool when the next class is opened, and the blocks
+// come back for it. A batch that fits the row of recycled slots stays there, so
+// this one overflows it.
+TEST_F(Heap, SpansAFreeLeftEmptyGoToTheNextClassOpened) {
+  std::set<uintptr_t> before;
   std::vector<void *> first, second;
-  for (int i = 0; i < 64; ++i) {
+  for (int i = 0; i < 512; ++i) {
     first.push_back(alloc(20000));
     before.insert(reinterpret_cast<uintptr_t>(first.back()) / BLOCK);
   }
   for (void *pointer : first) {
     release(pointer);
   }
-  for (int i = 0; i < 64; ++i) {
+  for (int i = 0; i < 256; ++i) {
     second.push_back(alloc(24000));
   }
   size_t common = 0;
@@ -735,36 +719,9 @@ TEST_F(Heap, DISABLED_SpansAFreeLeftEmptyGoToTheNextClassOpened) {
   }
 }
 
-// A class left behind lets go of every span, its current one too, so a thread
-// that moves on to another size holds one size's spans, not both.
-// Disabled: asserts behaviour this design replaced; to be rewritten.
-TEST_F(Heap, DISABLED_AClassLeftBehindGivesBackItsLastSpan) {
-  std::set<uintptr_t> before, reused;
-  std::vector<void *> first, second;
-  for (int i = 0; i < 64; ++i) {
-    first.push_back(alloc(20000));
-    before.insert(reinterpret_cast<uintptr_t>(first.back()) / BLOCK);
-  }
-  for (void *pointer : first) {
-    release(pointer);
-  }
-  for (int i = 0; i < 96; ++i) {
-    second.push_back(alloc(24000));
-    uintptr_t block = reinterpret_cast<uintptr_t>(second.back()) / BLOCK;
-    if (before.count(block) != 0) {
-      reused.insert(block);
-    }
-  }
-  EXPECT_EQ(reused, before);
-  for (void *pointer : second) {
-    release(pointer);
-  }
-}
-
-// A thread that frees a stream of another thread's objects keeps them and
-// hands them out itself, as when two threads pass batches back and forth.
-// Disabled: asserts behaviour this design replaced; to be rewritten.
-TEST_F(Heap, DISABLED_AStreamOfForeignFreesIsReusedByTheFreeingThread) {
+// A thread that frees a stream of another thread's objects does not hand them
+// out: they would come to live in its neighbours' spans, and pin them.
+TEST_F(Heap, AStreamOfForeignFreesIsNotHandedOutByTheFreeingThread) {
   std::vector<void *> theirs;
   std::atomic<bool> ready = false, done = false;
   std::thread owner([&] { // alive throughout, so its span stays its own
@@ -788,7 +745,7 @@ TEST_F(Heap, DISABLED_AStreamOfForeignFreesIsReusedByTheFreeingThread) {
   }
   std::set<void *> given(theirs.begin(), theirs.end());
   void *next = alloc(32);
-  EXPECT_EQ(given.count(next), 1U);
+  EXPECT_EQ(given.count(next), 0U);
   release(next);
   for (void *pointer : mine) {
     release(pointer);
@@ -800,8 +757,7 @@ TEST_F(Heap, DISABLED_AStreamOfForeignFreesIsReusedByTheFreeingThread) {
 // One foreign object freed among a thread's own is not handed out again by
 // that thread: it goes back to its span, away from the neighbours other
 // threads may be writing.
-// Disabled: asserts behaviour this design replaced; to be rewritten.
-TEST_F(Heap, DISABLED_AStrayForeignFreeIsNotReused) {
+TEST_F(Heap, AStrayForeignFreeIsNotReused) {
   std::atomic<void *> stray = nullptr;
   std::atomic<bool> done = false;
   std::thread owner([&] { // alive throughout, so its span stays its own
@@ -850,14 +806,13 @@ TEST_F(Heap, AdoptedSlotsGoHomeWhenTheThreadExits) {
   }
 }
 
-// Classes that alternate come back soon after releasing their spans: at first
-// the second class reuses the first one's blocks, then both learn to keep them.
-// Disabled: asserts behaviour this design replaced; to be rewritten.
-TEST_F(Heap, DISABLED_ClassesThatComeBackSoonKeepTheirSpans) {
+// Classes that alternate in phases reuse each other's blocks every round: the
+// emptied class lets its spans go, and the pool hands the blocks to the next.
+TEST_F(Heap, ClassesThatAlternateReuseEachOthersBlocks) {
   auto round = [&] {
     std::vector<void *> first, second;
     std::set<uintptr_t> blocks;
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < 512; ++i) {
       first.push_back(alloc(20000));
       blocks.insert(reinterpret_cast<uintptr_t>(first.back()) / BLOCK);
     }
@@ -865,7 +820,7 @@ TEST_F(Heap, DISABLED_ClassesThatComeBackSoonKeepTheirSpans) {
       release(pointer);
     }
     size_t common = 0;
-    for (int i = 0; i < 64; ++i) {
+    for (int i = 0; i < 512; ++i) {
       second.push_back(alloc(24000));
       common +=
           blocks.count(reinterpret_cast<uintptr_t>(second.back()) / BLOCK);
@@ -875,11 +830,9 @@ TEST_F(Heap, DISABLED_ClassesThatComeBackSoonKeepTheirSpans) {
     }
     return common;
   };
-  EXPECT_GT(round(), 0U);
-  for (int i = 0; i < 6; ++i) {
-    round();
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_GT(round(), 0U) << i;
   }
-  EXPECT_EQ(round(), 0U);
 }
 
 TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {

@@ -5,7 +5,7 @@ above jemalloc, tcmalloc and mimalloc, and comparable resident memory. The sourc
 in `src/`, is one file per part, each function named after its file: `heap.c`
 (spans, threads and the allocation paths), `pool.c` (a heap's blocks, taken,
 given back and purged), `region.c` (a heap's reservation), `stack.c` (the
-threads' recycled slots), `class.h` (size classes), `internal.h` (the types
+threads' rows of recycled slots), `class.h` (size classes), `internal.h` (the types
 shared by them), `heap.h` (the API) and `preload.c` (the malloc ABI).
 
 ## Structure
@@ -29,8 +29,8 @@ heap) reserves exactly that, from 1 MiB to 128 TiB rounded up to a block, and ne
 hands out more: a hard memory budget. Without one it reserves 256 GiB (process
 heap) or 16 GiB, halving down to 1 GiB if the map fails. The base is aligned to
 the largest power of two up to 1 GiB that fits in the size. Nothing is committed or
-touched until used. The region is cut into 64-KiB **blocks**. Seven arrays sit
-beside it, about 1.1 KiB per block, all untouched until a block is used:
+touched until used. The region is cut into 64-KiB **blocks**. Eight arrays sit
+beside it, all untouched until a block is used:
 
 - `route[block]` points to the span that owns the block; releasing a span clears
   only its first block's entry, the one fork recovery reads, since nothing reads
@@ -44,7 +44,10 @@ beside it, about 1.1 KiB per block, all untouched until a block is used:
 - `ret[block]` holds 512 bytes of returned-slot bits for a small span there;
 - `loc[block]` holds 512 bytes of free-slot bits for a small span there;
 - `freed[block]` is when a free block was freed, in milliseconds, or 0 if it is clean;
-- `bits[]` marks blocks in use.
+- `bits[]` marks blocks in use;
+- `grps[]` holds the groups of spans (below), numbered from 1, one for every block
+  and a few thousand more, chained on a free list under a spin lock when given
+  back.
 
 A pointer finds its span with `route[(p - base) >> 16]`; pointers outside the
 region are ignored, which makes `free(NULL)` and foreign pointers harmless.
@@ -57,118 +60,117 @@ route entry, freed directly.
 
 Two span kinds share one descriptor:
 
-- *Small* strides (under 1 KiB) carve slots lazily with a bump pointer, keep freed
-  slots as bits in the block's `loc` words, with a word in the descriptor marking
-  which of them have any, and take remote frees as bits in the block's `ret`
-  words. A slot number is the offset times a per-class reciprocal, not a division.
-- *Big* strides (1 KiB and up) have at most 64 slots per span, so one word of free
-  bits and one of returned bits in the descriptor hold them. A big stride is a
-  cache line longer than its class size, a multiple of 1 KiB: slots one stride
-  apart then start on different cache sets, where equal sizes one power-of-two
-  apart would all fall in one set, and walking the same offset in many equal
-  objects in turn would evict itself.
+- *Small* strides (under 1 KiB) keep free slots as bits in the block's `loc`
+  words, with a word in the descriptor marking which of them have any (`mask`),
+  and take remote frees as bits in the block's `ret` words, with a word marking
+  which have any (`returned`). A slot number is the offset times a per-class
+  reciprocal, not a division. A fresh span has every slot free.
+- *Big* strides (1 KiB and up) have at most 64 slots per span, so the first `loc`
+  and `ret` words hold them all. A big stride is a cache line longer than its class
+  size, a multiple of 1 KiB: slots one stride apart then start on different cache
+  sets, where equal sizes one power-of-two apart would all fall in one set, and
+  walking the same offset in many equal objects in turn would evict itself.
 
 Nothing is ever written into a freed object: no free list runs through freed
 memory, so a use after free cannot corrupt the allocator and allocation never
-chases a pointer into cold memory.
+chases a pointer into cold memory. Free slots are bits, and the levels that
+hold them are the same at each step, a word of bits over children that have
+something free:
 
-A **thread record** holds, per class, the current span (and a ring of the thread's
-other spans of the class) and three pointers into its recycled slots: where they
-start, the top, and the end of their room. The word below each class's slots is
-never written, so it reads NULL: an allocation pops the word below the top and
-finds its class empty when that is NULL, and a free compares the top with the
-end, one load each and no count. A class starts with 64 slots through 4 KiB
-strides; above, `65536 / stride` and at least one. It doubles its depth, up to
-262144 below 1 KiB strides and 64 from there, each time a free overflows its
-recycled slots after an allocation found them empty: frees and allocations in
-batches deepen it round by round, so a container filled and drained tens of
-thousands of nodes at a time comes to push and pop them all, at eight bytes of
-slot per node where a free list would store its pointer in the node, while a single burst of frees deepens it once and leaves the
-rest in the spans, which can then be released. The depth halves again, down to
-where it started, when the slow path's rotation halves the class's slots; the
-rotation skips the class the slow path is serving, so a container that takes
-more span events to fill than the rotation has classes keeps its depth. Every
-thread's recycled slots take a slot of one reservation outside the heaps, made
-once (for 65536 threads, halved while the map fails), on small pages: untouched
-until a class returns a slot and no part of any heap's budget. A bit per slot
-marks it in use, a thread claims the lowest free one and clears it at exit, so
-threads that come and go never map or unmap anything, and the memory touched
-follows the most threads alive at once. Each class below 1 KiB starts its slots
-on a page of its own, so a thread that allocates ten classes touches about
-60 KiB. A class whose depth the rotation halves gives back the pages of slots past
-its new depth, and so does every class of an exiting thread past its first page,
-so a thread that goes quiet or exits keeps no deep slots. Inside the heap, the
-slots would count against its budget and take blocks from the pool at every
-thread's start.
+- a **word** of `loc` is 64 slots of a span, a bit each;
+- a span's `mask` has a bit per word with any free slot;
+- a **group** is up to 64 spans of one class of one thread: `avail` has a bit per
+  span with a word to take, `occ` a bit per place in use, `blk` the blocks. A
+  thread's groups of a class are a chain. Groups live in the heap, so a thread
+  giving back another thread's slot reaches the owner's group without the
+  owner's record;
+- the thread holds a **row** and a **cell** per class on top.
+
+A thread takes and gives back whole words. Allocation takes the first word with
+free slots (`ctz` on `avail`, then on the span's `mask`).
+
+The **row** is up to 64 recycled slots of a class as pointers (fewer where 64
+slots would hold more than 8 MiB), in the thread's slot of the reservation,
+between `top` and `end` of its record. The word below each row is never written,
+so it reads NULL: an allocation pops the word below the top and finds the row empty when that is NULL,
+and a free compares the top with the end, one load each and no count. The row
+serves the slot just freed to the next allocation, which no bit search does as
+cheaply.
+
+The **cell** is the free slots of one word held by the thread as bits, with the
+word's first slot, its length and its stride's reciprocal. Allocation takes its
+lowest bit; a free of a slot of its word sets one. The span counts the cell's
+word as in use until the cell is given back.
+
+**Thread slots.** Every thread's rows, and the record of a heap other than the
+process heap, take a slot of one reservation outside the heaps, made once (for
+65536 threads, halved while the map fails), on small pages: untouched until a
+class is used and no part of any heap's budget. A bit per slot marks it in use, a
+thread claims the lowest free one and clears it at exit, so threads that come and
+go never map or unmap anything, and the memory touched follows the most threads
+alive at once and the classes each uses. An exiting thread's record is given back
+with its pages, so the next thread finds it zero, and a record is never
+initialised as a whole, which would touch all of it.
 The process heap's record is a `_Thread_local` variable, initialised with every
 class's top just above one shared NULL word, so a thread's first allocation finds
 its classes empty and registers; `malloc` and `free` compute its address once
 and address every field from it; another heap finds its record through a `pthread`
-key with a one-entry TLS cache, and keeps it in its slot, after its recycled
-slots.
+key with a one-entry TLS cache.
 
 ## Operations
 
-**Allocate**: pop the class's recycled slot; else take from the current span, where
-freed slots of a small span come a word at a time onto the recycled row; else the
-slow path. **Free**: read the block's tag; if the caller owns the span, push on
-the class's stack, or, when the stack is full, give the slot to the span; if not,
-find the span and post to it. Neither takes a lock, and a free that recycles writes nothing to the span.
+**Allocate**: pop the class's row; else take the lowest bit of its cell; else
+refill.
 
-**Slow path**, once per span event (a full current span): register the thread if
-needed, advance the thread's tick, tend one other class and visit up to eight
-spans of the wanted class to collect posted returns and take the first with room;
-if none has room, adopt the abandoned spans of the wanted class and visit again,
-or open a new one.
-The other class is one whose span a free left empty, if any: a free that gives a
-slot back to its span and empties it sets the class's bit in a per-thread mask. That class's
-recycled slots are all given back; if that leaves its current span empty too, the
-class has been left behind, and its empty spans, the current one too once it is
-the last, go to the pool at once, which hands the blocks, still resident and in
-cache, to the next span opened for any class. Buffers that grow through the
-classes by realloc then reuse one class's memory in the next instead of keeping a
-set per class, and a thread that works through sizes in turn holds the spans of
-the size in use, not one span of every size it passed through. A class still in use keeps
-its spans: releasing them would only move blocks between classes of different
-span lengths and leave holes in the pool. Otherwise the other class is the next
-in turn, and it has its recycled slots halved, so an idle class lets go of its
-memory. Spans that stay are released once observed empty for 64 ticks.
+**Refill**, once per exhausted row and cell: register the thread if needed, post
+the remote frees it gathered (below), let one other class be tended (below), take
+what other threads returned to the class, and gather. Gathering takes words while
+the row is under half full: a word with at most eight free slots becomes
+pointers on the row, a denser one the cell, and it ends there. If no span of the
+class has a word, it adopts the abandoned spans of the class, and otherwise opens
+a span. A span is sixteen slots or one block, whichever is larger.
 
-Whether a class left behind should release at once depends on how soon it comes
-back, so each thread learns it per class. A class that opens a span again within
-32 ticks of releasing its spans at once, as sizes that alternate in phases do, is
-marked to keep them: it is no longer tended when a span empties, and its spans
-wait the 64 ticks like any other. The mark clears when such a wait releases a span
-of the class, that is, when it did not come back. Buffers growing through many
-classes come back to a class only after many other spans have opened, too late
-for the mark, so they keep releasing. What a class keeps is charged to the heap,
-as the blocks it let go of when it last released at once, and a class keeps
-only while the charges of all threads stay within 8 MiB: a program that
-alternates sizes keeps them, but many threads each doing so do not multiply
-what is held by their number.
+**Free**: read the block's tag; if the caller owns the span, push on the class's
+row. When the row is full, a slot of the cell's word joins the cell. Otherwise it
+spills: a free within a word's reach of the last that spilled is part of a run in
+address order, so the cell moves to its word, taking that word's free bits and
+giving the old cell back, and the row is left alone; anything else gives the oldest
+half of the row back, each slot to its word, and keeps the new one. Giving back
+to a word the thread owns sets the bit, tells the span if the word was empty and
+the group if the span was, and counts the slot out of the span; a span that
+reaches zero in use marks its class in a per-thread mask. Neither takes a lock, and
+a free that recycles writes nothing to a span.
 
-**Remote frees and exit.** A span records its owner. A free by another thread sets
-the slot's bit in the span's returned bits with an atomic OR and never touches the
-span otherwise. A thread registered in the heap gathers such frees that fall in
-one 64-bit word and posts them with one OR when a free needs another word, on its
-slow path, on collect and at exit, so a batch handed from one thread to another
-costs one atomic per word, not per object; until then the slots stay in use. The
-owner collects on its next visit, moves the returned bits into its free bits and
-counts them. A remote free never writes into the freed object, so the owner's
-collection does not read memory another core has written. A thread that frees a
-stream of another thread's objects below 1 KiB, more than a row of them with
-none of its own freed in between, keeps them on its own recycled slots instead
-and hands them out itself: in their span they simply stay in use until a thread
-frees them for good, and draining or exiting posts them home. Two threads that
-pass batches back and forth then touch no span at all; a single foreign free
-among a thread's own, the neighbour of objects other threads may be writing, is
-still posted, so it is not handed out next to them. At exit or
-`heap_detach` a thread returns its recycled slots, releases empty spans and
-abandons the rest on the list of its class; a slow path whose own spans have no
-room adopts the abandoned spans of the class it wants and no others. A thread that
-took the spans of classes it does not use, or adopted before it visited its own,
-would hold them, and the returns posted to them, without visiting them. Returns
-to an abandoned span accumulate until it is adopted.
+**Retention.** A class marked empty is tended at the next refill of any class:
+its remote returns are taken, its cell and row are given back, and all its spans
+are swept, which releases the empty ones to the block pool at once, where the
+blocks stay resident for reuse by any class. Otherwise every eighth refill tends the
+next class in turn, sweeping eight of its spans. So a class that is idle lets its
+memory go, buffers that grow through the classes by realloc reuse one class's
+blocks in the next, and a class in use keeps the spans it has words in.
+The pool, not the span, keeps memory for a class that comes back.
+
+**Remote frees and exit.** A span records its owner. A free by another thread
+never touches the span. The thread gathers such frees that fall in one word into a
+cell of its own, and posts it when a free needs another word, at its next refill,
+on flush and at exit: one atomic OR into the word's `ret` bits; if that word was
+empty, one into the span's `returned`; if that was empty, one into the group's
+`rpend`. So a batch handed from one thread to another costs one atomic per word,
+not per object, and the owner finds it with one load per group: each refill and
+tend reads the `rpend` of the class's groups, and only the spans it names are
+looked at. Until posted, the slots stay in use. A remote free never writes into
+the freed object, so the owner does not read memory another core has written.
+A foreign slot is not kept on the row: the thread would hand it out again, its
+objects would come to live in spans of others, and pin them there. The span,
+read before the post, may be released and opened again once the owner has the
+returns, so a post reads nothing after its last OR but the group it already
+has.
+At exit or `heap_detach` a thread gives back its rows and cells, releases empty
+spans and abandons the rest on the list of its class; a refill whose own spans
+have no word adopts the abandoned spans of the class it wants and no others. A
+thread that took the spans of classes it does not use, or adopted before it
+visited its own, would hold them, and the returns posted to them, without
+visiting them. Returns to an abandoned span accumulate until it is adopted.
 
 **Large runs** are taken from the block pool. The last one
 a thread freed (up to 8 MiB) stays with the thread for the next request of its
@@ -178,9 +180,8 @@ size, which keeps a large size allocated and freed in turn off the pool.
 in place when the blocks after it are free, claimed in the pool like any run, so
 a buffer that keeps doubling is rarely copied. Anything else allocates, copies the
 old capacity and frees, into a run when the new size is more than a block, so that
-the next growth is in place; the owner gives an outgrown slot of 1 KiB and more
-back to its span rather than its recycled slots, so that buffers growing through
-the classes leave empty spans behind for the pool.
+the next growth is in place; the outgrown slot is freed like any other, and the
+class's tending lets its emptied spans go.
 
 **C++.** `operator new` and `operator delete` (scalar, array and sized) are defined in the
 preload library and go to the same fast paths, inlined into the entries, without
@@ -194,7 +195,8 @@ of it and takes a fixed class: every class size at least the alignment is then a
 multiple of it, and spans start on a block. Padded big strides keep only 64-byte
 alignment, so a big class aligned beyond that takes a slot from a span of the
 thread's whose stride is the class size, or the newest recycled slot of the
-class when that one happens to be aligned. Anything else takes a large run
+class when that one happens to be aligned. Those spans take no part in the
+masks of spans with words to take. Anything else takes a large run
 placed on the alignment, up to the base's own alignment (1 GiB in heaps of 1 GiB
 and more).
 
@@ -218,8 +220,8 @@ already older than it, so `heap_retain(0)` gives everything back at once.
 and a handler reclaims what the others held: it rebuilds the block bitmap from the
 spans and runs that exist, which frees the blocks that vanished threads had
 claimed, and it abandons their spans so that the child adopts and reuses them. What
-stays lost in the child is the recycled slots of those threads, which count as in
-use in their spans, their shares of the reservation for recycled slots, which
+stays lost in the child is the rows and cells of those threads, whose slots count as in
+use in their spans, their shares of the reservation for rows, which
 the handler cannot tell from the caller's own in other heaps, and the run each of
 them kept for reuse. Only the process heap has a handler.
 
@@ -252,10 +254,12 @@ them kept for reuse. Only the process heap has a handler.
   the start would let them grow in place, but every allocation and free of them
   would then pay the pool's atomic operations and lose the recycled slots that local
   and rolling patterns at those sizes rely on.
-- A free that goes back to a small span, or an allocation from its freed slots,
-  does bit arithmetic where a free list through the slots would do two stores:
-  containers that fill and drain more objects of one class than the recycled
-  slots hold, 262144, pay for it.
+- A free that the row cannot hold does bit arithmetic where a free list through
+  the slots would do two stores, and a free into the cell a multiplication and a
+  read-modify-write: containers that fill and drain more objects of one class
+  than the row holds pay for it.
+- A thread that stops allocating without exiting keeps a row and a cell per
+  class, counted in use in their spans, until another class's refill tends it.
 - A small span that receives remote frees touches 512 bytes of `ret` words, and
   one with freed slots 512 bytes of `loc` words.
 
@@ -269,9 +273,10 @@ compare. Instrumented builds are correctness checks, never performance evidence.
 
 Choices that carry measured weight, each with what dropping it costs:
 
-- **Recycled slots per thread and class.** Without them, rolling over objects of
-  512 B and up is several times slower, because frees scatter over spans while
-  allocation draws from one.
+- **A row of recycled slots per thread and class.** Without it, rolling over
+  objects of 512 B and up is several times slower, because frees scatter over spans
+  while allocation draws from one, and an alternating allocate and free finds no
+  hot slot.
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
   allocation chase pointers into cold memory.
 - **Giving back by age, not at every free, and after 20 ms.** Giving back at every
@@ -298,10 +303,24 @@ Choices that carry measured weight, each with what dropping it costs:
   multiplication by the odd factor's inverse takes more instructions per
   operation. Small strides multiply by a table of reciprocals, which is exact
   within a block.
-- **Moving freed slots a word at a time.** Taking them one call per allocation
-  costs a call and the bit arithmetic on every allocation after the recycled row
-  runs out; giving back half a full row at a time instead of one slot per free was
-  slower still.
+- **Whole words between levels.** Taking freed slots one call per allocation
+  costs a call and the bit arithmetic on every allocation after the row runs out.
+  A word of at most eight slots goes to the row as pointers, since the cell's
+  bit search costs more per slot when few are set; a denser one is a cell.
+- **The cell follows a run of frees.** A drain in address order otherwise fills
+  and spills the row again and again; moving the cell to the word of the run gives
+  each 64 frees one word.
+- **Giving evicted slots back one by one.** Slots leave the row in the order they
+  were freed; gathering those that share a word costs an unpredictable branch per
+  slot on scattered frees and saves nothing there, and runs never reach eviction
+  in bulk.
+- **Remote frees gathered per word, and not kept.** Keeping another thread's
+  freed slots on the row makes the objects it hands out live in others' spans, which
+  keeps those spans from emptying; resident memory then grows in workloads where
+  threads free each other's objects.
+- **Tending a class when a span of it empties.** Left to the rotation alone, a
+  class whose spans emptied holds blocks that another class needs, and a cell
+  moved onto a drained word keeps its span in use until the class is tended.
 
 ## Prior art and novelty boundary
 
