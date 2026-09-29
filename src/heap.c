@@ -849,22 +849,6 @@ static bool heap_grow(nalloc_heap *heap, span *s, size_t size) {
   return true;
 }
 
-/* Free a slot realloc moved out of. The owner gives one of 1 KiB and more to
- * its span rather than its recycled slots: its class was outgrown, and a span
- * it empties is released for other classes. */
-static __attribute__((noinline)) void
-heap_outgrown(nalloc_heap *heap, span *s, void *pointer, size_t have) {
-  nalloc_heap *h = heap_pick(heap);
-  thread *t = heap == NULL ? &here : heap_self(h);
-  if (have >= BIG && t != NULL && s->cls != LARGE &&
-      atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
-    size_t slot = heap_slot(h, s, pointer);
-    heap_put(h, t, s, slot / 64, UINT64_C(1) << (slot % 64));
-  } else {
-    heap_free(heap, pointer);
-  }
-}
-
 void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   if (pointer == NULL) {
     return heap_alloc(heap, size);
@@ -894,7 +878,7 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
                               : NULL;
   if (moved) {
     memcpy(moved, pointer, have);
-    heap_outgrown(heap, s, pointer, have);
+    heap_free(heap, pointer);
   }
   return moved;
 }
