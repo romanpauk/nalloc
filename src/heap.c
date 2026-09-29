@@ -566,11 +566,12 @@ static void *heap_large(nalloc_heap *heap, thread *t, size_t size, size_t align,
 
 /* Each pass over another class gives its recycled slots and cell back, so a
  * class that is idle lets its spans go, and checks some of its spans. */
-static void heap_tend(nalloc_heap *heap, thread *t, unsigned c) {
+static void heap_tend(nalloc_heap *heap, thread *t, unsigned c,
+                      uint32_t spans) {
   heap_remote(heap, t, c);
   heap_uncell(heap, t, c);
   heap_drain(heap, t, c, 0);
-  heap_sweep(heap, t, c, SWEEP);
+  heap_sweep(heap, t, c, spans);
 }
 
 /* Take what other threads returned, adopt abandoned spans, or open one, until
@@ -605,11 +606,11 @@ static void heap_pace(nalloc_heap *heap, thread *t, unsigned c) {
   if (gone != 0) {
     unsigned other = (unsigned)__builtin_ctzll(gone);
     t->emptied &= ~(UINT64_C(1) << other);
-    heap_sweep(heap, t, other, UINT32_MAX);
+    heap_tend(heap, t, other, UINT32_MAX);
   } else if ((++t->slows & (TICK - 1)) == 0) {
     unsigned other = ++t->tick % CLASSES;
     if (other != c && t->end[other] != NULL) {
-      heap_tend(heap, t, other);
+      heap_tend(heap, t, other, SWEEP);
     }
   }
 }
