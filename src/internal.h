@@ -46,8 +46,8 @@ typedef struct span {
    * returns. */
   uint64_t mask;
   _Atomic uint64_t returned;
-  uint64_t inv; /* ceil(2^48 / stride) */
-  uint32_t used, stride;
+  uint64_t inv;                 /* ceil(2^48 / stride) */
+  uint32_t used, stride, slots; /* Slots in use, their size, and in all. */
   uint32_t stamp; /* When it was left empty, in milliseconds; 0 if in use. */
   uint32_t sid;   /* Its group and place in it: group << 6 | place. */
   uint32_t blocks : 24, cls : 8;
@@ -117,7 +117,8 @@ typedef struct thread {
   span *plain[CLASSES]; /* Big classes' unpadded spans, for aligned requests. */
   span *spare;          /* A large run kept for the next request of its size. */
   char *slot;           /* The thread's slot in the reservation. */
-  uint64_t emptied;     /* Classes with a span left empty. */
+  char *sp[CLASSES]; /* The last slot each class could not keep on its row. */
+  uint64_t emptied;  /* Classes with a span left empty. */
   /* The last slot of another thread's span the thread gave back: its span and
    * word, and the bits of the word not posted yet. */
   span *ps;

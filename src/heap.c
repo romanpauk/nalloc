@@ -271,13 +271,13 @@ static uint64_t heap_word(nalloc_heap *heap, thread *t, unsigned c, span **sp,
 
 /* Bytes of the slots of word w of a span. */
 static inline uint32_t heap_span_len(const span *s, size_t w) {
-  size_t n = ((size_t)s->blocks << SHIFT) / s->stride - w * 64;
+  size_t n = s->slots - w * 64;
   return (uint32_t)(n < 64 ? n : 64) * s->stride;
 }
 
 /* Slots of word w of span s come back, to the thread if it owns the span. */
-static void heap_give(nalloc_heap *heap, thread *t, span *s, size_t w,
-                      uint64_t bits) {
+static inline __attribute__((always_inline)) void
+heap_give(nalloc_heap *heap, thread *t, span *s, size_t w, uint64_t bits) {
   if (atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
     heap_put(heap, t, s, w, bits);
   } else {
@@ -293,8 +293,7 @@ static void heap_uncell(nalloc_heap *heap, thread *t, unsigned c) {
   }
   if (e->m != 0) {
     span *s = heap->route[(size_t)(e->p - heap->base) >> SHIFT];
-    heap_put(heap, t, s,
-             (size_t)(e->p - heap_start(heap, s)) / (64 * e->stride), e->m);
+    heap_put(heap, t, s, heap_slot(heap, s, e->p) / 64, e->m);
   }
   *e = (cell){0};
 }
@@ -307,12 +306,12 @@ static void heap_evict(nalloc_heap *heap, thread *t, unsigned c,
   void **row = heap_row(t, c);
   span *cs = NULL;
   size_t cw = 0;
-  uint64_t cm = 0, len = 0, inv = 0;
+  uint64_t cm = 0, len = 0;
   char *base = NULL;
   for (unsigned i = 0; i < count; ++i) {
     uint64_t d = (uintptr_t)row[i] - (uintptr_t)base;
-    if (d < len) {
-      cm |= UINT64_C(1) << ((d * inv) >> 48);
+    if (d < len) { /* another slot of the word */
+      cm |= UINT64_C(1) << ((d * cs->inv) >> 48);
       continue;
     }
     if (cm != 0) {
@@ -321,9 +320,8 @@ static void heap_evict(nalloc_heap *heap, thread *t, unsigned c,
     cs = heap->route[(size_t)((char *)row[i] - heap->base) >> SHIFT];
     size_t slot = heap_slot(heap, cs, row[i]);
     cw = slot / 64;
-    base = heap_start(heap, cs) + cw * 64 * cs->stride;
+    base = (char *)row[i] - (slot % 64) * cs->stride;
     len = heap_span_len(cs, cw);
-    inv = cs->inv;
     cm = UINT64_C(1) << (slot % 64);
   }
   if (cm != 0) {
@@ -508,6 +506,7 @@ static __attribute__((noinline)) span *heap_open(nalloc_heap *heap, thread *t,
               .cls = (uint8_t)c};
   atomic_init(&s->returned, 0);
   size_t slots = (n << SHIFT) / stride, words = (slots + 63) / 64;
+  s->slots = (uint32_t)slots;
   for (size_t w = 0; w < words; ++w) {
     size_t k = slots - w * 64;
     heap->loc[i * 64 + w] = k >= 64 ? UINT64_MAX : (UINT64_C(1) << k) - 1;
@@ -726,6 +725,28 @@ heap_free_bare(nalloc_heap *heap, thread *t, void *p, unsigned c) {
   heap_post(heap, s, slot / 64, UINT64_C(1) << (slot % 64));
 }
 
+/* A free that overflows the row within a word's reach of the last one that did
+ * is part of a run of slots freed in order: the cell moves to its word, so the
+ * rest of the run goes to one word at a time and the row is left alone. */
+static void heap_recell(nalloc_heap *heap, thread *t, unsigned c, void *p) {
+  heap_uncell(heap, t, c);
+  span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
+  size_t slot = heap_slot(heap, s, p), w = slot / 64;
+  uint64_t *word = &heap->loc[(size_t)(s - heap->desc) * 64 + w], bits = *word;
+  if (bits != 0) {
+    *word = 0;
+    if ((s->mask &= ~(UINT64_C(1) << w)) == 0) {
+      heap_g(heap, s->sid >> 6)->avail &= ~(UINT64_C(1) << (s->sid & 63));
+    }
+    s->used += (uint32_t)__builtin_popcountll(bits);
+  }
+  t->cel[c] = (cell){.m = bits | UINT64_C(1) << (slot % 64),
+                     .p = heap_start(heap, s) + w * 64 * s->stride,
+                     .inv = s->inv,
+                     .stride = s->stride,
+                     .len = heap_span_len(s, w)};
+}
+
 /* A free that overflows the class's recycled slots gives the oldest half back
  * to their words and keeps this one. Out of line: a free that recycles saves
  * no registers. */
@@ -738,6 +759,13 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
   if (t->end[c] == NULL) {
     heap_classinit(t, c);
   } else {
+    uint64_t reach = (uint64_t)class_stride(c) * 64,
+             gap = (uintptr_t)p - (uintptr_t)t->sp[c] + reach;
+    t->sp[c] = p;
+    if (gap <= 2 * reach) { /* a run: the slots this side of the last */
+      heap_recell(heap, t, c, p);
+      return;
+    }
     heap_evict(heap, t, c, (unsigned)(t->top[c] - heap_row(t, c) + 1) / 2);
   }
   *t->top[c]++ = p;
