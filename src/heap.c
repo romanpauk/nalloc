@@ -298,34 +298,15 @@ static void heap_uncell(nalloc_heap *heap, thread *t, unsigned c) {
   *e = (cell){0};
 }
 
-/* Give the oldest count of a class's recycled slots back to their words, a
- * word at a time, to whoever owns their spans. A slot in the range of the word
- * being gathered joins it without looking its span up. */
+/* Give the oldest count of a class's recycled slots back to their words, to
+ * whoever owns their spans. */
 static void heap_evict(nalloc_heap *heap, thread *t, unsigned c,
                        unsigned count) {
   void **row = heap_row(t, c);
-  span *cs = NULL;
-  size_t cw = 0;
-  uint64_t cm = 0, len = 0;
-  char *base = NULL;
   for (unsigned i = 0; i < count; ++i) {
-    uint64_t d = (uintptr_t)row[i] - (uintptr_t)base;
-    if (d < len) { /* another slot of the word */
-      cm |= UINT64_C(1) << ((d * cs->inv) >> 48);
-      continue;
-    }
-    if (cm != 0) {
-      heap_give(heap, t, cs, cw, cm);
-    }
-    cs = heap->route[(size_t)((char *)row[i] - heap->base) >> SHIFT];
-    size_t slot = heap_slot(heap, cs, row[i]);
-    cw = slot / 64;
-    base = (char *)row[i] - (slot % 64) * cs->stride;
-    len = heap_span_len(cs, cw);
-    cm = UINT64_C(1) << (slot % 64);
-  }
-  if (cm != 0) {
-    heap_give(heap, t, cs, cw, cm);
+    span *s = heap->route[(size_t)((char *)row[i] - heap->base) >> SHIFT];
+    size_t slot = heap_slot(heap, s, row[i]);
+    heap_give(heap, t, s, slot / 64, UINT64_C(1) << (slot % 64));
   }
   memmove(row, row + count,
           ((size_t)(t->top[c] - row) - count) * sizeof(void *));
