@@ -69,7 +69,7 @@ static void heap_release(nalloc_heap *heap, span *s) {
  * empty tells its span, and a span its group, with one atomic OR each. */
 
 static inline void **heap_row(const thread *t, unsigned c) {
-  return (void **)t->slot + c * (ROW + 1) + 1;
+  return (void **)t->slot + c * (DEEP + 1) + 1;
 }
 
 static inline grp *heap_g(const nalloc_heap *heap, uint32_t id) {
@@ -704,9 +704,10 @@ heap_free_bare(nalloc_heap *heap, thread *t, void *p, unsigned c) {
   heap_post(heap, s, slot / 64, UINT64_C(1) << (slot % 64));
 }
 
-/* A free that overflows the row within a word's reach of the last one that did
- * is part of a run of slots freed in order: the cell moves to its word, so the
- * rest of the run goes to one word at a time and the row is left alone. */
+/* A free that overflows the row within reach of the last one that did, half a
+ * row and a word of slots, is part of a run of slots freed in order: the cell
+ * moves to its word, so the rest of the run goes to one word at a time and the
+ * row is left alone. */
 static void heap_recell(nalloc_heap *heap, thread *t, unsigned c, void *p) {
   heap_uncell(heap, t, c);
   span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
@@ -738,7 +739,8 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
   if (t->end[c] == NULL) {
     heap_classinit(t, c);
   } else {
-    uint64_t reach = (uint64_t)class_stride(c) * 64,
+    uint64_t reach = (uint64_t)class_stride(c) *
+                     ((uint64_t)(t->end[c] - heap_row(t, c)) / 2 + 64),
              gap = (uintptr_t)p - (uintptr_t)t->sp[c] + reach;
     t->sp[c] = p;
     if (gap <= 2 * reach) { /* a run: the slots this side of the last */

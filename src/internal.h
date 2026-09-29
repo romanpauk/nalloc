@@ -24,13 +24,14 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 
 /* Strides from BIG up have at most 64 slots per span: one word of bits. */
 enum { SMALL = 19 };
-/* Tunables. ROW: a class's recycled slots, and ROWBYTES the most of big slots;
+/* Tunables. ROW: a big class's recycled slots, DEEP a small one's, and ROWBYTES
+ * the most bytes of big slots;
  * DENSE: a word with more freed slots than this is taken as a cell of bits, one
  * with fewer as pointers on the row; GROUP: spans one group covers; SWEEP:
  * spans a pass checks; TICK: refills between passes over another class;
  * DELAY_SPAN: milliseconds an empty span stays; GROUPS: groups a heap has
  * besides one per block. */
-enum { ROW = 64, DENSE = 8, GROUP = 64, SWEEP = 8, TICK = 8 };
+enum { ROW = 64, DEEP = 256, DENSE = 8, GROUP = 64, SWEEP = 8, TICK = 8 };
 enum { ROWBYTES = 1 << 23, DELAY_SPAN = 0, GROUPS = 4096 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
@@ -129,9 +130,9 @@ typedef struct thread {
   bool live;
 } thread;
 
-/* A thread's slot in the reservation: a row of ROW words after a NULL word for
+/* A thread's slot in the reservation: a row of DEEP words after a NULL word for
  * each class, then the record of a heap other than the process heap. */
-enum { ROWWORDS = (CLASSES * (ROW + 1) + 7) / 8 * 8 };
+enum { ROWWORDS = (CLASSES * (DEEP + 1) + 7) / 8 * 8 };
 #define STACK_RECORD (ROWWORDS * sizeof(void *))
 #define STACK_BYTES ((STACK_RECORD + sizeof(thread) + 4095) & ~(size_t)4095)
 

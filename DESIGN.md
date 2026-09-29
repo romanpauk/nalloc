@@ -89,13 +89,16 @@ something free:
 A thread takes and gives back whole words. Allocation takes the first word with
 free slots (`ctz` on `avail`, then on the span's `mask`).
 
-The **row** is up to 64 recycled slots of a class as pointers (fewer where 64
-slots would hold more than 8 MiB), in the thread's slot of the reservation,
+The **row** is up to 256 recycled slots of a class below 1 KiB as pointers, 64 of
+a bigger one (fewer where they would hold more than 8 MiB), in the thread's slot
+of the reservation,
 between `top` and `end` of its record. The word below each row is never written,
-so it reads NULL: an allocation pops the word below the top and finds the row empty when that is NULL,
-and a free compares the top with the end, one load each and no count. The row
-serves the slot just freed to the next allocation, which no bit search does as
-cheaply.
+so it reads NULL: an allocation pops the word below the top and finds the row
+empty when that is NULL, and a free compares the top with the end, one load each
+and no count. The row serves the slot just freed to the next allocation, which
+no bit search does as cheaply, and absorbs a container's worth of frees in any
+order before anything is looked up. A class touches its row from the bottom, so a
+thread pays for the depth it uses.
 
 The **cell** is the free slots of one word held by the thread as bits, with the
 word's first slot, its length and its stride's reciprocal. Allocation takes its
@@ -132,8 +135,8 @@ a span. A span is sixteen slots or one block, whichever is larger.
 
 **Free**: read the block's tag; if the caller owns the span, push on the class's
 row. When the row is full, a slot of the cell's word joins the cell. Otherwise it
-spills: a free within a word's reach of the last that spilled is part of a run in
-address order, so the cell moves to its word, taking that word's free bits and
+spills: a free within reach of the last that spilled, half a row and a word of
+slots, is part of a run in address order, so the cell moves to its word, taking that word's free bits and
 giving the old cell back, and the row is left alone; anything else gives the oldest
 half of the row back, each slot to its word, and keeps the new one. Giving back
 to a word the thread owns sets the bit, tells the span if the word was empty and

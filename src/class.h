@@ -13,11 +13,12 @@ static inline uint32_t class_stride(unsigned c) {
   return class_size(c) < BIG ? class_size(c) : class_size(c) + 64;
 }
 
-/* A class's recycled slots: ROW, or as many as fit in ROWBYTES, at least one.
- */
+/* A class's recycled slots: DEEP below BIG, else ROW, or as many as fit in
+ * ROWBYTES, at least one. */
 static uint32_t class_room(unsigned c) {
-  uint32_t r = ROWBYTES / class_size(c);
-  return r > ROW ? ROW : r ? r : 1;
+  uint32_t r = ROWBYTES / class_size(c),
+           most = class_size(c) < BIG ? DEEP : ROW;
+  return r > most ? most : r ? r : 1;
 }
 
 /* Classes of requests up to 1 KiB by (n + 15) / 16: every class boundary there

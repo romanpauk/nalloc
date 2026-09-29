@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdio>
 #include <fstream>
+#include <random>
 #include <set>
 #include <string>
 #include <thread>
@@ -210,6 +211,26 @@ TEST_F(Heap, BatchesThatFitTheRowComeBackWhole) {
     for (void *p : batch) {
       release(p);
     }
+  }
+}
+
+// Small objects freed in any order, up to what the row holds, come back
+// exactly reversed: nothing was looked up in a span.
+TEST_F(Heap, ASmallBatchFreedInAnyOrderComesBackReversed) {
+  std::vector<void *> batch;
+  for (int i = 0; i < 200; ++i) {
+    batch.push_back(alloc(48));
+  }
+  std::mt19937 random(7);
+  std::shuffle(batch.begin(), batch.end(), random);
+  for (void *p : batch) {
+    release(p);
+  }
+  for (size_t i = batch.size(); i-- > 0;) {
+    EXPECT_EQ(alloc(48), batch[i]) << i;
+  }
+  for (void *p : batch) {
+    release(p);
   }
 }
 
