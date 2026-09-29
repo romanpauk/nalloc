@@ -140,7 +140,7 @@ static bool heap_join(nalloc_heap *heap, thread *t, span *s) {
   uint32_t i = (uint32_t)__builtin_ctzll(~q->occ);
   q->occ |= UINT64_C(1) << i;
   q->blk[i] = (uint32_t)(s - heap->desc);
-  s->sid = id << 6 | i;
+  __atomic_store_n(&s->sid, id << 6 | i, __ATOMIC_RELAXED);
   if (s->mask != 0 && !heap_plain_span(s)) {
     q->avail |= UINT64_C(1) << i;
   }
@@ -181,17 +181,18 @@ static void heap_put(nalloc_heap *heap, thread *t, span *s, size_t w,
 
 /* Slots of word w of span s, which another thread owns, are given back for the
  * owner to find: the word, if it was empty its span, and if that was empty its
- * group are told with an atomic OR each. */
+ * group are told with an atomic OR each. The span is read first: once the owner
+ * has the returns it may release and reopen it. */
 static void heap_post(nalloc_heap *heap, span *s, size_t w, uint64_t bits) {
   size_t block = (size_t)(s - heap->desc);
+  uint32_t sid = __atomic_load_n(&s->sid, __ATOMIC_RELAXED);
   if (atomic_fetch_or_explicit(&heap->ret[block * 64 + w], bits,
                                memory_order_release) == 0 &&
       atomic_fetch_or_explicit(&s->returned, UINT64_C(1) << w,
                                memory_order_release) == 0 &&
-      s->sid >> 6 != 0) {
-    atomic_fetch_or_explicit(&heap_g(heap, s->sid >> 6)->rpend,
-                             UINT64_C(1) << (s->sid & 63),
-                             memory_order_release);
+      sid >> 6 != 0) {
+    atomic_fetch_or_explicit(&heap_g(heap, sid >> 6)->rpend,
+                             UINT64_C(1) << (sid & 63), memory_order_release);
   }
 }
 
