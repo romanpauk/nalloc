@@ -118,6 +118,10 @@ typedef struct thread {
   span *spare;          /* A large run kept for the next request of its size. */
   char *slot;           /* The thread's slot in the reservation. */
   uint64_t emptied;     /* Classes with a span left empty. */
+  /* The last slot of another thread's span the thread gave back: its span and
+   * word, and the bits of the word not posted yet. */
+  span *ps;
+  uint64_t pwi, pb;
   uint32_t tick, slows;
   bool live;
 } thread;

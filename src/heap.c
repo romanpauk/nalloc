@@ -195,6 +195,14 @@ static void heap_post(nalloc_heap *heap, span *s, size_t w, uint64_t bits) {
   }
 }
 
+/* Post the slots the thread has gathered for one word of another's span. */
+static void heap_publish(nalloc_heap *heap, thread *t) {
+  if (t->pb != 0) {
+    heap_post(heap, t->ps, t->pwi, t->pb);
+    t->pb = 0;
+  }
+}
+
 /* Take over what other threads returned to the span. */
 static void heap_returns(nalloc_heap *heap, thread *t, span *s) {
   if (atomic_load_explicit(&s->returned, memory_order_relaxed) == 0) {
@@ -381,6 +389,7 @@ static void heap_abandon(nalloc_heap *heap, span *s) {
 /* Return the thread's recycled slots, kept run and empty spans; on exit,
  * abandon the rest for another thread of the heap to adopt. */
 static void heap_flush(nalloc_heap *heap, thread *t, bool exiting) {
+  heap_publish(heap, t);
   if (t->spare) {
     heap_release(heap, t->spare);
     t->spare = NULL;
@@ -656,6 +665,7 @@ static __attribute__((noinline)) void *heap_refill(nalloc_heap *heap, thread *t,
   if (t->end[c] == NULL) {
     heap_classinit(t, c);
   }
+  heap_publish(heap, t);
   if (class_size(c) >= BIG && (size_t)class_stride(c) * 128 > heap->size) {
     return heap_large(heap, t, class_stride(c), 1, false);
   }
@@ -733,19 +743,40 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
   *t->top[c]++ = p;
 }
 
+/* A free of another thread's slot: a thread that frees a stream of them in a
+ * class, without freeing its own between, adopts them, and otherwise they go
+ * back to their spans. */
+/* A free of another thread's slot: it is not kept, since the thread would hand
+ * it out again and its objects would come to live in spans of others, which
+ * they pin. Consecutive slots of one word are gathered and posted together. */
+static __attribute__((noinline)) void
+heap_free_foreign(nalloc_heap *heap, thread *t, void *p, unsigned c) {
+  if (t != NULL && t->live && c < CLASSES) {
+    span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
+    size_t slot = heap_slot(heap, s, p);
+    if (t->pb != 0 && (t->ps != s || t->pwi != slot / 64)) {
+      heap_publish(heap, t);
+    }
+    t->ps = s;
+    t->pwi = slot / 64;
+    t->pb |= UINT64_C(1) << (slot % 64);
+    return;
+  }
+  heap_free_bare(heap, t, p, c);
+}
+
 /* t is the caller's record in the heap, or NULL if it has none. The address
- * check lets NULL and pointers of no heap fall through. Any slot goes on the
- * row of its class, another thread's too. */
+ * check lets NULL and pointers of no heap fall through. */
 static inline __attribute__((always_inline)) void
 heap_give_back(nalloc_heap *heap, thread *t, void *p) {
   uintptr_t off = (uintptr_t)p - (uintptr_t)heap->base;
   if (off >= heap->size) {
     return;
   }
-  unsigned c = (unsigned)atomic_load_explicit(&heap->tag[off >> SHIFT],
-                                              memory_order_relaxed) &
-               63;
-  if (__builtin_expect(t != NULL && c < CLASSES, 1)) {
+  uint64_t tag = atomic_load_explicit(&heap->tag[off >> SHIFT],
+                                      memory_order_relaxed),
+           c = tag - (uintptr_t)t; /* the class if t owns the span */
+  if (__builtin_expect(t != NULL && c < 64, 1)) {
     void **q = t->top[c];
     if (q < t->end[c]) {
       *q = p;
@@ -758,9 +789,9 @@ heap_give_back(nalloc_heap *heap, thread *t, void *p) {
       e->m |= UINT64_C(1) << ((d * e->inv) >> 48);
       return;
     }
-    heap_spill(heap, t, p, c);
+    heap_spill(heap, t, p, (unsigned)c);
   } else {
-    heap_free_bare(heap, t, p, c);
+    heap_free_foreign(heap, t, p, (unsigned)(tag & 63));
   }
 }
 
