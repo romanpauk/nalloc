@@ -214,17 +214,21 @@ TEST_F(Heap, BatchesThatFitTheRowComeBackWhole) {
   }
 }
 
-// Small objects freed in any order, up to what the row holds, come back
-// exactly reversed: nothing was looked up in a span.
-TEST_F(Heap, ASmallBatchFreedInAnyOrderComesBackReversed) {
+// A batch of small objects freed in any order comes back exactly reversed
+// once the row has deepened to hold it, a doubling for each round in which
+// the slots ran out and then overflowed: nothing was looked up in a span.
+TEST_F(Heap, ASmallBatchFreedInAnyOrderComesBackReversedOnceLearned) {
   std::vector<void *> batch;
-  for (int i = 0; i < 200; ++i) {
-    batch.push_back(alloc(48));
-  }
   std::mt19937 random(7);
-  std::shuffle(batch.begin(), batch.end(), random);
-  for (void *p : batch) {
-    release(p);
+  for (int round = 0; round < 8; ++round) {
+    batch.clear();
+    for (int i = 0; i < 1000; ++i) {
+      batch.push_back(alloc(48));
+    }
+    std::shuffle(batch.begin(), batch.end(), random);
+    for (void *p : batch) {
+      release(p);
+    }
   }
   for (size_t i = batch.size(); i-- > 0;) {
     EXPECT_EQ(alloc(48), batch[i]) << i;

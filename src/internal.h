@@ -24,14 +24,21 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 
 /* Strides from BIG up have at most 64 slots per span: one word of bits. */
 enum { SMALL = 19 };
-/* Tunables. ROW: a big class's recycled slots, DEEP a small one's, and ROWBYTES
- * the most bytes of big slots;
- * DENSE: a word with more freed slots than this is taken as a cell of bits, one
- * with fewer as pointers on the row; GROUP: spans one group covers; SWEEP:
- * spans a pass checks; TICK: refills between passes over another class;
- * DELAY_SPAN: milliseconds an empty span stays; GROUPS: groups a heap has
- * besides one per block. */
-enum { ROW = 64, DEEP = 256, DENSE = 8, GROUP = 64, SWEEP = 8, TICK = 8 };
+/* Tunables. ROW: a class's recycled slots to begin with, DEEPEST the most a
+ * class below BIG comes to hold, and ROWBYTES the most bytes of them; DENSE: a
+ * word with more freed slots than this is taken as a cell of bits, one with
+ * fewer as pointers on the row; GROUP: spans one group covers; SWEEP: spans a
+ * pass checks; TICK: refills between passes over another class; DELAY_SPAN:
+ * milliseconds an empty span stays; GROUPS: groups a heap has besides one per
+ * block. */
+enum {
+  ROW = 64,
+  DEEPEST = 1 << 18,
+  DENSE = 8,
+  GROUP = 64,
+  SWEEP = 8,
+  TICK = 8
+};
 enum { ROWBYTES = 1 << 23, DELAY_SPAN = 0, GROUPS = 4096 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
@@ -119,7 +126,11 @@ typedef struct thread {
   span *spare;          /* A large run kept for the next request of its size. */
   char *slot;           /* The thread's slot in the reservation. */
   char *sp[CLASSES]; /* The last slot each class could not keep on its row. */
-  uint64_t emptied;  /* Classes with a span left empty. */
+  uint32_t fill[CLASSES]; /* Recycled slots each class had when a pass last
+                             looked. */
+  uint64_t emptied;       /* Classes with a span left empty. */
+  uint64_t
+      dry; /* Classes that ran out of recycled slots since they overflowed. */
   /* Slots of another thread's span the thread gave back and has not posted:
    * the bits and the range of their word, in a cell, and its span and number.
    */
@@ -130,9 +141,12 @@ typedef struct thread {
   bool live;
 } thread;
 
-/* A thread's slot in the reservation: a row of DEEP words after a NULL word for
- * each class, then the record of a heap other than the process heap. */
-enum { ROWWORDS = (CLASSES * (DEEP + 1) + 7) / 8 * 8 };
+/* A thread's slot in the reservation: a row after a NULL word for each class,
+ * DEEPEST words for one below BIG and ROW for the others, then the record of a
+ * heap other than the process heap. */
+enum {
+  ROWWORDS = (SMALL * (DEEPEST + 1) + (CLASSES - SMALL) * (ROW + 1) + 7) / 8 * 8
+};
 #define STACK_RECORD (ROWWORDS * sizeof(void *))
 #define STACK_BYTES ((STACK_RECORD + sizeof(thread) + 4095) & ~(size_t)4095)
 

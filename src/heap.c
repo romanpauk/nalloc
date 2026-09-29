@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <string.h>
+#include <sys/mman.h>
 
 /* This thread's state in the process heap. Until it registers, every class's
  * recycled slots are empty: they end at a word that reads NULL. */
@@ -69,7 +70,9 @@ static void heap_release(nalloc_heap *heap, span *s) {
  * empty tells its span, and a span its group, with one atomic OR each. */
 
 static inline void **heap_row(const thread *t, unsigned c) {
-  return (void **)t->slot + c * (DEEP + 1) + 1;
+  size_t before = c < SMALL ? c * (DEEPEST + 1)
+                            : SMALL * (DEEPEST + 1) + (c - SMALL) * (ROW + 1);
+  return (void **)t->slot + before + 1;
 }
 
 static inline grp *heap_g(const nalloc_heap *heap, uint32_t id) {
@@ -305,12 +308,23 @@ static void heap_evict(nalloc_heap *heap, thread *t, unsigned c,
   t->top[c] -= count;
 }
 
-/* Give a class's recycled slots back, keeping the newest keep. */
-static void heap_drain(nalloc_heap *heap, thread *t, unsigned c,
-                       unsigned keep) {
-  unsigned n = (unsigned)(t->top[c] - heap_row(t, c));
-  if (n > keep) {
-    heap_evict(heap, t, c, n - keep);
+/* Give a class's recycled slots back, and its row the depth it began at, with
+ * the pages of the rest. */
+static void heap_drain(nalloc_heap *heap, thread *t, unsigned c) {
+  void **row = heap_row(t, c);
+  unsigned n = (unsigned)(t->top[c] - row);
+  if (n > 0) {
+    heap_evict(heap, t, c, n);
+  }
+  size_t depth = (size_t)(t->end[c] - row), first = class_room(c);
+  t->dry &= ~(UINT64_C(1) << c);
+  if (depth > first) {
+    uintptr_t from = ((uintptr_t)(row + first) + 4095) & ~(uintptr_t)4095,
+              to = (uintptr_t)(row + depth) & ~(uintptr_t)4095;
+    if (to > from) {
+      madvise((void *)from, to - from, MADV_DONTNEED);
+    }
+    t->end[c] = row + first;
   }
 }
 
@@ -369,7 +383,7 @@ static void heap_flush(nalloc_heap *heap, thread *t, bool exiting) {
     if (t->end[c] == NULL) {
       continue;
     }
-    heap_drain(heap, t, c, 0);
+    heap_drain(heap, t, c);
     heap_uncell(heap, t, c);
     for (uint32_t id = t->gh[c], next; id != 0; id = next) {
       grp *q = heap_g(heap, id);
@@ -547,8 +561,16 @@ static void *heap_large(nalloc_heap *heap, thread *t, size_t size, size_t align,
 static void heap_tend(nalloc_heap *heap, thread *t, unsigned c,
                       uint32_t spans) {
   heap_remote(heap, t, c);
-  heap_uncell(heap, t, c);
-  heap_drain(heap, t, c, 0);
+  void **row = heap_row(t, c);
+  uint32_t n = (uint32_t)(t->top[c] - row);
+  bool deep = (size_t)(t->end[c] - row) > class_room(c),
+       moved = n != t->fill[c];
+  t->fill[c] = n;
+  if (!deep || !moved) { /* a deep row still in use stays */
+    heap_uncell(heap, t, c);
+    heap_drain(heap, t, c);
+    t->fill[c] = 0;
+  }
   heap_sweep(heap, t, c, spans);
 }
 
@@ -598,8 +620,9 @@ static void heap_pace(nalloc_heap *heap, thread *t, unsigned c) {
  * if there is no memory. */
 static bool heap_gather(nalloc_heap *heap, thread *t, unsigned c) {
   void **row = heap_row(t, c);
-  unsigned room = (unsigned)(t->end[c] - row);
-  while (t->top[c] - row < (room + 1) / 2) {
+  unsigned room = (unsigned)(t->end[c] - row),
+           want = (room < ROW ? room + 1 : ROW + 1) / 2;
+  while (t->top[c] - row < want) {
     span *s;
     size_t w;
     uint64_t m = heap_word(heap, t, c, &s, &w);
@@ -643,6 +666,7 @@ static __attribute__((noinline)) void *heap_refill(nalloc_heap *heap, thread *t,
   if (t->end[c] == NULL) {
     heap_classinit(t, c);
   }
+  t->dry |= UINT64_C(1) << c;
   heap_publish(heap, t);
   if (class_size(c) >= BIG && (size_t)class_stride(c) * 128 > heap->size) {
     return heap_large(heap, t, class_stride(c), 1, false);
@@ -745,6 +769,15 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
     t->sp[c] = p;
     if (gap <= 2 * reach) { /* a run: the slots this side of the last */
       heap_recell(heap, t, c, p);
+      return;
+    }
+    size_t depth = (size_t)(t->end[c] - heap_row(t, c));
+    if ((t->dry >> c & 1) != 0 && depth < class_most(c)) {
+      /* Slots ran out since the last overflow: a batch is coming and going,
+       * so keep more of it. */
+      t->dry &= ~(UINT64_C(1) << c);
+      t->end[c] += depth * 2 <= class_most(c) ? depth : class_most(c) - depth;
+      *t->top[c]++ = p;
       return;
     }
     heap_evict(heap, t, c, (unsigned)(t->top[c] - heap_row(t, c) + 1) / 2);

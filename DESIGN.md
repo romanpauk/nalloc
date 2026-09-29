@@ -89,16 +89,19 @@ something free:
 A thread takes and gives back whole words. Allocation takes the first word with
 free slots (`ctz` on `avail`, then on the span's `mask`).
 
-The **row** is up to 256 recycled slots of a class below 1 KiB as pointers, 64 of
-a bigger one (fewer where they would hold more than 8 MiB), in the thread's slot
-of the reservation,
-between `top` and `end` of its record. The word below each row is never written,
-so it reads NULL: an allocation pops the word below the top and finds the row
-empty when that is NULL, and a free compares the top with the end, one load each
-and no count. The row serves the slot just freed to the next allocation, which
-no bit search does as cheaply, and absorbs a container's worth of frees in any
-order before anything is looked up. A class touches its row from the bottom, so a
-thread pays for the depth it uses.
+The **row** is a class's recycled slots as pointers, in the thread's slot of the
+reservation, between `top` and `end` of its record. It starts at 64 slots, fewer
+where they would hold more than 8 MiB, and a class below 1 KiB deepens it, to at most
+262144 slots or 8 MiB of them: when a free overflows the row after an allocation
+found it empty, the row doubles instead of giving slots back, so a container
+filled and drained in batches comes to take every slot of a batch back in any
+order before anything is looked up, and pops them again. The word below each row
+is never written, so it reads NULL: an allocation pops the word below the top and
+finds the row empty when that is NULL, and a free compares the top with the end,
+one load each and no count. The row serves the slot just freed to the next
+allocation, which no bit search does as cheaply. A class touches its row from the
+bottom, so a thread pays for the depth it uses, and a row that returns to its
+starting depth gives back the pages of the rest.
 
 The **cell** is the free slots of one word held by the thread as bits, with the
 word's first slot, its length and its stride's reciprocal. Allocation takes its
@@ -136,9 +139,11 @@ a span. A span is sixteen slots or one block, whichever is larger.
 **Free**: read the block's tag; if the caller owns the span, push on the class's
 row. When the row is full, a slot of the cell's word joins the cell. Otherwise it
 spills: a free within reach of the last that spilled, half a row and a word of
-slots, is part of a run in address order, so the cell moves to its word, taking that word's free bits and
-giving the old cell back, and the row is left alone; anything else gives the oldest
-half of the row back, each slot to its word, and keeps the new one. Giving back
+slots, is part of a run in address order, so the cell moves to its word, taking
+that word's free bits and giving the old cell back, and the row is left alone;
+anything else deepens a row that ran dry since it last overflowed and can go
+deeper, and otherwise gives the oldest half of the row back, each slot to its
+word, and keeps the new one. Giving back
 to a word the thread owns sets the bit, tells the span if the word was empty and
 the group if the span was, and counts the slot out of the span; a span that
 reaches zero in use marks its class in a per-thread mask. Neither takes a lock, and
@@ -151,7 +156,11 @@ blocks stay resident for reuse by any class. Otherwise every eighth refill tends
 next class in turn, sweeping eight of its spans. So a class that is idle lets its
 memory go, buffers that grow through the classes by realloc reuse one class's
 blocks in the next, and a class in use keeps the spans it has words in.
-The pool, not the span, keeps memory for a class that comes back.
+The pool, not the span, keeps memory for a class that comes back. A pass
+leaves alone a row that is deeper than it began and whose top moved since the
+last pass: a class still filling and draining batches would otherwise lose them
+every round; one whose row did not move is given back, and its row returns to
+its starting depth.
 
 **Remote frees and exit.** A span records its owner. A free by another thread
 never touches the span. The thread gathers such frees that fall in one word into a
@@ -263,9 +272,13 @@ them kept for reuse. Only the process heap has a handler.
 - A free that the row cannot hold does bit arithmetic where a free list through
   the slots would do two stores, and a free into the cell a multiplication and a
   read-modify-write: containers that fill and drain more objects of one class
-  than the row holds pay for it.
+  than the row holds, 262144 slots, pay for it, and the first rounds of a new
+  batch size, in which the row learns its depth.
 - A thread that stops allocating without exiting keeps a row and a cell per
-  class, counted in use in their spans, until another class's refill tends it.
+  class, counted in use in their spans, until another class's refill tends it;
+  a deep row it moved since the last pass stays for one more.
+- A thread's slot in the reservation is about 38 MiB of address space, so a
+  process limited to less than that times 64 cannot have its threads' rows.
 - A small span that receives remote frees touches 512 bytes of `ret` words, and
   one with freed slots 512 bytes of `loc` words.
 
@@ -283,6 +296,14 @@ Choices that carry measured weight, each with what dropping it costs:
   objects of 512 B and up is several times slower, because frees scatter over spans
   while allocation draws from one, and an alternating allocate and free finds no
   hot slot.
+- **A row that deepens.** A container of thousands of nodes freed in an order
+  that is not a run otherwise pays a lookup per slot to give them back and a
+  gather to take them again; the cost is the row's pointers, eight bytes a slot, in
+  threads that batch.
+- **Leaving a moving deep row alone.** Passes that drained it every round kept
+  the depth from ever reaching a batch of thousands, whichever class the pass
+  came for; the cost is that classes a thread has just finished with hold their
+  slots one pass longer.
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
   allocation chase pointers into cold memory.
 - **Giving back by age, not at every free, and after 20 ms.** Giving back at every
