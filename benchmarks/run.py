@@ -72,6 +72,10 @@ PROGRAMS = [
     ("clang++ -O2", "clang++ -std=c++20 -O2 -c {programs}/compile.cc "
                     "-o /dev/null"),
     ("g++ -O2", "g++ -std=c++20 -O2 -c {programs}/compile.cc -o /dev/null"),
+    ("clang++ -O2, templates", "clang++ -std=c++20 -O2 -c "
+                               "{programs}/templates.cc -o /dev/null"),
+    ("g++ -O2, templates", "g++ -std=c++20 -O2 -c {programs}/templates.cc "
+                           "-o /dev/null"),
     ("python", "python3 {programs}/objects.py"),
     ("python, PYTHONMALLOC=malloc",
      "PYTHONMALLOC=malloc python3 {programs}/objects.py"),
@@ -79,6 +83,9 @@ PROGRAMS = [
      "gawk '{for (i = 1; i <= NF; i++) c[$i]++} END {print length(c)}' {text}"),
     ("perl word count",
      "perl -ne 'for (split) {$c{$_}++} END {print scalar keys %c}' {text}"),
+    ("sort and count words, piped",
+     "tr -s ' ' '\\n' < {text} | sort -S 1G | uniq -c | sort -rn | head -3"),
+    ("xz round trip", "xz -1 -T1 -c {text} | xz -d | wc -c"),
 ]
 # perf events for the programs, by report key, in order of preference: the
 # first six the host's perf knows, so that they fit the core's counters and

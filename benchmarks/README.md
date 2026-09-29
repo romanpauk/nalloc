@@ -179,13 +179,17 @@ given back in small pieces, deep per-thread caches kept after the threads exit.
 `run.py` also runs real programs under each allocator, by `LD_PRELOAD` like the
 cases, their output discarded (skipped with `--filter`): clang++ and g++
 compiling `programs/compile.cc` (standard headers, containers, regex and variant
-instantiated over several types) with `-O2`; Python running
+instantiated over several types) with `-O2`, and `programs/templates.cc`
+(recursive variadic templates, constexpr tables, variant visits and tuples,
+heavy on the compiler's own memory) the same way; Python running
 `programs/objects.py` (dicts, lists and strings built and dropped, a JSON round
 trip, sorting), once with Python's own small-object allocator and once with
 `PYTHONMALLOC=malloc`, so that every object goes through the allocator under
-test; and gawk and perl counting the words of a generated text of 2.4 million
-words drawn from 200,000 distinct ones. They run one at a time, alone on the
-machine: side by side, a program bound by memory slows down with whatever else
+test; gawk and perl counting the words of a generated text of 2.4 million words
+drawn from 200,000 distinct ones; a shell pipeline that splits that text into
+lines and sorts, counts and ranks them (`sort -S 1G`, over a hundred MB of
+lines); and an `xz -1` compression and decompression round trip. They run one
+at a time, alone on the machine: side by side, a program bound by memory slows down with whatever else
 runs. Each runs under `/usr/bin/time` and, when there is one, `perf stat`; the
 report gives wall time of the best repetition and, for that run, user and system
 time, cycles, instructions and their ratio, L2, dTLB and branch misses and DRAM
