@@ -276,16 +276,6 @@ static inline uint32_t heap_span_len(const span *s, size_t w) {
   return (uint32_t)(n < 64 ? n : 64) * s->stride;
 }
 
-/* Slots of word w of span s come back, to the thread if it owns the span. */
-static inline __attribute__((always_inline)) void
-heap_give(nalloc_heap *heap, thread *t, span *s, size_t w, uint64_t bits) {
-  if (atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
-    heap_put(heap, t, s, w, bits);
-  } else {
-    heap_post(heap, s, w, bits);
-  }
-}
-
 /* Give the cell's free slots back to their word. */
 static void heap_uncell(nalloc_heap *heap, thread *t, unsigned c) {
   cell *e = &t->cel[c];
@@ -299,15 +289,16 @@ static void heap_uncell(nalloc_heap *heap, thread *t, unsigned c) {
   *e = (cell){0};
 }
 
-/* Give the oldest count of a class's recycled slots back to their words, to
- * whoever owns their spans. */
+/* Give the oldest count of a class's recycled slots back to their words: the
+ * row holds only slots of spans the thread owns, which it gives up after this.
+ */
 static void heap_evict(nalloc_heap *heap, thread *t, unsigned c,
                        unsigned count) {
   void **row = heap_row(t, c);
   for (unsigned i = 0; i < count; ++i) {
     span *s = heap->route[(size_t)((char *)row[i] - heap->base) >> SHIFT];
     size_t slot = heap_slot(heap, s, row[i]);
-    heap_give(heap, t, s, slot / 64, UINT64_C(1) << (slot % 64));
+    heap_put(heap, t, s, slot / 64, UINT64_C(1) << (slot % 64));
   }
   memmove(row, row + count,
           ((size_t)(t->top[c] - row) - count) * sizeof(void *));
