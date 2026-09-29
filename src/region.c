@@ -27,7 +27,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     }
     size_t meta =
         blocks * (sizeof(span *) + 8 + sizeof(span) + 1024 + sizeof(uint32_t)) +
-        (blocks + 63) / 64 * sizeof(uint64_t);
+        (blocks + 63) / 64 * sizeof(uint64_t) + (blocks + GROUPS) * sizeof(grp);
     heap->length = meta + size + align;
     heap->map = mmap(NULL, heap->length, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -42,6 +42,8 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->loc = (uint64_t *)(heap->ret + blocks * 64);
     heap->freed = (_Atomic uint32_t *)(heap->loc + blocks * 64);
     heap->bits = (_Atomic uint64_t *)(heap->freed + blocks);
+    heap->grps = (grp *)(heap->bits + (blocks + 63) / 64);
+    heap->gmax = blocks + GROUPS;
     heap->blocks = blocks;
     heap->size = size;
     heap->align = align;

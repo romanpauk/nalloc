@@ -13,12 +13,11 @@ static inline uint32_t class_stride(unsigned c) {
   return class_size(c) < BIG ? class_size(c) : class_size(c) + 64;
 }
 
-/* A class's recycled slots start at 64, or 64 KiB of them for larger strides,
- * and double, up to DEEP below BIG strides and 64 from there, each time frees
- * overflow them after they ran out. */
+/* A class's recycled slots: ROW, or as many as fit in ROWBYTES, at least one.
+ */
 static uint32_t class_room(unsigned c) {
-  uint32_t r = 65536 / class_size(c);
-  return class_size(c) <= 4096 ? 64 : r ? r : 1;
+  uint32_t r = ROWBYTES / class_size(c);
+  return r > ROW ? ROW : r ? r : 1;
 }
 
 /* Classes of requests up to 1 KiB by (n + 15) / 16: every class boundary there
@@ -43,10 +42,20 @@ static inline unsigned class_of(size_t n) {
   return 4 * shift + (unsigned)((n - 1) >> shift) - 16;
 }
 
-/* ceil(2^32 / stride) of the classes below BIG: for offsets within a block the
- * product, shifted down by 32, is the exact quotient. */
-static const uint32_t class_inverse[CLASSES] = {
-    268435456, 134217728, 89478486, 67108864, 53687092, 44739243, 38347923,
-    33554432,  26843546,  22369622, 19173962, 16777216, 13421773, 11184811,
-    9586981,   8388608,   6710887,  5592406,  4793491};
+/* ceil(2^48 / stride) of each class: for offsets within a span the product,
+ * shifted down by 48, is the exact quotient. */
+static const uint64_t class_inverse[CLASSES] = {
+    17592186044416, 8796093022208, 5864062014806, 4398046511104, 3518437208884,
+    2932031007403,  2513169434917, 2199023255552, 1759218604442, 1466015503702,
+    1256584717459,  1099511627776, 879609302221,  733007751851,  628292358730,
+    549755813888,   439804651111,  366503875926,  314146179365,  258708618301,
+    209430786244,   175921860445,  151656776245,  133274136701,  107269427101,
+    89756051248,    77158710722,   67662254017,   54296870508,   45340685682,
+    38920765585,    34093383808,   27317059076,   22787805758,   19546873383,
+    17113021444,    13701079474,   11423497432,   9795203811,    8573190081,
+    6861227007,     5719176218,    4903061886,    4290777085,    3433291578,
+    2861448609,     2452898222,    2146435584,    1717316092,    1431189884,
+    1226791217,     1073479744,    858825720,     715711394,     613481171,
+    536805384,
+};
 #endif

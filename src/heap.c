@@ -29,6 +29,7 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
  * abandoned for the caller to adopt. */
 void heap_fork(void) {
   nalloc_heap *heap = &process;
+  atomic_flag_clear(&heap->glock);
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
   memset((void *)heap->orphans, 0, sizeof heap->orphans); /* rebuilt below */
   for (size_t i = 0; i < heap->top; ++i) {
@@ -51,7 +52,7 @@ void heap_fork(void) {
 
 static void heap_release(nalloc_heap *heap, span *s) {
   size_t i = (size_t)(s - heap->desc);
-  for (uint64_t m = s->stride < BIG ? s->mask : 0; m != 0; m &= m - 1) {
+  for (uint64_t m = s->mask; m != 0; m &= m - 1) {
     heap->loc[i * 64 + (size_t)__builtin_ctzll(m)] = 0; /* clean for reuse */
   }
   heap->route[i] = NULL; /* the rest name s until reused, but are never read */
@@ -59,247 +60,388 @@ static void heap_release(nalloc_heap *heap, span *s) {
   pool_give(heap, i, s->blocks);
 }
 
-static inline bool heap_space(const span *s) {
-  return s->mask || (s->stride < BIG && s->bump <= s->last);
+/* The levels, top to bottom. The heap holds blocks, taken and given back in
+ * runs by pool.c: a large allocation is a run. A thread holds spans, in groups
+ * by class, and a span words of freed slots, a word one bit per slot. Each
+ * level has a mask of the children with something free, and the thread takes
+ * and gives back whole words; a row of recycled slots on top serves the slot
+ * just freed. Other threads give back into the ret words, and a word that was
+ * empty tells its span, and a span its group, with one atomic OR each. */
+
+static inline void **heap_row(const thread *t, unsigned c) {
+  return (void **)t->slot + c * (ROW + 1) + 1;
 }
 
-/* Move the freed slots of one word of a small span, as many as the thread's
- * recycled row of the class takes, onto that row, and return one of them. */
-static __attribute__((noinline, returns_nonnull)) void *
-heap_take_freed(nalloc_heap *heap, thread *t, span *s, uint64_t m) {
-  unsigned c = s->cls;
-  size_t block = (size_t)(s - heap->desc), w = (size_t)__builtin_ctzll(m);
-  uint64_t *word = &heap->loc[block * 64 + w], bits = *word;
-  char *data = heap->base + (block << SHIFT) + w * 64 * s->stride;
-  void **first = t->top[c], **q = first;
-  do {
-    *q++ = data + (size_t)__builtin_ctzll(bits) * s->stride;
-    bits &= bits - 1;
-  } while (bits != 0 && q < t->end[c]);
-  *word = bits;
-  s->mask = bits != 0 ? m : m & (m - 1);
-  s->used += (uint32_t)(q - first);
-  t->top[c] = q - 1;
-  return q[-1];
+static inline grp *heap_g(const nalloc_heap *heap, uint32_t id) {
+  return &heap->grps[id - 1];
 }
 
-/* A free slot of the span, a freed one before a fresh one; NULL if none. */
-static inline void *heap_take(nalloc_heap *heap, thread *t, span *s) {
-  uint64_t m = s->mask;
-  if (s->stride >= BIG) {
-    if (m == 0) {
-      return NULL;
-    }
-    s->mask = m & (m - 1);
-    s->used++;
-    return s->bump + (size_t)__builtin_ctzll(m) * s->stride;
-  }
-  if (m != 0) {
-    return heap_take_freed(heap, t, s, m);
-  }
-  if (s->bump > s->last) {
-    return NULL;
-  }
-  void *p = s->bump;
-  s->bump += s->stride;
-  s->used++;
-  return p;
+static inline char *heap_start(const nalloc_heap *heap, const span *s) {
+  return heap->base + ((size_t)(s - heap->desc) << SHIFT);
 }
 
-/* Take over what other threads returned to the span. */
-static void heap_reclaim(nalloc_heap *heap, span *s) {
-  if (s->stride >= BIG) {
-    if (atomic_load_explicit(&s->returned, memory_order_relaxed) != 0) {
-      uint64_t m =
-          atomic_exchange_explicit(&s->returned, 0, memory_order_acquire);
-      s->mask |= m;
-      s->used -= (uint32_t)__builtin_popcountll(m);
-    }
-    return;
-  }
-  size_t block = (size_t)(s - heap->desc);
-  size_t words = (((size_t)BLOCK / s->stride) + 63) / 64;
-  for (size_t w = 0; w < words; ++w) {
-    _Atomic uint64_t *word = &heap->ret[block * 64 + w];
-    if (atomic_load_explicit(word, memory_order_relaxed) == 0) {
-      continue;
-    }
-    uint64_t bits = atomic_exchange_explicit(word, 0, memory_order_acquire);
-    heap->loc[block * 64 + w] |= bits;
-    s->mask |= UINT64_C(1) << w;
-    s->used -= (uint32_t)__builtin_popcountll(bits);
-  }
-}
-
-/* The slot number of p in its span: small spans are one block, and big ones
- * start at their bump pointer. */
 static inline size_t heap_slot(const nalloc_heap *heap, const span *s,
                                const void *p) {
-  if (s->stride < BIG) {
-    uint64_t off = (uintptr_t)p - (uintptr_t)heap->base & (BLOCK - 1);
-    return (off * class_inverse[s->cls]) >> 32;
-  }
-  return (uint32_t)((const char *)p - s->bump) / s->stride;
+  return ((uint64_t)((const char *)p - heap_start(heap, s)) * s->inv) >> 48;
 }
 
-/* Return a slot to its span; the caller owns the span. A span left empty
- * names its class for the next slow path to release. */
-static inline void heap_give(nalloc_heap *heap, thread *t, span *s, void *p) {
-  size_t slot = heap_slot(heap, s, p);
-  if (s->stride < BIG) { /* a bit of the block's words, and one for the word */
-    heap->loc[(size_t)(s - heap->desc) * 64 + slot / 64] |= UINT64_C(1)
-                                                            << (slot % 64);
-    slot /= 64;
+/* Big classes' unpadded spans, for aligned requests, take no part in the masks
+ * of spans with words to take. */
+static inline bool heap_plain_span(const span *s) {
+  return s->stride == class_size(s->cls) && s->stride >= BIG;
+}
+
+static uint32_t heap_galloc(nalloc_heap *heap) {
+  while (
+      atomic_flag_test_and_set_explicit(&heap->glock, memory_order_acquire)) {
   }
-  s->mask |= UINT64_C(1) << slot;
-  if (--s->used == 0) {
+  uint32_t id = heap->gfree;
+  if (id != 0) {
+    heap->gfree = heap_g(heap, id)->next;
+  } else if (heap->gtop < heap->gmax) {
+    id = (uint32_t)++heap->gtop;
+  }
+  atomic_flag_clear_explicit(&heap->glock, memory_order_release);
+  if (id != 0) {
+    memset(heap_g(heap, id), 0, sizeof(grp));
+  }
+  return id;
+}
+
+static void heap_gfree(nalloc_heap *heap, uint32_t id) {
+  while (
+      atomic_flag_test_and_set_explicit(&heap->glock, memory_order_acquire)) {
+  }
+  heap_g(heap, id)->next = heap->gfree;
+  heap->gfree = id;
+  atomic_flag_clear_explicit(&heap->glock, memory_order_release);
+}
+
+/* Give span s a place in the thread's groups of its class; false if there is
+ * no group to be had. */
+static bool heap_join(nalloc_heap *heap, thread *t, span *s) {
+  unsigned c = s->cls;
+  uint32_t id = t->gh[c], tail = 0;
+  while (id != 0 && ~heap_g(heap, id)->occ == 0) {
+    tail = id;
+    id = heap_g(heap, id)->next;
+  }
+  if (id == 0) {
+    if ((id = heap_galloc(heap)) == 0) {
+      return false;
+    }
+    if (tail != 0) {
+      heap_g(heap, tail)->next = id;
+    } else {
+      t->gh[c] = id;
+    }
+  }
+  grp *q = heap_g(heap, id);
+  uint32_t i = (uint32_t)__builtin_ctzll(~q->occ);
+  q->occ |= UINT64_C(1) << i;
+  q->blk[i] = (uint32_t)(s - heap->desc);
+  s->sid = id << 6 | i;
+  if (s->mask != 0 && !heap_plain_span(s)) {
+    q->avail |= UINT64_C(1) << i;
+  }
+  return true;
+}
+
+static void heap_leave(nalloc_heap *heap, thread *t, const span *s) {
+  grp *q = heap_g(heap, s->sid >> 6);
+  q->occ &= ~(UINT64_C(1) << (s->sid & 63));
+  q->avail &= ~(UINT64_C(1) << (s->sid & 63));
+  t->plain[s->cls] = t->plain[s->cls] == s ? NULL : t->plain[s->cls];
+}
+
+/* Let go of an empty span. */
+static void heap_drop(nalloc_heap *heap, thread *t, span *s) {
+  heap_leave(heap, t, s);
+  heap_release(heap, s);
+}
+
+/* Freed slots come back to word w of span s, which the thread owns: they were
+ * in use, and the span may be left empty. */
+static void heap_put(nalloc_heap *heap, thread *t, span *s, size_t w,
+                     uint64_t bits) {
+  uint64_t *word = &heap->loc[(size_t)(s - heap->desc) * 64 + w];
+  uint64_t old = *word;
+  *word = old | bits;
+  if (old == 0) {
+    if (s->mask == 0 && !heap_plain_span(s)) {
+      heap_g(heap, s->sid >> 6)->avail |= UINT64_C(1) << (s->sid & 63);
+    }
+    s->mask |= UINT64_C(1) << w;
+  }
+  if ((s->used -= (uint32_t)__builtin_popcountll(bits)) == 0) {
+    s->stamp = pool_now();
     t->emptied |= UINT64_C(1) << s->cls;
   }
 }
 
-static void heap_ring_add(thread *t, span *s) {
-  span *cur = t->cur[s->cls];
-  if (cur) {
-    s->next = cur->next;
-    cur->next = s;
-  } else {
-    s->next = s;
+/* Slots of word w of span s, which another thread owns, are given back for the
+ * owner to find: the word, if it was empty its span, and if that was empty its
+ * group are told with an atomic OR each. */
+static void heap_post(nalloc_heap *heap, span *s, size_t w, uint64_t bits) {
+  size_t block = (size_t)(s - heap->desc);
+  if (atomic_fetch_or_explicit(&heap->ret[block * 64 + w], bits,
+                               memory_order_release) == 0 &&
+      atomic_fetch_or_explicit(&s->returned, UINT64_C(1) << w,
+                               memory_order_release) == 0 &&
+      s->sid >> 6 != 0) {
+    atomic_fetch_or_explicit(&heap_g(heap, s->sid >> 6)->rpend,
+                             UINT64_C(1) << (s->sid & 63),
+                             memory_order_release);
   }
 }
 
-/* Walk a class's ring: collect returns, release empties observed empty for
- * idle ticks, and, if wanted, stop at the first span with room. */
-static void heap_unkeep(nalloc_heap *heap, thread *t, unsigned c) {
-  if (t->keep >> c & 1) {
-    atomic_fetch_sub_explicit(&heap->kept, t->charge[c], memory_order_relaxed);
-    t->keep &= ~(UINT64_C(1) << c);
+/* Take over what other threads returned to the span. */
+static void heap_returns(nalloc_heap *heap, thread *t, span *s) {
+  if (atomic_load_explicit(&s->returned, memory_order_relaxed) == 0) {
+    return;
   }
-}
-
-/* A class that opens a span soon after releasing its spans at once keeps them
- * from now on, if the heap's budget for kept blocks has room for what it let
- * go of. */
-static void heap_keep(nalloc_heap *heap, thread *t, unsigned c) {
-  if (t->released[c] != 0 && t->tick - t->released[c] < REUSE &&
-      (t->keep >> c & 1) == 0 && heap->kept + t->charge[c] <= KEPT) {
-    atomic_fetch_add_explicit(&heap->kept, t->charge[c], memory_order_relaxed);
-    t->keep |= UINT64_C(1) << c;
-  }
-}
-
-static span *heap_visit(nalloc_heap *heap, thread *t, unsigned c,
-                        unsigned budget, bool want, uint32_t idle) {
-  span *cur = t->cur[c], *prev = cur, *s = cur;
-  while (s != NULL && budget-- != 0) {
-    heap_reclaim(heap, s);
-    if (s != cur) {
-      s->stamp = s->used != 0 ? 0 : s->stamp != 0 ? s->stamp : t->tick;
+  size_t block = (size_t)(s - heap->desc);
+  for (uint64_t m =
+           atomic_exchange_explicit(&s->returned, 0, memory_order_acquire);
+       m != 0; m &= m - 1) {
+    size_t w = (size_t)__builtin_ctzll(m);
+    uint64_t bits = atomic_exchange_explicit(&heap->ret[block * 64 + w], 0,
+                                             memory_order_acquire);
+    if (bits != 0) {
+      heap_put(heap, t, s, w, bits);
     }
-    if (s != cur && s != t->plain[c] && s->used == 0 &&
-        t->tick - s->stamp >= idle) {
-      prev->next = s->next;
-      heap_release(heap, s);
-      heap_unkeep(heap, t, c); /* idled out: it did not come back */
-      s = prev->next;
-    } else {
-      if (want && heap_space(s)) {
-        s->stamp = 0;
-        return s;
+  }
+}
+
+/* Take over the returns the class's groups were told of. */
+static void heap_remote(nalloc_heap *heap, thread *t, unsigned c) {
+  for (uint32_t id = t->gh[c]; id != 0; id = heap_g(heap, id)->next) {
+    grp *q = heap_g(heap, id);
+    if (atomic_load_explicit(&q->rpend, memory_order_relaxed) == 0) {
+      continue;
+    }
+    for (uint64_t m =
+             atomic_exchange_explicit(&q->rpend, 0, memory_order_acquire);
+         m != 0; m &= m - 1) {
+      uint32_t i = (uint32_t)__builtin_ctzll(m);
+      if (q->occ >> i & 1) {
+        heap_returns(heap, t, &heap->desc[q->blk[i]]);
       }
-      prev = s;
-      s = s->next;
-    }
-    if (s == cur) {
-      break;
     }
   }
-  return NULL;
 }
 
-static void heap_post(nalloc_heap *heap, thread *t, void *p, unsigned c,
-                      bool adopt);
+/* The lowest word of freed slots in the class's spans, taken: its bits, or 0
+ * if none; its span and number in *sp and *wp. The slots count as in use. */
+static uint64_t heap_word(nalloc_heap *heap, thread *t, unsigned c, span **sp,
+                          size_t *wp) {
+  uint32_t id = t->gc[c];
+  if (id == 0 || heap_g(heap, id)->avail == 0) {
+    for (id = t->gh[c]; id != 0 && heap_g(heap, id)->avail == 0;
+         id = heap_g(heap, id)->next) {
+    }
+    t->gc[c] = id;
+    if (id == 0) {
+      return 0;
+    }
+  }
+  grp *q = heap_g(heap, id);
+  uint32_t i = (uint32_t)__builtin_ctzll(q->avail);
+  span *s = &heap->desc[q->blk[i]];
+  size_t w = (size_t)__builtin_ctzll(s->mask);
+  uint64_t *word = &heap->loc[(size_t)q->blk[i] * 64 + w], bits = *word;
+  *word = 0;
+  if ((s->mask &= s->mask - 1) == 0) {
+    q->avail &= ~(UINT64_C(1) << i);
+  }
+  s->used += (uint32_t)__builtin_popcountll(bits);
+  s->stamp = 0;
+  *sp = s;
+  *wp = w;
+  return bits;
+}
 
-/* Give a class's recycled slots back to their spans, keeping the oldest; one
- * of another thread's spans is posted to it. */
+/* Bytes of the slots of word w of a span. */
+static inline uint32_t heap_span_len(const span *s, size_t w) {
+  size_t n = ((size_t)s->blocks << SHIFT) / s->stride - w * 64;
+  return (uint32_t)(n < 64 ? n : 64) * s->stride;
+}
+
+/* Slots of word w of span s come back, to the thread if it owns the span. */
+static void heap_give(nalloc_heap *heap, thread *t, span *s, size_t w,
+                      uint64_t bits) {
+  if (atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
+    heap_put(heap, t, s, w, bits);
+  } else {
+    heap_post(heap, s, w, bits);
+  }
+}
+
+/* Give the cell's free slots back to their word. */
+static void heap_uncell(nalloc_heap *heap, thread *t, unsigned c) {
+  cell *e = &t->cel[c];
+  if (e->p == NULL) {
+    return;
+  }
+  if (e->m != 0) {
+    span *s = heap->route[(size_t)(e->p - heap->base) >> SHIFT];
+    heap_put(heap, t, s,
+             (size_t)(e->p - heap_start(heap, s)) / (64 * e->stride), e->m);
+  }
+  *e = (cell){0};
+}
+
+/* Give the oldest count of a class's recycled slots back to their words, a
+ * word at a time, to whoever owns their spans. */
+static void heap_evict(nalloc_heap *heap, thread *t, unsigned c,
+                       unsigned count) {
+  void **row = heap_row(t, c);
+  span *cs = NULL;
+  size_t cw = 0;
+  uint64_t cm = 0;
+  for (unsigned i = 0; i < count; ++i) {
+    span *s = heap->route[(size_t)((char *)row[i] - heap->base) >> SHIFT];
+    size_t slot = heap_slot(heap, s, row[i]);
+    uint64_t bit = UINT64_C(1) << (slot % 64);
+    if (s == cs && slot / 64 == cw) {
+      cm |= bit;
+    } else {
+      if (cm != 0) {
+        heap_give(heap, t, cs, cw, cm);
+      }
+      cs = s;
+      cw = slot / 64;
+      cm = bit;
+    }
+  }
+  if (cm != 0) {
+    heap_give(heap, t, cs, cw, cm);
+  }
+  memmove(row, row + count,
+          ((size_t)(t->top[c] - row) - count) * sizeof(void *));
+  t->top[c] -= count;
+}
+
+/* Give a class's recycled slots back, keeping the newest keep. */
 static void heap_drain(nalloc_heap *heap, thread *t, unsigned c,
                        unsigned keep) {
-  while (t->top[c] > t->row[c] + keep) {
-    void *p = *--t->top[c];
-    span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
-    if (atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
-      heap_give(heap, t, s, p);
-    } else {
-      heap_post(heap, t, p, s->cls, false);
-    }
+  unsigned n = (unsigned)(t->top[c] - heap_row(t, c));
+  if (n > keep) {
+    heap_evict(heap, t, c, n - keep);
   }
 }
 
-/* Post the returns the thread has gathered for one word of another's span. */
-static void heap_publish(thread *t) {
-  if (t->pend != NULL) {
-    atomic_fetch_or_explicit(t->pend, t->pend_bits, memory_order_release);
-    t->pend = NULL;
-    t->pend_bits = 0;
+/* Check up to budget of a class's spans from where the last check stopped: take
+ * over what other threads returned, and release the spans left empty for
+ * DELAY_SPAN. */
+static void heap_sweep(nalloc_heap *heap, thread *t, unsigned c,
+                       unsigned budget) {
+  uint32_t now = pool_now(), id = t->scan[c] >> 6, i = t->scan[c] & 63;
+  bool wrapped = false;
+  id = id != 0 ? id : t->gh[c];
+  while (id != 0 && budget != 0) {
+    grp *q = heap_g(heap, id);
+    for (; i < GROUP && budget != 0; ++i) {
+      if ((q->occ >> i & 1) == 0) {
+        continue;
+      }
+      --budget;
+      span *s = &heap->desc[q->blk[i]];
+      heap_returns(heap, t, s);
+      if (s->used == 0 && now - s->stamp >= DELAY_SPAN) {
+        heap_drop(heap, t, s);
+      }
+    }
+    if (i < GROUP) {
+      break;
+    }
+    i = 0;
+    id = q->next;
+    if (id == 0 && !wrapped) {
+      id = t->gh[c];
+      wrapped = true;
+    }
+  }
+  t->scan[c] = id != 0 ? id << 6 | i : 0;
+}
+
+/* Abandon a span the exiting thread still uses for another thread to adopt. */
+static void heap_abandon(nalloc_heap *heap, span *s) {
+  atomic_store_explicit(&s->owner, NULL, memory_order_release);
+  heap_tag(heap, s, NULL);
+  s->next = heap->orphans[s->cls];
+  while (!atomic_compare_exchange_weak(&heap->orphans[s->cls], &s->next, s)) {
   }
 }
 
 /* Return the thread's recycled slots, kept run and empty spans; on exit,
  * abandon the rest for another thread of the heap to adopt. */
 static void heap_flush(nalloc_heap *heap, thread *t, bool exiting) {
-  heap_publish(t);
   if (t->spare) {
     heap_release(heap, t->spare);
     t->spare = NULL;
   }
   for (unsigned c = 0; c < CLASSES; ++c) {
-    heap_unkeep(heap, t, c);
+    if (t->end[c] == NULL) {
+      continue;
+    }
     heap_drain(heap, t, c, 0);
-    span *start = t->cur[c], *s = start;
-    t->cur[c] = NULL;
-    t->plain[c] = NULL;
-    while (s != NULL) {
-      span *next = s->next;
-      heap_reclaim(heap, s);
-      if (s->used == 0) {
-        heap_release(heap, s);
-      } else if (exiting) {
-        atomic_store_explicit(&s->owner, NULL, memory_order_release);
-        heap_tag(heap, s, NULL);
-        s->next = heap->orphans[c];
-        while (!atomic_compare_exchange_weak(&heap->orphans[c], &s->next, s)) {
+    heap_uncell(heap, t, c);
+    for (uint32_t id = t->gh[c], next; id != 0; id = next) {
+      grp *q = heap_g(heap, id);
+      next = q->next;
+      for (uint32_t i = 0; i < GROUP; ++i) {
+        if ((q->occ >> i & 1) == 0) {
+          continue;
         }
-      } else {
-        heap_ring_add(t, s);
-        t->cur[c] = s;
+        span *s = &heap->desc[q->blk[i]];
+        heap_returns(heap, t, s);
+        if (s->used == 0) {
+          heap_drop(heap, t, s);
+        } else if (exiting) {
+          heap_leave(heap, t, s);
+          heap_abandon(heap, s);
+        }
       }
-      s = next == start ? NULL : next;
+      if (exiting) {
+        heap_gfree(heap, id);
+      }
+    }
+    if (exiting) {
+      t->gh[c] = t->gc[c] = 0;
     }
   }
-  heap_publish(t); /* what draining posted */
 }
 
-/* Take over every abandoned span of class c. A thread that took the spans of
- * classes it does not use would hold them, and the returns posted to them,
- * without visiting. */
+/* A class in use has its row. */
+static void heap_classinit(thread *t, unsigned c) {
+  void **row = heap_row(t, c);
+  row[-1] = NULL;
+  t->top[c] = row;
+  t->end[c] = row + class_room(c);
+}
+
+/* Take over every abandoned span of class c. */
 static void heap_adopt(nalloc_heap *heap, thread *t, unsigned c) {
   span *s = atomic_exchange(&heap->orphans[c], NULL);
   for (span *next; s != NULL; s = next) {
     next = s->next;
+    if (!heap_join(heap, t, s)) {
+      heap_abandon(heap, s);
+      continue;
+    }
     atomic_store_explicit(&s->owner, t, memory_order_relaxed);
     heap_tag(heap, s, t);
-    heap_reclaim(heap, s);
     s->stamp = 0;
+    heap_returns(heap, t, s);
     if (s->used == 0) {
-      heap_release(heap, s);
-    } else {
-      heap_ring_add(t, s);
-      t->cur[s->cls] = s;
+      heap_drop(heap, t, s);
     }
   }
 }
 
 /* Runs at thread exit, and on detach, on the exiting thread. The record may be
- * in the thread's stack slot, so the slot goes last. */
+ * in the thread's slot, so the slot goes last. */
 void heap_exit(void *argument) {
   thread *t = argument;
   nalloc_heap *heap = t->heap;
@@ -311,23 +453,22 @@ void heap_exit(void *argument) {
 }
 
 /* Register the calling thread. The process heap keeps its record in TLS; any
- * other heap's lives in the mapping of its recycled slots. Registering
- * may allocate (glibc grows its key table); that reenters through the record
- * set up here. */
+ * other heap's lives in the thread's slot. Registering may allocate (glibc
+ * grows its key table); that reenters through the record set up here. */
 static thread *heap_attach(nalloc_heap *heap, thread *t) {
-  void **rows = region_boot(heap) ? stack_claim() : NULL;
-  if (rows == NULL) {
+  char *slot = region_boot(heap) ? stack_claim() : NULL;
+  if (slot == NULL) {
     return NULL;
   }
-  size_t big = SMALL * (512 + DEEP); /* below 1 KiB, a page ends in the NULL */
-  t = t ? t : (thread *)(rows + big + ((CLASSES - SMALL) * 65 + 7) / 8 * 8);
-  *t = (thread){.heap = heap, .tick = 1, .live = true};
-  for (unsigned c = 0; c < CLASSES; ++c) {
-    t->row[c] = rows + (c < SMALL ? c * (512 + DEEP) + 512
-                                  : big + (c - SMALL) * 65 + 1);
-    t->top[c] = t->row[c];
-    t->end[c] = t->row[c] + class_room(c);
+  if (t == NULL) {
+    t = (thread *)(slot + STACK_RECORD);
+    for (unsigned c = 0; c < CLASSES; ++c) {
+      t->top[c] = none + 1;
+    }
   }
+  t->heap = heap;
+  t->slot = slot;
+  t->live = true;
   atomic_fetch_add_explicit(&heap->threads, 1, memory_order_relaxed);
   pthread_setspecific(heap->key, t);
   last = heap == &process ? last : t;
@@ -335,35 +476,39 @@ static thread *heap_attach(nalloc_heap *heap, thread *t) {
 }
 
 /* Open a span of class c with the given stride: sixteen slots, or one block,
- * whichever is larger. */
+ * whichever is larger, every slot free. */
 static __attribute__((noinline)) span *heap_open(nalloc_heap *heap, thread *t,
                                                  unsigned c, uint32_t stride) {
   size_t n = ((size_t)stride * 16 + BLOCK - 1) >> SHIFT;
   n = n ? n : 1;
   /* A thread's first span of a class stays on small pages; one that needs
    * another has shown it fills them, and goes where huge pages are asked. */
-  size_t i = pool_take(heap, n, 1, t->cur[c] != NULL);
+  size_t i =
+      pool_take(heap, n, 1, t->gh[c] != 0 && heap_g(heap, t->gh[c])->occ != 0);
   if (i == SIZE_MAX) {
     return NULL;
   }
-  char *data = heap->base + (i << SHIFT);
   span *s = &heap->desc[i];
-  *s = (span){.bump = data,
-              .last = data + (n << SHIFT) - stride,
+  *s = (span){.inv = ((UINT64_C(1) << 48) + stride - 1) / stride,
               .stride = stride,
               .blocks = (unsigned)n & 0xFFFFFFU,
               .cls = (uint8_t)c};
   atomic_init(&s->returned, 0);
-  if (stride >= BIG) {
-    size_t slots = (n << SHIFT) / stride;
-    s->mask = slots == 64 ? UINT64_MAX : (UINT64_C(1) << slots) - 1;
+  size_t slots = (n << SHIFT) / stride, words = (slots + 63) / 64;
+  for (size_t w = 0; w < words; ++w) {
+    size_t k = slots - w * 64;
+    heap->loc[i * 64 + w] = k >= 64 ? UINT64_MAX : (UINT64_C(1) << k) - 1;
   }
+  s->mask = words == 64 ? UINT64_MAX : (UINT64_C(1) << words) - 1;
   atomic_init(&s->owner, t);
   for (size_t k = 0; k < n; ++k) {
     heap->route[i + k] = s;
   }
   heap_tag(heap, s, t);
-  heap_ring_add(t, s);
+  if (!heap_join(heap, t, s)) {
+    heap_release(heap, s);
+    return NULL;
+  }
   return s;
 }
 
@@ -407,77 +552,122 @@ static void *heap_large(nalloc_heap *heap, thread *t, size_t size, size_t align,
   return run;
 }
 
-/* Visit class c's spans for the slow path of another. A class a free left
- * behind, whose current span is empty, lets go of its empty spans at once, and
- * of the current one too once it is the last. */
-static void heap_tend(nalloc_heap *heap, thread *t, unsigned c, bool gone) {
-  span *cur = t->cur[c];
-  bool left = gone && cur && cur->used == 0;
-  if (left) {
-    t->released[c] = t->tick;
-    t->charge[c] = 0;
-    for (span *s = cur->next; s != cur; s = s->next) {
-      t->charge[c] += s->used == 0 ? s->blocks : 0;
-    }
+/* Each pass over another class gives its recycled slots and cell back, so a
+ * class that is idle lets its spans go, and checks some of its spans. */
+static void heap_tend(nalloc_heap *heap, thread *t, unsigned c) {
+  heap_remote(heap, t, c);
+  heap_uncell(heap, t, c);
+  heap_drain(heap, t, c, 0);
+  heap_sweep(heap, t, c, SWEEP);
+}
+
+/* Take what other threads returned, adopt abandoned spans, or open one, until
+ * the class has a word of freed slots; false if there is no memory. */
+static bool heap_more(nalloc_heap *heap, thread *t, unsigned c) {
+  heap_remote(heap, t, c);
+  if (t->gc[c] == 0 || heap_g(heap, t->gc[c])->avail == 0) {
+    heap_sweep(heap, t, c, GROUP);
   }
-  (void)heap_visit(heap, t, c, 4, false, left ? 0 : IDLE);
-  if (left && cur->next == cur && t->plain[c] != cur) {
-    heap_release(heap, cur);
-    t->cur[c] = NULL;
+  if (heap->orphans[c] != NULL) {
+    heap_adopt(heap, t, c);
+  }
+  span *s = NULL;
+  uint32_t id = t->gh[c];
+  for (; id != 0 && heap_g(heap, id)->avail == 0; id = heap_g(heap, id)->next) {
+  }
+  if (id != 0) {
+    return true;
+  }
+  if ((s = heap_open(heap, t, c, class_stride(c))) == NULL) {
+    heap_flush(heap, t, false); /* the pool is full: give back what is idle */
+    s = heap_open(heap, t, c, class_stride(c));
+  }
+  return s != NULL;
+}
+
+/* Between refills, each pass over another class gives its recycled slots and
+ * cell back, so a class that is idle lets its spans go: one with a span left
+ * empty, if any, else the next in turn. */
+static void heap_pace(nalloc_heap *heap, thread *t, unsigned c) {
+  uint64_t gone = t->emptied & ~(UINT64_C(1) << c);
+  if (gone != 0) {
+    unsigned other = (unsigned)__builtin_ctzll(gone);
+    t->emptied &= ~(UINT64_C(1) << other);
+    heap_sweep(heap, t, other, UINT32_MAX);
+  } else if ((++t->slows & (TICK - 1)) == 0) {
+    unsigned other = ++t->tick % CLASSES;
+    if (other != c && t->end[other] != NULL) {
+      heap_tend(heap, t, other);
+    }
   }
 }
 
-/* The recycled slots and current span had nothing: take returns, age the
- * spans, and find or open a span with room. Each event also visits one other
- * class: one whose span a free left empty, if any, whose recycled slots it
- * drains and, if that empties the current span too, the class was left
- * behind and its empty spans go to the pool at once, for other classes to
- * reuse while in cache; or else the next in turn, whose recycled slots it
- * halves, so an idle class lets its spans go. A class that comes back soon
- * after releasing at once keeps its spans from then on, until they idle out.
- * A class whose span would take more than an eighth of the heap takes runs. */
-static __attribute__((noinline)) void *heap_slow(nalloc_heap *heap, thread *t,
-                                                 unsigned c) {
+/* Gather freed words from the class's spans, as pointers on the row while they
+ * hold few, or as the cell when one is dense, until the row is half full; false
+ * if there is no memory. */
+static bool heap_gather(nalloc_heap *heap, thread *t, unsigned c) {
+  void **row = heap_row(t, c);
+  unsigned room = (unsigned)(t->end[c] - row);
+  while (t->top[c] - row < (room + 1) / 2) {
+    span *s;
+    size_t w;
+    uint64_t m = heap_word(heap, t, c, &s, &w);
+    if (m == 0) {
+      if (t->top[c] > row) {
+        break;
+      }
+      if (!heap_more(heap, t, c)) {
+        return false;
+      }
+      continue;
+    }
+    char *base = heap_start(heap, s) + w * 64 * s->stride;
+    unsigned free = (unsigned)__builtin_popcountll(m),
+             n = (unsigned)(t->top[c] - row);
+    if (free > DENSE || free > room - n) {
+      t->cel[c] = (cell){.m = m,
+                         .p = base,
+                         .inv = s->inv,
+                         .stride = s->stride,
+                         .len = heap_span_len(s, w)};
+      break;
+    }
+    while (m != 0) { /* highest first, so the lowest is served first */
+      size_t bit = 63 - (size_t)__builtin_clzll(m);
+      *t->top[c]++ = base + bit * s->stride;
+      m &= ~(UINT64_C(1) << bit);
+    }
+  }
+  return true;
+}
+
+/* The recycled slots and cell had nothing. A class whose span would take more
+ * than an eighth of the heap takes runs. */
+static __attribute__((noinline)) void *heap_refill(nalloc_heap *heap, thread *t,
+                                                   unsigned c) {
   if (!t->live && !heap_attach(heap, t)) {
     errno = ENOMEM;
     return NULL;
   }
-  if ((size_t)class_stride(c) * 128 > heap->size) {
+  if (t->end[c] == NULL) {
+    heap_classinit(t, c);
+  }
+  if (class_size(c) >= BIG && (size_t)class_stride(c) * 128 > heap->size) {
     return heap_large(heap, t, class_stride(c), 1, false);
   }
-  heap_publish(t);
-  ++t->tick;
-  uint64_t gone = t->emptied & ~(t->keep | UINT64_C(1) << c);
-  unsigned other = gone ? (unsigned)__builtin_ctzll(gone) : t->tick % CLASSES;
-  t->emptied &= ~(UINT64_C(1) << other | UINT64_C(1) << c);
-  if (other != c) { /* the class in use keeps its slots */
-    heap_drain(heap, t, other,
-               gone ? 0 : (unsigned)(t->top[other] - t->row[other]) / 2U);
-    uint32_t least = class_room(other);
-    uint32_t half = (uint32_t)(t->end[other] - t->row[other]) / 2;
-    stack_trim(t, other, half > least ? half : least);
-    t->end[other] = t->row[other] + (half > least ? half : least);
-    heap_tend(heap, t, other, gone);
-  }
-  span *s = heap_visit(heap, t, c, 8, true, IDLE);
-  if (s == NULL && heap->orphans[c] != NULL) {
-    heap_adopt(heap, t, c);
-    s = heap_visit(heap, t, c, 8, true, IDLE);
-  }
-  if (s == NULL) {
-    heap_keep(heap, t, c);
-    s = heap_open(heap, t, c, class_stride(c));
-  }
-  if (s == NULL) {
-    heap_flush(heap, t, false); /* the pool is full: give back what is idle */
-    s = heap_open(heap, t, c, class_stride(c));
-  }
-  if (s == NULL) {
+  heap_pace(heap, t, c);
+  heap_remote(heap, t, c);
+  if (!heap_gather(heap, t, c)) {
     errno = ENOMEM;
     return NULL;
   }
-  t->cur[c] = s;
-  return heap_take(heap, t, s);
+  if (t->top[c] > heap_row(t, c)) {
+    return *--t->top[c];
+  }
+  cell *e = &t->cel[c];
+  uint64_t m = e->m;
+  e->m = m & (m - 1);
+  return e->p + (size_t)__builtin_ctzll(m) * e->stride;
 }
 
 static inline __attribute__((always_inline)) void *
@@ -495,46 +685,20 @@ heap_serve(nalloc_heap *heap, thread *t, size_t n) {
     t->top[c] = q - 1;
     return q[-1];
   }
-  t->dry |= UINT64_C(1) << c;
-  span *s = t->cur[c];
-  void *p = s ? heap_take(heap, t, s) : NULL;
-  return p ? p : heap_slow(heap, t, c);
-}
-
-/* Full recycled slots deepen if they ran out since they last grew. */
-static void heap_deepen(thread *t, unsigned c) {
-  unsigned most = c < SMALL ? DEEP : 64;
-  unsigned n = (unsigned)(t->top[c] - t->row[c]);
-  if (__builtin_expect(t->dry >> c & 1, 0)) {
-    t->dry &= ~(UINT64_C(1) << c);
-    t->end[c] = t->row[c] + (2 * n < most ? 2 * n : most);
+  cell *e = &t->cel[c];
+  uint64_t m = e->m;
+  if (m != 0) {
+    e->m = m & (m - 1);
+    return e->p + (size_t)__builtin_ctzll(m) * e->stride;
   }
+  return heap_refill(heap, t, c);
 }
 
-/* A free by a thread that does not own the span: post it to the span, or, for
- * a large run, keep it for the next request of its size or give it back. A
- * thread with a record gathers consecutive returns to one word of bits and
- * posts them with one atomic OR. One that frees a stream of other threads'
- * slots of a class, a row of them with none of its own in between, adopts
- * them: they go on its recycled slots, still in use in their spans. */
+/* A free of a slot with no record to keep it in, or of a large run: a slot goes
+ * to its span's owner, a run is kept for the next request of its size or given
+ * back. */
 static __attribute__((noinline)) void
-heap_post(nalloc_heap *heap, thread *t, void *p, unsigned c, bool adopt) {
-  if (adopt && c < SMALL && t != NULL && t->live) {
-    void **q = t->top[c];
-    t->foreign[c] = q > t->mark[c] ? 0 : t->foreign[c] + 1;
-    if (t->foreign[c] > 64 && q == t->end[c]) {
-      heap_deepen(t, c);
-    }
-    bool room = t->foreign[c] > 64 && q < t->end[c];
-    if (room) {
-      *q++ = p;
-      t->top[c] = q;
-    }
-    t->mark[c] = q;
-    if (room) {
-      return;
-    }
-  }
+heap_free_bare(nalloc_heap *heap, thread *t, void *p, unsigned c) {
   span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
   if (c == LARGE) {
     if (t != NULL && t->live && s->blocks <= CACHED_RUN && t->spare == NULL) {
@@ -545,52 +709,54 @@ heap_post(nalloc_heap *heap, thread *t, void *p, unsigned c, bool adopt) {
     return;
   }
   size_t slot = heap_slot(heap, s, p);
-  _Atomic uint64_t *word =
-      s->stride >= BIG ? &s->returned
-                       : &heap->ret[(size_t)(s - heap->desc) * 64 + slot / 64];
-  uint64_t bit = UINT64_C(1) << (slot % 64);
-  if (t == NULL || !t->live) {
-    atomic_fetch_or_explicit(word, bit, memory_order_release);
-    return;
-  }
-  if (word != t->pend) {
-    heap_publish(t);
-    t->pend = word;
-  }
-  t->pend_bits |= bit;
+  heap_post(heap, s, slot / 64, UINT64_C(1) << (slot % 64));
 }
 
-/* A free by the owner that overflows the class's recycled slots goes to the
- * span; if the slots ran out since they last grew, they deepen. Out of line: a
- * free that recycles saves no registers. */
+/* A free that overflows the class's recycled slots gives the oldest half back
+ * to their words and keeps this one. Out of line: a free that recycles saves
+ * no registers. */
 static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
-                                                 void *p) {
-  span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
-  heap_deepen(t, s->cls);
-  heap_give(heap, t, s, p);
+                                                 void *p, unsigned c) {
+  if (!t->live) {
+    heap_free_bare(heap, t, p, c);
+    return;
+  }
+  if (t->end[c] == NULL) {
+    heap_classinit(t, c);
+  } else {
+    heap_evict(heap, t, c, (unsigned)(t->top[c] - heap_row(t, c) + 1) / 2);
+  }
+  *t->top[c]++ = p;
 }
 
 /* t is the caller's record in the heap, or NULL if it has none. The address
- * check lets NULL and pointers of no heap fall through. */
+ * check lets NULL and pointers of no heap fall through. Any slot goes on the
+ * row of its class, another thread's too. */
 static inline __attribute__((always_inline)) void
 heap_give_back(nalloc_heap *heap, thread *t, void *p) {
   uintptr_t off = (uintptr_t)p - (uintptr_t)heap->base;
   if (off >= heap->size) {
     return;
   }
-  uint64_t c = /* the class if t owns the span; records are aligned to 64 */
-      atomic_load_explicit(&heap->tag[off >> SHIFT], memory_order_relaxed) -
-      (uintptr_t)t;
-  if (__builtin_expect(t != NULL && c < 64, 1)) {
+  unsigned c = (unsigned)atomic_load_explicit(&heap->tag[off >> SHIFT],
+                                              memory_order_relaxed) &
+               63;
+  if (__builtin_expect(t != NULL && c < CLASSES, 1)) {
     void **q = t->top[c];
     if (q < t->end[c]) {
       *q = p;
       t->top[c] = q + 1;
       return;
     }
-    heap_spill(heap, t, p);
+    cell *e = &t->cel[c]; /* a slot of the cell's word joins the cell */
+    uint64_t d = (uintptr_t)p - (uintptr_t)e->p;
+    if (d < e->len) {
+      e->m |= UINT64_C(1) << ((d * e->inv) >> 48);
+      return;
+    }
+    heap_spill(heap, t, p, c);
   } else {
-    heap_post(heap, t, p, (unsigned)(c % 64), true);
+    heap_free_bare(heap, t, p, c);
   }
 }
 
@@ -692,7 +858,8 @@ heap_outgrown(nalloc_heap *heap, span *s, void *pointer, size_t have) {
   thread *t = heap == NULL ? &here : heap_self(h);
   if (have >= BIG && t != NULL && s->cls != LARGE &&
       atomic_load_explicit(&s->owner, memory_order_relaxed) == t) {
-    heap_give(h, t, s, pointer);
+    size_t slot = heap_slot(h, s, pointer);
+    heap_put(h, t, s, slot / 64, UINT64_C(1) << (slot % 64));
   } else {
     heap_free(heap, pointer);
   }
@@ -709,6 +876,15 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   nalloc_heap *h = heap_pick(heap);
   span *s = h->route[((uintptr_t)pointer - (uintptr_t)h->base) >> SHIFT];
   size_t have = s->cls == LARGE ? (size_t)s->blocks << SHIFT : s->stride;
+  if (s->cls == LARGE && size < have &&
+      size > MAX_FIXED) { /* give the tail back */
+    size_t n = (size + BLOCK - 1) >> SHIFT;
+    if (n < s->blocks) {
+      pool_give(h, (size_t)(s - h->desc) + n, s->blocks - n);
+      s->blocks = (unsigned)n & 0xFFFFFFU;
+    }
+    return pointer;
+  }
   if (size <= have || heap_grow(h, s, size)) {
     return pointer;
   }
@@ -724,7 +900,7 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
 }
 
 /* A slot of big class c aligned to align beyond 64 bytes: the newest recycled
- * slot if it is, else one from a span whose stride is the class size, a
+ * slot if it is, else one from a plain span, whose stride is the class size, a
  * multiple of the alignment, rather than the padded one. */
 static __attribute__((noinline)) void *heap_plain(nalloc_heap *heap, thread *t,
                                                   unsigned c, size_t align) {
@@ -732,27 +908,33 @@ static __attribute__((noinline)) void *heap_plain(nalloc_heap *heap, thread *t,
     errno = ENOMEM;
     return NULL;
   }
+  if (t->end[c] == NULL) {
+    heap_classinit(t, c);
+  }
   void **q = t->top[c];
   if (q[-1] != NULL && ((uintptr_t)q[-1] & (align - 1)) == 0) {
     t->top[c] = q - 1;
     return q[-1];
   }
-  span *s = t->plain[c];
-  void *p = s ? heap_take(heap, t, s) : NULL;
-  if (p == NULL && s != NULL) {
-    heap_reclaim(heap, s);
-    p = heap_take(heap, t, s);
-  }
-  if (p == NULL) {
+  for (;;) {
+    span *s = t->plain[c];
+    if (s != NULL) {
+      heap_returns(heap, t, s);
+      uint64_t *word = &heap->loc[(size_t)(s - heap->desc) * 64], bits = *word;
+      if (bits != 0) {
+        *word = bits & (bits - 1);
+        s->mask = *word != 0;
+        s->used++;
+        s->stamp = 0;
+        return heap_start(heap, s) + (size_t)__builtin_ctzll(bits) * s->stride;
+      }
+    }
     if ((s = heap_open(heap, t, c, class_size(c))) == NULL) {
       errno = ENOMEM;
       return NULL;
     }
     t->plain[c] = s;
-    t->cur[c] = t->cur[c] ? t->cur[c] : s; /* in the ring the thread flushes */
-    p = heap_take(heap, t, s);
   }
-  return p;
 }
 
 /* Fixed classes serve alignments up to a block by rounding the size up to a

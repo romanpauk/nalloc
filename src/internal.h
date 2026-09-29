@@ -22,33 +22,50 @@ enum { DENSE_AFTER = 256 };
  * power of two up to MAX_FIXED. Larger requests are large runs. */
 enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 
-/* Strides from BIG up have at most 64 slots per span and track them as bits.
- * The SMALL classes below it keep up to DEEP recycled slots, the rest 64. */
-enum { SMALL = 19, DEEP = 262144 };
+/* Strides from BIG up have at most 64 slots per span: one word of bits. */
+enum { SMALL = 19 };
+/* Tunables. ROW: a class's recycled slots, and ROWBYTES the most of big slots;
+ * DENSE: a word with more freed slots than this is taken as a cell of bits, one
+ * with fewer as pointers on the row; GROUP: spans one group covers; SWEEP:
+ * spans a pass checks; TICK: refills between passes over another class;
+ * DELAY_SPAN: milliseconds an empty span stays; GROUPS: groups a heap has
+ * besides one per block. */
+enum { ROW = 64, DENSE = 8, GROUP = 64, SWEEP = 8, TICK = 8 };
+enum { ROWBYTES = 1 << 19, DELAY_SPAN = 0, GROUPS = 4096 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
-/* Span events an empty span may stay, and within which a class that opens a
- * span again after releasing its spans at once should have kept them; the free
- * blocks kept resident. */
-enum { IDLE = 64, REUSE = 32, DELAY = 20, CACHED_RUN = 128 };
-/* Blocks the classes of all threads may keep: keeping pays in a program, not
- * again in every thread. */
-enum { KEPT = 128 };
+/* Milliseconds a free block stays resident, and the blocks of a large run
+ * a thread keeps for the next request of its size. */
+enum { DELAY = 20, CACHED_RUN = 128 };
 
 typedef struct span {
-  /* Free slots, never written into freed memory. Big strides: a bit per slot,
-   * and returned has the slots other threads gave back. Small strides: a bit
-   * per word of the block's free-slot bits (the heap's loc array) that has any
-   * set; other threads give back into the block's ret words. */
+  /* Free slots, never written into freed memory: a bit per slot in the words of
+   * the heap's loc array from the span's first block, at most 64 words (a big
+   * span's slots fit one), and mask has a bit per word with any set. Other
+   * threads give back into the ret words, and returned has a bit per word with
+   * returns. */
   uint64_t mask;
   _Atomic uint64_t returned;
-  char *bump, *last; /* Small: slots not yet carved. Big: bump is the data. */
-  uint32_t used, stride, stamp;
+  uint64_t inv; /* ceil(2^48 / stride) */
+  uint32_t used, stride;
+  uint32_t stamp; /* When it was left empty, in milliseconds; 0 if in use. */
+  uint32_t sid;   /* Its group and place in it: group << 6 | place. */
   uint32_t blocks : 24, cls : 8;
-  struct span *next; /* Ring of the owner's spans of this class. */
+  struct span *next; /* Abandoned spans of a class. */
   _Atomic(void *) owner;
 } span;
 _Static_assert(sizeof(span) == 64, "one cache line per descriptor");
+
+/* Up to GROUP spans of a thread's class, chained: their blocks, which places
+ * are in use, which have words of freed slots, and which have returns from
+ * other threads. Groups live in the heap, numbered from 1, so a thread giving
+ * back a slot can reach the owner's group without the owner's record. */
+typedef struct grp {
+  uint64_t avail, occ;
+  _Atomic uint64_t rpend;
+  uint32_t next; /* The class's next group, 0 if none. */
+  uint32_t blk[GROUP];
+} grp;
 
 struct nalloc_heap {
   pthread_key_t key;
@@ -68,35 +85,48 @@ struct nalloc_heap {
   _Atomic uint32_t
       *freed; /* When each free block was freed, in ms; 0 if clean. */
   _Atomic size_t threads;
-  _Atomic size_t kept; /* Blocks the keeping classes of all threads hold. */
+  grp *grps; /* Groups, from number 1: */
+  size_t gtop, gmax;
+  uint32_t gfree;    /* those given back, chained, */
+  atomic_flag glock; /* under this lock. */
 };
 
-/* One thread's state in one heap. Its recycled slots, up to room per class,
- * live in blocks of the heap that stay untouched until used. */
+/* A cell: the freed slots of one 64-slot word of a span, held by the thread
+ * that owns the span, and the slots of that word in use. */
+typedef struct cell {
+  uint64_t m;   /* a bit per slot free in the cell */
+  char *p;      /* the word's first slot; NULL if the class has no cell */
+  uint64_t inv; /* of the span's stride */
+  uint32_t stride,
+      len; /* the slots' bytes: less than 64 slots in a last word */
+} cell;
+
+/* One thread's state in one heap. Its rows of recycled slots live in the
+ * thread's slot in the reservation of stack.c, where a class that is never
+ * used touches nothing. */
 typedef struct thread {
   _Alignas(64) nalloc_heap *heap; /* aligned: a tag is its address + class */
-  span *cur[CLASSES];
-  /* Each class's recycled slots: row[c] up to top[c], room up to end[c]. The
-   * word below each row is never written, so it reads NULL. */
-  void **top[CLASSES], **end[CLASSES], **row[CLASSES];
-  span *spare;          /* A large run kept for the next request of its size. */
+  /* Each class's recycled slots: up to top[c], room up to end[c], the row a
+   * word past a NULL word. Until a class is used its top is a word that reads
+   * NULL and its end NULL. */
+  void **top[CLASSES], **end[CLASSES];
+  cell cel[CLASSES];
+  /* Each class's first group, the group its next word comes from, and where
+   * its sweep stops. */
+  uint32_t gh[CLASSES], gc[CLASSES], scan[CLASSES];
   span *plain[CLASSES]; /* Big classes' unpadded spans, for aligned requests. */
-  _Atomic uint64_t *pend; /* Returns to another thread's span not posted yet: */
-  uint64_t pend_bits;     /* bits of one word, posted when a return needs
-                             another word or the slow path runs. */
-  uint32_t tick;
-  uint64_t emptied; /* Classes whose spans a free left empty. */
-  uint64_t keep;    /* Classes that came back soon after releasing at once. */
-  uint32_t charge[CLASSES]; /* Blocks a class let go of when it last did at
-                               once: what keeping holds, charged to the heap. */
-  uint64_t dry; /* Classes whose recycled slots ran out since they grew. */
-  /* Other threads' slots each class freed in a row, and where its recycled
-   * slots stood after the last: its own frees since move them up. */
-  uint32_t foreign[CLASSES];
-  void **mark[CLASSES];
-  uint32_t released[CLASSES]; /* The tick of each class's last such release. */
+  span *spare;          /* A large run kept for the next request of its size. */
+  char *slot;           /* The thread's slot in the reservation. */
+  uint64_t emptied;     /* Classes with a span left empty. */
+  uint32_t tick, slows;
   bool live;
 } thread;
+
+/* A thread's slot in the reservation: a row of ROW words after a NULL word for
+ * each class, then the record of a heap other than the process heap. */
+enum { ROWWORDS = (CLASSES * (ROW + 1) + 7) / 8 * 8 };
+#define STACK_RECORD (ROWWORDS * sizeof(void *))
+#define STACK_BYTES ((STACK_RECORD + sizeof(thread) + 4095) & ~(size_t)4095)
 
 extern nalloc_heap process;
 
@@ -107,11 +137,9 @@ void pool_give(nalloc_heap *heap, size_t i, size_t n);
 void pool_purge(nalloc_heap *heap, uint32_t now);
 uint32_t pool_now(void);
 
-/* stack.c: every thread's recycled slots, and records of heaps but the
- * process heap. */
-void **stack_claim(void);
+/* stack.c: every thread's slot in the reservation. */
+char *stack_claim(void);
 void stack_release(thread *t);
-void stack_trim(thread *t, unsigned c, uint32_t keep);
 
 /* region.c: a heap's reservation. */
 bool region_boot(nalloc_heap *heap);

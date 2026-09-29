@@ -2,17 +2,12 @@
 
 #include <sys/mman.h>
 
-/* Every thread's recycled slots, followed by the record of a heap other than
- * the process heap, take STACKS bytes of one reservation outside the heaps, up
- * to THREADS of them, halved while the map fails: untouched until used, no part
- * of a heap's budget, and neither mapped nor unmapped per thread. A bit per
- * slot marks it in use; a thread claims the lowest free one, so the memory
- * touched follows the most threads alive at once. */
-#define STACKS                                                                 \
-  (((SMALL * (512 + DEEP) + ((CLASSES - SMALL) * 65 + 7) / 8 * 8) *            \
-        sizeof(void *) +                                                       \
-    sizeof(thread) + 4095) &                                                   \
-   ~(size_t)4095)
+/* Every thread's slot, of STACK_BYTES, is a part of one reservation outside the
+ * heaps, up to THREADS of them, halved while the map fails: untouched until
+ * used, no part of a heap's budget, and neither mapped nor unmapped per thread.
+ * A bit per slot marks it in use; a thread claims the lowest free one, so the
+ * memory touched follows the most threads alive at once. */
+#define STACKS STACK_BYTES
 enum { THREADS = 1 << 16 };
 static struct {
   char *base;
@@ -33,7 +28,7 @@ static void stack_reserve(void) {
 }
 
 /* The lowest free slot, claimed; NULL if none is free. */
-void **stack_claim(void) {
+char *stack_claim(void) {
   static pthread_once_t once = PTHREAD_ONCE_INIT;
   pthread_once(&once, stack_reserve);
   for (size_t w = 0; w < stacks.count / 64; ++w) {
@@ -43,31 +38,20 @@ void **stack_claim(void) {
     }
     if (~bits != 0) {
       size_t i = w * 64 + (size_t)__builtin_ctzll(~bits);
-      return (void **)(stacks.base + i * STACKS);
+      return stacks.base + i * STACKS;
     }
   }
   return NULL;
 }
 
-/* Give back the whole pages of class c's recycled slots past keep, up to its
- * depth: only a class that went deep has any, and the page it shares with the
- * next class stays. */
-__attribute__((noinline)) void stack_trim(thread *t, unsigned c,
-                                          uint32_t keep) {
-  uintptr_t from = ((uintptr_t)(t->row[c] + keep) + 4095) & ~(uintptr_t)4095;
-  uintptr_t to = (uintptr_t)t->end[c] & ~(uintptr_t)4095;
-  if (to > from) {
+/* Free the thread's slot. A record in it is given back with its pages, so the
+ * next thread finds it zero; it may be in the slot, so the bit goes last. */
+void stack_release(thread *t) {
+  size_t i = (size_t)(t->slot - stacks.base) / STACKS;
+  if ((char *)t == t->slot + STACK_RECORD) {
+    uintptr_t from = (uintptr_t)t & ~(uintptr_t)4095,
+              to = ((uintptr_t)t + sizeof *t + 4095) & ~(uintptr_t)4095;
     madvise((void *)from, to - from, MADV_DONTNEED);
   }
-}
-
-/* Free the thread's slot; the next thread starts shallow. The record may be in
- * the slot, so the bit goes last. */
-void stack_release(thread *t) {
-#pragma GCC unroll 1
-  for (unsigned c = 0; c < SMALL; ++c) {
-    stack_trim(t, c, 4096 / sizeof(void *));
-  }
-  size_t i = (size_t)((char *)t->row[0] - stacks.base) / STACKS;
   atomic_fetch_and(&stacks.used[i / 64], ~(UINT64_C(1) << (i % 64)));
 }
