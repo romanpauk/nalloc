@@ -485,9 +485,12 @@ static __attribute__((noinline)) span *heap_open(nalloc_heap *heap, thread *t,
   size_t n = ((size_t)stride * 16 + BLOCK - 1) >> SHIFT;
   n = n ? n : 1;
   /* A thread's first span of a class stays on small pages; one that needs
-   * another has shown it fills them, and goes where huge pages are asked. */
-  size_t i =
-      pool_take(heap, n, 1, t->gh[c] != 0 && heap_g(heap, t->gh[c])->occ != 0);
+   * another has shown it fills them, and goes where huge pages are asked,
+   * unless it is half a huge page or more: its slots are freed one by one, and
+   * a huge page keeps all of them resident while any is used. */
+  size_t i = pool_take(heap, n, 1,
+                       n * 2 < CHUNK && t->gh[c] != 0 &&
+                           heap_g(heap, t->gh[c])->occ != 0);
   if (i == SIZE_MAX) {
     return NULL;
   }

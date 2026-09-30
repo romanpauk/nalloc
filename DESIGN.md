@@ -20,7 +20,10 @@ So a thread's first span of each class stays on small pages: many threads with
 little data each have only those, barely written. What has shown itself dense
 takes the huge part, the spans of a class that needs more than one and large
 runs, once the heap has used 16 MiB: in a smaller process, one mostly empty huge
-page would be much of its memory. Either part lends to the
+page would be much of its memory. A span of half a huge page or more, the
+classes of slots from 64 KiB, stays on small pages: its slots are freed one at a
+time, and a huge page would keep every one of them resident while any is used.
+Either part lends to the
 other when full. From the huge part, free blocks go back only as whole huge pages
 (32 blocks all free for the delay), so the collector has nothing to refill; the
 free blocks of a partly used one stay resident for reuse. A
@@ -306,6 +309,11 @@ Choices that carry measured weight, each with what dropping it costs:
   slots one pass longer.
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
   allocation chase pointers into cold memory.
+- **Small pages for spans of big slots.** A class of 320 KiB slots has spans of
+  five megabytes; on huge pages each committed 2 MiB holds the slots freed in it,
+  so a workload replacing a few hundred such objects keeps most of its freed slots
+  resident, where on small pages only the touched slots count. A slot's first
+  touch then faults page by page; no benchmark showed a difference in time.
 - **Giving back by age, not at every free, and after 20 ms.** Giving back at every
   free faults in again the memory a shrinking working set is about to reuse, and
   a delay of a few milliseconds gives back blocks that random churn leaves free

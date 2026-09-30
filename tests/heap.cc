@@ -1181,6 +1181,39 @@ TEST(SizedHeap, LargeRunsGoOnHugePagesSmallSpansDoNot) {
   EXPECT_TRUE(heap_destroy(heap));
 }
 
+// A class that fills its first span goes on huge pages, unless one span is half
+// a huge page or more: its slots are freed one by one, and a huge page would
+// keep them all resident while any is in use.
+TEST(SizedHeap, SpansOfBigSlotsStayOnSmallPages) {
+  nalloc_heap *heap = heap_create(size_t(256) << 20);
+  ASSERT_NE(heap, nullptr);
+  void *early = heap_alloc(heap, size_t(16) << 20); // the heap is dense now
+  ASSERT_NE(early, nullptr);
+  std::vector<void *> slots, bigger;
+  for (int i = 0; i < 40;
+       ++i) { // 4 KiB slots: a span holds 16 of a block's worth
+    slots.push_back(heap_alloc(heap, 4096));
+    ASSERT_NE(slots.back(), nullptr);
+  }
+  for (int i = 0; i < 40; ++i) { // 300 KB slots: a span is 16 of them, 5 MiB
+    bigger.push_back(heap_alloc(heap, 300000));
+    ASSERT_NE(bigger.back(), nullptr);
+  }
+  EXPECT_NE(page_flags(slots.back()).find(" hg"), std::string::npos);
+  for (void *pointer : bigger) {
+    EXPECT_NE(page_flags(pointer).find(" nh"), std::string::npos);
+  }
+  for (void *pointer : slots) {
+    heap_free(heap, pointer);
+  }
+  for (void *pointer : bigger) {
+    heap_free(heap, pointer);
+  }
+  heap_free(heap, early);
+  EXPECT_TRUE(heap_detach(heap));
+  EXPECT_TRUE(heap_destroy(heap));
+}
+
 TEST(SizedHeap, RunsLargerThanATebibyteFailInALargerHeap) {
   const size_t tebibyte = size_t(1) << 40;
   nalloc_heap *heap = heap_create(2 * tebibyte);
