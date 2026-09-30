@@ -30,7 +30,7 @@ enum { SMALL = 19 };
  * passes over another class; GROUPS: groups a heap has besides one per block.
  */
 enum { ROW = 64, DEEPEST = 1 << 18, GROUP = 64, SWEEP = 8, TICK = 8 };
-enum { ROWBYTES = 1 << 23, GROUPS = 4096 };
+enum { ROWBYTES = 1 << 22, GROUPS = 4096 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Milliseconds a free block stays resident, and the blocks of a large run

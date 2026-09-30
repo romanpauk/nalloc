@@ -94,8 +94,8 @@ free slots (`ctz` on `avail`, then on the span's `mask`).
 
 The **row** is a class's recycled slots as pointers, in the thread's slot of the
 reservation, between `top` and `end` of its record. It starts at 64 slots, fewer
-where they would hold more than 8 MiB, and a class below 1 KiB deepens it, to at most
-262144 slots or 8 MiB of them: when a free overflows the row after an allocation
+where they would hold more than 4 MiB, and a class below 1 KiB deepens it, to at most
+262144 slots or 4 MiB of them: when a free overflows the row after an allocation
 found it empty, the row doubles instead of giving slots back, so a container
 filled and drained in batches comes to take every slot of a batch back in any
 order before anything is looked up, and pops them again. The word below each row
@@ -162,6 +162,16 @@ leaves alone a row that is deeper than it began and whose top moved since the
 last pass: a class still filling and draining batches would otherwise lose them
 every round; one whose row did not move is given back, and its row returns to
 its starting depth.
+
+Big slots, from 8 KiB, give their pages back while their span lives. The span is
+one word of free bits, and the block's next three words record which slots were
+free at the last pass, at the one before, and which have given their pages back.
+A pass over the span takes the slots free at three passes in a row, gives their
+pages back with
+`MADV_DONTNEED`, and notes them; a slot taken again clears its note. Nothing is
+written into a free slot, so a released one comes back zero. Only spans on small
+pages are trimmed: a partial release would split a huge page. Slots on a row or in
+a cell are not free in the bitmap and keep their pages.
 
 **Remote frees and exit.** A span records its owner. A free by another thread
 never touches the span. The thread gathers such frees that fall in one word into a
@@ -307,6 +317,17 @@ Choices that carry measured weight, each with what dropping it costs:
   slots one pass longer.
 - **A free-bit word for big strides.** Chaining freed big objects instead makes
   allocation chase pointers into cold memory.
+- **Releasing big slots that stay free.** A workload that keeps a few hundred
+  large objects and replaces them at random holds, without it, every slot it ever
+  touched in a span of five megabytes; with it, and a row budget of 4 MiB so that
+  freed slots reach the bitmap instead of sitting on the row, resident memory
+  falls to about that of allocators that decay pages, for a few percent of time
+  on that workload. Three passes rather than two: a released slot that is taken
+  again faults its pages back in the kernel, which the counters of user time do not
+  show, and two passes made that the larger part of the workload's time. A row
+  budget of 2 MiB or less costs more time and gains little more, and a smaller
+  budget without the release gains nothing, since a slot on the bitmap is as
+  resident as one on the row.
 - **Small pages for spans of big slots.** A class of 320 KiB slots has spans of
   five megabytes; on huge pages each committed 2 MiB holds the slots freed in it,
   so a workload replacing a few hundred such objects keeps most of its freed slots

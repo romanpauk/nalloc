@@ -242,6 +242,35 @@ static void heap_remote(nalloc_heap *heap, thread *t, unsigned c) {
   }
 }
 
+/* Big slots, from 8 KiB, have a span of one word of free bits and, in the
+ * block's next three words, the slots that were free at the last pass, at the
+ * one before, and those whose pages went back (given). */
+static inline bool heap_trimmable(const span *s) {
+  return s->cls >= SMALL && s->stride >= 8192;
+}
+
+/* Slots that stayed free through three passes give their pages back, in the
+ * part of the heap on small pages. Nothing is written into a free slot, so they
+ * come back zero when touched. */
+static void heap_trim(nalloc_heap *heap, span *s) {
+  size_t block = (size_t)(s - heap->desc);
+  if (!heap_trimmable(s) || block >= heap->split) {
+    return;
+  }
+  uint64_t *bits = &heap->loc[block * 64],
+           cold = bits[0] & bits[1] & bits[2] & ~bits[3];
+  for (uint64_t m = cold; m != 0; m &= m - 1) {
+    uintptr_t slot = (uintptr_t)heap_start(heap, s) +
+                     (size_t)__builtin_ctzll(m) * s->stride,
+              from = (slot + 4095) & ~(uintptr_t)4095,
+              to = (slot + class_size(s->cls)) & ~(uintptr_t)4095;
+    madvise((void *)from, to - from, MADV_DONTNEED);
+  }
+  bits[3] |= cold;
+  bits[2] = bits[1] & bits[0];
+  bits[1] = bits[0] & ~bits[3];
+}
+
 /* The lowest word of freed slots in the class's spans, taken: its bits, or 0
  * if none; its span and number in *sp and *wp. The slots count as in use. */
 static __attribute__((noinline)) uint64_t heap_word(nalloc_heap *heap,
@@ -267,6 +296,9 @@ static __attribute__((noinline)) uint64_t heap_word(nalloc_heap *heap,
     q->avail &= ~(UINT64_C(1) << i);
   }
   s->used += (uint32_t)__builtin_popcountll(bits);
+  if (heap_trimmable(s)) {
+    heap->loc[(size_t)q->blk[i] * 64 + 3] &= ~bits;
+  }
   *sp = s;
   *wp = w;
   return bits;
@@ -328,7 +360,8 @@ static void heap_drain(nalloc_heap *heap, thread *t, unsigned c) {
 }
 
 /* Check up to budget of a class's spans from where the last check stopped: take
- * over what other threads returned, and release the spans left empty. */
+ * over what other threads returned, release the spans left empty, and give back
+ * the pages of big slots that stayed free. */
 static void heap_sweep(nalloc_heap *heap, thread *t, unsigned c,
                        unsigned budget) {
   uint32_t id = t->scan[c] >> 6, i = t->scan[c] & 63;
@@ -345,6 +378,8 @@ static void heap_sweep(nalloc_heap *heap, thread *t, unsigned c,
       heap_returns(heap, t, s);
       if (s->used == 0) {
         heap_drop(heap, t, s);
+      } else {
+        heap_trim(heap, s);
       }
     }
     if (i < GROUP) {
@@ -504,6 +539,9 @@ static __attribute__((noinline)) span *heap_open(nalloc_heap *heap, thread *t,
     heap->loc[i * 64 + w] = k >= 64 ? UINT64_MAX : (UINT64_C(1) << k) - 1;
   }
   s->mask = words == 64 ? UINT64_MAX : (UINT64_C(1) << words) - 1;
+  if (heap_trimmable(s)) {
+    heap->loc[i * 64 + 1] = heap->loc[i * 64 + 2] = heap->loc[i * 64 + 3] = 0;
+  }
   atomic_init(&s->owner, t);
   for (size_t k = 0; k < n; ++k) {
     heap->route[i + k] = s;
@@ -719,6 +757,9 @@ static void heap_recell(nalloc_heap *heap, thread *t, unsigned c, void *p) {
       heap_g(heap, s->sid >> 6)->avail &= ~(UINT64_C(1) << (s->sid & 63));
     }
     s->used += (uint32_t)__builtin_popcountll(bits);
+    if (heap_trimmable(s)) {
+      heap->loc[(size_t)(s - heap->desc) * 64 + 3] &= ~bits;
+    }
   }
   t->cel[c] = (cell){.m = bits | UINT64_C(1) << (slot % 64),
                      .p = heap_start(heap, s) + w * 64 * s->stride,

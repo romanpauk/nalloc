@@ -198,14 +198,14 @@ TEST_F(Heap, BatchesThatFitTheRowComeBackWhole) {
     std::vector<void *> batch;
     for (int round = 0; round < 3; ++round) {
       batch.clear();
-      for (int i = 0; i < 64; ++i) {
+      for (int i = 0; i < 32; ++i) {
         batch.push_back(alloc(size));
       }
       for (void *p : batch) {
         release(p);
       }
     }
-    for (int i = 63; i >= 0; --i) {
+    for (int i = 31; i >= 0; --i) {
       EXPECT_EQ(alloc(size), batch[size_t(i)]) << size << " " << i;
     }
     for (void *p : batch) {
@@ -236,6 +236,49 @@ TEST_F(Heap, ASmallBatchFreedInAnyOrderComesBackReversedOnceLearned) {
   for (void *p : batch) {
     release(p);
   }
+}
+
+// Big slots that stay free through three passes over their class give their
+// pages back, and the ones in use are untouched. Refills of other classes make
+// the passes.
+TEST_F(Heap, BigSlotsThatStayFreeGiveTheirPagesBack) {
+  const size_t size = 300000;
+  std::vector<void *> live, freed;
+  for (int i = 0; i < 40; ++i) {
+    auto *slot = static_cast<char *>(alloc(size));
+    ASSERT_NE(slot, nullptr);
+    memset(slot, i + 1, size);
+    (i % 5 == 0 ? live : freed).push_back(slot);
+  }
+  for (void *slot : freed) {
+    release(slot);
+  }
+  std::vector<void *> small;
+  for (int i = 0; i < 1000000;
+       ++i) { // refills: several passes over every class
+    small.push_back(alloc(16));
+    ASSERT_NE(small.back(), nullptr);
+  }
+  size_t pages = 0;
+  for (void *slot : freed) {
+    pages += resident(slot, size);
+  }
+  EXPECT_LT(pages, freed.size() * (size / 4096) / 4);
+  for (size_t i = 0; i < live.size(); ++i) {
+    auto *slot = static_cast<char *>(live[i]);
+    EXPECT_EQ(slot[0], char(i * 5 + 1));
+    EXPECT_EQ(slot[size - 1], char(i * 5 + 1));
+  }
+  for (void *p : small) {
+    release(p);
+  }
+  for (void *slot : live) {
+    release(slot);
+  }
+  auto *again = static_cast<char *>(alloc(size)); // a released slot is usable
+  ASSERT_NE(again, nullptr);
+  memset(again, 7, size);
+  release(again);
 }
 
 // A container filled and drained over and over reuses the memory it had:
