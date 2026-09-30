@@ -16,6 +16,21 @@ benchmarks/run.py --quick          # a minute and a half: one case of each kind
 benchmarks/run.py --filter 'larson|producer' -a nalloc=build/other/libnalloc.so -a jemalloc=/lib64/libjemalloc.so.2
 ```
 
+## Comparing two builds
+
+`ab.py` runs chosen cases under several libraries, interleaved and pinned, and
+prints each library's best nanoseconds, cycles and instructions per operation and
+its resident memory. It is how a change is judged, since the host drifts too much
+for numbers from different minutes to compare:
+
+```sh
+benchmarks/ab.py -l old=/tmp/old.so -l new=build/nano-benchmark/libnalloc.so \
+    -c 'map_of_strings/1024;handoff/176/real_time/threads:2' -r 5
+```
+
+`experiments/duplicates.c` checks that no slot is handed out twice, over sizes and
+free orders, under any preload library.
+
 ## The report
 
 `run.py` runs every case in a fresh process for every allocator: the process
