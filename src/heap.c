@@ -177,7 +177,6 @@ static void heap_put(nalloc_heap *heap, thread *t, span *s, size_t w,
     s->mask |= UINT64_C(1) << w;
   }
   if ((s->used -= (uint32_t)__builtin_popcountll(bits)) == 0) {
-    s->stamp = pool_now();
     t->emptied |= UINT64_C(1) << s->cls;
   }
 }
@@ -245,8 +244,9 @@ static void heap_remote(nalloc_heap *heap, thread *t, unsigned c) {
 
 /* The lowest word of freed slots in the class's spans, taken: its bits, or 0
  * if none; its span and number in *sp and *wp. The slots count as in use. */
-static uint64_t heap_word(nalloc_heap *heap, thread *t, unsigned c, span **sp,
-                          size_t *wp) {
+static __attribute__((noinline)) uint64_t heap_word(nalloc_heap *heap,
+                                                    thread *t, unsigned c,
+                                                    span **sp, size_t *wp) {
   uint32_t id = t->gc[c];
   if (id == 0 || heap_g(heap, id)->avail == 0) {
     for (id = t->gh[c]; id != 0 && heap_g(heap, id)->avail == 0;
@@ -267,7 +267,6 @@ static uint64_t heap_word(nalloc_heap *heap, thread *t, unsigned c, span **sp,
     q->avail &= ~(UINT64_C(1) << i);
   }
   s->used += (uint32_t)__builtin_popcountll(bits);
-  s->stamp = 0;
   *sp = s;
   *wp = w;
   return bits;
@@ -329,11 +328,10 @@ static void heap_drain(nalloc_heap *heap, thread *t, unsigned c) {
 }
 
 /* Check up to budget of a class's spans from where the last check stopped: take
- * over what other threads returned, and release the spans left empty for
- * DELAY_SPAN. */
+ * over what other threads returned, and release the spans left empty. */
 static void heap_sweep(nalloc_heap *heap, thread *t, unsigned c,
                        unsigned budget) {
-  uint32_t now = pool_now(), id = t->scan[c] >> 6, i = t->scan[c] & 63;
+  uint32_t id = t->scan[c] >> 6, i = t->scan[c] & 63;
   bool wrapped = false;
   id = id != 0 ? id : t->gh[c];
   while (id != 0 && budget != 0) {
@@ -345,7 +343,7 @@ static void heap_sweep(nalloc_heap *heap, thread *t, unsigned c,
       --budget;
       span *s = &heap->desc[q->blk[i]];
       heap_returns(heap, t, s);
-      if (s->used == 0 && now - s->stamp >= DELAY_SPAN) {
+      if (s->used == 0) {
         heap_drop(heap, t, s);
       }
     }
@@ -433,7 +431,6 @@ static void heap_adopt(nalloc_heap *heap, thread *t, unsigned c) {
     }
     atomic_store_explicit(&s->owner, t, memory_order_relaxed);
     heap_tag(heap, s, t);
-    s->stamp = 0;
     heap_returns(heap, t, s);
     if (s->used == 0) {
       heap_drop(heap, t, s);
@@ -618,43 +615,22 @@ static void heap_pace(nalloc_heap *heap, thread *t, unsigned c) {
   }
 }
 
-/* Gather freed words from the class's spans, as pointers on the row while they
- * hold few, or as the cell when one is dense, until the row is half full; false
- * if there is no memory. */
+/* Take the lowest word of freed slots in the class's spans as the cell, opening
+ * or adopting spans if there is none; false if there is no memory. */
 static bool heap_gather(nalloc_heap *heap, thread *t, unsigned c) {
-  void **row = heap_row(t, c);
-  unsigned room = (unsigned)(t->end[c] - row),
-           want = (room < ROW ? room + 1 : ROW + 1) / 2;
-  while (t->top[c] - row < want) {
-    span *s;
-    size_t w;
-    uint64_t m = heap_word(heap, t, c, &s, &w);
-    if (m == 0) {
-      if (t->top[c] > row) {
-        break;
-      }
-      if (!heap_more(heap, t, c)) {
-        return false;
-      }
-      continue;
-    }
-    char *base = heap_start(heap, s) + w * 64 * s->stride;
-    unsigned free = (unsigned)__builtin_popcountll(m),
-             n = (unsigned)(t->top[c] - row);
-    if (free > DENSE || free > room - n) {
-      t->cel[c] = (cell){.m = m,
-                         .p = base,
-                         .inv = s->inv,
-                         .stride = s->stride,
-                         .len = heap_span_len(s, w)};
-      break;
-    }
-    while (m != 0) { /* highest first, so the lowest is served first */
-      size_t bit = 63 - (size_t)__builtin_clzll(m);
-      *t->top[c]++ = base + bit * s->stride;
-      m &= ~(UINT64_C(1) << bit);
+  span *s;
+  size_t w;
+  uint64_t m;
+  while ((m = heap_word(heap, t, c, &s, &w)) == 0) {
+    if (!heap_more(heap, t, c)) {
+      return false;
     }
   }
+  t->cel[c] = (cell){.m = m,
+                     .p = heap_start(heap, s) + w * 64 * s->stride,
+                     .inv = s->inv,
+                     .stride = s->stride,
+                     .len = heap_span_len(s, w)};
   return true;
 }
 
@@ -679,9 +655,6 @@ static __attribute__((noinline)) void *heap_refill(nalloc_heap *heap, thread *t,
   if (!heap_gather(heap, t, c)) {
     errno = ENOMEM;
     return NULL;
-  }
-  if (t->top[c] > heap_row(t, c)) {
-    return *--t->top[c];
   }
   cell *e = &t->cel[c];
   uint64_t m = e->m;
@@ -999,7 +972,6 @@ static __attribute__((noinline)) void *heap_plain(nalloc_heap *heap, thread *t,
         *word = bits & (bits - 1);
         s->mask = *word != 0;
         s->used++;
-        s->stamp = 0;
         return heap_start(heap, s) + (size_t)__builtin_ctzll(bits) * s->stride;
       }
     }

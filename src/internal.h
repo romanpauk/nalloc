@@ -25,21 +25,12 @@ enum { CLASSES = 56, LARGE = CLASSES, MAX_FIXED = 512 << 10 };
 /* Strides from BIG up have at most 64 slots per span: one word of bits. */
 enum { SMALL = 19 };
 /* Tunables. ROW: a class's recycled slots to begin with, DEEPEST the most a
- * class below BIG comes to hold, and ROWBYTES the most bytes of them; DENSE: a
- * word with more freed slots than this is taken as a cell of bits, one with
- * fewer as pointers on the row; GROUP: spans one group covers; SWEEP: spans a
- * pass checks; TICK: refills between passes over another class; DELAY_SPAN:
- * milliseconds an empty span stays; GROUPS: groups a heap has besides one per
- * block. */
-enum {
-  ROW = 64,
-  DEEPEST = 1 << 18,
-  DENSE = 8,
-  GROUP = 64,
-  SWEEP = 8,
-  TICK = 8
-};
-enum { ROWBYTES = 1 << 23, DELAY_SPAN = 0, GROUPS = 4096 };
+ * class below BIG comes to hold, and ROWBYTES the most bytes of them; GROUP:
+ * spans one group covers; SWEEP: spans a pass checks; TICK: refills between
+ * passes over another class; GROUPS: groups a heap has besides one per block.
+ */
+enum { ROW = 64, DEEPEST = 1 << 18, GROUP = 64, SWEEP = 8, TICK = 8 };
+enum { ROWBYTES = 1 << 23, GROUPS = 4096 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
 
 /* Milliseconds a free block stays resident, and the blocks of a large run
@@ -56,8 +47,7 @@ typedef struct span {
   _Atomic uint64_t returned;
   uint64_t inv;                 /* ceil(2^48 / stride) */
   uint32_t used, stride, slots; /* Slots in use, their size, and in all. */
-  uint32_t stamp; /* When it was left empty, in milliseconds; 0 if in use. */
-  uint32_t sid;   /* Its group and place in it: group << 6 | place. */
+  uint32_t sid; /* Its group and place in it: group << 6 | place. */
   uint32_t blocks : 24, cls : 8;
   struct span *next; /* Abandoned spans of a class. */
   _Atomic(void *) owner;

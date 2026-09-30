@@ -133,11 +133,9 @@ refill.
 
 **Refill**, once per exhausted row and cell: register the thread if needed, post
 the remote frees it gathered (below), let one other class be tended (below), take
-what other threads returned to the class, and gather. Gathering takes words while
-the row is under half full: a word with at most eight free slots becomes
-pointers on the row, a denser one the cell, and it ends there. If no span of the
-class has a word, it adopts the abandoned spans of the class, and otherwise opens
-a span. A span is sixteen slots or one block, whichever is larger.
+what other threads returned to the class, and gather. Gathering takes the first
+word with free slots as the cell. If no span of the class has a word, it adopts
+the abandoned spans of the class, and otherwise opens a span. A span is sixteen slots or one block, whichever is larger.
 
 **Free**: read the block's tag; if the caller owns the span, push on the class's
 row. When the row is full, a slot of the cell's word joins the cell. Otherwise it
@@ -339,9 +337,9 @@ Choices that carry measured weight, each with what dropping it costs:
   operation. Small strides multiply by a table of reciprocals, which is exact
   within a block.
 - **Whole words between levels.** Taking freed slots one call per allocation
-  costs a call and the bit arithmetic on every allocation after the row runs out.
-  A word of at most eight slots goes to the row as pointers, since the cell's
-  bit search costs more per slot when few are set; a denser one is a cell.
+  costs a call and the bit arithmetic on every allocation after the row runs out;
+  a word as the cell serves up to 64 of them, and one with few slots is as cheap
+  to serve as one with many.
 - **The cell follows a run of frees.** A drain in address order otherwise fills
   and spills the row again and again; moving the cell to the word of the run gives
   each 64 frees one word.
