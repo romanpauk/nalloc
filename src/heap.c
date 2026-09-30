@@ -28,7 +28,7 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
  * flight and what the others held can be reclaimed: the bitmap is rebuilt from
  * the spans and runs that exist, and the spans of the other threads are
  * abandoned for the caller to adopt. */
-void heap_fork(void) {
+__attribute__((cold)) void heap_fork(void) {
   nalloc_heap *heap = &process;
   atomic_flag_clear(&heap->glock);
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
@@ -396,7 +396,7 @@ static void heap_sweep(nalloc_heap *heap, thread *t, unsigned c,
 }
 
 /* Abandon a span the exiting thread still uses for another thread to adopt. */
-static void heap_abandon(nalloc_heap *heap, span *s) {
+static __attribute__((cold)) void heap_abandon(nalloc_heap *heap, span *s) {
   atomic_store_explicit(&s->owner, NULL, memory_order_release);
   heap_tag(heap, s, NULL);
   s->next = heap->orphans[s->cls];
@@ -406,7 +406,8 @@ static void heap_abandon(nalloc_heap *heap, span *s) {
 
 /* Return the thread's recycled slots, kept run and empty spans; on exit,
  * abandon the rest for another thread of the heap to adopt. */
-static void heap_flush(nalloc_heap *heap, thread *t, bool exiting) {
+static __attribute__((noinline)) void heap_flush(nalloc_heap *heap, thread *t,
+                                                 bool exiting) {
   heap_publish(heap, t);
   if (t->spare) {
     heap_release(heap, t->spare);
@@ -455,7 +456,8 @@ static void heap_classinit(thread *t, unsigned c) {
 /* Take over abandoned spans of class c until one has a word of free slots; the
  * rest stay for other threads, which would otherwise open spans of their own
  * while this one holds room it does not use. */
-static void heap_adopt(nalloc_heap *heap, thread *t, unsigned c) {
+static __attribute__((cold)) void heap_adopt(nalloc_heap *heap, thread *t,
+                                             unsigned c) {
   span *s = atomic_exchange(&heap->orphans[c], NULL);
   bool found = false;
   for (span *next; s != NULL; s = next) {
@@ -477,7 +479,7 @@ static void heap_adopt(nalloc_heap *heap, thread *t, unsigned c) {
 
 /* Runs at thread exit, and on detach, on the exiting thread. The record may be
  * in the thread's slot, so the slot goes last. */
-void heap_exit(void *argument) {
+__attribute__((cold)) void heap_exit(void *argument) {
   thread *t = argument;
   nalloc_heap *heap = t->heap;
   heap_flush(heap, t, true);
@@ -490,7 +492,8 @@ void heap_exit(void *argument) {
 /* Register the calling thread. The process heap keeps its record in TLS; any
  * other heap's lives in the thread's slot. Registering may allocate (glibc
  * grows its key table); that reenters through the record set up here. */
-static thread *heap_attach(nalloc_heap *heap, thread *t) {
+static __attribute__((noinline)) thread *heap_attach(nalloc_heap *heap,
+                                                     thread *t) {
   char *slot = region_boot(heap) ? stack_claim() : NULL;
   if (slot == NULL) {
     return NULL;
@@ -1073,7 +1076,7 @@ void heap_retain(nalloc_heap *heap, size_t milliseconds) {
   pool_purge(heap, pool_now());
 }
 
-bool heap_detach(nalloc_heap *heap) {
+__attribute__((cold)) bool heap_detach(nalloc_heap *heap) {
   heap = heap_pick(heap);
   thread *t = heap_self(heap);
   if (t != NULL && t->live) {
