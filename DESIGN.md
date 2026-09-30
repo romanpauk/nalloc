@@ -196,7 +196,12 @@ took them all would hold room it does not use while the others opened spans of
 their own, and those would pile up between rounds of threads that come and go. A
 thread that took the spans of classes it does not use, or adopted before it
 visited its own, would hold them, and the returns posted to them, without
-visiting them. Returns to an abandoned span accumulate until it is adopted.
+visiting them. Returns to an abandoned span accumulate until it is adopted or until the
+next check that gives blocks back, which takes every class's list, applies the
+returns, releases the spans they emptied and puts the rest back: without it a
+span whose last objects other threads free after their owner has gone would hold
+its blocks for as long as no thread of the class refilled. Blocks released that
+way skip the delay.
 
 **Large runs** are taken from the block pool. The last one
 a thread freed (up to 8 MiB) stays with the thread for the next request of its
@@ -238,7 +243,9 @@ the first free after the delay (checked at most every 5 ms) gives every block
 older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
 the pages go, and a block reused later faults them in again, a page at a time. There
 is no timer and no
-background thread: an idle process keeps what it holds until its next free.
+background thread: an idle process keeps what it holds until its next free, except
+that a thread which gives back at least eight blocks as it exits purges at once,
+since threads that leave with much memory idle may be the last to free.
 `heap_retain(ms)` sets the delay (`SIZE_MAX`: never) and gives back the blocks
 already older than it, so `heap_retain(0)` gives everything back at once.
 

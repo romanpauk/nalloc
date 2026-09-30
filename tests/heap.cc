@@ -961,6 +961,48 @@ TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {
   release(run);
 }
 
+// A thread that leaves after freeing much of its memory has no later free to
+// purge it, so the blocks it gave back do not wait out the delay.
+TEST_F(Heap, ABusyThreadsBlocksAreGivenBackWhenItExits) {
+  const size_t size = 2048, count = 1000; // some thirty spans
+  std::vector<char *> objects(count);
+  std::thread([&] {
+    for (char *&o : objects) {
+      o = static_cast<char *>(alloc(size));
+      memset(o, 1, size);
+    }
+    for (char *o : objects) {
+      release(o);
+    }
+  }).join();
+  auto [low, high] = std::minmax_element(objects.begin(), objects.end());
+  EXPECT_EQ(resident(*low, static_cast<size_t>(*high - *low) + size), 0U);
+}
+
+// Spans a thread left in use are abandoned, and if the others give the rest
+// back and none adopts them, they are released all the same by the next free
+// that gives blocks back after the delay.
+TEST_F(Heap, AbandonedSpansThatOtherThreadsEmptiedAreReleased) {
+  const size_t size = 2048, count = 1000; // some thirty spans
+  std::vector<char *> objects(count);
+  std::thread([&] {
+    for (char *&o : objects) {
+      o = static_cast<char *>(alloc(size));
+      memset(o, 1, size);
+    }
+  }).join();
+  for (char *o : objects) {
+    release(o);
+  }
+  usleep(50000);
+  void *run = alloc(9 << 20); // above the run a thread keeps
+  release(run);
+  auto [low, high] = std::minmax_element(objects.begin(), objects.end());
+  // The last slots freed wait to be posted: one span stays.
+  EXPECT_LE(resident(*low, static_cast<size_t>(*high - *low) + size),
+            BLOCK / 4096);
+}
+
 TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
   const size_t size = 9 << 20; // above the run a thread keeps
   heap_retain(heap, 50);

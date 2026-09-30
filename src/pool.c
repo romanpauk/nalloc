@@ -124,7 +124,8 @@ void pool_purge(nalloc_heap *heap, uint32_t now) {
 /* Free blocks stay resident for the delay, so a burst of frees followed by
  * allocation does not fault them in again. Blocks that outlive it are given
  * back by the first free after that, at most once per quarter delay. */
-void pool_give(nalloc_heap *heap, size_t i, size_t n) {
+__attribute__((noinline)) void pool_give(nalloc_heap *heap, size_t i,
+                                         size_t n) {
   uint32_t now = pool_now();
   for (size_t k = 0; k < n; ++k) { /* ordered by unclaim's read-modify-write */
     atomic_store_explicit(&heap->freed[i + k], now, memory_order_relaxed);
@@ -139,6 +140,8 @@ void pool_give(nalloc_heap *heap, size_t i, size_t n) {
   uint32_t last = heap->checked;
   if (now - last >= heap->delay / 4 &&
       atomic_compare_exchange_strong(&heap->checked, &last, now)) {
-    pool_purge(heap, now);
+    /* Spans reaped were idle in a list nobody adopted from: not worth a delay.
+     */
+    pool_purge(heap, heap_reap(heap) >= CHUNK / 4 ? now + heap->delay : now);
   }
 }

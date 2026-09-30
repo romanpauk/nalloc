@@ -404,12 +404,46 @@ static __attribute__((cold)) void heap_abandon(nalloc_heap *heap, span *s) {
   }
 }
 
-/* Return the thread's recycled slots, kept run and empty spans; on exit,
- * abandon the rest for another thread of the heap to adopt. */
-static __attribute__((noinline)) void heap_flush(nalloc_heap *heap, thread *t,
-                                                 bool exiting) {
+/* Release the abandoned spans that returns from other threads have emptied,
+ * which no thread may ever adopt: each class's list is taken whole, and the
+ * spans still in use go back. Returns the blocks released. */
+size_t heap_reap(nalloc_heap *heap) {
+  size_t given = 0;
+  for (unsigned c = 0; c < CLASSES; ++c) {
+    span *s = atomic_exchange(&heap->orphans[c], NULL);
+    for (span *next; s != NULL; s = next) {
+      next = s->next;
+      size_t block = (size_t)(s - heap->desc);
+      for (uint64_t m =
+               atomic_exchange_explicit(&s->returned, 0, memory_order_acquire);
+           m != 0; m &= m - 1) {
+        size_t w = (size_t)__builtin_ctzll(m);
+        uint64_t bits = atomic_exchange_explicit(&heap->ret[block * 64 + w], 0,
+                                                 memory_order_acquire);
+        heap->loc[block * 64 + w] |= bits;
+        s->mask |= (uint64_t)(bits != 0) << w;
+        s->used -= (uint32_t)__builtin_popcountll(bits);
+      }
+      if (s->used == 0) {
+        given += s->blocks;
+        heap_release(heap, s);
+      } else {
+        heap_abandon(heap, s);
+      }
+    }
+  }
+  return given;
+}
+
+/* Return the thread's recycled slots, kept run and empty spans, and the blocks
+ * that gave back; on exit, abandon the rest for another thread of the heap to
+ * adopt. */
+static __attribute__((noinline)) size_t heap_flush(nalloc_heap *heap, thread *t,
+                                                   bool exiting) {
+  size_t given = 0;
   heap_publish(heap, t);
   if (t->spare) {
+    given += t->spare->blocks;
     heap_release(heap, t->spare);
     t->spare = NULL;
   }
@@ -429,6 +463,7 @@ static __attribute__((noinline)) void heap_flush(nalloc_heap *heap, thread *t,
         span *s = &heap->desc[q->blk[i]];
         heap_returns(heap, t, s);
         if (s->used == 0) {
+          given += s->blocks;
           heap_drop(heap, t, s);
         } else if (exiting) {
           heap_leave(heap, t, s);
@@ -443,6 +478,7 @@ static __attribute__((noinline)) void heap_flush(nalloc_heap *heap, thread *t,
       t->gh[c] = t->gc[c] = 0;
     }
   }
+  return given;
 }
 
 /* A class in use has its row. */
@@ -482,7 +518,11 @@ static __attribute__((cold)) void heap_adopt(nalloc_heap *heap, thread *t,
 __attribute__((cold)) void heap_exit(void *argument) {
   thread *t = argument;
   nalloc_heap *heap = t->heap;
-  heap_flush(heap, t, true);
+  /* A thread that gives back eight blocks or more leaves memory idle that no
+   * later free may come to purge: those blocks do not wait out the delay. */
+  if (heap_flush(heap, t, true) >= CHUNK / 4 && heap->delay != UINT32_MAX) {
+    pool_purge(heap, pool_now() + heap->delay);
+  }
   t->live = false;
   last = last == t ? NULL : last;
   atomic_fetch_sub_explicit(&heap->threads, 1, memory_order_relaxed);
