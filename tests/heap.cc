@@ -351,6 +351,106 @@ TEST_F(Heap, TrimmingADeepClassLeavesTheNextClassItsSlots) {
   }
 }
 
+// A shrink keeps the object where it is, unless it falls far below its slot.
+TEST_F(Heap, AShrinkThatKeepsMoreThanAQuarterStaysWhereItIs) {
+  for (size_t size : {size_t(3000), size_t(70000), size_t(300000)}) {
+    char *object = static_cast<char *>(alloc(size));
+    memset(object, 0x31, size);
+    size_t capacity = usable(object);
+    EXPECT_EQ(heap_realloc(heap, object, size / 2 + 1), object) << size;
+    EXPECT_EQ(heap_realloc(heap, object, capacity / 4 + 1), object) << size;
+    EXPECT_EQ(usable(object), capacity);
+    release(object);
+  }
+}
+
+// One that falls below a quarter of its slot moves to a slot of its size, with
+// its contents, and the old slot is the next one taken.
+TEST_F(Heap, AnObjectThatShrinksFarMovesToASlotOfItsSize) {
+  for (size_t size : {size_t(5000), size_t(70000), size_t(300000)}) {
+    char *object = static_cast<char *>(alloc(size));
+    memset(object, 0x42, size);
+    char *small = static_cast<char *>(heap_realloc(heap, object, 100));
+    ASSERT_NE(small, nullptr);
+    EXPECT_NE(small, object) << size;
+    EXPECT_LE(usable(small), 128U) << size;
+    EXPECT_EQ(std::count(small, small + 100, 0x42), 100) << size;
+    EXPECT_EQ(alloc(size), object) << size; // the slot it left is free
+    release(object);
+    release(small);
+  }
+}
+
+// A large run gives back its tail blocks, in place, while it stays above half a
+// block, and the blocks are free for others and, past the delay, not resident.
+TEST_F(Heap, ALargeRunThatShrinksGivesItsTailBack) {
+  const size_t size = 4 << 20;
+  char *run = static_cast<char *>(alloc(size));
+  memset(run, 0x55, size);
+  char *kept = static_cast<char *>(heap_realloc(heap, run, (1 << 20) + 5));
+  EXPECT_EQ(kept, run);
+  EXPECT_LE(usable(kept), size_t(1 << 20) + BLOCK);
+  EXPECT_EQ(kept[(1 << 20) + 4], 0x55);
+  heap_retain(heap, 0);
+  EXPECT_EQ(resident(kept + (2 << 20), 1 << 20), 0U);
+  EXPECT_GT(resident(kept, 1 << 20), 0U);
+  EXPECT_EQ(alloc(2 << 20), kept + usable(kept)); // the tail is free to take
+  release(kept);
+}
+
+// A run that shrinks to little moves to a slot, and the run goes back.
+TEST_F(Heap, ALargeRunThatShrinksToLittleMovesToASlot) {
+  const size_t size = 2 << 20;
+  char *run = static_cast<char *>(alloc(size));
+  memset(run, 0x66, size);
+  char *small = static_cast<char *>(heap_realloc(heap, run, 3000));
+  ASSERT_NE(small, nullptr);
+  EXPECT_NE(small, run);
+  EXPECT_LE(usable(small), 3200U);
+  EXPECT_EQ(std::count(small, small + 3000, 0x66), 3000);
+  heap_retain(heap, 0);
+  EXPECT_EQ(resident(run, size), 0U);
+  release(small);
+}
+
+// Objects that grew into several slots shrink like any other, and leave every
+// slot of theirs free; another thread's object is moved, not trimmed.
+TEST_F(Heap, GrownObjectsShrinkAndOtherThreadsObjectsAreMoved) {
+  const size_t first = 70000;
+  char *object = static_cast<char *>(alloc(first));
+  const size_t stride = usable(object);
+  memset(object, 0x77, first);
+  object = static_cast<char *>(heap_realloc(heap, object, 5 * first));
+  ASSERT_GT(usable(object), 4 * stride);
+  char *small = static_cast<char *>(heap_realloc(heap, object, 200));
+  ASSERT_NE(small, nullptr);
+  EXPECT_EQ(small[199], 0x77);
+  std::set<uintptr_t> seen; // all its slots are single slots again
+  std::vector<void *> all;
+  for (int i = 0; i < 16; ++i) {
+    all.push_back(alloc(first));
+    EXPECT_EQ(usable(all.back()), stride);
+    seen.insert(reinterpret_cast<uintptr_t>(all.back()));
+  }
+  EXPECT_EQ(seen.size(), 16U);
+  for (void *pointer : all) {
+    release(pointer);
+  }
+  release(small);
+  char *theirs = nullptr;
+  std::thread([&] {
+    theirs = static_cast<char *>(alloc(first));
+    memset(theirs, 0x88, first);
+    theirs = static_cast<char *>(heap_realloc(heap, theirs, 3 * first));
+    heap_detach(heap);
+  }).join();
+  char *mine = static_cast<char *>(heap_realloc(heap, theirs, 100));
+  ASSERT_NE(mine, nullptr);
+  EXPECT_NE(mine, theirs);
+  EXPECT_EQ(mine[99], char(0x88));
+  release(mine);
+}
+
 TEST_F(Heap, LargeRunIsKeptForTheNextRequestOfItsSize) {
   void *first = alloc(3 * BLOCK + 1);
   release(first);

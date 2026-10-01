@@ -1163,6 +1163,30 @@ static __attribute__((noinline)) void heap_outgrown(nalloc_heap *heap, span *s,
   }
 }
 
+/* A shrink keeps the object where it is, and gives back what it can: the tail
+ * blocks of a run that stays at least half a block full, and the slot of an
+ * object that falls below a quarter of it, for one of its size. */
+static __attribute__((noinline)) void *heap_shrink(nalloc_heap *heap, span *s,
+                                                   void *pointer, size_t size,
+                                                   size_t have) {
+  nalloc_heap *h = heap_pick(heap);
+  if (s->cls == LARGE && size > BLOCK / 2) {
+    size_t n = (size + BLOCK - 1) >> SHIFT;
+    if (n < s->blocks) {
+      pool_give(h, (size_t)(s - h->desc) + n, s->blocks - n);
+      s->blocks = (unsigned)n & 0xFFFFFFU;
+    }
+  } else if (s->cls >= SMALL && size < have / 4 && have - size >= BIG) {
+    void *smaller = heap_alloc(heap, size);
+    if (smaller != NULL) {
+      memcpy(smaller, pointer, size);
+      heap_free(heap, pointer);
+      return smaller;
+    }
+  }
+  return pointer;
+}
+
 void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   if (pointer == NULL) {
     return heap_alloc(heap, size);
@@ -1174,14 +1198,9 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   nalloc_heap *h = heap_pick(heap);
   span *s = h->route[((uintptr_t)pointer - (uintptr_t)h->base) >> SHIFT];
   size_t have = heap_capacity(h, s, pointer);
-  if (s->cls == LARGE && size < have &&
-      size > MAX_FIXED) { /* give the tail back */
-    size_t n = (size + BLOCK - 1) >> SHIFT;
-    if (n < s->blocks) {
-      pool_give(h, (size_t)(s - h->desc) + n, s->blocks - n);
-      s->blocks = (unsigned)n & 0xFFFFFFU;
-    }
-    return pointer;
+  if (size < have) {
+    bool gives = s->cls == LARGE || (s->cls >= SMALL && size < have / 4);
+    return gives ? heap_shrink(heap, s, pointer, size, have) : pointer;
   }
   if (size <= have || heap_grow(h, s, size) ||
       (s->cls >= SMALL && heap_extend(heap, s, pointer, size))) {

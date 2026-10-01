@@ -227,7 +227,12 @@ way skip the delay.
 a thread freed (up to 8 MiB) stays with the thread for the next request of its
 size, which keeps a large size allocated and freed in turn off the pool.
 
-**Realloc.** A request that fits the slot's capacity keeps the pointer. An object
+**Realloc.** A request that fits the slot's capacity keeps the pointer; one that
+falls far below it gives back what the object does not need. A large run that
+stays at least half a block full gives its tail blocks to the pool, in place.
+A slot or run whose object falls below a quarter of its capacity, and by at least
+1 KiB, is replaced by a slot of the new size, copying only the new size, and the
+old one is freed; a shrink to more than that leaves the object where it is. An object
 of a big class grows in place while the slots after it in its span are free, and
 a large run when the blocks after it are free, claimed in the pool like any run, so
 a buffer that keeps doubling is rarely copied. Anything else allocates, copies the
@@ -385,6 +390,13 @@ Choices that carry measured weight, each with what dropping it costs:
 - **Keeping the slot that ends a span.** An object at the last slot cannot grow; put
   back in the word, it is the lowest free slot, so the next object gets it, fails,
   and puts it back, for every object of the class from then on.
+- **Giving back on a shrink only below a quarter.** A shrink that always kept the
+  block pinned a slot or run of any size for an object of a few bytes, and no
+  other allocator did. Moving at every shrink to half copies each of them, which
+  a fault in the new slot makes cost far more than keeping the object; a quarter
+  keeps waste to what the classes already allow and moves only the objects that
+  waste most. A large run gives its tail back at any shrink, since that copies
+  nothing.
 - **Returned-slot bits for small spans.** Returning remote frees on an atomic list
   through the freed objects makes the owner's collection read memory another core
   wrote, and slows hand-offs between threads.
