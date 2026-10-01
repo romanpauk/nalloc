@@ -29,6 +29,8 @@ enum { SMALL = 19 };
  * spans one group covers; SWEEP: spans a pass checks; TICK: refills between
  * passes over another class; GROUPS: groups a heap has besides one per block.
  */
+enum { MAIL = 32 };
+#define MAIL_OPEN (UINT64_C(1) << 63)
 enum { ROW = 64, DEEPEST = 1 << 18, GROUP = 64, SWEEP = 8, TICK = 8 };
 enum { ROWBYTES = 1 << 22, GROUPS = 4096 };
 enum { BIG = 1024, ALIGN = 1 << 30, PROCESS_SHIFT = 38, HEAP_SHIFT = 34 };
@@ -64,6 +66,14 @@ typedef struct grp {
   _Atomic uint64_t rpend;
   uint32_t next; /* The class's next group, 0 if none. */
   uint32_t blk[GROUP];
+  /* Slots other threads give back to the group's spans: a bounded queue, many
+   * writers and the owner reading. head is where the owner has read to; a cell
+   * is empty when its bits are 0. */
+  _Atomic uint64_t tail; /* position, MAIL_OPEN while open */
+  _Atomic uint64_t head;
+  struct {
+    _Atomic uint64_t loc, bits;
+  } cell[MAIL];
 } grp;
 
 struct nalloc_heap {

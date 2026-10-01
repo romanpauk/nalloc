@@ -154,6 +154,8 @@ static uint32_t heap_galloc(nalloc_heap *heap) {
   atomic_flag_clear_explicit(&heap->glock, memory_order_release);
   if (id != 0) {
     memset(heap_g(heap, id), 0, sizeof(grp));
+    atomic_store_explicit(&heap_g(heap, id)->tail, MAIL_OPEN,
+                          memory_order_relaxed);
   }
   return id;
 }
@@ -228,11 +230,28 @@ static void heap_put(nalloc_heap *heap, thread *t, span *s, size_t w,
   }
 }
 
+/* Put (block, word, bits) in the group's queue: once, so that a contended or
+ * full queue costs a writer nothing but the old way of posting. */
+static bool mail_push(grp *q, size_t block, size_t w, uint64_t bits) {
+  uint64_t pos = atomic_load_explicit(&q->tail, memory_order_relaxed),
+           head = atomic_load_explicit(&q->head, memory_order_acquire);
+  if ((pos & MAIL_OPEN) == 0 || (pos & ~MAIL_OPEN) - head >= MAIL ||
+      !atomic_compare_exchange_strong_explicit(&q->tail, &pos, pos + 1,
+                                               memory_order_relaxed,
+                                               memory_order_relaxed)) {
+    return false;
+  }
+  size_t at = (pos & ~MAIL_OPEN) % MAIL;
+  atomic_store_explicit(&q->cell[at].loc, block << 6 | w, memory_order_relaxed);
+  atomic_store_explicit(&q->cell[at].bits, bits, memory_order_release);
+  return true;
+}
+
 /* Slots of word w of span s, which another thread owns, are given back for the
  * owner to find: the word, if it was empty its span, and if that was empty its
  * group are told with an atomic OR each. The span is read first: once the owner
  * has the returns it may release and reopen it. */
-static void heap_post(nalloc_heap *heap, span *s, size_t w, uint64_t bits) {
+static void heap_post_ret(nalloc_heap *heap, span *s, size_t w, uint64_t bits) {
   size_t block = (size_t)(s - heap->desc);
   uint32_t sid = __atomic_load_n(&s->sid, __ATOMIC_RELAXED);
   if (atomic_fetch_or_explicit(&heap->ret[block * 64 + w], bits,
@@ -245,12 +264,30 @@ static void heap_post(nalloc_heap *heap, span *s, size_t w, uint64_t bits) {
   }
 }
 
+static void heap_post(nalloc_heap *heap, span *s, size_t w, uint64_t bits) {
+  uint32_t sid = __atomic_load_n(&s->sid, __ATOMIC_RELAXED);
+  if (sid >> 6 == 0 ||
+      atomic_load_explicit(&s->owner, memory_order_relaxed) == NULL ||
+      !mail_push(heap_g(heap, sid >> 6), (size_t)(s - heap->desc), w, bits)) {
+    heap_post_ret(heap, s, w, bits);
+  }
+}
+
 /* Post the slots the thread has gathered for one word of another's span. */
 static void heap_publish(nalloc_heap *heap, thread *t) {
   if (t->out.m != 0) {
     heap_post(heap, t->ps, t->pwi, t->out.m);
   }
   t->out = (cell){0};
+}
+
+/* Slots of word w of span s, which the thread owns, that others returned. */
+static __attribute__((noinline)) void
+heap_apply(nalloc_heap *heap, thread *t, span *s, size_t w, uint64_t bits) {
+  if (s->ext) { /* what was an object's slots is no more */
+    heap_cont(heap, s, ~bits);
+  }
+  heap_put(heap, t, s, w, bits);
 }
 
 /* Take over what other threads returned to the span. */
@@ -266,11 +303,41 @@ static void heap_returns(nalloc_heap *heap, thread *t, span *s) {
     uint64_t bits = atomic_exchange_explicit(&heap->ret[block * 64 + w], 0,
                                              memory_order_acquire);
     if (bits != 0) {
-      if (s->ext) { /* what was an object's slots is no more */
-        heap_cont(heap, s, ~bits);
-      }
-      heap_put(heap, t, s, w, bits);
+      heap_apply(heap, t, s, w, bits);
     }
+  }
+}
+
+/* Take over what other threads put in the group's queue; on close, until its
+ * end, and later writers find it closed. */
+static __attribute__((noinline)) void heap_gmail(nalloc_heap *heap, thread *t,
+                                                 uint32_t id, bool close) {
+  grp *q = heap_g(heap, id);
+  uint64_t end = close ? atomic_exchange(&q->tail, 0) & ~MAIL_OPEN : 0,
+           h = atomic_load_explicit(&q->head, memory_order_relaxed), from = h;
+  for (;;) {
+    uint64_t bits =
+        atomic_load_explicit(&q->cell[h % MAIL].bits, memory_order_acquire);
+    if (bits == 0) {
+      if (close && h != end) {
+        continue; /* a writer has the cell and not yet filled it */
+      }
+      break;
+    }
+    uint64_t loc =
+        atomic_load_explicit(&q->cell[h % MAIL].loc, memory_order_relaxed);
+    atomic_store_explicit(&q->cell[h % MAIL].bits, 0, memory_order_relaxed);
+    ++h;
+    span *s = &heap->desc[loc >> 6];
+    if (atomic_load_explicit(&s->owner, memory_order_relaxed) == t &&
+        s->sid >> 6 == id) {
+      heap_apply(heap, t, s, loc & 63, bits);
+    } else { /* the span has gone to another group */
+      heap_post_ret(heap, s, loc & 63, bits);
+    }
+  }
+  if (h != from) {
+    atomic_store_explicit(&q->head, h, memory_order_release);
   }
 }
 
@@ -278,6 +345,13 @@ static void heap_returns(nalloc_heap *heap, thread *t, span *s) {
 static void heap_remote(nalloc_heap *heap, thread *t, unsigned c) {
   for (uint32_t id = t->gh[c]; id != 0; id = heap_g(heap, id)->next) {
     grp *q = heap_g(heap, id);
+    if (atomic_load_explicit(
+            &q->cell[atomic_load_explicit(&q->head, memory_order_relaxed) %
+                     MAIL]
+                 .bits,
+            memory_order_relaxed) != 0) {
+      heap_gmail(heap, t, id, false);
+    }
     if (atomic_load_explicit(&q->rpend, memory_order_relaxed) == 0) {
       continue;
     }
@@ -509,6 +583,7 @@ static __attribute__((noinline)) size_t heap_flush(nalloc_heap *heap, thread *t,
     for (uint32_t id = t->gh[c], next; id != 0; id = next) {
       grp *q = heap_g(heap, id);
       next = q->next;
+      heap_gmail(heap, t, id, exiting);
       for (uint32_t i = 0; i < GROUP; ++i) {
         if ((q->occ >> i & 1) == 0) {
           continue;
@@ -838,7 +913,7 @@ heap_free_bare(nalloc_heap *heap, thread *t, void *p, unsigned c) {
     return;
   }
   size_t slot = heap_slot(heap, s, p);
-  heap_post(heap, s, slot / 64, UINT64_C(1) << (slot % 64));
+  heap_post_ret(heap, s, slot / 64, UINT64_C(1) << (slot % 64));
 }
 
 /* A free that overflows the row within reach of the last one that did, half a

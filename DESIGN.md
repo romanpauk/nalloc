@@ -196,19 +196,31 @@ a cell are not free in the bitmap and keep their pages.
 **Remote frees and exit.** A span records its owner. A free by another thread
 never touches the span. The thread gathers such frees that fall in one word into a
 cell of its own, and posts it when a free needs another word, at its next refill,
-on flush and at exit: one atomic OR into the word's `ret` bits; if that word was
-empty, one into the span's `returned`; if that was empty, one into the group's
-`rpend`. So a batch handed from one thread to another costs one atomic per word,
-not per object, and the owner finds it with one load per group: each refill and
-tend reads the `rpend` of the class's groups, and only the spans it names are
-looked at. Until posted, the slots stay in use. A remote free never writes into
-the freed object, so the owner does not read memory another core has written.
+on flush and at exit. A post is one entry, the span's block, the word and the bits,
+in the queue of the owner's group, which the owner reads with one load per group
+at each refill and tend, so a batch handed from one thread to another costs the
+owner one cache line it has to wait for, not three. The queue is bounded, many
+writers and the owner reading, and a writer tries once: if the queue is full or
+closed, or the span has no owner, or it is contended, the post goes the older way,
+which spreads the contention over lines and costs no waiting: one atomic OR into
+the word's `ret` bits; if that word was empty, one into the span's `returned`; if
+that was empty, one into the group's `rpend`, which the owner finds with one load
+per group. Until posted, the slots stay in use. A thread that has no record, one
+that only frees, posts each slot the older way, since a queue entry per object
+costs the owner more than the three ORs. A remote free never writes into the
+freed object, so the owner does not read memory another core has written.
+The queue lives in the group, in the heap, not in the owner's record, which for
+the process heap is thread-local storage that is gone when the thread is: a post
+reaches only memory that stays. An entry is checked when it is read: if the span
+has gone to another owner meanwhile, it is posted the older way.
 A foreign slot is not kept on the row: the thread would hand it out again, its
 objects would come to live in spans of others, and pin them there. The span,
 read before the post, may be released and opened again once the owner has the
 returns, so a post reads nothing after its last OR but the group it already
 has.
-At exit or `heap_detach` a thread gives back its rows and cells, releases empty
+At exit or `heap_detach` a thread closes the queue of each of its groups after
+reading it to its end, which waits for a writer that has taken a cell and not yet
+filled it, and later writers find it closed; it gives back its rows and cells, releases empty
 spans and abandons the rest on the list of its class; a refill whose own spans
 have no word adopts the abandoned spans of the class it wants and no others,
 until one has a word to take, and leaves the rest for other threads: one that
@@ -423,7 +435,17 @@ Choices that carry measured weight, each with what dropping it costs:
 - **Remote frees gathered per word, and not kept.** Keeping another thread's
   freed slots on the row makes the objects it hands out live in others' spans, which
   keeps those spans from emptying; resident memory then grows in workloads where
-  threads free each other's objects.
+  threads free each other's objects, and a thread that touches the objects it
+  receives finds their memory cold, where the owner would have found it warm.
+  Hand-offs between two threads are faster for it, and everything else is not.
+- **A queue per group, tried once.** A queue in each thread's record puts every
+  writer on one tail, which costs the cases where many threads free into one owner
+  more than it saves, makes the record larger on every thread, and points writers
+  into thread-local storage that may be gone. A queue in the group has the writers
+  of one owner's class on it and nothing else; a writer that finds it contended or
+  full does not wait, it posts the older way. Threads that only free post each
+  object the older way, since an entry per object costs the owner more than three
+  ORs.
 - **Tending a class when a span of it empties.** Left to the rotation alone, a
   class whose spans emptied holds blocks that another class needs, and a cell
   moved onto a drained word keeps its span in use until the class is tended.

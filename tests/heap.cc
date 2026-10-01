@@ -1328,6 +1328,76 @@ TEST_F(Heap, AbandonedSpansThatOtherThreadsEmptiedAreReleased) {
             BLOCK / 4096);
 }
 
+// What another thread gives back reaches the owner, as many slots as there are:
+// the slots of twenty spans freed by another thread are handed out again before
+// new spans are opened, and so are those of far more spans than the owner's
+// queues hold, which are posted the other way.
+TEST_F(Heap, SlotsGivenBackByAnotherThreadAreHandedOutAgain) {
+  const size_t size = 4000; // a span of sixteen
+  for (size_t spans : {size_t(20), size_t(400)}) {
+    std::vector<void *> objects(spans * 16);
+    for (void *&o : objects) {
+      o = alloc(size);
+      ASSERT_NE(o, nullptr);
+    }
+    std::set<void *> first(objects.begin(), objects.end());
+    std::thread([&] {
+      release(
+          alloc(16)); // a thread that allocates gathers and queues its frees
+      for (void *o : objects) {
+        release(o);
+      }
+    }).join();
+    size_t fresh = 0;
+    for (void *&o : objects) {
+      o = alloc(size);
+      ASSERT_NE(o, nullptr);
+      fresh += first.count(o) == 0;
+    }
+    EXPECT_LE(fresh, 2U * 16) << spans; // the last words wait to be posted
+    for (void *o : objects) {
+      release(o);
+    }
+  }
+}
+
+// An owner that exits with returns still in its queues applies them first: its
+// spans, all emptied by another thread, are released, and the blocks are the
+// next ones taken.
+TEST_F(Heap, ReturnsStillQueuedWhenTheirOwnerExitsAreApplied) {
+  const size_t size = 4000, count = 16 * 20;
+  std::vector<void *> objects(count);
+  std::atomic<int> stage = 0;
+  std::thread owner([&] {
+    for (void *&o : objects) {
+      o = alloc(size);
+      memset(o, 1, size);
+    }
+    stage = 1;
+    while (stage != 2) {
+      std::this_thread::yield();
+    }
+  });
+  while (stage != 1) {
+    std::this_thread::yield();
+  }
+  release(alloc(16));
+  for (void *o : objects) {
+    release(o);
+  }
+  stage = 2;
+  owner.join();
+  usleep(50000);
+  void *run = alloc(9 << 20); // a free of a run above the one kept gives back
+  release(run);
+  auto [low, high] = std::minmax_element(objects.begin(), objects.end());
+  // The last slots freed wait in the freeing thread's cell: one span stays.
+  EXPECT_LE(resident(*low, static_cast<size_t>(static_cast<char *>(*high) -
+                                               static_cast<char *>(*low)) +
+                               size),
+            BLOCK / 4096);
+}
+
 TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
   const size_t size = 9 << 20; // above the run a thread keeps
   heap_retain(heap, 50);
