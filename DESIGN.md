@@ -122,7 +122,11 @@ order before anything is looked up, and pops them again. The word below each row
 is never written, so it reads NULL: an allocation pops the word below the top and
 finds the row empty when that is NULL, and a free compares the top with the end,
 one load each and no count. The row serves the slot just freed to the next
-allocation, which no bit search does as cheaply. A class touches its row from the
+allocation, which no bit search does as cheaply. The first 64 words of every class's
+row lie together at the start of the slot, so a thread that uses a few classes
+touches a page or two for all of them; a class that deepens past 64 slots moves its
+row to an area of its own, and returns to the first words when it is given back.
+A class touches its row from the
 bottom, so a thread pays for the depth it uses, and a row that returns to its
 starting depth gives back the pages of the rest.
 

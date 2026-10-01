@@ -143,12 +143,11 @@ typedef struct thread {
   bool live;
 } thread;
 
-/* A thread's slot in the reservation: a row after a NULL word for each class,
- * DEEPEST words for one below BIG and ROW for the others, then the record of a
- * heap other than the process heap. */
+/* A thread's slot in the reservation: the first ROW words of every class's row,
+ * each after a NULL word, then DEEPEST words for each class below SMALL, then
+ * the record of a heap other than the process heap. */
 enum {
-  ROWWORDS =
-      (SMALL * (DEEPEST + 1) + (CLASSES - SMALL) * (ROW + 1) + 15) / 16 * 16
+  ROWWORDS = (CLASSES * (ROW + 1) + SMALL * (DEEPEST + 1) + 15) / 16 * 16
 };
 #define STACK_RECORD (ROWWORDS * sizeof(void *))
 #define STACK_BYTES ((STACK_RECORD + sizeof(thread) + 4095) & ~(size_t)4095)

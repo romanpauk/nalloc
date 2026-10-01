@@ -69,10 +69,22 @@ static void heap_release(nalloc_heap *heap, span *s) {
  * just freed. Other threads give back into the ret words, and a word that was
  * empty tells its span, and a span its group, with one atomic OR each. */
 
-static inline void **heap_row(const thread *t, unsigned c) {
-  size_t before = c < SMALL ? c * (DEEPEST + 1)
-                            : SMALL * (DEEPEST + 1) + (c - SMALL) * (ROW + 1);
-  return (void **)t->slot + before + 1;
+/* A class's row begins as ROW words after a NULL word, with those of the other
+ * classes, so that a thread that uses a few classes touches a few pages. A
+ * class below BIG that deepens past ROW moves to its own DEEPEST words. */
+static inline void **heap_front(const thread *t, unsigned c) {
+  return (void **)t->slot + c * (ROW + 1) + 1;
+}
+
+static inline void **heap_deep(const thread *t, unsigned c) {
+  return (void **)t->slot + CLASSES * (ROW + 1) + c * (DEEPEST + 1) + 1;
+}
+
+static __attribute__((noinline)) void **heap_row(const thread *t, unsigned c) {
+  void **front = heap_front(t, c);
+  return c >= SMALL || (t->end[c] > front && t->end[c] <= front + ROW)
+             ? front
+             : heap_deep(t, c);
 }
 
 static inline grp *heap_g(const nalloc_heap *heap, uint32_t id) {
@@ -473,12 +485,14 @@ static void heap_drain(nalloc_heap *heap, thread *t, unsigned c) {
   }
   size_t depth = (size_t)(t->end[c] - row), first = class_room(c);
   t->dry &= ~(UINT64_C(1) << c);
-  if (depth > first) {
-    uintptr_t from = ((uintptr_t)(row + first) + 4095) & ~(uintptr_t)4095,
-              to = (uintptr_t)(row + depth) & ~(uintptr_t)4095;
-    if (to > from) {
-      madvise((void *)from, to - from, MADV_DONTNEED);
-    }
+  if (row !=
+      heap_front(t, c)) { /* back to the front, the deep row's pages go */
+    uintptr_t from = (uintptr_t)row & ~(uintptr_t)4095,
+              to = ((uintptr_t)(row + depth) + 4095) & ~(uintptr_t)4095;
+    madvise((void *)from, to - from, MADV_DONTNEED);
+    t->top[c] = heap_front(t, c);
+    t->end[c] = t->top[c] + first;
+  } else {
     t->end[c] = row + first;
   }
 }
@@ -611,7 +625,7 @@ static __attribute__((noinline)) size_t heap_flush(nalloc_heap *heap, thread *t,
 
 /* A class in use has its row. */
 static void heap_classinit(thread *t, unsigned c) {
-  void **row = heap_row(t, c);
+  void **row = heap_front(t, c);
   row[-1] = NULL;
   t->top[c] = row;
   t->end[c] = row + class_room(c);
@@ -967,7 +981,17 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
       /* Slots ran out since the last overflow: a batch is coming and going,
        * so keep more of it. */
       t->dry &= ~(UINT64_C(1) << c);
-      t->end[c] += depth * 2 <= class_most(c) ? depth : class_most(c) - depth;
+      void **row = heap_row(t, c);
+      depth += depth * 2 <= class_most(c) ? depth : class_most(c) - depth;
+      if (depth > ROW && row == heap_front(t, c)) { /* to its own area */
+        void **deep = heap_deep(t, c);
+        size_t held = (size_t)(t->top[c] - row);
+        deep[-1] = NULL;
+        memcpy(deep, row, held * sizeof(void *));
+        t->top[c] = deep + held;
+        row = deep;
+      }
+      t->end[c] = row + depth;
       *t->top[c]++ = p;
       return;
     }

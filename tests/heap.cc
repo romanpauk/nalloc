@@ -216,6 +216,32 @@ TEST_F(Heap, BatchesThatFitTheRowComeBackWhole) {
   }
 }
 
+// A row that has deepened and is then given back begins again where every row
+// does, and deepens once more: the batch is held whole each time, whatever the
+// number of rounds in between.
+TEST_F(Heap, ARowGivenBackDeepensAgain) {
+  std::vector<void *> batch(1000);
+  for (int cycle = 0; cycle < 3; ++cycle) {
+    for (int round = 0; round < 8; ++round) {
+      for (void *&p : batch) {
+        p = alloc(48);
+        ASSERT_NE(p, nullptr);
+        memset(p, cycle, 48);
+      }
+      for (void *p : batch) {
+        release(p);
+      }
+    }
+    for (size_t i = batch.size(); i-- > 0;) {
+      ASSERT_EQ(alloc(48), batch[i]) << cycle << " " << i;
+    }
+    for (void *p : batch) {
+      release(p);
+    }
+    heap_collect(heap);
+  }
+}
+
 // A batch of small objects freed in any order comes back exactly reversed
 // once the row has deepened to hold it, a doubling for each round in which
 // the slots ran out and then overflowed: nothing was looked up in a span.
