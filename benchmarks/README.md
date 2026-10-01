@@ -210,7 +210,16 @@ trip, sorting), once with Python's own small-object allocator and once with
 test; gawk and perl counting the words of a generated text of 2.4 million words
 drawn from 200,000 distinct ones; a shell pipeline that splits that text into
 lines and sorts, counts and ranks them (`sort -S 1G`, over a hundred MB of
-lines); and an `xz -1` compression and decompression round trip. They run one
+lines); an `xz -1` compression and decompression round trip; perl building
+hashes of arrays of hashes (`programs/nested.pl`); Python building and round
+tripping 300,000 JSON records (`programs/json_objects.py`), with its own
+allocator and with `PYTHONMALLOC=malloc`; Lua (`programs/objects.lua`) and PHP
+with `USE_ZEND_ALLOC=0` (`programs/objects.php`) building the same nested
+records, so that every object goes through the allocator under test; jq
+filtering a generated JSON array of 200,000 records; Graphviz `dot` laying out a
+generated graph of 3,000 nodes; and `git pack-objects` with four threads over a
+generated repository of 1,500 commits. A program that is not installed is
+skipped, and the generated inputs are written once per run. They run one
 at a time, alone on the machine: side by side, a program bound by memory slows down with whatever else
 runs. Each runs under `/usr/bin/time` and, when there is one, `perf stat`; the
 report gives wall time of the best repetition and, for that run, user and system

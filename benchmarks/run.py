@@ -67,7 +67,9 @@ QUICK = [
     "map_of_strings/1024", "latency",
 ]
 # Real programs, as shell commands; {programs} is benchmarks/programs and
-# {text} a generated text of many distinct words.
+# {text}, {json}, {graph} and {repo} are files generated before they run, the
+# same every time (FIXTURES). A third element names the program a case needs:
+# without it the case is left out.
 PROGRAMS = [
     ("clang++ -O2", "clang++ -std=c++20 -O2 -c {programs}/compile.cc "
                     "-o /dev/null"),
@@ -86,6 +88,19 @@ PROGRAMS = [
     ("sort and count words, piped",
      "tr -s ' ' '\\n' < {text} | sort -S 1G | uniq -c | sort -rn | head -3"),
     ("xz round trip", "xz -1 -T1 -c {text} | xz -d | wc -c"),
+    ("perl, nested data", "perl {programs}/nested.pl", "perl"),
+    ("python, JSON", "python3 {programs}/json_objects.py", "python3"),
+    ("python, JSON, PYTHONMALLOC=malloc",
+     "PYTHONMALLOC=malloc python3 {programs}/json_objects.py", "python3"),
+    ("lua", "lua {programs}/objects.lua", "lua"),
+    ("php, USE_ZEND_ALLOC=0", "USE_ZEND_ALLOC=0 php {programs}/objects.php",
+     "php"),
+    ("jq", "jq -c '[.[] | select(.id % 3 == 0) | {name, n: (.tags | length), "
+           "s: (.nested.y | tonumber)}] | length' {json}", "jq"),
+    ("graphviz dot", "dot -Tplain {graph}", "dot"),
+    ("git pack-objects, 4 threads",
+     "git -C {repo} rev-list --objects --all | git -C {repo} pack-objects "
+     "--stdout --threads=4 --window=50", "git"),
 ]
 # perf events for the programs, by report key, in order of preference: the
 # first six the host's perf knows, so that they fit the core's counters and
@@ -379,10 +394,87 @@ def perf_options():
     return ["perf", "stat", "-x,", "-e", ",".join(events[:6]), "--"]
 
 
+def write_repo(path):
+    """A git repository of fifteen hundred commits, each of the same two thousand
+    small text files with new contents, the same every run."""
+    import random
+    import string
+    rng = random.Random(7)
+    vocabulary = ["".join(rng.choices(string.ascii_lowercase,
+                                      k=rng.randint(3, 10)))
+                  for _ in range(5000)]
+    names = [f"d{rng.randrange(20)}/s{rng.randrange(10)}/f{i}.txt"
+             for i in range(2000)]
+    stream, mark, latest = [], 1, {}
+    for commit in range(1500):
+        for name in rng.sample(names, 30):
+            data = " ".join(rng.choices(vocabulary, k=rng.randint(50, 400)))
+            stream.append(f"blob\nmark :{mark}\ndata {len(data)}\n{data}\n")
+            latest[name] = mark
+            mark += 1
+        stream.append(f"commit refs/heads/main\nmark :{mark}\n"
+                      f"committer A <a@b> {1700000000 + commit * 60} +0000\n"
+                      f"data 4\nc{commit % 10:02}\n")
+        mark += 1
+        stream.extend(f"M 100644 :{m} {n}\n" for n, m in latest.items())
+        stream.append("\n")
+    run(["git", "init", "-q", str(path)])
+    run(["git", "-C", str(path), "fast-import", "--quiet"],
+        input="".join(stream))
+
+
+def write_json(path):
+    """Two hundred thousand small nested records as one JSON array."""
+    import json
+    records = [{"id": i, "name": f"user{i}",
+                "tags": [f"a{i % 17}", f"b{i % 31}", f"c{i % 7}"],
+                "nested": {"x": i, "y": str(i * 3), "z": [i % 5, i % 11]}}
+               for i in range(200_000)]
+    with open(path, "w") as file:
+        json.dump(records, file)
+
+
+def write_graph(path):
+    """A directed graph of three thousand nodes, each hung on one of the thirty
+    before it, and a thousand more edges between near neighbours."""
+    import random
+    rng = random.Random(5)
+    nodes = 3000
+    lines = ["digraph G {"]
+    lines += [f'n{i} [label="node {i}"];' for i in range(nodes)]
+    lines += [f"n{rng.randrange(max(0, i - 30), i)} -> n{i};"
+              for i in range(1, nodes)]
+    for _ in range(nodes // 3):
+        a = rng.randrange(nodes - 1)
+        b = min(nodes - 1, a + rng.randrange(1, 20))
+        if a != b:
+            lines.append(f"n{a} -> n{b};")
+    lines.append("}")
+    path.write_text("\n".join(lines) + "\n")
+
+
+FIXTURES = {"{text}": ("text.txt", write_text), "{json}": ("records.json", write_json),
+            "{graph}": ("graph.dot", write_graph), "{repo}": ("repo", write_repo)}
+
+
+def available(programs):
+    """The programs whose tool is installed; the others are named on stderr."""
+    chosen = []
+    for title, template, *needs in programs:
+        if all(shutil.which(tool) for tool in needs):
+            chosen.append((title, template))
+        else:
+            print(f"skipping {title}: {needs[0]} is not installed",
+                  file=sys.stderr)
+    return chosen
+
+
 def program_command(template, work, perf):
     """The program under /usr/bin/time and perf stat, its output discarded."""
     command = template.replace("{programs}", str(ROOT / "benchmarks/programs"))
-    command = command.replace("{text}", str(work / "text.txt")) + " > /dev/null"
+    for placeholder, (name, _) in FIXTURES.items():
+        command = command.replace(placeholder, str(work / name))
+    command += " > /dev/null"
     return (["/usr/bin/time", "-f", "TIME %e %U %S %M %R %F %w %c"] + perf +
             ["sh", "-c", command])
 
@@ -861,11 +953,13 @@ def main():
                              threads, [str(args.build / "thread_probe"),
                                        str(threads), str(batch)],
                              parse_threads, raw, alone=True))
-    program_runs = [] if args.filter else PROGRAMS
+    program_runs = [] if args.filter else available(PROGRAMS)
     work = out / "programs"
     if program_runs:
         work.mkdir(exist_ok=True)
-        write_text(work / "text.txt")
+        for placeholder, (name, write) in FIXTURES.items():
+            if any(placeholder in template for _, template in program_runs):
+                write(work / name)
     program_raw = {t: {n: [] for n in names} for t, _ in program_runs}
     perf = perf_options() if program_runs else []
     programs_jobs = []
