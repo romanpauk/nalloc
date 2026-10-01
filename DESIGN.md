@@ -19,7 +19,7 @@ commits all of it, and the kernel's collector refills a partly returned huge pag
 So a thread's first span of each class stays on small pages: many threads with
 little data each have only those, barely written. What has shown itself dense
 takes the huge part, the spans of a class that needs more than one and large
-runs, once the heap has used 16 MiB: in a smaller process, one mostly empty huge
+runs, once the heap has used 8 MiB: in a smaller process, one mostly empty huge
 page would be much of its memory. A span of half a huge page or more, the
 classes of slots from 64 KiB, stays on small pages: its slots are freed one at a
 time, and a huge page would keep every one of them resident while any is used.

@@ -16,7 +16,7 @@
 enum { SHIFT = 16, BLOCK = 1 << SHIFT, CHUNK = 32 }; /* CHUNK: a huge page */
 /* Blocks a heap uses before dense memory asks for huge pages: below, a mostly
  * empty huge page would be much of the process. */
-enum { DENSE_AFTER = 256 };
+enum { DENSE_AFTER = 128 };
 
 /* Keys 0..CLASSES-1 are strides: multiples of 16 through 128, then four per
  * power of two up to MAX_FIXED. Larger requests are large runs. */

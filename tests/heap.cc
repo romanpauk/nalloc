@@ -410,7 +410,8 @@ TEST_F(Heap, AnObjectThatShrinksFarMovesToASlotOfItsSize) {
 // A large run gives back its tail blocks, in place, while it stays above half a
 // block, and the blocks are free for others and, past the delay, not resident.
 TEST_F(Heap, ALargeRunThatShrinksGivesItsTailBack) {
-  const size_t size = 4 << 20;
+  const size_t size =
+      3 << 20; // under the 8 MiB after which runs ask for huge pages
   char *run = static_cast<char *>(alloc(size));
   memset(run, 0x55, size);
   char *kept = static_cast<char *>(heap_realloc(heap, run, (1 << 20) + 5));
@@ -420,7 +421,7 @@ TEST_F(Heap, ALargeRunThatShrinksGivesItsTailBack) {
   heap_retain(heap, 0);
   EXPECT_EQ(resident(kept + (2 << 20), 1 << 20), 0U);
   EXPECT_GT(resident(kept, 1 << 20), 0U);
-  EXPECT_EQ(alloc(2 << 20), kept + usable(kept)); // the tail is free to take
+  EXPECT_EQ(alloc(1 << 20), kept + usable(kept)); // the tail is free to take
   release(kept);
 }
 
@@ -1114,18 +1115,19 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
 // Buffers that grow through the classes leave each class behind: the spans that
 // frees emptied go to the pool when the next class is opened, and the blocks
 // come back for it. A batch that fits the row of recycled slots stays there, so
-// this one overflows it.
+// this one overflows it, and stays under the 8 MiB after which spans of a class
+// that needs several go to the huge pages.
 TEST_F(Heap, SpansAFreeLeftEmptyGoToTheNextClassOpened) {
   std::set<uintptr_t> before;
   std::vector<void *> first, second;
-  for (int i = 0; i < 512; ++i) {
+  for (int i = 0; i < 256; ++i) {
     first.push_back(alloc(20000));
     before.insert(reinterpret_cast<uintptr_t>(first.back()) / BLOCK);
   }
   for (void *pointer : first) {
     release(pointer);
   }
-  for (int i = 0; i < 256; ++i) {
+  for (int i = 0; i < 128; ++i) {
     second.push_back(alloc(24000));
   }
   size_t common = 0;
@@ -1444,7 +1446,7 @@ TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
 // live run stays until that is freed too.
 TEST_F(Heap, HugePagesGoBackWhole) {
   const size_t size = 9 << 20, huge = 2 << 20; // runs past the one kept
-  void *filler = alloc(16 << 20); // a heap that used 16 MiB asks for huge pages
+  void *filler = alloc(16 << 20); // a heap that used 8 MiB asks for huge pages
   char *first = static_cast<char *>(alloc(size));
   char *second = static_cast<char *>(alloc(size));
   ASSERT_EQ(second, first + size);
@@ -1657,7 +1659,7 @@ static std::string page_flags(const void *address) {
   return "";
 }
 
-// Small spans stay on small pages; once the heap has used 16 MiB, large runs
+// Small spans stay on small pages; once the heap has used 8 MiB, large runs
 // go where it asks for huge pages, past its first 64 MiB here. A small heap
 // has no huge part.
 TEST(SizedHeap, LargeRunsGoOnHugePagesSmallSpansDoNot) {
