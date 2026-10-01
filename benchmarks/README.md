@@ -69,6 +69,13 @@ allocator.
   measure: nalloc is 1, and 1.3 is 30% more time, misses or memory (or
   throughput, in the scaling tables); "–" where nalloc's value is 0 and the
   other's is not.
+- `report.html`: the same results as one page to browse. It shows the geometric
+  mean of every counter against a chosen allocator, every case with all its
+  counters (time, cycles, instructions, cache and branch misses, faults, RSS at
+  the end, peak RSS and the worst repetition), the latency percentiles through
+  the maximum, the memory probes and the programs, as absolute values or relative
+  to the chosen allocator. `benchmarks/htmlreport.py DIR` writes it for a report
+  that lacks one.
 - `results.csv`, one row per run, and `results.json`, the aggregates, with the
   absolute values, and `raw/`, the output of every run.
 

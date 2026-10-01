@@ -932,7 +932,10 @@ def main():
         indent=1))
     report(out, meta, names, cases, results, pressure, thread_memory, programs,
            args.threshold)
+    subprocess.run([sys.executable, str(ROOT / "benchmarks" / "htmlreport.py"),
+                    str(out)], check=True, stdout=subprocess.DEVNULL)
     print(out / "report.md")
+    print(out / "report.html")
 
 
 if __name__ == "__main__":
