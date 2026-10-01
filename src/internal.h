@@ -48,7 +48,8 @@ typedef struct span {
   uint64_t inv;                 /* ceil(2^48 / stride) */
   uint32_t used, stride, slots; /* Slots in use, their size, and in all. */
   uint32_t sid; /* Its group and place in it: group << 6 | place. */
-  uint32_t blocks : 24, cls : 8;
+  uint32_t blocks : 24, cls : 7,
+      ext : 1;       /* ext: has objects of several slots */
   struct span *next; /* Abandoned spans of a class. */
   _Atomic(void *) owner;
 } span;
@@ -103,7 +104,8 @@ typedef struct cell {
  * thread's slot in the reservation of stack.c, where a class that is never
  * used touches nothing. */
 typedef struct thread {
-  _Alignas(64) nalloc_heap *heap; /* aligned: a tag is its address + class */
+  _Alignas(128) nalloc_heap
+      *heap; /* aligned: a tag is its address + class, + 64 if ext */
   /* Each class's recycled slots: up to top[c], room up to end[c], the row a
    * word past a NULL word. Until a class is used its top is a word that reads
    * NULL and its end NULL. */
@@ -135,7 +137,8 @@ typedef struct thread {
  * DEEPEST words for one below BIG and ROW for the others, then the record of a
  * heap other than the process heap. */
 enum {
-  ROWWORDS = (SMALL * (DEEPEST + 1) + (CLASSES - SMALL) * (ROW + 1) + 7) / 8 * 8
+  ROWWORDS =
+      (SMALL * (DEEPEST + 1) + (CLASSES - SMALL) * (ROW + 1) + 15) / 16 * 16
 };
 #define STACK_RECORD (ROWWORDS * sizeof(void *))
 #define STACK_BYTES ((STACK_RECORD + sizeof(thread) + 4095) & ~(size_t)4095)

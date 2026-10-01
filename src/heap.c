@@ -18,7 +18,7 @@ static _Thread_local thread *last; /* ...and in the last other heap it used. */
  * reads to find both with one load. */
 static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
   size_t i = (size_t)(s - heap->desc);
-  uint64_t tag = (uintptr_t)owner + s->cls;
+  uint64_t tag = (uintptr_t)owner + s->cls + (s->ext ? 64U : 0U);
   for (size_t k = 0; k < s->blocks; ++k) {
     atomic_store_explicit(&heap->tag[i + k], tag, memory_order_relaxed);
   }
@@ -86,6 +86,53 @@ static inline char *heap_start(const nalloc_heap *heap, const span *s) {
 static inline size_t heap_slot(const nalloc_heap *heap, const span *s,
                                const void *p) {
   return ((uint64_t)((const char *)p - heap_start(heap, s)) * s->inv) >> 48;
+}
+
+/* An object of a big span may own several slots in a row: bit k of the span's
+ * extent word, the fifth of its block's loc words, is set for each slot that
+ * continues the object before it. Only the span's owner changes it, and the
+ * span says so (ext) in its tag, so that frees of its objects take the slow
+ * path. */
+static inline uint64_t *heap_ext(const nalloc_heap *heap, const span *s) {
+  return &heap->loc[(size_t)(s - heap->desc) * 64 + 4];
+}
+
+static inline void heap_cont(const nalloc_heap *heap, const span *s,
+                             uint64_t keep) {
+  uint64_t *word = heap_ext(heap, s);
+  __atomic_store_n(word, __atomic_load_n(word, __ATOMIC_RELAXED) & keep,
+                   __ATOMIC_RELAXED);
+}
+
+/* The slots of the object at slot k: it and the ones that continue it. */
+static inline unsigned heap_extent(const nalloc_heap *heap, const span *s,
+                                   size_t k) {
+  uint64_t after =
+      __atomic_load_n(heap_ext(heap, s), __ATOMIC_RELAXED) >> k >> 1;
+  return 1 + (unsigned)__builtin_ctzll(~after);
+}
+
+/* Slots no object may start on until the span is empty, the sixth word: the
+ * one that ends the span, left by an object that could not grow. Handed out
+ * again they would be the next object's, which could not grow either, for ever.
+ * They count as in use. */
+static inline uint64_t *heap_dead(const nalloc_heap *heap, const span *s) {
+  return heap_ext(heap, s) + 1;
+}
+
+/* Span s has nothing in use, or only the dead. */
+static inline bool heap_spent(const nalloc_heap *heap, const span *s) {
+  return s->used == 0 || (s->ext && s->used == (uint32_t)__builtin_popcountll(
+                                                   *heap_dead(heap, s)));
+}
+
+/* The bytes of the object at p of span s. */
+static inline size_t heap_capacity(const nalloc_heap *heap, const span *s,
+                                   const void *p) {
+  return s->cls == LARGE ? (size_t)s->blocks << SHIFT
+         : s->ext
+             ? heap_extent(heap, s, heap_slot(heap, s, p)) * (size_t)s->stride
+             : s->stride;
 }
 
 /* Big classes' unpadded spans, for aligned requests, take no part in the masks
@@ -219,6 +266,9 @@ static void heap_returns(nalloc_heap *heap, thread *t, span *s) {
     uint64_t bits = atomic_exchange_explicit(&heap->ret[block * 64 + w], 0,
                                              memory_order_acquire);
     if (bits != 0) {
+      if (s->ext) { /* what was an object's slots is no more */
+        heap_cont(heap, s, ~bits);
+      }
       heap_put(heap, t, s, w, bits);
     }
   }
@@ -376,7 +426,7 @@ static void heap_sweep(nalloc_heap *heap, thread *t, unsigned c,
       --budget;
       span *s = &heap->desc[q->blk[i]];
       heap_returns(heap, t, s);
-      if (s->used == 0) {
+      if (heap_spent(heap, s)) {
         heap_drop(heap, t, s);
       } else {
         heap_trim(heap, s);
@@ -420,11 +470,14 @@ size_t heap_reap(nalloc_heap *heap) {
         size_t w = (size_t)__builtin_ctzll(m);
         uint64_t bits = atomic_exchange_explicit(&heap->ret[block * 64 + w], 0,
                                                  memory_order_acquire);
+        if (s->ext) { /* what was an object's slots is no more */
+          heap_cont(heap, s, ~bits);
+        }
         heap->loc[block * 64 + w] |= bits;
         s->mask |= (uint64_t)(bits != 0) << w;
         s->used -= (uint32_t)__builtin_popcountll(bits);
       }
-      if (s->used == 0) {
+      if (heap_spent(heap, s)) {
         given += s->blocks;
         heap_release(heap, s);
       } else {
@@ -462,7 +515,7 @@ static __attribute__((noinline)) size_t heap_flush(nalloc_heap *heap, thread *t,
         }
         span *s = &heap->desc[q->blk[i]];
         heap_returns(heap, t, s);
-        if (s->used == 0) {
+        if (heap_spent(heap, s)) {
           given += s->blocks;
           heap_drop(heap, t, s);
         } else if (exiting) {
@@ -505,7 +558,7 @@ static __attribute__((cold)) void heap_adopt(nalloc_heap *heap, thread *t,
     atomic_store_explicit(&s->owner, t, memory_order_relaxed);
     heap_tag(heap, s, t);
     heap_returns(heap, t, s);
-    if (s->used == 0) {
+    if (heap_spent(heap, s)) {
       heap_drop(heap, t, s);
     } else {
       found = s->mask != 0 && !heap_plain_span(s);
@@ -584,6 +637,9 @@ static __attribute__((noinline)) span *heap_open(nalloc_heap *heap, thread *t,
   s->mask = words == 64 ? UINT64_MAX : (UINT64_C(1) << words) - 1;
   if (heap_trimmable(s)) {
     heap->loc[i * 64 + 1] = heap->loc[i * 64 + 2] = heap->loc[i * 64 + 3] = 0;
+  }
+  if (c >= SMALL) { /* a big span has one word of slots: see heap_ext */
+    heap->loc[i * 64 + 4] = heap->loc[i * 64 + 5] = 0;
   }
   atomic_init(&s->owner, t);
   for (size_t k = 0; k < n; ++k) {
@@ -845,6 +901,52 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
   *t->top[c]++ = p;
 }
 
+/* A free of a slot of a span the thread owns: onto the class's row, else into
+ * the cell's word, else the row is made room in. */
+static inline __attribute__((always_inline)) void
+heap_free_own(nalloc_heap *heap, thread *t, void *p, unsigned c) {
+  void **q = t->top[c];
+  if (q < t->end[c]) {
+    *q = p;
+    t->top[c] = q + 1;
+    return;
+  }
+  cell *e = &t->cel[c]; /* a slot of the cell's word joins the cell */
+  uint64_t d = (uintptr_t)p - (uintptr_t)e->p;
+  if (d < e->len) {
+    e->m |= UINT64_C(1) << ((d * e->inv) >> 48);
+    return;
+  }
+  heap_spill(heap, t, p, c);
+}
+
+/* A free in a span that has objects of several slots: all of the object's slots
+ * go back, to the word, or the cell's if it is of this span, when the thread
+ * owns the span, and are posted to the owner if not. */
+static __attribute__((noinline)) void
+heap_free_extent(nalloc_heap *heap, thread *t, void *p, uint64_t tag) {
+  span *s = heap->route[(size_t)((char *)p - heap->base) >> SHIFT];
+  size_t slot = heap_slot(heap, s, p);
+  unsigned n = heap_extent(heap, s, slot), c = (unsigned)(tag & 63);
+  uint64_t bits = UINT64_MAX >> (64 - n) << slot;
+  if (t == NULL || tag - (uintptr_t)t - 64 >= 64) {
+    heap_post(heap, s, 0, bits);
+  } else if (n == 1) {
+    heap_free_own(heap, t, p, c);
+  } else {
+    heap_cont(heap, s, ~bits);
+    cell *e = &t->cel[c];
+    if (e->p == heap_start(heap, s)) {
+      e->m |= bits;
+    } else {
+      heap_put(heap, t, s, 0, bits);
+    }
+  }
+}
+
+/* A free of another thread's slot: a thread that frees a stream of them in a
+ * class, without freeing its own between, adopts them, and otherwise they go
+ * back to their spans. */
 /* A free of another thread's slot: a thread that frees a stream of them in a
  * class, without freeing its own between, adopts them, and otherwise they go
  * back to their spans. */
@@ -882,19 +984,9 @@ heap_give_back(nalloc_heap *heap, thread *t, void *p) {
                                       memory_order_relaxed),
            c = tag - (uintptr_t)t; /* the class if t owns the span */
   if (__builtin_expect(t != NULL && c < 64, 1)) {
-    void **q = t->top[c];
-    if (q < t->end[c]) {
-      *q = p;
-      t->top[c] = q + 1;
-      return;
-    }
-    cell *e = &t->cel[c]; /* a slot of the cell's word joins the cell */
-    uint64_t d = (uintptr_t)p - (uintptr_t)e->p;
-    if (d < e->len) {
-      e->m |= UINT64_C(1) << ((d * e->inv) >> 48);
-      return;
-    }
-    heap_spill(heap, t, p, (unsigned)c);
+    heap_free_own(heap, t, p, (unsigned)c);
+  } else if (__builtin_expect((tag & 64) != 0, 0)) {
+    heap_free_extent(heap, t, p, tag);
   } else {
     if (t != NULL) { /* a slot of the word gathered joins it */
       uint64_t d = (uintptr_t)p - (uintptr_t)t->out.p;
@@ -966,7 +1058,7 @@ size_t heap_usable_size(nalloc_heap *heap, const void *pointer) {
     return 0;
   }
   span *s = heap->route[off >> SHIFT];
-  return s->cls == LARGE ? (size_t)s->blocks << SHIFT : s->stride;
+  return heap_capacity(heap, s, pointer);
 }
 
 void *heap_calloc(nalloc_heap *heap, size_t count, size_t size) {
@@ -996,6 +1088,81 @@ static bool heap_grow(nalloc_heap *heap, span *s, size_t size) {
   return true;
 }
 
+/* The caller's record if it owns big span s, whose slots only it may claim. */
+static thread *heap_owner(nalloc_heap *heap, const span *s) {
+  if (s->cls < SMALL || s->cls >= LARGE || heap_plain_span(s)) {
+    return NULL;
+  }
+  thread *t = heap == NULL ? heap_here() : heap_self(heap);
+  return t != NULL && t->live && atomic_load(&s->owner) == t ? t : NULL;
+}
+
+/* An object of a big span grows in place when the slots after it are free, in
+ * the word or in the cell of the span's owner. */
+static __attribute__((noinline)) bool heap_extend(nalloc_heap *heap, span *s,
+                                                  void *p, size_t size) {
+  thread *t = heap_owner(heap, s);
+  heap = heap_pick(heap);
+  if (t == NULL || size > (size_t)s->slots * s->stride) {
+    return false;
+  }
+  size_t k = heap_slot(heap, s, p), have = heap_extent(heap, s, k),
+         want = (size + s->stride - 1) / s->stride;
+  uint64_t need = ((UINT64_C(1) << (want - have)) - 1) << (k + have),
+           *word = &heap->loc[(size_t)(s - heap->desc) * 64];
+  cell *e = &t->cel[s->cls];
+  uint64_t held = e->p == heap_start(heap, s) ? e->m & need : 0,
+           free = *word & need;
+  if ((held | free) != need) {
+    return false;
+  }
+  e->m &= ~held;
+  if (free != 0) {
+    *word &= ~free;
+    if (*word == 0 && (s->mask &= ~UINT64_C(1)) == 0) {
+      heap_g(heap, s->sid >> 6)->avail &= ~(UINT64_C(1) << (s->sid & 63));
+    }
+    s->used += (uint32_t)__builtin_popcountll(free);
+    if (heap_trimmable(s)) {
+      word[3] &= ~free;
+    }
+  }
+  uint64_t *ext = heap_ext(heap, s);
+  __atomic_store_n(ext, __atomic_load_n(ext, __ATOMIC_RELAXED) | need,
+                   __ATOMIC_RELAXED);
+  if (!s->ext) {
+    s->ext = 1;
+    heap_tag(heap, s, t);
+  }
+  return true;
+}
+
+/* The object at p of span s has been copied into one of size bytes. A slot of
+ * the caller's goes back to its word, not onto the row: it would be the next
+ * one taken, with the neighbour that stopped its growth still in use. One that
+ * ends the span is kept out of use, since no object can grow there. */
+static __attribute__((noinline)) void heap_outgrown(nalloc_heap *heap, span *s,
+                                                    void *p, size_t size) {
+  thread *t = heap_owner(heap, s);
+  if (t == NULL) {
+    heap_free(heap, p);
+    return;
+  }
+  nalloc_heap *h = heap_pick(heap);
+  size_t slot = heap_slot(h, s, p);
+  uint64_t bits = UINT64_MAX >> (64 - heap_extent(h, s, slot)) << slot;
+  heap_cont(h, s, ~bits);
+  if (slot + (size + s->stride - 1) / s->stride <= s->slots) {
+    heap_put(h, t, s, 0, bits);
+    return;
+  }
+  *heap_dead(h, s) |= bits;
+  if (!s->ext) {
+    s->ext = 1;
+    heap_tag(h, s, t);
+  }
+}
+
 void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   if (pointer == NULL) {
     return heap_alloc(heap, size);
@@ -1006,7 +1173,7 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   }
   nalloc_heap *h = heap_pick(heap);
   span *s = h->route[((uintptr_t)pointer - (uintptr_t)h->base) >> SHIFT];
-  size_t have = s->cls == LARGE ? (size_t)s->blocks << SHIFT : s->stride;
+  size_t have = heap_capacity(h, s, pointer);
   if (s->cls == LARGE && size < have &&
       size > MAX_FIXED) { /* give the tail back */
     size_t n = (size + BLOCK - 1) >> SHIFT;
@@ -1016,7 +1183,8 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
     }
     return pointer;
   }
-  if (size <= have || heap_grow(h, s, size)) {
+  if (size <= have || heap_grow(h, s, size) ||
+      (s->cls >= SMALL && heap_extend(heap, s, pointer, size))) {
     return pointer;
   }
   thread *t = size > BLOCK ? heap_mine(h) : NULL; /* a run, to grow in place */
@@ -1025,7 +1193,11 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
                               : NULL;
   if (moved) {
     memcpy(moved, pointer, have);
-    heap_free(heap, pointer);
+    if (s->cls >= SMALL) {
+      heap_outgrown(heap, s, pointer, size);
+    } else {
+      heap_free(heap, pointer);
+    }
   }
   return moved;
 }

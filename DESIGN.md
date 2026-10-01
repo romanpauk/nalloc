@@ -39,10 +39,12 @@ beside it, all untouched until a block is used:
   only its first block's entry, the one fork recovery reads, since nothing reads
   the entry of a free block;
 - `tag[block]` is the address of the owning thread's record plus the span's
-  class; records are aligned to 64 bytes, so a free subtracts its own record's
-  address and has, in one load, whether it owns the slot (the difference is below
-  64) and the class (the difference itself, or its low six bits for another
-  thread's slot);
+  class, plus 64 if the span has objects of several slots (below); records are
+  aligned to 128 bytes, so a free subtracts its own record's address and has, in
+  one load, whether it owns the slot (the difference is below 64) and the class
+  (the difference itself, or its low six bits for another thread's slot), and
+  that a span with such objects takes a path of its own, which the common one
+  never reads the span to know;
 - `desc[block]` holds the 64-byte descriptor of a span or large run starting there;
 - `ret[block]` holds 512 bytes of returned-slot bits for a small span there;
 - `loc[block]` holds 512 bytes of free-slot bits for a small span there;
@@ -73,6 +75,24 @@ Two span kinds share one descriptor:
   size, a multiple of 1 KiB: slots one stride apart then start on different cache
   sets, where equal sizes one power-of-two apart would all fall in one set, and
   walking the same offset in many equal objects in turn would evict itself.
+
+An object of a big span may own several slots in a row, which is how it grows in
+place. Bit k of the span's extent word, the fifth of its block's `loc` words, which
+a big span has no other use for, is set for each slot that continues the object
+before it; an object's slots are its own and the continuations after it, and its
+usable size their strides. `realloc` claims the slots after an object when they are
+free, in the word or in the cell of the span's owner, which only the owner may do,
+sets their extent bits and, the first time in a span, adds 64 to the tags of its
+blocks, so that frees in it take the slow path: a free there gives back all of an
+object's slots, to the word or the cell if the thread owns the span and posted to
+the owner if not, and never puts such an object on a row. An object whose next
+slot is in use, or that ends its span, is copied, its slot goes back to the word
+and not onto the row, where it would be the next one taken with the neighbour that
+stopped it still in use, and a slot that ends the span is kept out of use until the
+span is empty, the sixth word of the block: handed out again it would be the next
+object's, which could not grow either, for ever. Kept slots count as in use, and a
+span with nothing in use but them is empty. Whoever applies returns to a span clears
+the extent bits of the slots they free.
 
 Nothing is ever written into a freed object: no free list runs through freed
 memory, so a use after free cannot corrupt the allocator and allocation never
@@ -207,8 +227,9 @@ way skip the delay.
 a thread freed (up to 8 MiB) stays with the thread for the next request of its
 size, which keeps a large size allocated and freed in turn off the pool.
 
-**Realloc.** A request that fits the slot's capacity keeps the pointer. A large run grows
-in place when the blocks after it are free, claimed in the pool like any run, so
+**Realloc.** A request that fits the slot's capacity keeps the pointer. An object
+of a big class grows in place while the slots after it in its span are free, and
+a large run when the blocks after it are free, claimed in the pool like any run, so
 a buffer that keeps doubling is rarely copied. Anything else allocates, copies the
 old capacity and frees, into a run when the new size is more than a block, so that
 the next growth is in place; the outgrown slot is freed like any other, and the
@@ -281,12 +302,13 @@ them kept for reuse. Only the process heap has a handler.
   of the old slot, up to 25% more than the request. Eight classes per power of two
   would copy less but raise resident memory with many threads, because each thread
   would hold partly used spans in twice as many classes.
-- A slot of a fixed class never grows in place; only a large run does, so a `realloc`
-  that outgrows a slot moves and copies it, once, into a run when it ends above a
-  block; that costs most from 64 KiB to 512 KiB. Serving those sizes as runs from
-  the start would let them grow in place, but every allocation and free of them
-  would then pay the pool's atomic operations and lose the recycled slots that local
-  and rolling patterns at those sizes rely on.
+- A slot of a class below 1 KiB never grows in place, and an object of a big class
+  grows only as far as its span goes and while the slots after it are free, in the
+  word or the owner's cell and not on a row; another thread's object, one whose
+  next slot is in use, and one that ends its span are copied, into a slot of the
+  class of the new size or a run above 512 KiB, which then grows in place. The
+  slot that ends a span, when an object at it is outgrown, stays out of use until
+  the span is empty.
 - A free that the row cannot hold does bit arithmetic where a free list through
   the slots would do two stores, and a free into the cell a multiplication and a
   read-modify-write: containers that fill and drain more objects of one class
@@ -352,6 +374,17 @@ Choices that carry measured weight, each with what dropping it costs:
   runs, and a spin lock burns their CPU instead.
 - **The kept large run.** Without it, each large allocation and free goes through
   the pool.
+- **Objects of several slots in a big span.** A `realloc` that outgrows a slot
+  otherwise copies the whole old capacity at every step through the sizes from
+  1 KiB to 512 KiB, which nothing in the allocator can avoid, where an object that
+  takes the slots after it is not copied. Growing in run classes of the pool
+  instead would give the same and would go through its atomic operations on every
+  allocation and free of those sizes and every purge of its blocks.
+- **Extents marked in the tag.** With the mark in the span alone, every free would
+  have to read the span's descriptor before it could push a slot on the row.
+- **Keeping the slot that ends a span.** An object at the last slot cannot grow; put
+  back in the word, it is the lowest free slot, so the next object gets it, fails,
+  and puts it back, for every object of the class from then on.
 - **Returned-slot bits for small spans.** Returning remote frees on an atomic list
   through the freed objects makes the owner's collection read memory another core
   wrote, and slows hand-offs between threads.

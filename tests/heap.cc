@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cstdio>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <random>
 #include <set>
 #include <string>
@@ -460,22 +462,245 @@ TEST_F(Heap, LargeRunsGrowInPlaceWhenTheBlocksAfterThemAreFree) {
   release(blocker);
 }
 
-TEST_F(Heap, ASlotOutgrownPastOneBlockMovesToARunThatGrowsInPlace) {
-  const size_t first = 70000; // a fixed class slot
+// An object of a big class grows in place while the slots after it are free,
+// as a run of slots of its span, and gives them all back when it is freed.
+TEST_F(Heap, ABigSlotGrowsInPlaceIntoTheSlotsAfterIt) {
+  const size_t first = 70000;
   char *slot = static_cast<char *>(alloc(first));
+  const size_t stride = usable(slot);
   memset(slot, 0x42, first);
-  char *run = static_cast<char *>(heap_realloc(heap, slot, 2 * first));
-  ASSERT_NE(run, nullptr);
-  EXPECT_NE(run, slot); // a slot cannot grow
-  char *grown = run;
-  for (size_t size = 4 * first; size <= 16 * first; size *= 2) {
+  char *grown = slot;
+  for (size_t size = 2 * first; size <= 8 * first; size *= 2) {
     grown = static_cast<char *>(heap_realloc(heap, grown, size));
-    EXPECT_EQ(grown, run) << size; // a run does
+    EXPECT_EQ(grown, slot) << size;
     EXPECT_GE(usable(grown), size);
+    EXPECT_EQ(usable(grown) % stride, 0U);
   }
   EXPECT_EQ(std::count(grown, grown + first, 0x42),
             static_cast<ptrdiff_t>(first));
   release(grown);
+  std::set<uintptr_t> seen; // every slot is a slot of one again
+  std::vector<void *> all;
+  for (int i = 0; i < 16; ++i) {
+    all.push_back(alloc(first));
+    EXPECT_EQ(usable(all.back()), stride);
+    seen.insert(reinterpret_cast<uintptr_t>(all.back()));
+  }
+  EXPECT_EQ(seen.size(), 16U);
+  for (void *pointer : all) {
+    release(pointer);
+  }
+}
+
+// An object that ends its span cannot grow: it moves, and its slot stays out
+// of use until the span is empty, so that it is not handed out to fail again.
+TEST_F(Heap, AnObjectAtTheEndOfASpanMovesAndItsSlotIsKeptUntilTheSpanIsEmpty) {
+  const size_t size = 70000;
+  std::set<uintptr_t> spans;
+  for (int round = 0; round < 50; ++round) {
+    std::vector<char *> objects;
+    for (int i = 0; i < 40; ++i) {
+      auto *object = static_cast<char *>(alloc(size));
+      memset(object, i + 1, size);
+      object = static_cast<char *>(heap_realloc(heap, object, 2 * size + 1));
+      ASSERT_NE(object, nullptr);
+      EXPECT_EQ(object[0], char(i + 1));
+      EXPECT_EQ(object[size - 1], char(i + 1));
+      objects.push_back(object);
+      spans.insert(reinterpret_cast<uintptr_t>(object) / (size_t(1) << 22));
+    }
+    for (char *object : objects) {
+      release(object);
+    }
+  }
+  EXPECT_LE(spans.size(), 40U); // the same memory, round after round
+}
+
+// Objects of several slots freed by another thread, or by nobody, leave nothing
+// behind, and another thread's object is copied, not extended.
+TEST_F(Heap, ObjectsOfSeveralSlotsAreFreedByOtherThreadsAndReused) {
+  const size_t size = 20000;
+  std::set<uintptr_t> seen;
+  for (int round = 0; round < 30; ++round) {
+    std::vector<char *> objects(24);
+    std::thread owner([&] {
+      for (char *&object : objects) {
+        object = static_cast<char *>(alloc(size));
+        memset(object, 7, size);
+        object = static_cast<char *>(heap_realloc(heap, object, 3 * size));
+        ASSERT_NE(object, nullptr);
+        memset(object + size, 9, 2 * size);
+      }
+      std::thread other([&] {
+        for (size_t i = 0; i < objects.size(); i += 2) {
+          release(objects[i]); // a run of slots posted back
+        }
+        for (size_t i = 1; i < objects.size(); i += 2) {
+          char *moved =
+              static_cast<char *>(heap_realloc(heap, objects[i], 6 * size));
+          ASSERT_NE(moved, nullptr);
+          EXPECT_EQ(moved[0], 7);
+          EXPECT_EQ(moved[3 * size - 1], 9);
+          release(moved);
+        }
+      });
+      other.join();
+      heap_collect(heap);
+      heap_detach(heap);
+    });
+    owner.join();
+    for (char *object : objects) {
+      seen.insert(reinterpret_cast<uintptr_t>(object));
+    }
+  }
+  EXPECT_LE(seen.size(), 24U * 4);
+}
+
+// Objects of several slots in a span their thread left: the spans are
+// abandoned with them, and the others free them and use the spans.
+TEST_F(Heap, ObjectsOfSeveralSlotsInAbandonedSpansAreFreedAndTheSpansReused) {
+  const size_t size = 20000;
+  std::set<uintptr_t> seen;
+  for (int round = 0; round < 20; ++round) {
+    std::vector<char *> objects(40);
+    std::thread([&] {
+      for (char *&object : objects) {
+        object = static_cast<char *>(alloc(size));
+        object = static_cast<char *>(heap_realloc(heap, object, 2 * size));
+        memset(object, 5, 2 * size);
+      }
+    }).join();
+    for (char *object : objects) {
+      EXPECT_EQ(object[2 * size - 1], 5);
+      seen.insert(reinterpret_cast<uintptr_t>(object));
+      release(object);
+    }
+  }
+  EXPECT_LE(seen.size(), 40U * 4);
+}
+
+// Threads grow, shrink and hand objects to each other at random, and every
+// object holds its own pattern throughout.
+// The usable ranges of the live objects of a test: one that overlaps another is
+// a slot handed out twice.
+class Ranges {
+public:
+  void add(const void *pointer, size_t bytes) {
+    std::lock_guard<std::mutex> guard(lock_);
+    auto at = reinterpret_cast<uintptr_t>(pointer);
+    auto after = live_.lower_bound(at);
+    EXPECT_TRUE(after == live_.end() || after->first >= at + bytes)
+        << pointer << " overlaps the object after it";
+    EXPECT_TRUE(after == live_.begin() ||
+                std::prev(after)->first + std::prev(after)->second <= at)
+        << pointer << " overlaps the object before it";
+    live_[at] = bytes;
+  }
+  void remove(const void *pointer) {
+    std::lock_guard<std::mutex> guard(lock_);
+    live_.erase(reinterpret_cast<uintptr_t>(pointer));
+  }
+
+private:
+  std::mutex lock_;
+  std::map<uintptr_t, size_t> live_;
+};
+
+// One thread's objects for the test below, each filled with its own byte.
+struct Growers {
+  nalloc_heap *heap;
+  Ranges ranges;
+  std::array<std::atomic<char *>, 256> shared{};
+};
+
+struct Owned {
+  char *pointer = nullptr;
+  size_t size = 0;
+  unsigned char tag = 0;
+};
+
+static void grower_new(Growers &g, Owned &o, uint32_t *seed) {
+  o.size = 1000 + next(seed) % 60000;
+  o.pointer = static_cast<char *>(heap_alloc(g.heap, o.size));
+  ASSERT_NE(o.pointer, nullptr);
+  g.ranges.add(o.pointer, heap_usable_size(g.heap, o.pointer));
+  o.tag = static_cast<unsigned char>(next(seed));
+  memset(o.pointer, o.tag, o.size);
+}
+
+static void grower_resize(Growers &g, Owned &o, uint32_t *seed) {
+  size_t wanted = 500 + next(seed) % 200000;
+  g.ranges.remove(o.pointer);
+  auto *moved = static_cast<char *>(heap_realloc(g.heap, o.pointer, wanted));
+  ASSERT_NE(moved, nullptr);
+  g.ranges.add(moved, heap_usable_size(g.heap, moved));
+  ASSERT_EQ(static_cast<unsigned char>(moved[0]), o.tag);
+  ASSERT_EQ(static_cast<unsigned char>(moved[std::min(o.size, wanted) - 1]),
+            o.tag);
+  o.pointer = moved;
+  o.size = wanted;
+  memset(o.pointer, o.tag, o.size);
+}
+
+static void grower_hand_over(Growers &g, Owned &o, uint32_t *seed) {
+  char *other = g.shared[next(seed) % g.shared.size()].exchange(
+      o.pointer, std::memory_order_acq_rel);
+  o.pointer = nullptr;
+  if (other != nullptr) { // what another thread left: its size is not known
+    g.ranges.remove(other);
+    heap_free(g.heap, other);
+  }
+}
+
+static void grower_run(Growers &g, int index) {
+  constexpr int objects = 64, steps = 20000;
+  uint32_t seed = 0x9e3779b9U * static_cast<uint32_t>(index + 1);
+  std::vector<Owned> mine(objects);
+  for (int step = 0; step < steps && !::testing::Test::HasFatalFailure();
+       ++step) {
+    Owned &o = mine[next(&seed) % objects];
+    if (o.pointer == nullptr) {
+      grower_new(g, o, &seed);
+      continue;
+    }
+    ASSERT_EQ(static_cast<unsigned char>(o.pointer[0]), o.tag);
+    ASSERT_EQ(static_cast<unsigned char>(o.pointer[o.size - 1]), o.tag);
+    unsigned action = next(&seed) % 8;
+    if (action < 4) {
+      grower_resize(g, o, &seed);
+    } else if (action < 6) {
+      grower_hand_over(g, o, &seed);
+    } else {
+      g.ranges.remove(o.pointer);
+      heap_free(g.heap, o.pointer);
+      o.pointer = nullptr;
+    }
+  }
+  for (Owned &o : mine) {
+    if (o.pointer != nullptr) {
+      g.ranges.remove(o.pointer);
+      heap_free(g.heap, o.pointer);
+    }
+  }
+  heap_detach(g.heap);
+}
+
+// Threads grow, shrink and hand objects to each other at random, and every
+// object holds its own pattern and its own memory throughout.
+TEST_F(Heap, ObjectsThatGrowAreIntactUnderThreadsHandingThemOver) {
+  Growers g{heap, {}, {}};
+  std::vector<std::thread> workers;
+  for (int t = 0; t < 4; ++t) {
+    workers.emplace_back(grower_run, std::ref(g), t);
+  }
+  for (auto &worker : workers) {
+    worker.join();
+  }
+  for (auto &slot : g.shared) {
+    if (char *pointer = slot.exchange(nullptr)) {
+      heap_free(heap, pointer);
+    }
+  }
 }
 
 TEST_F(Heap, AlignedAllocationHonorsEveryAlignment) {
