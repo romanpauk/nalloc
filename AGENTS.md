@@ -8,8 +8,9 @@ the allocator.
 
 ## Code size is a budget
 
-Current size: 960 source lines, 12.8 KB preload `.text`. Both must not grow
-without a stated reason.
+Size is the source lines and the preload `.text` that the `size` step of the
+`check` target and the release build print. Both must not grow without a stated
+reason.
 
 - Report before and after for every change to `src/`: `wc -l src/*` and the
   `.text` lines printed by `cmake --build --preset release`. State the delta in
@@ -21,7 +22,10 @@ without a stated reason.
   case, a parameter, a field, a fallback. A change that adds lines needs a
   measured gain that justifies them; say what the gain is.
 - No new layer, file, type or abstraction for a single caller. No API in `src/`
-  that only tests use; test through `heap.h`.
+  that only tests use; test through `heap.h`. The explicit-heap API in `heap.h`
+  (`heap_create`, `heap_destroy`, `heap_detach`, `heap_collect`, `heap_retain`) is
+  a product feature for embedders: `preload.c` does not call it, and the tests
+  must keep covering it.
 - A feature that costs lines and has no measured or required use is a candidate
   for removal, not for polish. Ask before adding options, tunables or modes.
 - Cleverness that saves instructions but costs code is rejected unless the
