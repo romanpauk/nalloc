@@ -1,4 +1,5 @@
-#include "measure.h"
+#include <nbench/bench.hpp>
+
 #include <cstdint>
 #include <list>
 #include <map>
@@ -42,89 +43,90 @@ template <class T> static void remove(T &container, uint32_t key) {
 
 // Insert every key, then erase them in the same order: a burst of allocations
 // followed by a burst of frees in another order than the allocations.
-template <class T> static void fill_and_drain(benchmark::State &state) {
-  auto keys = random_keys(static_cast<size_t>(state.range(0)),
+template <class T> static void fill_and_drain(nbench::State &state) {
+  auto keys = random_keys(static_cast<size_t>(state.arg(0)),
                           static_cast<uint64_t>(state.thread_index()));
-  Measure measure(state, static_cast<double>(keys.size()));
-  while (state.KeepRunning()) {
+  while (state.keep_running()) {
     T container;
     for (uint32_t key : keys) {
       add(container, key);
     }
-    benchmark::DoNotOptimize(container.size());
+    nbench::keep(container.size());
     for (uint32_t key : keys) {
       remove(container, key);
     }
   }
-  state.SetItemsProcessed(state.iterations() *
-                          static_cast<int64_t>(keys.size()));
+  state.operations(keys.size());
 }
 
 // A container of steady size where each step erases the oldest key and inserts
 // a new one: nodes are freed and allocated in an interleaved order.
-template <class T> static void rolling(benchmark::State &state) {
-  const size_t count = static_cast<size_t>(state.range(0));
+template <class T> static void rolling(nbench::State &state) {
+  const size_t count = static_cast<size_t>(state.arg(0));
   auto keys =
       random_keys(count * 2, static_cast<uint64_t>(state.thread_index()));
-  Measure measure(state);
   T container;
   for (size_t i = 0; i < count; ++i) {
     add(container, keys[i]);
   }
   size_t oldest = 0, next = count;
-  while (state.KeepRunning()) {
+  while (state.keep_running()) {
     remove(container, keys[oldest]);
     add(container, keys[next]);
     oldest = (oldest + 1) % keys.size();
     next = (next + 1) % keys.size();
   }
-  state.SetItemsProcessed(state.iterations());
 }
 
 // Maps to strings too long for the small-string buffer: two allocations per
 // element of different sizes, and rehashing that allocates large bucket arrays.
-static void map_of_strings(benchmark::State &state) {
-  auto keys = random_keys(static_cast<size_t>(state.range(0)), 7);
-  Measure measure(state, static_cast<double>(keys.size()));
-  while (state.KeepRunning()) {
+static void map_of_strings(nbench::State &state) {
+  auto keys = random_keys(static_cast<size_t>(state.arg(0)), 7);
+  while (state.keep_running()) {
     std::unordered_map<uint32_t, std::string> map;
     for (uint32_t key : keys) {
       map.emplace(key, std::string(24 + key % 40, 'x'));
     }
-    benchmark::DoNotOptimize(map.size());
+    nbench::keep(map.size());
   }
-  state.SetItemsProcessed(state.iterations() *
-                          static_cast<int64_t>(keys.size()));
+  state.operations(keys.size());
 }
 
 // Vectors that grow one push at a time, many of them, freed together.
-static void vectors_growing(benchmark::State &state) {
-  const size_t count = static_cast<size_t>(state.range(0));
-  Measure measure(state, static_cast<double>(count));
-  while (state.KeepRunning()) {
+static void vectors_growing(nbench::State &state) {
+  const size_t count = static_cast<size_t>(state.arg(0));
+  while (state.keep_running()) {
     std::vector<std::vector<uint32_t>> lists(64);
     for (size_t i = 0; i < count; ++i) {
       lists[i % lists.size()].push_back(static_cast<uint32_t>(i));
     }
-    benchmark::DoNotOptimize(lists.data());
+    nbench::keep(lists.data());
   }
-  state.SetItemsProcessed(state.iterations() * static_cast<int64_t>(count));
+  state.operations(count);
 }
-
-#define CONTAINERS(name, function)                                             \
-  BENCHMARK_TEMPLATE(function, name)                                           \
-      ->RangeMultiplier(4)                                                     \
-      ->Range(1 << 10, 1 << 17);                                               \
-  BENCHMARK_TEMPLATE(function, name)->Arg(1 << 17)->Threads(4)->UseRealTime()
 
 using list_t = std::list<uint32_t>;
 using set_t = std::set<uint32_t>;
 using unordered_t = std::unordered_set<uint32_t>;
-CONTAINERS(list_t, fill_and_drain);
-CONTAINERS(set_t, fill_and_drain);
-CONTAINERS(unordered_t, fill_and_drain);
-CONTAINERS(list_t, rolling);
-CONTAINERS(set_t, rolling);
-CONTAINERS(unordered_t, rolling);
-BENCHMARK(map_of_strings)->RangeMultiplier(4)->Range(1 << 10, 1 << 17);
-BENCHMARK(vectors_growing)->Arg(1 << 10)->Arg(1 << 20);
+
+// 1 Ki to 128 Ki elements by fours, and the largest on four threads.
+static const nbench::args sizes{
+    {1 << 10}, {1 << 12}, {1 << 14}, {1 << 16}, {1 << 17}};
+static const nbench::args largest{{1 << 17}};
+static const nbench::threads four{4};
+
+// The cases of one container: every size on one thread, the largest on four.
+template <void (*function)(nbench::State &)> struct Cases {
+  nbench::Case one, threads;
+  explicit Cases(const char *name)
+      : one(function, name, sizes), threads(function, name, largest, four) {}
+};
+static Cases<fill_and_drain<list_t>> fill_list("fill_and_drain<list_t>");
+static Cases<fill_and_drain<set_t>> fill_set("fill_and_drain<set_t>");
+static Cases<fill_and_drain<unordered_t>>
+    fill_unordered("fill_and_drain<unordered_t>");
+static Cases<rolling<list_t>> rolling_list("rolling<list_t>");
+static Cases<rolling<set_t>> rolling_set("rolling<set_t>");
+static Cases<rolling<unordered_t>> rolling_unordered("rolling<unordered_t>");
+NBENCH(map_of_strings, "map_of_strings", sizes);
+NBENCH(vectors_growing, "vectors_growing", nbench::args{{1 << 10}, {1 << 20}});

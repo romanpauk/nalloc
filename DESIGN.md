@@ -345,8 +345,8 @@ them kept for reuse. Only the process heap has a handler.
 
 ## Measuring
 
-`benchmarks/run.py` compares nalloc with other allocators and writes a report
-under `build/reports/`; [the benchmark guide](benchmarks/README.md) describes the
+`nbench run` (`benchmarks/nbench_conf.py`) compares nalloc with other
+allocators and writes a report under `build/reports/`; [the benchmark guide](benchmarks/README.md) describes the
 cases and the method. Results are not kept in the repository: they depend on the
 host, and this one drifts by up to 2x between minutes, so only runs of one session
 compare. Instrumented builds are correctness checks, never performance evidence.

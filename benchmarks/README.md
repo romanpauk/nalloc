@@ -1,93 +1,112 @@
 # nalloc bench
 
-`nalloc_bench` is one Google Benchmark program (`NALLOC_BUILD_BENCHMARKS=ON`) that
-calls the standard allocation functions directly: the allocator under test is
-chosen by `LD_PRELOAD`, and every allocator runs the identical executable. Before
-any case runs, it checks which library provides malloc, free, calloc and realloc,
-and, with `ALLOCATOR_EXPECT_LIBRARY`, that it is that library. `run.py` runs it,
-`pressure_probe` and a few real programs under several allocators and writes a
-report.
+`nalloc_bench` is one program of cases (`NALLOC_BUILD_BENCHMARKS=ON`), built on
+the [nbench](https://github.com/romanpauk/nbench) harness, that calls the standard
+allocation functions directly: the allocator under test is chosen by
+`LD_PRELOAD`, and every allocator runs the identical executable. The harness
+allocates nothing itself, so the process heap serves only the cases, the C++
+runtime and the loader. Before anything runs, listing the cases too, the program
+checks which library provides malloc, free, calloc and realloc, and, with
+`ALLOCATOR_EXPECT_LIBRARY`, that it is that library. `nbench run`, configured by
+`benchmarks/nbench_conf.py`, runs it, `pressure_probe`, `thread_probe` and a few
+real programs under several allocators and writes a report.
+
+nbench is installed with `uv tool install git+https://github.com/romanpauk/nbench`
+(or run with `uv run --with nbench@git+https://github.com/romanpauk/nbench
+nbench ...`); it needs Python 3.14. The build fetches its harness at the commit
+`CMakeLists.txt` names; `-DFETCHCONTENT_SOURCE_DIR_NBENCH=PATH` builds against a
+local checkout instead.
 
 ```sh
 cmake --preset benchmark
 cmake --build --preset benchmark
-benchmarks/run.py                  # every case; a few minutes
-benchmarks/run.py --quick          # a minute and a half: one case of each kind
-benchmarks/run.py --filter 'larson|producer' -a nalloc=build/other/libnalloc.so -a jemalloc=/lib64/libjemalloc.so.2
+nbench run                         # every case
+nbench run --quick                 # one case of each kind; the programs take most of it
+nbench run --filter 'larson|producer' -v nalloc=build/other/libnalloc.so -v jemalloc=/lib64/libjemalloc.so.2
 ```
 
 ## Comparing two builds
 
-`ab.py` runs chosen cases under several libraries, interleaved and pinned, and
-prints each library's best nanoseconds, cycles and instructions per operation and
-its resident memory. It is how a change is judged, since the host drifts too much
-for numbers from different minutes to compare:
+`nbench ab` runs chosen cases under several libraries, one at a time,
+interleaved and pinned, and prints each library's best time, cycles and
+instructions per operation. It is how a change is judged, since the host drifts
+too much for numbers from different minutes to compare:
 
 ```sh
-benchmarks/ab.py -l old=/tmp/old.so -l new=build/nano-benchmark/libnalloc.so \
-    -c 'map_of_strings/1024;handoff/176/real_time/threads:2' -r 5
+nbench ab -v old=/tmp/old.so -v new=build/nano-benchmark/libnalloc.so \
+    -c 'map_of_strings/1024;handoff/176/threads:2' -r 5
+nbench ab -v base=git:main -v new=build/nano-benchmark -c 'allocation/local/176/64' -r 5
 ```
+
+`-v NAME=git:REF` builds `libnalloc.so` of that commit as the benchmark preset
+does (Release, clang) and runs it under the same `nalloc_bench`.
 
 `experiments/duplicates.c` checks that no slot is handed out twice, over sizes and
 free orders, under any preload library.
 
 ## The report
 
-`run.py` runs every case in a fresh process for every allocator: the process
-heap also serves Google Benchmark, the C++ runtime and the loader, so a case must
-not inherit another's state. Runs go side by side on separate physical cores,
-with address randomization off. The runs of one case, every allocator and
+`nbench run` runs every case in a fresh process for every allocator, so a case
+does not inherit another's heap. Runs go side by side on separate physical
+cores, with address randomization off. The runs of one case, every allocator and
 repetition, start together, so they share the host's conditions; single-thread
 runs take at most half the cores of a last-level cache, a run with more threads
-takes a whole cache group (groups of eight cores are assumed when the system
-reports one cache for all), and one with more threads than a group runs alone.
-Times come out a few percent higher than one at a time, from all-core clocks,
-alike for every allocator; cycle and instruction counts match. Containers of
-65536 elements and more, and `latency`, run alone, as the programs do: bound by memory, they
-slow down with whatever runs beside them. `--serial` runs one at a time. Every number of a case comes from its best repetition, because
-this host drifts by up to 2x between minutes and an allocator can have a runaway
-run.
+(`threads:N` in its name) takes a whole cache group (groups of eight cores are
+assumed when the system reports one cache for all), and one with more threads
+than a group runs alone. Times come out a few percent higher than one at a time,
+from all-core clocks, alike for every allocator; cycle and instruction counts
+match. Containers of 65536 elements and more, and `latency`, run alone, as the
+programs do: bound by memory, they slow down with whatever runs beside them.
+`--serial` runs one at a time. Every number of a case comes from its best
+repetition, because this host drifts by up to 2x between minutes and an
+allocator can have a runaway run.
 
 The benchmark build also builds mimalloc and jemalloc from source with the same
 compiler and their own default configuration, into
-`build/nano-benchmark/allocators/`. By default `run.py` compares nalloc, glibc,
+`build/nano-benchmark/allocators/`. By default nbench compares nalloc, glibc,
 those two (or system copies if they are missing) and gperftools tcmalloc if the
-system has it, and skips a library that does not replace malloc when preloaded. `-a NAME=PATH` chooses them instead; an empty path is the system
-allocator.
+system has it, and skips a library that does not replace malloc when preloaded.
+`-v NAME=PATH` chooses them instead: a library, a build directory holding
+`libnalloc.so`, `git:REF`, or an empty path for the system allocator.
 
-`build/reports/DATE-COMMIT/` holds:
+`build/reports/DATE-COMMIT/` (`build/reports/latest` the last full run) holds:
 
 - `report.md`: the allocators and host; a **gap list**, every case where another
   allocator's best is faster than nalloc's by more than 3% and more than nalloc's
-  median is above its best, sorted by the ratio, with the counters where nalloc spends
-  noticeably more per operation (instructions, branch misses, L1d, L2 and dTLB
-  misses, faults); per group, time per operation, cycles, instructions, branch
-  misses, cache and TLB misses, faults and resident memory; scaling tables
-  (operations per second at each thread count); latency percentiles; the
-  pressure and thread probes; the programs; noisy cases and failures. Outside
-  the gap list every number is relative to nalloc's for the same row and
-  measure: nalloc is 1, and 1.3 is 30% more time, misses or memory (or
-  throughput, in the scaling tables); "–" where nalloc's value is 0 and the
-  other's is not.
-- `report.html`: the same results as one page to browse. It shows the geometric
-  mean of every counter against a chosen allocator, every case with all its
-  counters (time, cycles, instructions, cache and branch misses, faults, RSS at
-  the end, peak RSS and the worst repetition), the latency percentiles through
-  the maximum, the memory probes and the programs, as absolute values or relative
-  to the chosen allocator. `benchmarks/htmlreport.py DIR` writes it for a report
-  that lacks one.
+  median is above its best, sorted by the ratio, with the counters where nalloc
+  spends noticeably more per operation (instructions, branch misses, L1d, L2 and
+  dTLB misses, faults); per suite and group, time per operation, cycles,
+  instructions, branch misses, cache and TLB misses, faults and resident memory;
+  scaling tables (operations per second at each thread count); latency
+  percentiles; the pressure and thread probes; the programs; noisy cases,
+  failures and skipped programs. nalloc's column is absolute and every other
+  value is relative to nalloc's for the same row and measure: 1.3 is 30% more
+  time, misses or memory (or throughput, in the scaling tables); "–" where
+  nalloc's value is 0 and the other's is not.
+- `report.html`: the same results as one page to browse: geometric means of
+  every counter against a chosen allocator, every case with all its counters,
+  the latency percentiles, the probes and the programs, as absolute values or
+  relative to the chosen allocator. `nbench report DIR` writes both again.
 - `results.csv`, one row per run, and `results.json`, the aggregates, with the
   absolute values, and `raw/`, the output of every run.
 
-To compare two builds of nalloc, name the candidate `nalloc` and the baseline
-anything else; the gap list then shows where the candidate is slower:
+`build/reports/explorer.html` puts every run on one page: a run as above, any
+dimension compared with the others held (allocators, builds, machines named with
+`--machine`, tags such as `--tag governor=performance`), and a metric over the
+runs. Times of different sessions compare relative to nalloc of the same run,
+which the page offers. `nbench import DIR` adds the runs of another machine.
+
+To compare two builds of nalloc in a whole report, name the candidate `nalloc`
+and the baseline anything else; the gap list then shows where the candidate is
+slower:
 
 ```sh
-benchmarks/run.py -a nalloc=build/nano-benchmark/libnalloc.so -a base=/tmp/base/libnalloc.so
+nbench run -v nalloc=build/nano-benchmark -v base=git:main
 ```
 
-Build both with the same flags: code position alone moves the fast paths by several
-cycles.
+`nbench run --baseline latest` lists, after a run, what changed past each
+measure's noise since the last full one. Build both with the same flags: code
+position alone moves the fast paths by several cycles.
 
 ## Counters
 
@@ -104,6 +123,14 @@ time with more threads means better scaling.
 
 ## Cases
 
+The cases are in four suites, each a kind of workload with its own metrics:
+`allocation` (one thread's patterns, per allocate/free pair), `threads`
+(cross-thread workloads), `containers` (per element) and `latency` (the
+percentiles of single calls, `latency/malloc` and `latency/free`). A case's
+parameters (pattern, size, batch, threads, container, elements) come from its
+name, so the explorer compares and charts along them: scaling is time along
+`threads`.
+
 One thread:
 
 - `allocation/local/<size>/<batch>`: a batch of objects allocated, then freed;
@@ -118,7 +145,7 @@ One thread:
 - `rolling/<size>`: pseudorandom replacement among 256 live objects, touching each
   new one. Size 0 mixes 16 B through 256 KiB.
 - `latency`: every malloc and free of a random replacement among 4,096 objects of
-  16 B to 4 MiB timed on its own with the time-stamp counter, for two seconds
+  16 B to 4 MiB timed on its own with the tick counter, for two seconds
   (half a second with `--quick`), so that memory freed early is given back during
   the run: p50, p99, p99.9, p99.99
   and the maximum, in nanoseconds including the timer's own cost (reported).
@@ -134,7 +161,7 @@ Threads (`threads:N`, 1 to 64 on this 32-CPU host):
   every thread on its own objects, and the steady-size containers at four threads.
 - `handoff/<size>/threads:2`: two threads allocate batches of 256 and free the
   peer's batch, with two rendezvous per batch included in the time.
-- `producer_consumer`: N−1 threads allocate and write objects of 16 B to 1 KiB
+- `producer_consumer/threads:N`: N−1 threads allocate and write objects of 16 B to 1 KiB
   and pass them through rings to one thread that frees them all, as in
   xmalloc-test. Operations are objects.
 - `larson`: each thread replaces random objects in an array of its own; every
@@ -149,14 +176,14 @@ Threads (`threads:N`, 1 to 64 on this 32-CPU host):
   threads write one cache line. `false_sharing/thrash` does the same without the
   objects from the main thread.
 
-Single cases by hand, pinned:
+Single cases by hand, pinned (`--run NAME` prints the result as JSON, as nbench
+reads it; `--filter TEXT` runs every case whose name contains TEXT in one
+process, as a table):
 
 ```sh
 LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
   ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
-  taskset -c 2 build/nano-benchmark/nalloc_bench \
-  --benchmark_filter='^allocation/local/16/64/real_time/threads:1$' \
-  --benchmark_counters_tabular=true
+  taskset -c 2 build/nano-benchmark/nalloc_bench --run allocation/local/16/64/threads:1
 ```
 
 These workloads are synthetic throughput and latency tests, not application
@@ -171,8 +198,8 @@ to 1 MiB, 0.5% above), random lifetimes, one free in twenty crossing threads, an
 byte written per page of every allocation. It prints resident and live memory every
 two seconds, the mean resident/live ratio, CPU time, faults, and the memory left
 after everything is freed, 300 ms later and after one more large free. CTest runs a
-short version under both allocators, and `run.py` runs it at 1, 4, 8 and 16
-threads, or once at 4 threads with `--quick`. By hand:
+short version under both allocators, and nbench (suite `pressure`) runs it at 1,
+4, 8 and 16 threads, or once at 4 threads with `--quick`. By hand:
 
 ```sh
 LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
@@ -190,16 +217,18 @@ frees batches of `batch` objects in five small sizes (16 to 256 bytes, every
 object written), twelve rounds, waits until all have, and exits. It prints
 resident memory above the start while the threads are alive, after they exit,
 and 300 ms plus two large allocations later, and the huge pages the process holds
-then. `run.py` runs it at 64 threads with batches of 16 and at 128 threads with
-batches of 4096, or only the second with `--quick`, alone on the machine and
-skipped with `--no-pressure`. It shows an allocator whose memory grows past what
+then. nbench (suite `thread_memory`) runs it at 64 threads with batches of 16 and at
+128 threads with batches of 4096, or only the second with `--quick`, alone on the
+machine; `-s 'allocation|threads|containers|latency'` runs the cases alone,
+without the probes and programs. It
+shows an allocator whose memory grows past what
 many threads with little data use, or outlives them: huge pages over memory
 given back in small pieces, deep per-thread caches kept after the threads exit.
 
 ## Programs
 
-`run.py` also runs real programs under each allocator, by `LD_PRELOAD` like the
-cases, their output discarded (skipped with `--filter`): clang++ and g++
+nbench (suite `programs`) also runs real programs under each allocator, by
+`LD_PRELOAD` like the cases, their output discarded: clang++ and g++
 compiling `programs/compile.cc` (standard headers, containers, regex and variant
 instantiated over several types) with `-O2`, and `programs/templates.cc`
 (recursive variadic templates, constexpr tables, variant visits and tuples,

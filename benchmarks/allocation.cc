@@ -1,4 +1,5 @@
-#include "measure.h"
+#include <nbench/bench.hpp>
+
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -60,94 +61,78 @@ static void *get(Pattern pattern, size_t bytes, size_t alignment, size_t page,
   return next;
 }
 
-// Arguments: size, batch, and for aligned the alignment.
-static void allocation(benchmark::State &state, Pattern pattern) {
-  const auto size = static_cast<size_t>(state.range(0));
-  const auto batch = static_cast<size_t>(state.range(1));
+// Arguments: size, batch, and for aligned the alignment. An iteration is a
+// batch.
+template <Pattern pattern> static void allocation(nbench::State &state) {
+  const auto size = static_cast<size_t>(state.arg(0));
+  const auto batch = static_cast<size_t>(state.arg(1));
   const auto alignment =
-      state.range(2) > 0 ? static_cast<size_t>(state.range(2)) : 16;
+      state.arg(2) > 0 ? static_cast<size_t>(state.arg(2)) : 16;
   const auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   std::array<void *, 256> pointers{};
   const size_t sizes[] = {16, 80, 176, 2048, 2176, 8193, 65537};
   size_t phase = 0, capacity = 0;
   bool ok = true;
-  Measure measure(state);
-  while (
-      state.KeepRunningBatch(static_cast<benchmark::IterationCount>(batch))) {
+  while (state.keep_running()) {
     size_t bytes = pattern == Pattern::phase ? sizes[phase++ % 7U] : size;
     for (size_t i = 0; i < batch && ok; ++i) {
       pointers[i] = get(pattern, bytes, alignment, page, &capacity);
       ok = pointers[i] != nullptr;
-      benchmark::DoNotOptimize(pointers[i]);
+      nbench::keep(pointers[i]);
     }
-    benchmark::ClobberMemory();
+    nbench::clobber();
     for (size_t i = 0; i < batch; ++i) {
       free(pointers[i]);
       pointers[i] = nullptr;
     }
     if (!ok) {
-      state.SkipWithError("allocation failed");
+      state.fail("allocation failed");
       break;
     }
   }
-  benchmark::DoNotOptimize(capacity);
-  state.SetItemsProcessed(state.iterations());
+  nbench::keep(capacity);
+  state.operations(batch);
 }
 
 // Thread counts for the cases that scale: one to twice the host's threads.
-static void sweep(benchmark::Benchmark *b) {
-  b->ThreadRange(1, 64)->UseRealTime();
-}
+static const nbench::threads sweep{1, 2, 4, 8, 16, 32, 64};
 
-BENCHMARK_CAPTURE(allocation, local, Pattern::local)
-    ->Args({16, 1})
-    ->Args({176, 64})
-    ->Args({8192, 64})
-    ->Args({1000000, 16})
-    ->Args({2097152, 1})
-    ->Args({4000000, 1});
-BENCHMARK_CAPTURE(allocation, local, Pattern::local)
-    ->Args({16, 64})
-    ->Args({2176, 64})
-    ->Args({65537, 16})
-    ->Apply(sweep);
-BENCHMARK_CAPTURE(allocation, small, Pattern::local)
-    ->ArgsProduct({{16,  32,  48,  64,   80,   96,   112,  128,
-                    160, 192, 224, 256,  320,  384,  448,  512,
-                    640, 768, 896, 1024, 1280, 1536, 1792, 2048},
-                   {64}});
-BENCHMARK_CAPTURE(allocation, touched, Pattern::touched)
-    ->Args({16, 64})
-    ->Args({2176, 64})
-    ->Args({65537, 16})
-    ->Args({2097152, 1});
-BENCHMARK_CAPTURE(allocation, touched, Pattern::touched)
-    ->Args({176, 64})
-    ->Apply(sweep);
-BENCHMARK_CAPTURE(allocation, phase, Pattern::phase)->Args({0, 64});
-BENCHMARK_CAPTURE(allocation, resize, Pattern::resize)
-    ->Args({17, 64})
-    ->Args({2177, 64})
-    ->Args({65537, 16})
-    ->Args({1048577, 4});
-BENCHMARK_CAPTURE(allocation, shrink, Pattern::shrink)
-    ->Args({4096, 64})
-    ->Args({1048576, 4});
-BENCHMARK_CAPTURE(allocation, calloc, Pattern::calloc)
-    ->Args({64, 64})
-    ->Args({4096, 64})
-    ->Args({1048576, 4});
-BENCHMARK_CAPTURE(allocation, aligned, Pattern::aligned)
-    ->Args({64, 64, 64})
-    ->Args({4096, 64, 4096})
-    ->Args({2097152, 4, 2097152});
-BENCHMARK_CAPTURE(allocation, usable, Pattern::usable)->Args({176, 64});
+NBENCH(allocation<Pattern::local>, "allocation/local",
+       nbench::args{{16, 1},
+                    {176, 64},
+                    {8192, 64},
+                    {1000000, 16},
+                    {2097152, 1},
+                    {4000000, 1}});
+NBENCH(allocation<Pattern::local>, "allocation/local",
+       nbench::args{{16, 64}, {2176, 64}, {65537, 16}}, sweep);
+NBENCH(allocation<Pattern::local>, "allocation/small",
+       nbench::args{{16, 64},   {32, 64},   {48, 64},   {64, 64},  {80, 64},
+                    {96, 64},   {112, 64},  {128, 64},  {160, 64}, {192, 64},
+                    {224, 64},  {256, 64},  {320, 64},  {384, 64}, {448, 64},
+                    {512, 64},  {640, 64},  {768, 64},  {896, 64}, {1024, 64},
+                    {1280, 64}, {1536, 64}, {1792, 64}, {2048, 64}});
+NBENCH(allocation<Pattern::touched>, "allocation/touched",
+       nbench::args{{16, 64}, {2176, 64}, {65537, 16}, {2097152, 1}});
+NBENCH(allocation<Pattern::touched>, "allocation/touched",
+       nbench::args{{176, 64}}, sweep);
+NBENCH(allocation<Pattern::phase>, "allocation/phase", nbench::args{{0, 64}});
+NBENCH(allocation<Pattern::resize>, "allocation/resize",
+       nbench::args{{17, 64}, {2177, 64}, {65537, 16}, {1048577, 4}});
+NBENCH(allocation<Pattern::shrink>, "allocation/shrink",
+       nbench::args{{4096, 64}, {1048576, 4}});
+NBENCH(allocation<Pattern::calloc>, "allocation/calloc",
+       nbench::args{{64, 64}, {4096, 64}, {1048576, 4}});
+NBENCH(allocation<Pattern::aligned>, "allocation/aligned",
+       nbench::args{{64, 64, 64}, {4096, 64, 4096}, {2097152, 4, 2097152}});
+NBENCH(allocation<Pattern::usable>, "allocation/usable",
+       nbench::args{{176, 64}});
 
 // Pseudorandom replacement among 256 live objects, touching each new one.
 // Size 0 mixes 16 B through 256 KiB. The objects are allocated and touched
 // before timing starts, so a short run measures replacement, not the fill.
-static void rolling(benchmark::State &state) {
-  const auto size = static_cast<size_t>(state.range(0));
+static void rolling(nbench::State &state) {
+  const auto size = static_cast<size_t>(state.arg(0));
   std::array<void *, 256> pointers{};
   const size_t sizes[] = {16, 80, 176, 2048, 2176, 8193, 65537, 262145};
   uint32_t random = 17 + static_cast<uint32_t>(state.thread_index());
@@ -159,32 +144,30 @@ static void rolling(benchmark::State &state) {
       touch(pointers[i], bytes, page);
     }
   }
-  Measure measure(state);
-  while (state.KeepRunning()) {
+  while (state.keep_running()) {
     random = random * 1664525U + 1013904223U;
     void *&pointer = pointers[(random >> 16U) % pointers.size()];
     free(pointer);
     size_t bytes = size == 0 ? sizes[(random >> 24U) % 8U] : size;
     pointer = malloc(bytes);
     if (pointer == nullptr) {
-      state.SkipWithError("allocation failed");
+      state.fail("allocation failed");
       break;
     }
     touch(pointer, bytes, page);
-    benchmark::DoNotOptimize(pointer);
+    nbench::keep(pointer);
   }
   for (void *pointer : pointers) {
     free(pointer);
   }
-  state.SetItemsProcessed(state.iterations());
 }
-BENCHMARK(rolling)->Arg(176)->Arg(2048);
-BENCHMARK(rolling)->Arg(16)->Arg(0)->Apply(sweep);
+NBENCH(rolling, "rolling", nbench::args{{176}, {2048}});
+NBENCH(rolling, "rolling", nbench::args{{16}, {0}}, sweep);
 
 // Two threads allocate batches of 256 and free the peer's batch. Two
 // release/acquire rendezvous per batch keep a batch from being reused early;
-// their cost is included.
-static void handoff(benchmark::State &state) {
+// their cost is included. An iteration is a batch.
+static void handoff(nbench::State &state) {
   static struct alignas(64) {
     std::array<void *, 256> pointers{};
     std::atomic<uint64_t> phase{};
@@ -202,12 +185,11 @@ static void handoff(benchmark::State &state) {
     }
   };
   bool ok = true;
-  Measure measure(state);
-  while (state.KeepRunningBatch(256)) {
+  while (state.keep_running()) {
     for (void *&pointer : own.pointers) {
-      pointer = malloc(static_cast<size_t>(state.range(0)));
+      pointer = malloc(static_cast<size_t>(state.arg(0)));
       ok = ok && pointer != nullptr;
-      benchmark::DoNotOptimize(pointer);
+      nbench::keep(pointer);
     }
     synchronize();
     for (void *pointer : peer.pointers) {
@@ -216,14 +198,9 @@ static void handoff(benchmark::State &state) {
     synchronize(); // the peer has finished reading before we overwrite ours
   }
   if (!ok) {
-    state.SkipWithError("allocation failed");
+    state.fail("allocation failed");
   }
-  state.SetItemsProcessed(state.iterations());
+  state.operations(256);
 }
-BENCHMARK(handoff)
-    ->Arg(16)
-    ->Arg(176)
-    ->Arg(2176)
-    ->Arg(65537)
-    ->Threads(2)
-    ->UseRealTime();
+NBENCH(handoff, "handoff", nbench::args{{16}, {176}, {2176}, {65537}},
+       nbench::threads{2});

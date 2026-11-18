@@ -35,8 +35,9 @@ reason.
 ## Performance
 
 - Compare with hardware counters, never wall clock alone: pinned,
-  interleaved runs of old and new library, best of three or more,
-  `perf stat -e instructions:u,cycles:u,branch-misses:u`. This host drifts up to
+  interleaved runs of old and new library, best of three or more
+  (`nbench ab -v old=... -v new=... -c CASES -r 5`, or `-v base=git:REF`).
+  The cases count user-mode instructions, cycles and misses themselves. This host drifts up to
   2x between minutes, and multi-thread results by 30%. A claim needs same-session
   A/B numbers.
 - Check the whole range, not one size: 16, 176, 2048, 8192, 65537, 1000000 bytes,
@@ -53,7 +54,7 @@ reason.
   reason; do not compare across builds that differ in flags or LTO.
 - Instrumented builds (sanitize, tsan) are correctness checks only.
 - Keep raw experiment output and probes in `measurements/`, and reports in
-  `build/reports/` (`benchmarks/run.py`), both git-ignored: never commit
+  `build/reports/` (`nbench run`), both git-ignored: never commit
   benchmark or size numbers, in results, docs or commit messages. Put the
   numbers that matter in your summary, including what did not work and why;
   `DESIGN.md` and commit messages state a change and why in words.

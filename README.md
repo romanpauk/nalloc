@@ -54,17 +54,19 @@ LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
   ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
   build/nano-benchmark/malloc_test
 LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
-  build/nano-benchmark/nalloc_bench --benchmark_filter='allocation/local/'
+  build/nano-benchmark/nalloc_bench --filter 'allocation/local/'
 LD_PRELOAD=/lib64/libjemalloc.so.2 \
   ALLOCATOR_EXPECT_LIBRARY=/lib64/libjemalloc.so.2 \
-  build/nano-benchmark/nalloc_bench --benchmark_filter='allocation/local/'
+  build/nano-benchmark/nalloc_bench --filter 'allocation/local/'
 env -u LD_PRELOAD -u ALLOCATOR_EXPECT_LIBRARY build/nano-benchmark/malloc_probe
 ```
 
 Use library paths available on your machine. Each program checks the actual
 providers of malloc/free/calloc/realloc; `ALLOCATOR_EXPECT_LIBRARY` additionally
-requires the expected library. `benchmarks/run.py` runs every case under every
-allocator and writes a report; see the [benchmark guide](benchmarks/README.md).
+requires the expected library. [nbench](https://github.com/romanpauk/nbench)
+(`nbench run`, configured by `benchmarks/nbench_conf.py`) runs every case under
+every allocator and writes a report; see the
+[benchmark guide](benchmarks/README.md).
 
 ## Layout
 

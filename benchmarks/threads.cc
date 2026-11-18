@@ -1,4 +1,6 @@
-#include "measure.h"
+#include <nbench/bench.hpp>
+
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -7,12 +9,11 @@
 #include <vector>
 
 // Cases where threads do different things or come and go. Each runs rounds of
-// fixed work on threads of its own and reports wall time per round (manual
-// time), so the aggregate rate is operations over wall time. The argument is
-// the number of threads.
+// fixed work on threads of its own and times itself (wall time per round,
+// summed), so the aggregate rate is operations over wall time. The argument
+// is the number of threads, named so that the case is NAME/threads:N.
 
 using Clock = std::chrono::steady_clock;
-using Totals = std::array<double, Counters::N>;
 
 static uint32_t next(uint32_t *seed) {
   *seed = *seed * 1664525U + 1013904223U;
@@ -25,17 +26,21 @@ static size_t small_size(uint32_t *seed) {
   return 16 + (r % 8 == 0 ? r % 1009 : r % 113);
 }
 
-static double seconds_since(Clock::time_point start) {
-  return std::chrono::duration<double>(Clock::now() - start).count();
+static uint64_t ns_since(Clock::time_point start) {
+  return static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
+          .count());
 }
 
 // Counts of one or more threads; -1 marks an event some thread lacked.
 struct Tally {
-  Totals counts{};
-  double faults = 0;
-  void add(const Totals &more, double more_faults) {
-    for (size_t i = 0; i < Counters::N; ++i) {
-      counts[i] = more[i] < 0 || counts[i] < 0 ? -1 : counts[i] + more[i];
+  nbench::Counts counts{};
+  int64_t faults = 0;
+  void add(const nbench::Counts &more, int64_t more_faults) {
+    for (int i = 0; i < nbench::Counters::N; ++i) {
+      counts.value[i] = more.value[i] < 0 || counts.value[i] < 0
+                            ? -1
+                            : counts.value[i] + more.value[i];
     }
     faults += more_faults;
   }
@@ -43,12 +48,11 @@ struct Tally {
 
 // Runs work under the calling thread's counters and adds them to tally.
 template <class Work>
-static void counted(Counters &counters, Tally &tally, Work work) {
-  long faults = minor_faults(RUSAGE_THREAD);
+static void counted(nbench::Counters &counters, Tally &tally, Work work) {
+  const int64_t faults = nbench::platform::minor_faults();
   counters.start();
   work();
-  tally.add(counters.stop(),
-            static_cast<double>(minor_faults(RUSAGE_THREAD) - faults));
+  tally.add(counters.stop(), nbench::platform::minor_faults() - faults);
 }
 
 // Threads kept between rounds. Each opens its own counters, which count only
@@ -82,17 +86,15 @@ public:
       done_.wait(d);
     }
   }
-  void report(Measure &measure) const {
-    Tally sum;
+  void report(nbench::State &state) const {
     for (const Tally &tally : tallies_) {
-      sum.add(tally.counts, tally.faults);
+      state.add_counts(tally.counts, tally.faults);
     }
-    measure.add(sum.counts, sum.faults);
   }
 
 private:
   void work(size_t i) {
-    Counters counters;
+    nbench::Counters counters;
     for (uint64_t seen = 0;;) {
       generation_.wait(seen, std::memory_order_acquire);
       seen = generation_.load(std::memory_order_acquire);
@@ -158,13 +160,13 @@ static void consume(std::vector<Ring> &rings, size_t count) {
 // Producers allocate and write objects and pass them to one consumer, which
 // frees them all: every free is remote, all of them from one thread, as in
 // xmalloc-test. Threads counts the consumer. Operations are objects.
-static void producer_consumer(benchmark::State &state) {
-  const auto threads = static_cast<size_t>(state.range(0));
+static void producer_consumer(nbench::State &state) {
+  const auto threads = static_cast<size_t>(state.arg(0));
   const size_t producers = threads - 1, per_round = 1 << 16;
   std::vector<Ring> rings(producers);
   Pool pool(threads);
-  Measure measure(state, static_cast<double>(producers * per_round));
-  while (state.KeepRunning()) {
+  uint64_t ns = 0;
+  while (state.keep_running()) {
     auto start = Clock::now();
     pool.run([&](size_t i) {
       if (i == producers) {
@@ -173,11 +175,11 @@ static void producer_consumer(benchmark::State &state) {
         produce(rings[i], static_cast<uint32_t>(i) + 1, per_round);
       }
     });
-    state.SetIterationTime(seconds_since(start));
+    ns += ns_since(start);
   }
-  pool.report(measure);
-  state.SetItemsProcessed(state.iterations() *
-                          static_cast<int64_t>(producers * per_round));
+  pool.report(state);
+  state.set_ns(ns);
+  state.operations(producers * per_round);
 }
 
 // Replaces random objects of an array with new ones of random sizes.
@@ -194,8 +196,8 @@ static void replace(std::vector<void *> &array, uint32_t seed, size_t count) {
 // threads exit and new ones take over their arrays, so every object is freed
 // by a thread other than the one that allocated it, and exited threads leave
 // their memory behind, as in larson. Operations are replacements.
-static void larson(benchmark::State &state) {
-  const auto threads = static_cast<size_t>(state.range(0));
+static void larson(nbench::State &state) {
+  const auto threads = static_cast<size_t>(state.arg(0));
   const size_t slots = 1000, per_round = 20000;
   std::vector<std::vector<void *>> arrays(threads, std::vector<void *>(slots));
   uint32_t seed = 7;
@@ -205,13 +207,13 @@ static void larson(benchmark::State &state) {
     }
   }
   std::vector<Tally> tallies(threads);
-  Measure measure(state, static_cast<double>(threads * per_round));
-  while (state.KeepRunning()) {
+  uint64_t ns = 0;
+  while (state.keep_running()) {
     auto start = Clock::now();
     std::vector<std::thread> workers;
     for (size_t t = 0; t < threads; ++t) {
       workers.emplace_back([&, t] {
-        Counters counters;
+        nbench::Counters counters;
         counted(counters, tallies[t], [&] {
           replace(arrays[t], static_cast<uint32_t>(t * 7919) + seed, per_round);
         });
@@ -220,19 +222,19 @@ static void larson(benchmark::State &state) {
     for (auto &worker : workers) {
       worker.join();
     }
-    state.SetIterationTime(seconds_since(start));
+    ns += ns_since(start);
     ++seed;
   }
   for (const Tally &tally : tallies) {
-    measure.add(tally.counts, tally.faults);
+    state.add_counts(tally.counts, tally.faults);
   }
   for (auto &array : arrays) {
     for (void *p : array) {
       free(p);
     }
   }
-  state.SetItemsProcessed(state.iterations() *
-                          static_cast<int64_t>(threads * per_round));
+  state.set_ns(ns);
+  state.operations(threads * per_round);
 }
 
 // The life of a short thread: 64 objects of mixed sizes allocated and freed,
@@ -254,12 +256,12 @@ static void short_life(std::array<void *, 16> &left, uint32_t seed) {
 // the main thread frees what they left after they have exited. Operations are
 // threads; hardware counters are the main thread's only, since opening them
 // would dominate a thread this short.
-static void thread_churn(benchmark::State &state) {
-  const auto threads = static_cast<size_t>(state.range(0));
+static void thread_churn(nbench::State &state) {
+  const auto threads = static_cast<size_t>(state.arg(0));
   const size_t rounds = 16;
   std::vector<std::array<void *, 16>> left(threads);
-  Measure measure(state, static_cast<double>(threads * rounds));
-  while (state.KeepRunning()) {
+  uint64_t ns = 0;
+  while (state.keep_running()) {
     auto start = Clock::now();
     for (size_t round = 0; round < rounds; ++round) {
       std::vector<std::thread> workers;
@@ -276,10 +278,10 @@ static void thread_churn(benchmark::State &state) {
         }
       }
     }
-    state.SetIterationTime(seconds_since(start));
+    ns += ns_since(start);
   }
-  state.SetItemsProcessed(state.iterations() *
-                          static_cast<int64_t>(threads * rounds));
+  state.set_ns(ns);
+  state.operations(threads * rounds);
 }
 
 // False sharing. scratch: the main thread allocates one small object per
@@ -289,13 +291,13 @@ static void thread_churn(benchmark::State &state) {
 // write one cache line. thrash: the same without the objects from the main
 // thread, so only the allocator's own placement can share lines. Operations
 // are allocate/write/free cycles.
-static void false_sharing(benchmark::State &state, bool scratch) {
-  const auto threads = static_cast<size_t>(state.range(0));
+template <bool scratch> static void false_sharing(nbench::State &state) {
+  const auto threads = static_cast<size_t>(state.arg(0));
   const size_t cycles = 2000, writes = 500, size = 8;
   std::vector<void *> handed(threads);
   Pool pool(threads);
-  Measure measure(state, static_cast<double>(threads * cycles));
-  while (state.KeepRunning()) {
+  uint64_t ns = 0;
+  while (state.keep_running()) {
     for (void *&p : handed) {
       p = scratch ? malloc(size) : nullptr;
     }
@@ -310,22 +312,19 @@ static void false_sharing(benchmark::State &state, bool scratch) {
         free(const_cast<char *>(p));
       }
     });
-    state.SetIterationTime(seconds_since(start));
+    ns += ns_since(start);
   }
-  pool.report(measure);
-  state.SetItemsProcessed(state.iterations() *
-                          static_cast<int64_t>(threads * cycles));
+  pool.report(state);
+  state.set_ns(ns);
+  state.operations(threads * cycles);
 }
 
-static void threads(benchmark::Benchmark *b) {
-  b->ArgName("threads")->UseManualTime();
-  for (int n : {2, 4, 8, 16, 32, 64}) {
-    b->Arg(n);
-  }
-}
+static const nbench::arg_names counted_threads{"threads"};
+static const nbench::args two_up{{2}, {4}, {8}, {16}, {32}, {64}};
+static const nbench::args one_up{{1}, {2}, {4}, {8}, {16}, {32}, {64}};
 
-BENCHMARK(producer_consumer)->Apply(threads);
-BENCHMARK(larson)->Arg(1)->Apply(threads);
-BENCHMARK(thread_churn)->Arg(1)->Apply(threads);
-BENCHMARK_CAPTURE(false_sharing, scratch, true)->Arg(1)->Apply(threads);
-BENCHMARK_CAPTURE(false_sharing, thrash, false)->Arg(1)->Apply(threads);
+NBENCH(producer_consumer, "producer_consumer", two_up, counted_threads);
+NBENCH(larson, "larson", one_up, counted_threads);
+NBENCH(thread_churn, "thread_churn", one_up, counted_threads);
+NBENCH(false_sharing<true>, "false_sharing/scratch", one_up, counted_threads);
+NBENCH(false_sharing<false>, "false_sharing/thrash", one_up, counted_threads);

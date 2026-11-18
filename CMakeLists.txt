@@ -121,13 +121,12 @@ if(BUILD_TESTING)
 endif()
 
 if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc)
-  set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-  set(BENCHMARK_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
-  FetchContent_Declare(googlebenchmark
-    URL https://github.com/google/benchmark/archive/refs/tags/v1.9.5.tar.gz
-    URL_HASH SHA256=9631341c82bac4a288bef951f8b26b41f69021794184ece969f8473977eaa340
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-  FetchContent_MakeAvailable(googlebenchmark)
+  # The nbench harness: no heap of its own, so the allocator under test serves
+  # only the cases.
+  FetchContent_Declare(nbench
+    GIT_REPOSITORY https://github.com/romanpauk/nbench.git
+    GIT_TAG 2890bb481f93bbfa4ff93508fe3a83da1fc5505a)
+  FetchContent_MakeAvailable(nbench)
   set(nalloc_bench_sources benchmarks/main.cc benchmarks/allocation.cc
     benchmarks/threads.cc benchmarks/latency.cc benchmarks/containers.cc)
   add_executable(nalloc_bench ${nalloc_bench_sources})
@@ -136,14 +135,16 @@ if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc)
   # Keep direct allocation calls as calls: no builtin elision or merging.
   set_source_files_properties(benchmarks/allocation.cc benchmarks/threads.cc
     benchmarks/latency.cc PROPERTIES COMPILE_OPTIONS -fno-builtin)
-  target_link_libraries(nalloc_bench PRIVATE benchmark::benchmark Threads::Threads ${CMAKE_DL_LIBS})
+  target_link_libraries(nalloc_bench PRIVATE nbench::bench Threads::Threads ${CMAKE_DL_LIBS})
   list(APPEND nalloc_targets nalloc_bench)
-  list(APPEND nalloc_sources ${nalloc_bench_sources} benchmarks/measure.h)
+  list(APPEND nalloc_sources ${nalloc_bench_sources})
   if(BUILD_TESTING)
-    add_allocator_test(nalloc_bench-smoke nalloc_bench --benchmark_dry_run)
+    # every case once, in one process
+    add_allocator_test(nalloc_bench-smoke nalloc_bench --iterations 1 --no-counters)
   endif()
   # Allocators to compare with, built by the same compiler with their own
-  # defaults into allocators/<name>/lib; run.py prefers them to system copies.
+  # defaults into allocators/<name>/lib; the nbench config prefers them to
+  # system copies.
   include(ExternalProject)
   cmake_host_system_information(RESULT nalloc_jobs QUERY NUMBER_OF_LOGICAL_CORES)
   ExternalProject_Add(mimalloc
