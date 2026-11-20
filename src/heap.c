@@ -1,9 +1,5 @@
 #include "class.h"
 
-#include <errno.h>
-#include <string.h>
-#include <sys/mman.h>
-
 /* This thread's state in the process heap. Until it registers, every class's
  * recycled slots are empty: they end at a word that reads NULL. */
 static void *none[1];

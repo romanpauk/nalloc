@@ -1,8 +1,5 @@
 #include "internal.h"
 
-#include <sys/mman.h>
-#include <time.h>
-
 /* Bits of blocks i.. that lie in i's word, at most n (at least 1) of them. */
 static uint64_t pool_mask(size_t i, size_t n) {
   size_t offset = i & 63, k = 64 - offset < n ? 64 - offset : n;

@@ -1,7 +1,5 @@
 #include "internal.h"
 
-#include <sys/mman.h>
-
 /* Every thread's slot, of STACK_BYTES, is a part of one reservation outside the
  * heaps, up to THREADS of them, halved while the map fails: untouched until
  * used, no part of a heap's budget, and neither mapped nor unmapped per thread.

@@ -1,10 +1,5 @@
 #include "internal.h"
 
-#include <errno.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/mman.h>
-
 nalloc_heap process = {.delay = DELAY};
 
 /* Reserve the region: size bytes rounded up to a block, 1 MiB to 128 TiB

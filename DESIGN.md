@@ -300,6 +300,15 @@ use in their spans, their shares of the reservation for rows, which
 the handler cannot tell from the caller's own in other heaps, and the run each of
 them kept for reuse. Only the process heap has a handler.
 
+What the core takes from the system is named in one place, `internal.h`: the
+mappings (mmap, munmap, madvise), the coarse clock, errno, the once, the thread
+key with its exit hook, the fork hook, getenv, strtoull and strchr for the process
+heap, and memset, memcpy and memmove. By default these are the C library's. A
+program without one, which makes its heaps with `heap_create`, builds the core
+with `NALLOC_SYSTEM` set to a header that declares them under the same names; it
+also gives the core its thread-local records (TLS), and calls `heap_detach` when a
+thread of its own ends if it has no key to do that.
+
 ## Limits
 
 - The address space is fixed when the heap is made. A request that finds no free

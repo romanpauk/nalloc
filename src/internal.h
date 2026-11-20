@@ -3,9 +3,26 @@
 #define _GNU_SOURCE
 #include "heap.h"
 
-#include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+
+/* What the core takes from the system: mmap, munmap and madvise; clock_gettime
+ * of CLOCK_MONOTONIC_COARSE; errno; pthread_once, a key with the thread's exit
+ * hook, pthread_atfork; getenv, strtoull and strchr for the process heap's
+ * size; memset, memcpy and memmove. A program without a C library defines
+ * NALLOC_SYSTEM as a header that declares them under these names, with their
+ * types and constants.
+ */
+#ifdef NALLOC_SYSTEM
+#include NALLOC_SYSTEM
+#else
+#include <errno.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#endif
 
 #pragma GCC visibility push(hidden)
 
