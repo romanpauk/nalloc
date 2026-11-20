@@ -93,20 +93,25 @@ if(BUILD_TESTING)
   add_test(NAME heap-size-environment COMMAND "${CMAKE_COMMAND}" -E env
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
     --gtest_filter=ProcessHeap.SizeComesFromTheEnvironment)
-  # The core as an embedder without a process heap builds it.
-  add_library(nalloc_embedded STATIC ${nalloc_c})
-  target_include_directories(nalloc_embedded PUBLIC src)
-  target_compile_definitions(nalloc_embedded PUBLIC NALLOC_NO_PROCESS_HEAP)
-  target_compile_options(nalloc_embedded PRIVATE -ftls-model=initial-exec)
-  target_link_libraries(nalloc_embedded PUBLIC Threads::Threads)
-  add_executable(heap_embedded_test tests/heap.cc)
-  target_compile_features(heap_embedded_test PRIVATE cxx_std_20)
-  set_target_properties(heap_embedded_test PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(heap_embedded_test PRIVATE nalloc_embedded
-    GTest::gtest_main)
-  add_test(NAME heap-embedded COMMAND heap_embedded_test
-    --gtest_filter=ProcessHeap.*)
-  list(APPEND nalloc_targets heap_test heap_embedded_test)
+  # The core as embedders build it, without a process heap: with a clock of
+  # theirs, and with none.
+  function(nalloc_embedded_test name)
+    add_library(${name}_core STATIC ${nalloc_c})
+    target_include_directories(${name}_core PUBLIC src)
+    target_compile_definitions(${name}_core PUBLIC NALLOC_NO_PROCESS_HEAP
+      ${ARGN})
+    target_compile_options(${name}_core PRIVATE -ftls-model=initial-exec)
+    target_link_libraries(${name}_core PUBLIC Threads::Threads)
+    add_executable(${name} tests/heap.cc)
+    target_compile_features(${name} PRIVATE cxx_std_20)
+    set_target_properties(${name} PROPERTIES CXX_EXTENSIONS OFF)
+    target_link_libraries(${name} PRIVATE ${name}_core GTest::gtest_main)
+    add_test(NAME ${name} COMMAND ${name}
+      --gtest_filter=ProcessHeap.*:Heap.*Clock*)
+  endfunction()
+  nalloc_embedded_test(heap_embedded_test NALLOC_CLOCK=nalloc_test_clock)
+  nalloc_embedded_test(heap_clockless_test NALLOC_NO_CLOCK)
+  list(APPEND nalloc_targets heap_test heap_embedded_test heap_clockless_test)
   list(APPEND nalloc_sources tests/heap.cc tests/support.h)
   if(TARGET nalloc)
     add_executable(malloc_probe experiments/malloc.c)

@@ -89,10 +89,18 @@ size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
   return SIZE_MAX;
 }
 
+/* Milliseconds, never 0, which a block's time of freeing reserves for blocks
+ * never freed or given back. */
 uint32_t pool_now(void) {
+#if defined(NALLOC_NO_CLOCK)
+  return 1;
+#elif defined(NALLOC_CLOCK)
+  return (uint32_t)NALLOC_CLOCK() | 1;
+#else
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
   return (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000) | 1;
+#endif
 }
 
 /* Past block i, which has nothing to give back: a word of busy blocks, or the

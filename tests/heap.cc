@@ -1330,6 +1330,47 @@ TEST_F(Heap, RetainGivesBackBothSidesOfTheUnusedSmallPart) {
   EXPECT_EQ(resident(high, size), 0U);
 }
 
+#ifdef NALLOC_CLOCK
+static uint64_t test_milliseconds = 1000;
+extern "C" uint64_t nalloc_test_clock(void) { return test_milliseconds; }
+
+// Built with the test's clock by its own ctest entry: that count, not the
+// system's, times the delay.
+TEST_F(Heap, TheEmbeddersClockTimesTheDelay) {
+  const size_t size = 160 * BLOCK; // past the run kept for reuse
+  char *run = static_cast<char *>(alloc(size));
+  memset(run, 1, size);
+  release(run);
+  heap_retain(heap, 10);
+  EXPECT_EQ(resident(run, size), size / 4096);
+  test_milliseconds += 9;
+  heap_retain(heap, 10);
+  EXPECT_EQ(resident(run, size), size / 4096);
+  test_milliseconds += 1;
+  heap_retain(heap, 10);
+  EXPECT_EQ(resident(run, size), 0U);
+}
+#endif
+
+#ifdef NALLOC_NO_CLOCK
+// Built without a clock by its own ctest entry: no block outlives a delay but
+// 0, after which each free gives its blocks back.
+TEST_F(Heap, WithoutAClockFreeBlocksStayUntilRetainZero) {
+  const size_t size = 160 * BLOCK; // past the run kept for reuse
+  char *run = static_cast<char *>(alloc(size));
+  memset(run, 1, size);
+  release(run);
+  heap_retain(heap, 1);
+  EXPECT_EQ(resident(run, size), size / 4096);
+  heap_retain(heap, 0);
+  EXPECT_EQ(resident(run, size), 0U);
+  run = static_cast<char *>(alloc(size));
+  memset(run, 1, size);
+  release(run);
+  EXPECT_EQ(resident(run, size), 0U);
+}
+#endif
+
 // A thread that leaves after freeing much of its memory has no later free to
 // purge it, so the blocks it gave back do not wait out the delay.
 TEST_F(Heap, ABusyThreadsBlocksAreGivenBackWhenItExits) {

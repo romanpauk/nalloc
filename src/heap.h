@@ -42,7 +42,10 @@ void heap_collect(nalloc_heap *heap);
 /* Collects, sets how long a free block stays resident before it is given back
  * to the system (SIZE_MAX: forever; the default is 20 ms) and gives back the
  * blocks already free for that long now. Blocks that outlive the delay are
- * given back by a later free, not by a timer. */
+ * given back by a later free, not by a timer. A core built without a clock
+ * (NALLOC_NO_CLOCK) sees no time pass, so a block outlives only a delay of 0:
+ * free blocks are given back by heap_retain(0) and each free after it, and by
+ * a thread that exits with many, and otherwise stay. */
 void heap_retain(nalloc_heap *heap, size_t milliseconds);
 /* Unregisters this thread from the heap, as thread exit does. */
 bool heap_detach(nalloc_heap *heap);

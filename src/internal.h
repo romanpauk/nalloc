@@ -6,13 +6,20 @@
 #include <stdatomic.h>
 #include <stdint.h>
 
-/* What the core takes from the system: mmap, munmap and madvise; clock_gettime
- * of CLOCK_MONOTONIC_COARSE; errno; pthread_once, a key with the thread's exit
- * hook, pthread_atfork; getenv, strtoull and strchr for the process heap's
- * size; memset, memcpy and memmove. A program without a C library defines
- * NALLOC_SYSTEM as a header that declares them under these names, with their
- * types and constants; if it also defines NALLOC_NO_PROCESS_HEAP, the core has
- * no process heap and takes no getenv, strtoull, strchr or pthread_atfork.
+/* What the core takes from the system: mmap, munmap and madvise; a clock;
+ * errno; pthread_once, a key with the thread's exit hook, pthread_atfork;
+ * getenv, strtoull and strchr for the process heap's size; memset, memcpy and
+ * memmove. A program without a C library defines NALLOC_SYSTEM as a header that
+ * declares them under these names, with their types and constants; if it also
+ * defines NALLOC_NO_PROCESS_HEAP, the core has no process heap and takes no
+ * getenv, strtoull, strchr or pthread_atfork.
+ *
+ * The clock times the retention delay and nothing else: a count of
+ * milliseconds that never goes back, from any origin, of which the core reads
+ * the low 32 bits. By default it is clock_gettime of CLOCK_MONOTONIC_COARSE.
+ * NALLOC_CLOCK names a function `uint64_t (void)` of the program's that
+ * returns that count instead; with NALLOC_NO_CLOCK there is none, and time
+ * stands still (heap.h, heap_retain).
  */
 #ifdef NALLOC_SYSTEM
 #include NALLOC_SYSTEM
@@ -178,6 +185,9 @@ bool pool_claim(nalloc_heap *heap, size_t i, size_t n);
 size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge);
 void pool_give(nalloc_heap *heap, size_t i, size_t n);
 void pool_purge(nalloc_heap *heap, uint32_t now);
+#ifdef NALLOC_CLOCK
+uint64_t NALLOC_CLOCK(void);
+#endif
 uint32_t pool_now(void);
 
 /* stack.c: every thread's slot in the reservation. */

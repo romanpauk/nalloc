@@ -304,17 +304,25 @@ the handler cannot tell from the caller's own in other heaps, and the run each o
 them kept for reuse. Only the process heap has a handler.
 
 What the core takes from the system is named in one place, `internal.h`: the
-mappings (mmap, munmap, madvise), the coarse clock, errno, the once, the thread
-key with its exit hook, the fork hook, getenv, strtoull and strchr for the process
-heap, and memset, memcpy and memmove. By default these are the C library's. A
-program without one, which makes its heaps with `heap_create`, builds the core
-with `NALLOC_SYSTEM` set to a header that declares them under the same names; it
-also gives the core its thread-local records (TLS), and calls `heap_detach` when a
+mappings (mmap, munmap, madvise), a clock, errno, the once, the thread key with
+its exit hook, the fork hook, getenv, strtoull and strchr for the process heap,
+and memset, memcpy and memmove. By default these are the C library's. A program
+without one, which makes its heaps with `heap_create`, builds the core with
+`NALLOC_SYSTEM` set to a header that declares them under the same names; it also
+gives the core its thread-local records (TLS), and calls `heap_detach` when a
 thread of its own ends if it has no key to do that. With `NALLOC_NO_PROCESS_HEAP`
 defined there too, the core has no process heap: the NULL heap refuses with
 ENOMEM, getenv, strtoull, strchr and the fork hook are not needed, and the thread
 record of the process heap, which serves no one, has no initial image to copy into
-each thread's TLS.
+each thread's TLS. The clock times the retention delay and nothing else, so what
+the core takes of it is a count of milliseconds that never goes back, from any
+origin, of which it reads the low 32 bits; by default it is the coarse monotonic
+clock. A program with a clock of its own names a function that returns that count
+as `NALLOC_CLOCK`. With `NALLOC_NO_CLOCK` there is no clock and no time passes: a
+free block is never older than a delay but 0, so it stays until `heap_retain(0)`,
+after which each free gives its blocks back, or until a thread that leaves with
+eight blocks or more gives them back as it exits. That costs the least code, since
+the delay's comparison stays as it is and only the count stands still.
 
 ## Limits
 
