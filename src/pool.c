@@ -33,9 +33,13 @@ bool pool_claim(nalloc_heap *heap, size_t i, size_t n) {
       return false;
     }
   }
-  size_t top = heap->top;
+  size_t top = heap->top, low = heap->low;
   while (top < i + n &&
          !atomic_compare_exchange_weak(&heap->top, &top, i + n)) {
+  }
+  size_t end = i + n < heap->split ? i + n : heap->split;
+  while (i < heap->split && low < end &&
+         !atomic_compare_exchange_weak(&heap->low, &low, end)) {
   }
   return true;
 }
@@ -91,13 +95,22 @@ uint32_t pool_now(void) {
   return (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000) | 1;
 }
 
+/* Past block i, which has nothing to give back: a word of busy blocks, or the
+ * blocks from low up to split, which were never used. */
+static size_t pool_skip(const nalloc_heap *heap, size_t i, size_t low) {
+  if (i == low && low < heap->split) {
+    return heap->split;
+  }
+  return i + (i % 64 == 0 && heap->bits[i / 64] == UINT64_MAX ? 64 : 1);
+}
+
 /* Give back the free blocks that have been free for the delay, having claimed
  * them so that nobody takes them meanwhile; from split, only whole huge pages,
  * since the kernel would fill a partly given back one again. */
 void pool_purge(nalloc_heap *heap, uint32_t now) {
-  size_t top = heap->top;
+  size_t top = heap->top, low = heap->low;
   for (size_t i = 0, j; i < top; i = j) {
-    size_t end = i < heap->split && heap->split < top ? heap->split : top;
+    size_t end = i < low ? low : top;
     for (j = i; j < end && !pool_busy(heap, j) && heap->freed[j] != 0 &&
                 now - heap->freed[j] >= heap->delay;) {
       ++j;
@@ -105,7 +118,7 @@ void pool_purge(nalloc_heap *heap, uint32_t now) {
     size_t whole = i < heap->split ? 0 : CHUNK - 1; /* round in to huge pages */
     size_t from = (i + whole) & ~whole, to = j & ~whole;
     if (j == i) {
-      j = i + (i % 64 == 0 && heap->bits[i / 64] == UINT64_MAX ? 64 : 1);
+      j = pool_skip(heap, i, low);
     } else if (from < to && pool_claim(heap, from, to - from)) {
       if (madvise(heap->base + (from << SHIFT), (to - from) << SHIFT,
                   MADV_DONTNEED) == 0) {

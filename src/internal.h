@@ -99,7 +99,8 @@ struct nalloc_heap {
   size_t size, blocks, length, align; /* align: of the base */
   size_t split; /* Blocks from here up may be huge pages, or none if blocks. */
   _Atomic size_t hint[2],   /* Lowest block that may be free, and from split. */
-      top;                  /* Blocks ever used. */
+      top,                  /* Blocks ever used, */
+      low;                  /* and below split. */
   uint32_t delay;           /* Milliseconds a free block stays. */
   _Atomic uint32_t checked; /* When free blocks were last given back. */
   span **route, *desc;

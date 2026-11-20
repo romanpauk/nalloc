@@ -282,7 +282,10 @@ anywhere, so a run that fits nowhere else may cross the split. Abandoned spans a
 empties in one exchange. Each block records when it was freed. A block stays resident for 20 ms
 after that, so a burst of frees followed by allocation does not fault it back in;
 the first free after the delay (checked at most every 5 ms) gives every block
-older than the delay back with `madvise(MADV_DONTNEED)`. The mapping stays: only
+older than the delay back with `madvise(MADV_DONTNEED)`. That pass reads the blocks
+ever used: below the split up to the highest one used there, then from the split,
+so a heap whose huge part is in use does not walk the unused rest of its small part
+(65536 blocks in a heap of 64 GiB or more). The mapping stays: only
 the pages go, and a block reused later faults them in again, a page at a time. There
 is no timer and no
 background thread: an idle process keeps what it holds until its next free, except

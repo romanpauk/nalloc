@@ -1314,6 +1314,22 @@ TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {
   release(run);
 }
 
+// Once runs are on huge pages, past the unused rest of the small part, both
+// parts are given back.
+TEST_F(Heap, RetainGivesBackBothSidesOfTheUnusedSmallPart) {
+  const size_t size = 128 * BLOCK; // enough for the next run to go huge
+  char *low = static_cast<char *>(alloc(size));
+  char *high = static_cast<char *>(alloc(size));
+  ASSERT_GE(high - low, ptrdiff_t(64) << 20); // the split is that far at least
+  memset(low, 1, size);
+  memset(high, 1, size);
+  release(low);
+  release(high);
+  heap_retain(heap, 0);
+  EXPECT_EQ(resident(low, size), 0U);
+  EXPECT_EQ(resident(high, size), 0U);
+}
+
 // A thread that leaves after freeing much of its memory has no later free to
 // purge it, so the blocks it gave back do not wait out the delay.
 TEST_F(Heap, ABusyThreadsBlocksAreGivenBackWhenItExits) {
