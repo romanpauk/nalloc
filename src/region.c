@@ -57,6 +57,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
   return heap->base != NULL;
 }
 
+#ifndef NALLOC_NO_PROCESS_HEAP
 /* NALLOC_HEAP_SIZE sizes the process heap: bytes, with an optional K, M, G or
  * T suffix for powers of 1024. */
 static void region_boot_process(void) {
@@ -79,6 +80,11 @@ bool region_boot(nalloc_heap *heap) {
   }
   return heap->base != NULL;
 }
+#else
+/* An embedder that makes its heaps with heap_create has no process heap: the
+ * NULL heap stays unreserved and refuses with ENOMEM. */
+bool region_boot(nalloc_heap *heap) { return heap->base != NULL; }
+#endif
 
 /* A failed map sets ENOMEM. */
 nalloc_heap *heap_create(size_t size) {

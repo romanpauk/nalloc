@@ -11,7 +11,8 @@
  * hook, pthread_atfork; getenv, strtoull and strchr for the process heap's
  * size; memset, memcpy and memmove. A program without a C library defines
  * NALLOC_SYSTEM as a header that declares them under these names, with their
- * types and constants.
+ * types and constants; if it also defines NALLOC_NO_PROCESS_HEAP, the core has
+ * no process heap and takes no getenv, strtoull, strchr or pthread_atfork.
  */
 #ifdef NALLOC_SYSTEM
 #include NALLOC_SYSTEM

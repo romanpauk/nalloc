@@ -93,7 +93,20 @@ if(BUILD_TESTING)
   add_test(NAME heap-size-environment COMMAND "${CMAKE_COMMAND}" -E env
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
     --gtest_filter=ProcessHeap.SizeComesFromTheEnvironment)
-  list(APPEND nalloc_targets heap_test)
+  # The core as an embedder without a process heap builds it.
+  add_library(nalloc_embedded STATIC ${nalloc_c})
+  target_include_directories(nalloc_embedded PUBLIC src)
+  target_compile_definitions(nalloc_embedded PUBLIC NALLOC_NO_PROCESS_HEAP)
+  target_compile_options(nalloc_embedded PRIVATE -ftls-model=initial-exec)
+  target_link_libraries(nalloc_embedded PUBLIC Threads::Threads)
+  add_executable(heap_embedded_test tests/heap.cc)
+  target_compile_features(heap_embedded_test PRIVATE cxx_std_20)
+  set_target_properties(heap_embedded_test PROPERTIES CXX_EXTENSIONS OFF)
+  target_link_libraries(heap_embedded_test PRIVATE nalloc_embedded
+    GTest::gtest_main)
+  add_test(NAME heap-embedded COMMAND heap_embedded_test
+    --gtest_filter=ProcessHeap.*)
+  list(APPEND nalloc_targets heap_test heap_embedded_test)
   list(APPEND nalloc_sources tests/heap.cc tests/support.h)
   if(TARGET nalloc)
     add_executable(malloc_probe experiments/malloc.c)

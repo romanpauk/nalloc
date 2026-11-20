@@ -310,7 +310,11 @@ heap, and memset, memcpy and memmove. By default these are the C library's. A
 program without one, which makes its heaps with `heap_create`, builds the core
 with `NALLOC_SYSTEM` set to a header that declares them under the same names; it
 also gives the core its thread-local records (TLS), and calls `heap_detach` when a
-thread of its own ends if it has no key to do that.
+thread of its own ends if it has no key to do that. With `NALLOC_NO_PROCESS_HEAP`
+defined there too, the core has no process heap: the NULL heap refuses with
+ENOMEM, getenv, strtoull, strchr and the fork hook are not needed, and the thread
+record of the process heap, which serves no one, has no initial image to copy into
+each thread's TLS.
 
 ## Limits
 

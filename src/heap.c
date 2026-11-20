@@ -6,8 +6,12 @@ static void *none[1];
 #define NONE                                                                   \
   none + 1, none + 1, none + 1, none + 1, none + 1, none + 1, none + 1
 _Static_assert(CLASSES == 7 * 8, "one NONE per class");
+#ifndef NALLOC_NO_PROCESS_HEAP
 static _Thread_local thread here = {
     .top = {NONE, NONE, NONE, NONE, NONE, NONE, NONE, NONE}};
+#else
+static _Thread_local thread here; /* never used to serve: no initial image */
+#endif
 static _Thread_local thread *last; /* ...and in the last other heap it used. */
 
 /* Name span s's owner and class in the tag of each of its blocks, which a free
@@ -1097,7 +1101,11 @@ heap_give_back(nalloc_heap *heap, thread *t, void *p) {
 /* The calling thread's record in a heap, if it has one. */
 static thread *heap_self(nalloc_heap *heap) {
   if (heap == &process) {
+#ifndef NALLOC_NO_PROCESS_HEAP
     return &here;
+#else
+    return NULL; /* nothing registers where no region is reserved */
+#endif
   }
   if (last == NULL || last->heap != heap) {
     thread *t = pthread_getspecific(heap->key);
@@ -1131,9 +1139,12 @@ static inline nalloc_heap *heap_pick(nalloc_heap *heap) {
 }
 
 void *heap_alloc(nalloc_heap *heap, size_t size) {
+#ifndef NALLOC_NO_PROCESS_HEAP
   if (heap == NULL) {
     return heap_serve(&process, heap_here(), size);
   }
+#endif
+  heap = heap_pick(heap);
   thread *t = heap_mine(heap);
   return t == NULL ? NULL : heap_serve(heap, t, size);
 }

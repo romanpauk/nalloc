@@ -1806,6 +1806,27 @@ TEST_F(Heap, ThreadsExchangingBlocksNeverCorruptEachOther) {
   EXPECT_EQ(bad.load(), 0);
 }
 
+#ifdef NALLOC_NO_PROCESS_HEAP
+// Built against the core without a process heap by its own ctest entry.
+TEST(ProcessHeap, IsCompiledOutAndTheNullHeapRefuses) {
+  errno = 0;
+  EXPECT_EQ(heap_alloc(nullptr, 100), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  errno = 0;
+  EXPECT_EQ(heap_alloc(nullptr, 4 * BLOCK), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  errno = 0;
+  EXPECT_EQ(heap_calloc(nullptr, 1, 100), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  errno = 0;
+  EXPECT_EQ(heap_realloc(nullptr, nullptr, 100), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  errno = 0;
+  EXPECT_EQ(heap_aligned_alloc(nullptr, 4096, 100), nullptr);
+  EXPECT_EQ(errno, ENOMEM);
+  heap_free(nullptr, nullptr);
+}
+#else
 // Run with NALLOC_HEAP_SIZE=1M by its own ctest entry; skipped otherwise.
 TEST(ProcessHeap, SizeComesFromTheEnvironment) {
   const char *size = getenv("NALLOC_HEAP_SIZE");
@@ -2015,3 +2036,4 @@ TEST(ProcessHeap, ForkWhileThreadsChurnLeavesAWorkingChild) {
     churner.join();
   }
 }
+#endif
