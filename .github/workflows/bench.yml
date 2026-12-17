@@ -1,0 +1,139 @@
+# nbench memory and instruction regression gate.
+#
+# Every push to master and every workflow_dispatch runs the quick suite of the
+# benchmark harness, pressure_probe and thread_probe, and compares it with
+# the latest master run kept in the nbench-history artifact (a
+# history.tar.zst archive, downloaded via gh from an earlier completed run).
+# A PR compares with that same master history, fails on regressions of the
+# metrics below, and never updates the history. Gated metrics are instructions
+# (comparable across machines) and memory: resident_per_live (with 10% noise)
+# and the MB values freed_mb, later_mb, alive_mb, exited_mb, peak_mb, rss_mb
+# and peak_rss_mb (each with 1 MB absolute tolerance); huge_mb is reported but
+# not gated. Times are not gated because shared runners vary with other load.
+#
+# History updates are serialized through the nbench-history concurrency group
+# for non-PR runs, so two pushes to master cannot each start from the same
+# previous artifact and drop one another's runs. PR runs use their own group
+# and cancel superseded runs of the same PR. The report artifact is uploaded
+# even when the gate fails so the regression is visible.
+#
+# nbench is pinned to a commit so the report format and Metric definitions do
+# not change under the workflow; the benchmarks preset builds with Clang 22
+# and lld, matching ci.yml. The benchmark build only builds nalloc,
+# nalloc_bench, pressure_probe and thread_probe (no ExternalProject allocators).
+
+name: bench
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && github.ref || 'nbench-history' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  bench:
+    name: bench / clang-22
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      NBENCH_MACHINE: ci-x64
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install nbench
+        run: >-
+          python -m pip install
+          "git+https://github.com/romanpauk/nbench.git@5790131ffa84e41200ec517bcdd95c1052c6a60c"
+
+      - name: Install tools
+        run: |
+          missing=()
+          for tool in clang-22 clang++-22 clang-format-22 clang-tidy-22 lld-22 ninja-build; do
+            if ! command -v "$tool" >/dev/null; then
+              missing+=("$tool")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+          sudo sysctl -w kernel.perf_event_paranoid=2 || true
+
+      - name: Configure
+        run: |
+          cmake --preset benchmark \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DNALLOC_FORMAT="$(command -v clang-format-22)" \
+            -DNALLOC_TIDY="$(command -v clang-tidy-22)" \
+            -DCMAKE_EXE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_SHARED_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_MODULE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22"
+
+      - name: Build nalloc and probes
+        run: cmake --build --preset benchmark --target nalloc nalloc_bench pressure_probe thread_probe
+
+      - name: Download previous history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ci
+          for id in $(gh run list --workflow "${{ github.workflow }}" \
+                --branch master --event push --status completed --limit 20 \
+                --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$id" --name nbench-history --dir ci; then
+              break
+            fi
+          done
+          ls -la ci
+
+      - name: Run regression gate
+        run: |
+          baseline=()
+          if [ -f ci/history.tar.zst ]; then
+            baseline=(--baseline ci/history.tar.zst --baseline-run "branch:master")
+          fi
+          nbench run --quick \
+            -s 'allocation|threads|containers|latency|pressure|thread_memory' \
+            -v nalloc=build/nano-benchmark \
+            --fail-on regression \
+            --fail-metrics 'instructions,resident_per_live,rss_mb,peak_rss_mb,peak_mb,freed_mb,later_mb,alive_mb,exited_mb' \
+            "${baseline[@]}"
+
+      - name: Update history
+        if: always() && github.event_name == 'push' && github.ref_name == 'master'
+        run: |
+          if [ -d build/reports ]; then
+            nbench history add build/reports --to ci/history.tar.zst
+            nbench history prune ci/history.tar.zst --days 365 --keep master --runs 1000
+          fi
+
+      - name: Upload history
+        if: always() && github.event_name == 'push' && github.ref_name == 'master'
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: nbench-history
+          path: ci/history.tar.zst
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: nbench-report
+          path: build/reports
+          if-no-files-found: ignore
