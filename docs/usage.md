@@ -1,0 +1,419 @@
+# Using nalloc
+
+nalloc has two interfaces. `libnalloc.so` replaces the malloc family and C++
+`operator new` and `operator delete` through symbol interposition with
+`LD_PRELOAD`. The static library `libnalloc_core.a` provides the explicit
+heap API declared in [src/heap.h](../src/heap.h).
+
+[Design](design.md) describes the internal structure.
+
+## Preloading
+
+Build the `release` preset and start the program with `LD_PRELOAD`:
+
+```sh
+cmake --preset release
+cmake --build --preset release
+LD_PRELOAD="$PWD/build/nano-release/libnalloc.so" your-program
+```
+
+[src/preload.map](../src/preload.map) restricts the dynamic symbol table of
+`libnalloc.so` to these functions:
+
+- `malloc`, `free`, `calloc` and `realloc`;
+- `aligned_alloc`, `memalign`, `posix_memalign`, `valloc` and `pvalloc`;
+- `malloc_usable_size`, `cfree`, `free_sized` and `free_aligned_sized`;
+- C++ `operator new` and `operator delete`, as described in
+  [C++ new and delete](#c-new-and-delete).
+
+All of them allocate from the process heap. The explicit heap API is not
+exported, so a preloaded program cannot call it.
+
+## The heap size
+
+The process heap reserves a fixed range of virtual address space at the
+first allocation. The `NALLOC_HEAP_SIZE` environment variable sets the size
+of that range:
+
+```sh
+NALLOC_HEAP_SIZE=64G \
+  LD_PRELOAD="$PWD/build/nano-release/libnalloc.so" your-program
+```
+
+| Property | Value |
+|---|---|
+| Format | A decimal number of bytes, optionally followed by `K`, `M`, `G` or `T` for powers of 1024. Only upper-case suffixes are recognized. |
+| Range | 1 MiB to 128 TiB. The size is rounded up to a multiple of 64 KiB. |
+| Default | 256 GiB. If the `mmap` of that size fails, the size is halved until the mapping succeeds, down to 1 GiB. |
+| Invalid value | A size outside the range leaves the process without a heap, and every allocation fails. A value that does not start with a digit is treated as unset. |
+
+The reservation is an anonymous `MAP_NORESERVE` mapping. Physical pages are
+allocated on first access. The mapping counts against the virtual address
+space and `RLIMIT_AS`, not against RSS.
+
+The size is a hard limit on the memory that the heap can allocate. When an
+allocation finds no free blocks, the calling thread releases its cached
+slots, its spare large run and its empty spans to the block pool, and
+retries. Idle memory cached by other threads still counts against the size.
+If the request still does not fit, `malloc` returns `NULL` and sets `errno`
+to `ENOMEM`, and `operator new` throws `std::bad_alloc`.
+
+## The explicit heap API
+
+[src/heap.h](../src/heap.h) declares the opaque type `nalloc_heap` and
+functions that operate on a given heap. A **heap** is a single reservation
+of address space with its own size limit. The heap is partitioned into
+**spans**. Each span is owned by one thread and divided into **slots** of
+one size class. Each allocation occupies one slot, or a run of blocks for
+large sizes.
+
+Include `heap.h` and link the static library `libnalloc_core.a` (CMake
+target `nalloc_core`). C++ code includes the header inside `extern "C"`, as
+[tests/support.h](../tests/support.h) does.
+
+```c
+#include "heap.h"
+
+#include <stdio.h>
+#include <string.h>
+
+int main(void) {
+  nalloc_heap *heap = heap_create(64 << 20); /* at most 64 MiB */
+  if (heap == NULL) {
+    return 1;
+  }
+  char *text = heap_alloc(heap, 100);
+  if (text == NULL) {
+    return 1;
+  }
+  strcpy(text, "hello");
+  char *longer = heap_realloc(heap, text, 4000);
+  if (longer != NULL) {
+    text = longer;
+  }
+  printf("%s, %zu bytes\n", text, heap_usable_size(heap, text));
+  heap_free(heap, text);
+  heap_detach(heap);  /* this thread registered with its first allocation */
+  heap_destroy(heap); /* unmaps everything the heap holds */
+  return 0;
+}
+```
+
+### General semantics
+
+These rules apply to every function:
+
+- A `NULL` heap argument selects the **process heap**. The process heap is
+  initialized by its first allocation and exists until process exit. It
+  serves `malloc` in `libnalloc.so`. Every function except `heap_destroy`
+  accepts `NULL`.
+- Every allocation is aligned to 16 bytes.
+- Any thread may free an allocation. The caller passes the heap that the
+  allocation came from, and frees each allocation exactly once.
+- A thread **registers** with a heap at its first allocation from it.
+  Registration claims a per-thread area (see [Limits](#limits)). At thread
+  exit or `heap_detach`, the thread releases its empty spans to the heap
+  and leaves its other spans orphaned, for other threads of the heap to
+  adopt.
+- Each thread keeps a per-class **cache** of its most recently freed slots
+  and reuses them first, in LIFO order.
+- Unless stated otherwise, every function that fails sets `errno` to
+  `ENOMEM`.
+- Unless stated otherwise, every function is thread-safe: any number of
+  threads can call it concurrently on the same heap.
+
+### heap_create
+
+```c
+nalloc_heap *heap_create(size_t size);
+```
+
+Reserves `size` bytes of virtual address space, rounded up to a multiple of
+64 KiB, and returns a new heap. It commits no memory. The heap never holds
+more than `size` bytes.
+
+- **Parameters:** `size` from 1 MiB to 128 TiB, or 0. A size of 0 reserves
+  16 GiB, or, if that mapping fails, the largest size that maps, halved
+  down to 1 GiB.
+- **Returns:** the new heap, or `NULL` on failure.
+- **Errors:** `EINVAL` if `size` is nonzero and below 1 MiB or above
+  128 TiB. `ENOMEM` if the reservation fails.
+- **Thread safety:** thread-safe. Each call creates an independent heap.
+- **Lifetime:** the heap and every allocation from it remain valid until
+  `heap_destroy` succeeds.
+
+A separate heap gives one component of a program its own size limit, and
+lets it release everything the component allocated in a single call.
+
+### heap_destroy
+
+```c
+bool heap_destroy(nalloc_heap *heap);
+```
+
+Unmaps the heap, including its metadata and every allocation in it.
+
+- **Preconditions:** `heap` comes from `heap_create`. It is not `NULL`; the
+  process heap cannot be destroyed. No thread is registered with the heap,
+  including the calling thread: every thread that allocated from it has
+  exited or called `heap_detach`. No other call on the heap is in progress.
+- **Returns:** `true` on success. `false` if a thread is still registered;
+  the heap then stays usable.
+- **Errors:** `EBUSY` if a thread is still registered.
+- **Thread safety:** not safe concurrently with any other call on the same
+  heap.
+- **Lifetime:** live allocations are not checked. On success, every pointer
+  into the heap and the heap pointer itself become invalid.
+
+### heap_alloc
+
+```c
+void *heap_alloc(nalloc_heap *heap, size_t size);
+```
+
+Allocates `size` bytes.
+
+- **Returns:** a pointer aligned to 16 bytes, or `NULL` on failure. A
+  request for 0 bytes returns the smallest slot, not `NULL`.
+- **Errors:** `ENOMEM` if the heap has no room, or if the calling thread
+  cannot register.
+- **Thread safety:** thread-safe. The first call in a thread registers the
+  thread with the heap.
+- **Ownership:** the caller owns the allocation until `heap_free`,
+  `heap_realloc` or `heap_destroy`.
+
+### heap_aligned_alloc
+
+```c
+void *heap_aligned_alloc(nalloc_heap *heap, size_t alignment, size_t size);
+```
+
+Allocates `size` bytes aligned to `alignment`.
+
+- **Preconditions:** `alignment` is a nonzero power of two, at most 1 GiB
+  and at most the heap's size.
+- **Returns:** the aligned pointer, or `NULL` on failure.
+- **Errors:** `EINVAL` if `alignment` is zero or not a power of two.
+  `ENOMEM` if it exceeds 1 GiB or the heap's size, or if the heap has no
+  room.
+- **Thread safety:** thread-safe.
+
+[Alignment](#alignment) describes the space overhead of aligned requests.
+
+### heap_calloc
+
+```c
+void *heap_calloc(nalloc_heap *heap, size_t count, size_t size);
+```
+
+Allocates `count * size` bytes, zero-initialized.
+
+- **Returns:** the pointer, or `NULL` on failure.
+- **Errors:** `ENOMEM` if `count * size` overflows `size_t`, or if the heap
+  has no room.
+- **Thread safety:** thread-safe.
+
+### heap_realloc
+
+```c
+void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size);
+```
+
+Resizes an allocation and returns its new address.
+
+- **Preconditions:** `pointer` is `NULL` or the start of a live allocation
+  of `heap`.
+- **Returns:** the address of the resized allocation, or `NULL` if `size`
+  is 0 or the move fails.
+- **Errors:** `ENOMEM` if the move fails. The original allocation is then
+  unchanged and remains owned by the caller.
+- **Thread safety:** thread-safe. Any thread can resize any allocation of
+  the heap.
+
+The behavior depends on the arguments:
+
+- A `NULL` pointer allocates, like `heap_alloc`.
+- A size of 0 frees the allocation and returns `NULL`.
+- Growth within the current capacity keeps the pointer.
+- A shrink keeps the pointer, unless the new size is below a quarter of the
+  capacity and at least 1 KiB smaller. The object then moves to a slot of
+  the new size.
+- A large allocation, above 512 KiB, that shrinks releases its tail blocks
+  to the block pool in place, as long as the new size stays above 32 KiB.
+- Growth beyond the capacity extends the object in place if the memory
+  after it is free. Otherwise the object is allocated anew, copied, and
+  the old allocation is freed.
+
+### heap_usable_size
+
+```c
+size_t heap_usable_size(nalloc_heap *heap, const void *pointer);
+```
+
+- **Preconditions:** `pointer` is `NULL` or the start of a live allocation
+  of `heap`.
+- **Returns:** the capacity of the allocation, which can exceed the
+  requested size. The caller can use the whole capacity. Returns 0 for
+  `NULL`.
+- **Thread safety:** thread-safe.
+
+### heap_free
+
+```c
+void heap_free(nalloc_heap *heap, void *pointer);
+```
+
+Frees an allocation.
+
+- **Preconditions:** `pointer` is `NULL` or the start of a live allocation
+  of `heap`. `NULL` is ignored.
+- **Thread safety:** thread-safe. Any thread can free any allocation of the
+  heap. A free by a thread that does not own the span is a remote free.
+
+### heap_collect
+
+```c
+void heap_collect(nalloc_heap *heap);
+```
+
+Releases the idle memory of the calling thread to the heap: its cached
+slots, its spare large run and its empty spans. It also adopts the spans
+that exited threads orphaned. The caches of other threads are unaffected.
+For a thread that is not registered with the heap, the call has no effect.
+
+- **Thread safety:** thread-safe. Affects only the calling thread's state.
+
+A thread that stops allocating for a long time without exiting keeps its
+cached slots. Such a thread calls `heap_collect` to release them.
+
+### heap_retain
+
+```c
+void heap_retain(nalloc_heap *heap, size_t milliseconds);
+```
+
+Performs `heap_collect`, then sets the **retention delay** of the heap: the
+time a free block stays committed before its pages are released to the
+kernel. It then releases the blocks that have already been free for that
+long.
+
+- **Parameters:** `milliseconds` is the delay. The default is 20 ms.
+  `SIZE_MAX` retains free blocks indefinitely. 0 releases every free block
+  immediately.
+- **Thread safety:** the collection affects only the calling thread. The
+  delay is a single heap-wide value, written without atomic access or
+  locking.
+
+The delay persists. After `heap_retain(heap, 0)`, the heap releases free
+blocks without delay. [Releasing pages to the
+kernel](#releasing-pages-to-the-kernel) describes when the release happens.
+
+### heap_detach
+
+```c
+bool heap_detach(nalloc_heap *heap);
+```
+
+Unregisters the calling thread from the heap, with the same effect as
+thread exit. The thread releases its cached slots and empty spans, and
+leaves its other spans orphaned for other threads to adopt. A later
+allocation registers the thread again. For a thread that is not
+registered, the call has no effect.
+
+- **Returns:** `true`.
+- **Thread safety:** thread-safe. Affects only the calling thread's state.
+
+A thread calls `heap_detach` before `heap_destroy`, or when it no longer
+uses a heap but keeps running.
+
+## Releasing pages to the kernel
+
+A heap's address space is partitioned into **blocks** of 64 KiB, and every
+span consists of whole blocks. When a span becomes empty, its blocks return
+to the heap's block pool. A free block stays committed for the retention
+delay, 20 ms by default, so that a burst of frees followed by allocations
+does not cause page faults. After the delay, nalloc releases the block's
+pages with `madvise(MADV_DONTNEED)`. The address range stays reserved. A
+released block that is reused faults its pages in again on first access,
+one page at a time.
+
+nalloc has no timer and no background thread. The check for expired blocks
+runs when blocks return to the pool, at most once per quarter of the delay.
+An idle process therefore keeps its free blocks resident until a later free
+returns blocks to the pool. One case is handled without waiting: a thread
+that releases at least eight blocks (512 KiB) at exit releases all free
+blocks of the heap to the kernel immediately, because no later free is
+guaranteed.
+
+These rules also affect RSS:
+
+- Each thread keeps the last large run it freed, up to 8 MiB, as a spare
+  for its next request of the same size.
+- Part of the heap is advised for transparent huge pages
+  (`MADV_HUGEPAGE`). Free blocks in that part are released only in whole
+  huge pages.
+- Free slots of 8 KiB and more release their pages while the rest of their
+  span is in use.
+- A thread that stops allocating without exiting keeps its cached slots
+  until other activity in the heap collects them. `heap_collect` releases
+  them immediately.
+
+`heap_retain` changes the delay of a heap. Under `LD_PRELOAD`, the delay is
+fixed at 20 ms, because `libnalloc.so` does not export `heap_retain`.
+
+## C++ new and delete
+
+`libnalloc.so` defines the scalar and array forms of `operator new` and
+`operator delete` (`_Znwm`, `_Znam`, `_ZdlPv`, `_ZdaPv`), and the sized
+forms of `operator delete` (`_ZdlPvm`, `_ZdaPvm`). They share the code paths
+of `malloc` and `free`, without the libstdc++ wrappers. When an allocation
+fails, `operator new` calls the next definition of `_Znwm` in symbol lookup
+order, normally the libstdc++ one, which runs the new-handler and throws
+`std::bad_alloc`.
+
+The aligned and `nothrow` forms are not replaced. libstdc++ implements them
+on top of the malloc family, so they still allocate from nalloc.
+
+## Alignment
+
+Every allocation is aligned to 16 bytes. `aligned_alloc`, `memalign`,
+`posix_memalign` and `heap_aligned_alloc` accept any power of two up to
+1 GiB. `posix_memalign` also requires at least `sizeof(void *)` and returns
+`EINVAL` otherwise. `valloc` and `pvalloc` align to the page size, and
+`pvalloc` rounds the size up to a multiple of the page size.
+
+An aligned request can occupy more memory than its size. For alignments up
+to 64 KiB, the size is rounded up to a multiple of the alignment. The base
+of a heap smaller than 1 GiB is aligned only to the largest power of two
+that does not exceed its size, and no allocation in it has a larger
+alignment.
+
+## Fork
+
+The process heap registers a `pthread_atfork` child handler. In the child,
+only the thread that called `fork` exists. The handler reclaims the spans
+of the other threads, so that the child can reuse their memory. Only the
+slots those threads had cached and their spare large runs remain allocated
+in the child.
+
+Heaps created by `heap_create` have no fork handler. In the child, the
+memory that other threads held in such a heap remains allocated.
+
+## Limits
+
+- nalloc requires 64-bit Linux with lock-free 64-bit atomics.
+- A heap's size is fixed at creation, between 1 MiB and 128 TiB.
+- A single allocation is at most 1 TiB. The limit applies only in larger
+  heaps.
+- Alignment is at most 1 GiB, and at most the heap's size.
+- `heap_destroy` does not check for live allocations.
+- Every span occupies at least 64 KiB of address space. A process with many
+  threads and many size classes in use reserves more address space than it
+  touches.
+- Each registration of a thread with a heap claims one of at most 65,536
+  per-thread areas, each about 38 MiB of address space. An allocation fails
+  in a thread that finds no free area. If the address space is limited, for
+  example by `ulimit -v`, to fewer than 64 areas, no allocation succeeds.
+- Only the process heap is repaired after `fork`.
+
+[Design](design.md#limits) lists the limits of the internal structure.

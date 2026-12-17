@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-// The geometry the tests rely on; see DESIGN.md.
+// The geometry the tests rely on; see docs/design.md.
 static constexpr size_t BLOCK = 65536;
 static constexpr size_t MAX_FIXED = 512 * 1024;
 

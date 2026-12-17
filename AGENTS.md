@@ -3,8 +3,9 @@
 A small C17 allocator for Linux (`src/`, `heap.h` its API, `preload.c` the malloc
 ABI). Goals, in order: minimal code, speed above jemalloc/tcmalloc/mimalloc,
 comparable RSS.
-[DESIGN.md](DESIGN.md) is the structure and its limits; read it before changing
-the allocator.
+[docs/design.md](docs/design.md) describes the structure and its limits, and
+[docs/decisions.md](docs/decisions.md) the reasons for each choice. Read both
+before changing the allocator.
 
 ## Code size is a budget
 
@@ -44,7 +45,7 @@ reason.
   batch and rolling; plus the hand-off, phase, RSS and `pressure_probe` runs when a
   change touches spans, remote frees or retention. Judge a retention change by CPU
   time and resident/live together, never by one. The method is in
-  `benchmarks/README.md`.
+  `docs/benchmarks.md`.
 - Local hot paths (allocate, and free of the caller's own slot) take no lock, no
   atomic RMW and no shared cache line; remote frees into one word are gathered
   and posted with one atomic OR. Count
@@ -57,7 +58,8 @@ reason.
   `build/reports/` (`nbench run`), both git-ignored: never commit
   benchmark or size numbers, in results, docs or commit messages. Put the
   numbers that matter in your summary, including what did not work and why;
-  `DESIGN.md` and commit messages state a change and why in words.
+  `docs/design.md`, `docs/decisions.md` and commit messages state a change and
+  why in words.
 
 ## Invariants worth knowing before editing
 
@@ -89,10 +91,12 @@ threads, spans or retention. Tests use only the public API in `src/heap.h`; add 
 case in `tests/heap.cc` for every behavior change and every bug fixed. Format with
 the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
 
-- Update `DESIGN.md` when structure, limits or the reasons for a choice change;
-  keep it short and true. Do not leave a claim in the docs that you did not
-  measure.
-- Documentation (README, DESIGN, guides, comments) describes the code as it is now.
+- Update `docs/design.md` when the structure or limits change, and
+  `docs/decisions.md` when the reasons for a choice change; keep both short and
+  true. Do not leave a claim in the docs that you did not measure. Do not
+  present nalloc as a new algorithm, or as faster than other allocators outside
+  the workloads in `benchmarks/`.
+- Documentation (README, `docs/`, comments) describes the code as it is now.
   Never record history: no "replaced", "formerly", "earlier version", "went from
   X to Y", no comparison with removed code, no changelog. State what the design
   is and what dropping a part would cost. History belongs in commit messages.

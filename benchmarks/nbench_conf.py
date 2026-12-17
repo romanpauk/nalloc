@@ -7,12 +7,12 @@
 
 """nalloc's benchmarks for nbench: nalloc_bench, pressure_probe,
 thread_probe and real programs under several allocators, selected by
-LD_PRELOAD and checked by the benchmark itself. See benchmarks/README.md.
+LD_PRELOAD and checked by the benchmark itself. See docs/benchmarks.md.
 
     nbench run                                   every case, default allocators
     nbench run --quick                           one case of each kind
-    nbench run -v nalloc=build/x/libnalloc.so -v base=git:main
-    nbench ab -v old=/tmp/old.so -v new=build/nano-benchmark/libnalloc.so \\
+    nbench run -v nalloc=build/x/libnalloc.so -v base=git:master
+    nbench ab -v old=build/old/libnalloc.so -v new=build/nano-benchmark/libnalloc.so \\
         -c 'map_of_strings/1024;handoff/176/threads:2' -r 5
 """
 
