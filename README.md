@@ -1,9 +1,10 @@
 # nalloc
 
-nalloc is a small C17 memory allocator for Linux that serves the malloc
-family and its own API for explicit heaps. It aims to be faster than jemalloc,
-tcmalloc and mimalloc on the [benchmarks](docs/benchmarks.md), with comparable
-resident memory and a fraction of their code.
+nalloc is a C17 memory allocator for Linux. It implements the malloc ABI for
+symbol interposition through `LD_PRELOAD`, and a C API for explicit heaps. Its
+targets are higher throughput than jemalloc, tcmalloc and mimalloc on the
+[benchmarks](docs/benchmarks.md), comparable resident set size (RSS), and a
+fraction of their code size.
 
 ## Quick start
 
@@ -18,25 +19,26 @@ presets.
 
 ## Design
 
-A heap is one reservation of address space, divided into 64 KiB blocks.
-Threads own spans of blocks with slots of one size class, reuse their newest
-freed slots first, and receive frees from other threads as bits posted to the
-span.
+A heap is a single reservation of virtual address space, partitioned into
+64 KiB blocks. Each thread owns spans of blocks, and each span holds slots of
+one size class. A thread reuses its most recently freed slots first (LIFO).
+A remote free, a free by a thread other than the span's owner, sets bits that
+are posted to the span.
 
 ## Documentation
 
-- [Using nalloc](docs/usage.md): preloading, the heap size, the explicit heap
-  API, returning memory to the system, and limits.
-- [Building nalloc](docs/building.md): requirements, presets, options, the
-  quality targets, and running programs under a chosen allocator.
-- [Testing nalloc](docs/testing.md): the test suites, what they cover, and
-  the sanitizer builds.
-- [Benchmarks](docs/benchmarks.md): the benchmark cases, the probes, the real
-  programs, and how to compare two builds.
-- [Design](docs/design.md): the structure of the allocator and how each
-  operation works.
-- [Design decisions](docs/decisions.md): why the design is the way it is, and
-  what dropping each part would cost.
+- [Using nalloc](docs/usage.md): `LD_PRELOAD` interposition, the heap size,
+  the explicit heap API reference, page release, and limits.
+- [Building nalloc](docs/building.md): requirements, CMake presets, options,
+  the quality targets, and allocator selection for the test programs.
+- [Testing nalloc](docs/testing.md): the test suites, their coverage, the
+  sanitizer builds, and CI.
+- [Benchmarks](docs/benchmarks.md): the benchmark cases, the probes, the
+  application workloads, and A/B comparison of two builds.
+- [Design](docs/design.md): the allocator's data structures and the
+  algorithm of each operation.
+- [Design decisions](docs/decisions.md): the rationale for each part of the
+  design, and the cost of removing it.
 
 ## License
 

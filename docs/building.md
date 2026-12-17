@@ -2,43 +2,43 @@
 
 ## Requirements
 
-- Linux on a 64-bit machine with lock-free 64-bit atomics. Configuration
-  fails on other systems.
+- Linux on a 64-bit architecture with lock-free 64-bit atomics. The
+  configure step fails on other systems.
 - CMake 3.25 or newer, and Ninja.
 - GCC or Clang, with both the C and the C++ compiler. The allocator is C17;
   the tests and benchmarks are C++20.
-- clang-format and clang-tidy. Configuration fails without them.
+- clang-format and clang-tidy. The configure step fails without them.
 - `size` from GNU binutils, or `llvm-size`.
-- A linker that supports the compiler's link-time optimization: LLVMgold or
-  LLD for Clang, or the GNU linker plugin for GCC. Set `NALLOC_LTO=OFF` to
-  build without it.
-- Git and network access during configuration. The build fetches
+- A linker with support for the compiler's link-time optimization (LTO):
+  LLVMgold or LLD for Clang, or the GNU LTO linker plugin for GCC. Set
+  `NALLOC_LTO=OFF` to build without LTO.
+- Git and network access during the configure step. The build fetches
   [ntest](https://github.com/romanpauk/ntest) for the tests and, for the
   benchmarks, [nbench](https://github.com/romanpauk/nbench), mimalloc and
   jemalloc.
 
 ## Presets
 
-[CMakePresets.json](../CMakePresets.json) defines five presets. Each has a
-configure, a build and a test preset of the same name, and builds into
+[CMakePresets.json](../CMakePresets.json) defines five presets. Each name has
+a configure, a build and a test preset, and uses the binary directory
 `build/nano-<preset>/`.
 
-| Preset | Build type | Purpose |
+| Preset | `CMAKE_BUILD_TYPE` | Purpose |
 |---|---|---|
-| `dev` | Debug | Development and the quality checks. |
-| `release` | Release | The library to use, and the tests in an optimized build. |
-| `benchmark` | Release | `release` plus the benchmarks (`NALLOC_BUILD_BENCHMARKS=ON`). |
-| `sanitize` | Debug | AddressSanitizer and UndefinedBehaviorSanitizer. |
-| `tsan` | Debug | ThreadSanitizer. |
+| `dev` | `Debug` | Development and the quality targets. |
+| `release` | `Release` | The production library, and the tests in an optimized build. |
+| `benchmark` | `Release` | `release` with `NALLOC_BUILD_BENCHMARKS=ON`. |
+| `sanitize` | `Debug` | AddressSanitizer and UndefinedBehaviorSanitizer. |
+| `tsan` | `Debug` | ThreadSanitizer. |
 
-The presets use Clang. To use GCC, override the compilers when you
-configure:
+The presets set Clang as the compiler. To build with GCC, override the
+compilers at the configure step:
 
 ```sh
 cmake --preset dev -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 ```
 
-A typical development cycle:
+The development cycle:
 
 ```sh
 cmake --preset dev
@@ -47,50 +47,49 @@ ctest --preset dev
 cmake --build --preset dev --target check
 ```
 
-## What the build produces
+## Build outputs
 
 | File | Target | Contents |
 |---|---|---|
-| `libnalloc.so` | `nalloc` | The preload library, which provides the malloc ABI. |
+| `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. |
 | `libnalloc_core.a` | `nalloc_core` | The allocator with the API in [src/heap.h](../src/heap.h). |
-| `heap_test`, `malloc_test` | | The tests. See [Testing nalloc](testing.md). |
-| `malloc_probe`, `pressure_probe`, `thread_probe` | | Probes of memory use. See [Benchmarks](benchmarks.md). |
+| `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
+| `malloc_probe`, `pressure_probe`, `thread_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |
 | `nalloc_bench` | | The benchmark cases, with `NALLOC_BUILD_BENCHMARKS=ON`. |
 
 `libnalloc.so` is compiled from the same sources as `libnalloc_core.a`, with
-full link-time optimization by default, and exports only the functions in
-[src/preload.map](../src/preload.map).
+full LTO by default. The version script
+[src/preload.map](../src/preload.map) limits its exported symbols to the
+malloc ABI.
 
 ## Options
 
 | Option | Default | Description |
 |---|---|---|
-| `NALLOC_LTO` | `ON` | Build `libnalloc.so` with full link-time optimization. |
+| `NALLOC_LTO` | `ON` | Build `libnalloc.so` with full LTO (`-flto`). |
 | `NALLOC_BUILD_BENCHMARKS` | `OFF` | Fetch nbench, build `nalloc_bench`, and build mimalloc and jemalloc from source for comparison. |
 | `NALLOC_SANITIZER` | empty | `address` for AddressSanitizer and UndefinedBehaviorSanitizer, or `thread` for ThreadSanitizer. |
 | `BUILD_TESTING` | `ON` | Fetch ntest and build the tests and probes. |
 | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER` | `clang`, `clang++` | The compilers. The tests require GCC or Clang. |
-| `NALLOC_FORMAT`, `NALLOC_TIDY`, `NALLOC_SIZE` | found on `PATH` | The clang-format, clang-tidy and size programs. |
-| `FETCHCONTENT_SOURCE_DIR_NTEST`, `FETCHCONTENT_SOURCE_DIR_NBENCH` | unset | Use a local checkout of ntest or nbench instead of the commit that [CMakeLists.txt](../CMakeLists.txt) names. |
+| `NALLOC_FORMAT`, `NALLOC_TIDY`, `NALLOC_SIZE` | found on `PATH` | Paths of the clang-format, clang-tidy and size executables. |
+| `FETCHCONTENT_SOURCE_DIR_NTEST`, `FETCHCONTENT_SOURCE_DIR_NBENCH` | unset | A local source tree of ntest or nbench, used instead of the commit pinned in [CMakeLists.txt](../CMakeLists.txt). |
 
 ## Formatting, checks and size
 
-These targets keep the code consistent:
-
-| Target | What it does |
+| Target | Action |
 |---|---|
-| `format` | Formats the sources with clang-format. |
-| `check` | Checks the formatting, runs clang-tidy on every source file using the compilation database, and runs `size-report`. |
-| `size-report` | Reports the size of the code. It runs in every build. |
+| `format` | Formats the sources in place with clang-format. |
+| `check` | Verifies the formatting, runs clang-tidy on every source file with the compilation database (`compile_commands.json`), and runs `size-report`. |
+| `size-report` | Reports the code size. It is part of the default build (`ALL`). |
 
 `size-report` prints:
 
-- the physical lines of each module in `src/`, and the change from `HEAD`
-  when the tree is a Git checkout;
+- the physical line count of each module in `src/`, and the difference from
+  `HEAD` when the source tree is a Git work tree;
 - the line totals of `tests/`, `experiments/`, `benchmarks/` and the build
   files;
-- the sections of `libnalloc_core.a` and `libnalloc.so`, including
-  thread-local storage, and the total size of their `.text`.
+- the sections of `libnalloc_core.a` and `libnalloc.so`, including the
+  thread-local storage sections, and the total size of their `.text`.
 
 ## Sanitizer builds
 
@@ -103,27 +102,28 @@ cmake --build --preset tsan
 ctest --preset tsan
 ```
 
-They build the allocator and `heap_test` with instrumentation. They do not
-build `libnalloc.so` or the programs that preload it, because the sanitizer
-runtimes replace `malloc` themselves. Instrumented builds check correctness
-only. Never use them to measure performance.
+They build the allocator and `heap_test` with sanitizer instrumentation.
+They do not build `libnalloc.so` or the programs that preload it, because
+the sanitizer runtime interposes `malloc` itself, and a preloaded
+`libnalloc.so` would conflict with it. Instrumented builds are correctness
+checks only. They are not valid for performance measurement.
 
-## Choosing the allocator for a program
+## Selecting the allocator for a program
 
 The test, probe and benchmark programs other than `heap_test` call the
 standard allocation functions and do not link nalloc. The environment
-chooses the allocator:
+selects the allocator:
 
 | Variable | Effect |
 |---|---|
-| `LD_PRELOAD` | The allocator library to load. Unset, the program uses the system allocator. |
+| `LD_PRELOAD` | The allocator library to interpose. If unset, the program uses the system allocator. |
 | `ALLOCATOR_EXPECT_LIBRARY` | The library that must provide the allocation functions. |
 
-`malloc_test`, `malloc_probe` and `nalloc_bench` check at startup which
-library provides `malloc`, `free`, `calloc` and `realloc`, and print it. They
-fail if the four come from different libraries, or, with
-`ALLOCATOR_EXPECT_LIBRARY` set, from a library other than the expected one.
-This catches a preload that did not take effect.
+At startup, `malloc_test`, `malloc_probe` and `nalloc_bench` resolve which
+library provides `malloc`, `free`, `calloc` and `realloc`, and print it.
+They fail if the four symbols resolve to different libraries, or, with
+`ALLOCATOR_EXPECT_LIBRARY` set, to a library other than the expected one.
+The check detects a preload that did not take effect.
 
 ```sh
 cmake --preset benchmark
@@ -145,18 +145,18 @@ LD_PRELOAD=/lib64/libjemalloc.so.2 \
 env -u LD_PRELOAD -u ALLOCATOR_EXPECT_LIBRARY build/nano-benchmark/malloc_probe
 ```
 
-Use the library paths that exist on your machine. [Benchmarks](benchmarks.md)
+The library paths depend on the distribution. [Benchmarks](benchmarks.md)
 describes how `nbench` runs every case under every allocator and writes a
 report.
 
 ## Source tree
 
-- `src/`: the allocator. [heap.h](../src/heap.h) is the API, and
+- `src/`: the allocator. [heap.h](../src/heap.h) declares the API, and
   `heap.c`, `pool.c`, `region.c`, `stack.c`, `class.h` and `internal.h`
-  implement it. [preload.c](../src/preload.c) is the malloc ABI of
-  `libnalloc.so`, exported through `preload.map`.
+  implement it. [preload.c](../src/preload.c) implements the malloc ABI of
+  `libnalloc.so`, exported through the version script `preload.map`.
 - `tests/`: ntest cases for the API and for the preload library.
 - `benchmarks/`: the benchmark cases, the nbench configuration and the
-  inputs of the real programs.
+  inputs of the application workloads.
 - `experiments/`: the probes and the duplicate check, which run under any
   allocator through `LD_PRELOAD`.
