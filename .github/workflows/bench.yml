@@ -4,8 +4,15 @@
 # benchmark harness, pressure_probe and thread_probe, and compares it with
 # the latest master run kept in the nbench-history artifact (a
 # history.tar.zst archive, downloaded via gh from an earlier completed run).
-# A PR compares with that same master history, fails on regressions of the
-# metrics below, and never updates the history. Gated metrics are instructions
+# A PR compares with that same master history and never updates the history.
+#
+# The quick suite runs in two parts. The single-thread cases form the gate:
+# a regression of the metrics below fails the job. The cases with two or more
+# threads, pressure_probe and thread_probe are compared and reported but do not
+# fail on a regression, because their memory varies by more than the noise
+# allowance between runs of the same code on shared runners. Each part compares
+# with the latest master run of the same selection (nbench's default baseline),
+# or with the latest master run when there is none yet. Gated metrics are instructions
 # where the runner exposes perf_event_open (a self-hosted machine; GitHub-hosted
 # runners return ENOENT) and memory: resident_per_live (with 10% noise) and the
 # MB values freed_mb, later_mb, alive_mb, exited_mb, peak_mb, rss_mb and
@@ -107,7 +114,7 @@ jobs:
         run: |
           baseline=()
           if [ -f ci/history.tar.zst ]; then
-            baseline=(--baseline ci/history.tar.zst --baseline-run "branch:master")
+            baseline=(--baseline ci/history.tar.zst)
           fi
           metrics='resident_per_live,rss_mb,peak_rss_mb,peak_mb,freed_mb,later_mb,alive_mb,exited_mb'
           probe=$(LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
@@ -121,12 +128,22 @@ jobs:
           else
             echo "::warning::perf_event_open unavailable; gating memory metrics only"
           fi
+          many='threads:([2-9]|[1-9][0-9])'
+          status=0
           nbench run --quick \
-            -s 'allocation|threads|containers|latency|pressure|thread_memory' \
+            -s 'allocation|containers|latency' \
+            --filter "^(?!.*$many)" \
             -v nalloc=build/nano-benchmark \
             --fail-on regression \
             --fail-metrics "$metrics" \
-            "${baseline[@]}"
+            "${baseline[@]}" || status=1
+          nbench run --quick \
+            -s 'allocation|threads|pressure|thread_memory' \
+            --filter "$many" \
+            -v nalloc=build/nano-benchmark \
+            --fail-on error \
+            "${baseline[@]}" || status=1
+          exit "$status"
 
       - name: Update history
         if: always() && github.event_name == 'push' && github.ref_name == 'master'

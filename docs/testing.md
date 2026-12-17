@@ -98,6 +98,9 @@ shuffled repetition of `heap_test` in `release`. A separate job builds the
 benchmarks and runs `nalloc_bench-smoke`.
 
 [.github/workflows/bench.yml](../.github/workflows/bench.yml) runs a quick
-benchmark run on every push to master and every pull request. The run fails
-when memory use, or the instruction count where the runner can count it,
-regresses against the latest master run. Times are not checked.
+benchmark run on every push to master and every pull request, and compares it
+with the latest master run. The single-thread cases fail the run when memory
+use, or the instruction count where the runner can count it, regresses. The
+cases with several threads and the two probes are reported but do not fail
+it, because their memory varies between runs of the same code on shared
+runners. Times are not checked.
