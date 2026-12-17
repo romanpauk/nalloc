@@ -1,3 +1,10 @@
+#
+# This file is part of nalloc project <https://github.com/romanpauk/nalloc>
+#
+# See LICENSE for license and copyright information
+# SPDX-License-Identifier: MIT
+#
+
 """The Python workload: dicts, lists, strings and tuples built, transformed and
 dropped, a JSON round trip and sorting, the way a data-processing script does."""
 

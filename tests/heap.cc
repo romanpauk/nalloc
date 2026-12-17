@@ -1,3 +1,10 @@
+//
+// This file is part of nalloc project <https://github.com/romanpauk/nalloc>
+//
+// See LICENSE for license and copyright information
+// SPDX-License-Identifier: MIT
+//
+
 #include "support.h"
 #include <algorithm>
 #include <array>

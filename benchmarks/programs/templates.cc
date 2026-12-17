@@ -1,3 +1,10 @@
+//
+// This file is part of nalloc project <https://github.com/romanpauk/nalloc>
+//
+// See LICENSE for license and copyright information
+// SPDX-License-Identifier: MIT
+//
+
 // A translation unit for the compiler workload that is heavy on templates:
 // recursive variadic instantiation, constexpr evaluation, std::variant visits,
 // tuples and the algorithms over many element types, compiled with

@@ -1,3 +1,10 @@
+--
+-- This file is part of nalloc project <https://github.com/romanpauk/nalloc>
+--
+-- See LICENSE for license and copyright information
+-- SPDX-License-Identifier: MIT
+--
+
 local t = {}
 for i = 1, 300000 do
   t[i] = {id = i, name = "user" .. i, tags = {"a" .. (i % 17), "b" .. (i % 31)}, nested = {x = i, y = tostring(i * 3)}}

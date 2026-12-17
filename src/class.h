@@ -1,3 +1,10 @@
+//
+// This file is part of nalloc project <https://github.com/romanpauk/nalloc>
+//
+// See LICENSE for license and copyright information
+// SPDX-License-Identifier: MIT
+//
+
 #ifndef NALLOC_CLASS_H
 #define NALLOC_CLASS_H
 #include "internal.h"

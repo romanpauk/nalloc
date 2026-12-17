@@ -1,3 +1,10 @@
+//
+// This file is part of nalloc project <https://github.com/romanpauk/nalloc>
+//
+// See LICENSE for license and copyright information
+// SPDX-License-Identifier: MIT
+//
+
 // A translation unit for the compiler workload: the standard headers and a few
 // templates instantiated over several types, compiled with optimization.
 #include <algorithm>

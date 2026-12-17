@@ -1,3 +1,10 @@
+#
+# This file is part of nalloc project <https://github.com/romanpauk/nalloc>
+#
+# See LICENSE for license and copyright information
+# SPDX-License-Identifier: MIT
+#
+
 """nalloc's benchmarks for nbench: nalloc_bench, pressure_probe,
 thread_probe and real programs under several allocators, selected by
 LD_PRELOAD and checked by the benchmark itself. See benchmarks/README.md.

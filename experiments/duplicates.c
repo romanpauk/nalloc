@@ -1,3 +1,10 @@
+//
+// This file is part of nalloc project <https://github.com/romanpauk/nalloc>
+//
+// See LICENSE for license and copyright information
+// SPDX-License-Identifier: MIT
+//
+
 /* Checks that no slot is handed out twice: every live object holds its own
  * random id, which is verified after allocation and again before each free, in
  * the order given by mode (0 in order, 1 shuffled, 2 reversed, 3 shuffled with
