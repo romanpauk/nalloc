@@ -27,8 +27,8 @@ child adopts and reuses the memory of threads that do not exist there, and one f
 against `libnalloc.so` through `LD_PRELOAD`, and check that the preload actually
 provides malloc/free/calloc/realloc. Release builds retain all assertions.
 
-The allocator is C17. The tests compile as C++20 with Clang and include only the
-public header, with C linkage, through [support.h](support.h). The `sanitize`
-(ASan/UBSan) and `tsan` presets build the same tests against an instrumented
-core; the preload library is not built there because the sanitizer runtimes own
-malloc interposition.
+The allocator is C17. The tests compile as C++20 with GCC or Clang and include
+only the public header, with C linkage, through [support.h](support.h). The
+`sanitize` (ASan/UBSan) and `tsan` presets build the same tests against an
+instrumented core; the preload library is not built there because the sanitizer
+runtimes own malloc interposition.

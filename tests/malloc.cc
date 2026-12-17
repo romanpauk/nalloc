@@ -89,7 +89,8 @@ NTEST("Malloc.ReallocPreservesContentsAndFailure") {
     }
   }
   errno = 0;
-  auto *failed = static_cast<unsigned char *>(realloc(pointer.get(), SIZE_MAX));
+  volatile size_t max = SIZE_MAX;
+  auto *failed = static_cast<unsigned char *>(realloc(pointer.get(), max));
   int error = errno;
   if (failed != nullptr) {
     (void)pointer.release();
@@ -112,7 +113,8 @@ NTEST("Malloc.CallocClearsDirtyReuseAndChecksOverflow") {
     }
   }
   errno = 0;
-  Allocation failed{static_cast<unsigned char *>(calloc(SIZE_MAX / 2 + 1, 2))};
+  volatile size_t half = SIZE_MAX / 2 + 1;
+  Allocation failed{static_cast<unsigned char *>(calloc(half, 2))};
   int error = errno;
   NTEST_CHECK_EQ(failed, nullptr);
   NTEST_CHECK_EQ(error, ENOMEM);

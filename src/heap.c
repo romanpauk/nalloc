@@ -722,7 +722,7 @@ static __attribute__((noinline)) span *heap_open(nalloc_heap *heap, thread *t,
   *s = (span){.inv = ((UINT64_C(1) << 48) + stride - 1) / stride,
               .stride = stride,
               .blocks = (unsigned)n & 0xFFFFFFU,
-              .cls = (uint8_t)c};
+              .cls = c & 0x7FU};
   atomic_init(&s->returned, 0);
   size_t slots = (n << SHIFT) / stride, words = (slots + 63) / 64;
   s->slots = (uint32_t)slots;
