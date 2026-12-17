@@ -1378,6 +1378,44 @@ NTEST_F(Heap, "Heap.ABusyThreadsBlocksAreGivenBackWhenItExits") {
   NTEST_CHECK_EQ(resident(*low, static_cast<size_t>(*high - *low) + size), 0U);
 }
 
+// Slots that threads left give their pages back with the next free that gives
+// blocks back after the delay, and serve the threads that take them next; the
+// slot of a thread still registered keeps its rows.
+NTEST_F(Heap, "Heap.SlotsThatThreadsLeftServeTheNextThreads") {
+  constexpr int threads = 8;
+  void *kept = alloc(100); // on the main thread's row
+  release(kept);
+  std::atomic<int> wrong = 0;
+  for (int generation = 0; generation < 2; ++generation) {
+    std::atomic<int> ready = 0;
+    std::vector<std::thread> pool;
+    for (int i = 0; i < threads; ++i) {
+      pool.emplace_back([&] { // a row in every class through 8 KiB
+        for (size_t size = 16; size <= 8192;
+             size += size < 128 ? 16 : size / 4) {
+          void *first = alloc(size);
+          release(first);
+          void *again = alloc(size);
+          wrong += again != first;
+          release(again);
+        }
+        ++ready;
+        while (ready < threads) { // all at once, each in a slot of its own
+          sleep_ms(1);
+        }
+      });
+    }
+    for (std::thread &thread : pool) {
+      thread.join();
+    }
+    sleep_ms(50);
+    release(alloc(9 << 20)); // above the run a thread keeps
+  }
+  NTEST_CHECK_EQ(wrong.load(), 0);
+  NTEST_CHECK_EQ(alloc(100), kept);
+  release(kept);
+}
+
 // Spans a thread left in use are abandoned, and if the others give the rest
 // back and none adopts them, they are released all the same by the next free
 // that gives blocks back after the delay.

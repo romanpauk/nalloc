@@ -87,6 +87,15 @@ finds the queue contended or full does not wait, and makes a bitmap post
 instead. Threads that only free make a bitmap post for every object, because a
 queue entry per object costs the owner more than three fetch-ORs.
 
+**Row pages of a left slot released by the purge check.** The row pages of a
+slot that a thread leaves are released by the next purge check, not at thread
+exit. A release at exit costs every exiting thread a `madvise` call and a TLB
+shootdown, which slows workloads of short-lived threads measurably, and the
+next thread takes the same slot and faults the pages in again. The check runs
+at most once per quarter of the retention delay. The cost is that the row
+pages of exited threads stay resident until a free gives blocks back to the
+pool after that interval.
+
 ## Reclaiming memory
 
 See [Reclaiming memory](design.md#reclaiming-memory) for the mechanisms.

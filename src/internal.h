@@ -171,6 +171,7 @@ uint32_t pool_now(void);
 /* stack.c: every thread's slot in the reservation. */
 char *stack_claim(void);
 void stack_release(thread *t);
+void stack_purge(void);
 
 /* region.c: a heap's reservation. */
 bool region_boot(nalloc_heap *heap);

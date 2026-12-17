@@ -285,6 +285,14 @@ At thread exit, the pages of a record stored in the slot are released with
 zero-filled record. A record is never initialised as a whole, because that
 would commit all of its pages.
 
+The pages of the rows stay committed at exit, and a second bitmap (`left`)
+marks the slot. The purge check of any heap (see
+[The retention delay](#the-retention-delay)) claims each marked slot that is
+still free, releases its row pages with `madvise(MADV_DONTNEED)`, and clears
+both bits. A thread that registers before the check takes the lowest free slot
+and reuses its committed row pages. A thread's first use of a class writes the
+NULL word below the row, so a row needs no zeroed pages.
+
 ### The thread record
 
 The **thread record** (`thread`) holds one thread's state in one heap: `top`
@@ -590,6 +598,9 @@ also runs a purge check, at most once per quarter of the delay (5 ms). The
 purge decommits every free block older than the delay with
 `madvise(MADV_DONTNEED)`. The mapping stays, and only the pages are released.
 A block reused later faults its pages back in, one page at a time.
+
+The purge check also releases the row pages of the thread slots that threads
+have left (see [Thread slots](#thread-slots)).
 
 There is no timer and no background thread. An idle process keeps its
 committed memory until it next frees blocks to the pool, except for exiting

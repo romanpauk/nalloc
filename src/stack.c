@@ -19,7 +19,8 @@ enum { THREADS = 1 << 16 };
 static struct {
   char *base;
   size_t count;
-  _Atomic uint64_t used[THREADS / 64];
+  _Atomic uint64_t used[THREADS / 64],
+      left[THREADS / 64]; /* free, its rows' pages not given back */
 } stacks;
 
 static void stack_reserve(void) {
@@ -52,7 +53,9 @@ char *stack_claim(void) {
 }
 
 /* Free the thread's slot. A record in it is given back with its pages, so the
- * next thread finds it zero; it may be in the slot, so the bit goes last. */
+ * next thread finds it zero; the rows' pages wait for stack_purge, since a
+ * thread that comes next takes the slot and its pages again. The record may be
+ * in the slot, so the bit goes last. */
 void stack_release(thread *t) {
   size_t i = (size_t)(t->slot - stacks.base) / STACKS;
   if ((char *)t == t->slot + STACK_RECORD) {
@@ -60,5 +63,26 @@ void stack_release(thread *t) {
               to = ((uintptr_t)t + sizeof *t + 4095) & ~(uintptr_t)4095;
     madvise((void *)from, to - from, MADV_DONTNEED);
   }
+  atomic_fetch_or(&stacks.left[i / 64], UINT64_C(1) << (i % 64));
   atomic_fetch_and(&stacks.used[i / 64], ~(UINT64_C(1) << (i % 64)));
+}
+
+/* Give back the rows' pages of the slots left free since the last purge, each
+ * claimed meanwhile so that no thread takes it. */
+void stack_purge(void) {
+  for (size_t w = 0; w < stacks.count / 64; ++w) {
+    uint64_t used = stacks.used[w], take = stacks.left[w] & ~used;
+    while (take != 0 &&
+           !atomic_compare_exchange_weak(&stacks.used[w], &used, used | take)) {
+      take &= ~used;
+    }
+    if (take != 0) {
+      for (uint64_t m = take; m != 0; m &= m - 1) {
+        madvise(stacks.base + (w * 64 + (size_t)__builtin_ctzll(m)) * STACKS,
+                STACK_RECORD, MADV_DONTNEED);
+      }
+      atomic_fetch_and(&stacks.left[w], ~take);
+      atomic_fetch_and(&stacks.used[w], ~take);
+    }
+  }
 }

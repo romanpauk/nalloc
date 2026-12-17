@@ -151,5 +151,6 @@ __attribute__((noinline)) void pool_give(nalloc_heap *heap, size_t i,
      */
     pool_purge(heap,
                heap_reap(heap) >= CHUNK / 4 ? pool_now() + heap->delay : now);
+    stack_purge();
   }
 }
