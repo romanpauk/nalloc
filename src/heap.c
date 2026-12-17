@@ -1141,7 +1141,7 @@ static inline nalloc_heap *heap_pick(nalloc_heap *heap) {
   return heap != NULL ? heap : &process;
 }
 
-void *heap_alloc(nalloc_heap *heap, size_t size) {
+void *nalloc_heap_alloc(nalloc_heap *heap, size_t size) {
   if (heap == NULL) {
     return heap_serve(&process, heap_here(), size);
   }
@@ -1149,7 +1149,7 @@ void *heap_alloc(nalloc_heap *heap, size_t size) {
   return t == NULL ? NULL : heap_serve(heap, t, size);
 }
 
-void heap_free(nalloc_heap *heap, void *pointer) {
+void nalloc_heap_free(nalloc_heap *heap, void *pointer) {
   if (heap == NULL) {
     heap_give_back(&process, heap_here(), pointer);
   } else {
@@ -1157,7 +1157,7 @@ void heap_free(nalloc_heap *heap, void *pointer) {
   }
 }
 
-size_t heap_usable_size(nalloc_heap *heap, const void *pointer) {
+size_t nalloc_heap_usable_size(nalloc_heap *heap, const void *pointer) {
   heap = heap_pick(heap);
   uintptr_t off = (uintptr_t)pointer - (uintptr_t)heap->base;
   if (off >= heap->size) {
@@ -1167,7 +1167,7 @@ size_t heap_usable_size(nalloc_heap *heap, const void *pointer) {
   return heap_capacity(heap, s, pointer);
 }
 
-void *heap_calloc(nalloc_heap *heap, size_t count, size_t size) {
+void *nalloc_heap_calloc(nalloc_heap *heap, size_t count, size_t size) {
   size_t bytes;
   if (__builtin_mul_overflow(count, size, &bytes)) {
     errno = ENOMEM;
@@ -1178,7 +1178,7 @@ void *heap_calloc(nalloc_heap *heap, size_t count, size_t size) {
     thread *t = heap_mine(heap);
     return t == NULL ? NULL : heap_large(heap, t, bytes, 1, true);
   }
-  void *p = heap_alloc(heap, bytes);
+  void *p = nalloc_heap_alloc(heap, bytes);
   return p ? memset(p, 0, bytes) : NULL;
 }
 
@@ -1251,7 +1251,7 @@ static __attribute__((noinline)) void heap_outgrown(nalloc_heap *heap, span *s,
                                                     void *p, size_t size) {
   thread *t = heap_owner(heap, s);
   if (t == NULL) {
-    heap_free(heap, p);
+    nalloc_heap_free(heap, p);
     return;
   }
   nalloc_heap *h = heap_pick(heap);
@@ -1283,22 +1283,22 @@ static __attribute__((noinline)) void *heap_shrink(nalloc_heap *heap, span *s,
       s->blocks = (unsigned)n & 0xFFFFFFU;
     }
   } else if (s->cls >= SMALL && size < have / 4 && have - size >= BIG) {
-    void *smaller = heap_alloc(heap, size);
+    void *smaller = nalloc_heap_alloc(heap, size);
     if (smaller != NULL) {
       memcpy(smaller, pointer, size);
-      heap_free(heap, pointer);
+      nalloc_heap_free(heap, pointer);
       return smaller;
     }
   }
   return pointer;
 }
 
-void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
+void *nalloc_heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
   if (pointer == NULL) {
-    return heap_alloc(heap, size);
+    return nalloc_heap_alloc(heap, size);
   }
   if (size == 0) {
-    heap_free(heap, pointer);
+    nalloc_heap_free(heap, pointer);
     return NULL;
   }
   nalloc_heap *h = heap_pick(heap);
@@ -1313,7 +1313,7 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
     return pointer;
   }
   thread *t = size > BLOCK ? heap_mine(h) : NULL; /* a run, to grow in place */
-  void *moved = size <= BLOCK ? heap_alloc(heap, size)
+  void *moved = size <= BLOCK ? nalloc_heap_alloc(heap, size)
                 : t           ? heap_large(h, t, size, 1, false)
                               : NULL;
   if (moved) {
@@ -1321,7 +1321,7 @@ void *heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
     if (s->cls >= SMALL) {
       heap_outgrown(heap, s, pointer, size);
     } else {
-      heap_free(heap, pointer);
+      nalloc_heap_free(heap, pointer);
     }
   }
   return moved;
@@ -1367,24 +1367,25 @@ static __attribute__((noinline)) void *heap_plain(nalloc_heap *heap, thread *t,
 /* Fixed classes serve alignments up to a block by rounding the size up to a
  * multiple: every class size at least the alignment is then a multiple of it,
  * and spans start on a block. Big classes' padded strides keep only 64. */
-void *heap_aligned_alloc(nalloc_heap *heap, size_t alignment, size_t size) {
+void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
+                                size_t size) {
   if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
     errno = EINVAL;
     return NULL;
   }
   size = size ? size : 1;
   if (alignment <= 16) {
-    return heap_alloc(heap, size);
+    return nalloc_heap_alloc(heap, size);
   }
   if (size <= MAX_FIXED && alignment <= BLOCK) {
     size_t rounded = (size + alignment - 1) & ~(alignment - 1);
     if (rounded > MAX_FIXED || alignment <= 64) { /* padding is 64 bytes */
-      return heap_alloc(heap, rounded);
+      return nalloc_heap_alloc(heap, rounded);
     }
     unsigned c =
         rounded <= 1024 ? class_small[(rounded + 15) >> 4] : class_of(rounded);
     if (class_size(c) < BIG) {
-      return heap_alloc(heap, rounded);
+      return nalloc_heap_alloc(heap, rounded);
     }
     heap = heap_pick(heap);
     thread *t = heap_mine(heap);
@@ -1395,7 +1396,7 @@ void *heap_aligned_alloc(nalloc_heap *heap, size_t alignment, size_t size) {
   return t == NULL ? NULL : heap_large(heap, t, size, alignment, false);
 }
 
-void heap_collect(nalloc_heap *heap) {
+void nalloc_heap_collect(nalloc_heap *heap) {
   heap = heap_pick(heap);
   thread *t = heap_self(heap);
   if (t != NULL && t->live) {
@@ -1406,14 +1407,14 @@ void heap_collect(nalloc_heap *heap) {
   }
 }
 
-void heap_retain(nalloc_heap *heap, size_t milliseconds) {
+void nalloc_heap_retain(nalloc_heap *heap, size_t milliseconds) {
   heap = heap_pick(heap);
-  heap_collect(heap);
+  nalloc_heap_collect(heap);
   heap->delay = milliseconds < UINT32_MAX ? (uint32_t)milliseconds : UINT32_MAX;
   pool_purge(heap, pool_now());
 }
 
-__attribute__((cold)) bool heap_detach(nalloc_heap *heap) {
+__attribute__((cold)) bool nalloc_heap_detach(nalloc_heap *heap) {
   heap = heap_pick(heap);
   thread *t = heap_self(heap);
   if (t != NULL && t->live) {

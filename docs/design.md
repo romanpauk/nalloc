@@ -27,7 +27,8 @@ The allocator is built from four units:
   [Multi-slot objects](#multi-slot-objects)).
 
 The source in `src/` has one file per component. Internal function names carry
-their file's name as a prefix, for example `pool_take` in `pool.c`.
+their file's name as a prefix, for example `pool_take` in `pool.c`. The public
+functions carry the prefix `nalloc_heap_`.
 
 | File | Contents |
 |---|---|
@@ -37,7 +38,7 @@ their file's name as a prefix, for example `pool_take` in `pool.c`.
 | `stack.c` | The thread slots, which hold each thread's rows. |
 | `class.h` | Size classes, strides and stride reciprocals. |
 | `internal.h` | The types and constants that the files above share. |
-| [`heap.h`](../src/heap.h) | The public API. |
+| [`include/nalloc/nalloc.h`](../include/nalloc/nalloc.h) | The public API. |
 | `preload.c` | The malloc ABI and the C++ operators of the preload library. |
 
 ## Address space
@@ -49,8 +50,8 @@ A heap reserves its address space with one anonymous `mmap` with
 is first touched. The reservation size depends on how the heap is created:
 
 - A sized heap reserves exactly its size, rounded up to a multiple of the block
-  size. The size comes from `heap_create(size)` or, for the process heap, from
-  the `NALLOC_HEAP_SIZE` environment variable. It must be between 1 MiB and
+  size. The size comes from `nalloc_heap_create(size)` or, for the process heap,
+  from the `NALLOC_HEAP_SIZE` environment variable. It must be between 1 MiB and
   128 TiB. The heap never allocates beyond its size, so the size is a hard
   memory limit.
 - An unsized heap reserves 256 GiB for the process heap and 16 GiB otherwise.
@@ -402,7 +403,7 @@ keep the slot on its own row (see
 
 ## Thread exit and abandoned spans
 
-At exit, or on `heap_detach`, a thread performs these steps:
+At exit, or on `nalloc_heap_detach`, a thread performs these steps:
 
 1. It posts its accumulated remote frees and releases its cached large run.
 2. It returns its rows and its cells to their `loc` words.
@@ -594,9 +595,10 @@ There is no timer and no background thread. An idle process keeps its
 committed memory until it next frees blocks to the pool, except for exiting
 threads as described in [Thread exit](#thread-exit-and-abandoned-spans).
 
-`heap_retain(ms)` first does what `heap_collect` does for the calling thread.
-It then sets the delay (`SIZE_MAX` means never) and decommits the free blocks
-already older than it. `heap_retain(0)` decommits all free blocks at once.
+`nalloc_heap_retain(ms)` first does what `nalloc_heap_collect` does for the
+calling thread. It then sets the delay (`SIZE_MAX` means never) and decommits
+the free blocks already older than it. `nalloc_heap_retain(0)` decommits all
+free blocks at once.
 
 ## Alignment, C++ and fork
 
@@ -660,8 +662,9 @@ Only the process heap has a fork handler.
   heap, these are the strides above 8 KiB.
 - **A large run has fewer than 2^24 blocks** (1 TiB). This matters only in
   larger heaps.
-- **`heap_destroy` does not count live allocations.** It fails while threads are
-  registered, but destroying a heap invalidates every allocation in it.
+- **`nalloc_heap_destroy` does not count live allocations.** It fails while
+  threads are registered, but destroying a heap invalidates every allocation in
+  it.
 - **Spans take at least 64 KiB of address space.** A process with many threads
   and classes reserves more address space than it touches.
 - **`calloc` of a large run zeroes only the blocks written since they were

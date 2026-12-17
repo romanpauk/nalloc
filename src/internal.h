@@ -8,7 +8,7 @@
 #ifndef NALLOC_INTERNAL_H
 #define NALLOC_INTERNAL_H
 #define _GNU_SOURCE
-#include "heap.h"
+#include <nalloc/nalloc.h>
 
 #include <pthread.h>
 #include <stdatomic.h>

@@ -26,14 +26,15 @@ Run the shuffled repetition, and the `sanitize` and `tsan` presets, after
 any change to threads, spans or retention.
 
 The tests are C++20 and build with GCC or Clang. They include only the
-public header [src/heap.h](../src/heap.h), with C linkage through
+public header
+[include/nalloc/nalloc.h](../include/nalloc/nalloc.h), with C linkage through
 [tests/support.h](../tests/support.h). Release builds keep every check
 enabled.
 
 ## The API tests
 
 `heap_test` runs the cases in [tests/heap.cc](../tests/heap.cc). The cases
-call the API in `heap.h` directly, and most of them create their own
+call the API in `nalloc/nalloc.h` directly, and most of them create their own
 explicit heap. `ntest_discover_tests` registers each case as a separate
 CTest test. A separate CTest test, `heap-size-environment`, runs the case
 that reads `NALLOC_HEAP_SIZE` with the variable set.
@@ -49,7 +50,7 @@ The cases cover these areas:
   `mincore`.
 - **Growing and shrinking:** in-place growth of large runs and big slots,
   and shrinking objects.
-- **Retention:** page release after the retention delay, `heap_retain`,
+- **Retention:** page release after the retention delay, `nalloc_heap_retain`,
   page release of free big slots, and release of whole huge pages.
 - **Threads:** remote frees and the reuse of those slots, spans orphaned by
   exited threads, and empty spans reused by other size classes, after a

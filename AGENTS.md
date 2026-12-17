@@ -1,8 +1,8 @@
 # nalloc
 
-A small C17 allocator for Linux (`src/`, `heap.h` its API, `preload.c` the malloc
-ABI). Goals, in order: minimal code, speed above jemalloc/tcmalloc/mimalloc,
-comparable RSS.
+A small C17 allocator for Linux (`src/`, `include/nalloc/nalloc.h` its API,
+`preload.c` the malloc ABI). Goals, in order: minimal code, speed above
+jemalloc/tcmalloc/mimalloc, comparable RSS.
 [docs/design.md](docs/design.md) describes the structure and its limits, and
 [docs/decisions.md](docs/decisions.md) the reasons for each choice. Read both
 before changing the allocator.
@@ -16,16 +16,18 @@ reason.
 - Report before and after for every change to `src/`: `wc -l src/*` and the
   `.text` lines printed by `cmake --build --preset release`. State the delta in
   your summary, even when it is zero.
-- Lines are physical lines of `src/*.c`, `src/*.h` (what `cmake/size.cmake`
-  counts). Comments count. Do not shrink the number by minifying, packing several
-  statements per line, or moving code into a header, `tests/` or `experiments/`.
+- Lines are physical lines of `src/*.c`, `src/*.h` and `include/nalloc/*.h`
+  (what `cmake/size.cmake` counts). Comments count. Do not shrink the number by
+  minifying, packing several statements per line, or moving code into a header,
+  `tests/` or `experiments/`.
 - Delete before you add. Look first for what a change makes obsolete: a special
   case, a parameter, a field, a fallback. A change that adds lines needs a
   measured gain that justifies them; say what the gain is.
 - No new layer, file, type or abstraction for a single caller. No API in `src/`
-  that only tests use; test through `heap.h`. The explicit-heap API in `heap.h`
-  (`heap_create`, `heap_destroy`, `heap_detach`, `heap_collect`, `heap_retain`) is
-  a product feature for embedders: `preload.c` does not call it, and the tests
+  that only tests use; test through `nalloc/nalloc.h`. The explicit-heap API in
+  `nalloc/nalloc.h` (`nalloc_heap_create`, `nalloc_heap_destroy`,
+  `nalloc_heap_detach`, `nalloc_heap_collect`, `nalloc_heap_retain`) is a
+  product feature for embedders: `preload.c` does not call it, and the tests
   must keep covering it.
 - A feature that costs lines and has no measured or required use is a candidate
   for removal, not for polish. Ask before adding options, tunables or modes.
@@ -86,10 +88,10 @@ cmake --preset release && cmake --build --preset release   # prints .text
 ```
 
 Also run `sanitize` and `tsan` presets and
-`build/nano-dev/heap_test --repeat 30 --shuffle` for changes to
-threads, spans or retention. Tests use only the public API in `src/heap.h`; add a
-case in `tests/heap.cc` for every behavior change and every bug fixed. Format with
-the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
+`build/nano-dev/heap_test --repeat 30 --shuffle` for changes to threads, spans
+or retention. Tests use only the public API in `include/nalloc/nalloc.h`; add a
+case in `tests/heap.cc` for every behavior change and every bug fixed. Format
+with the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
 
 - Update `docs/design.md` when the structure or limits change, and
   `docs/decisions.md` when the reasons for a choice change; keep both short and
