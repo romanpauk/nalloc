@@ -52,7 +52,7 @@ cmake --build --preset dev --target check
 | File | Target | Contents |
 |---|---|---|
 | `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. |
-| `libnalloc_core.a` | `nalloc_core` | The allocator with the API in [src/heap.h](../src/heap.h). |
+| `libnalloc_core.a` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
 | `malloc_probe`, `pressure_probe`, `thread_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |
 | `nalloc_bench` | | The benchmark cases, with `NALLOC_BUILD_BENCHMARKS=ON`. |
@@ -151,9 +151,11 @@ report.
 
 ## Source tree
 
-- `src/`: the allocator. [heap.h](../src/heap.h) declares the API, and
-  `heap.c`, `pool.c`, `region.c`, `stack.c`, `class.h` and `internal.h`
-  implement it. [preload.c](../src/preload.c) implements the malloc ABI of
+- `include/nalloc/`: the public header.
+  [nalloc.h](../include/nalloc/nalloc.h) declares the API.
+- `src/`: the allocator. `heap.c`, `pool.c`, `region.c`, `stack.c`,
+  `class.h` and `internal.h` implement the API.
+  [preload.c](../src/preload.c) implements the malloc ABI of
   `libnalloc.so`, exported through the version script `preload.map`.
 - `tests/`: ntest cases for the API and for the preload library.
 - `benchmarks/`: the benchmark cases, the nbench configuration and the

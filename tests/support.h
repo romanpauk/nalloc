@@ -10,7 +10,7 @@
 #include <ntest/test.hpp>
 
 extern "C" {
-#include "heap.h"
+#include <nalloc/nalloc.h>
 }
 
 // Fatal ntest assertions return from a void function. Adapt that function to

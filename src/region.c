@@ -93,7 +93,7 @@ bool region_boot(nalloc_heap *heap) {
 }
 
 /* A failed map sets ENOMEM. */
-nalloc_heap *heap_create(size_t size) {
+nalloc_heap *nalloc_heap_create(size_t size) {
   nalloc_heap *heap = mmap(NULL, sizeof *heap, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (heap == MAP_FAILED) {
@@ -107,7 +107,7 @@ nalloc_heap *heap_create(size_t size) {
   return heap;
 }
 
-bool heap_destroy(nalloc_heap *heap) {
+bool nalloc_heap_destroy(nalloc_heap *heap) {
   if (atomic_load_explicit(&heap->threads, memory_order_relaxed) != 0) {
     errno = EBUSY;
     return false;

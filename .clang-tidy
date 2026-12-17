@@ -13,7 +13,7 @@ Checks: >-
   readability-function-size,
   readability-function-cognitive-complexity
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*[/]src[/].*'
+HeaderFilterRegex: '.*[/](src|include)[/].*'
 CheckOptions:
   readability-function-size.LineThreshold: 100
   readability-function-cognitive-complexity.Threshold: 25

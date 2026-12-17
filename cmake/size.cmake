@@ -8,14 +8,15 @@ function(count_lines content output)
   set(${output} ${count} PARENT_SCOPE)
 endfunction()
 
-file(GLOB_RECURSE sources RELATIVE "${ROOT}" "${ROOT}/src/*.c" "${ROOT}/src/*.h")
+file(GLOB_RECURSE sources RELATIVE "${ROOT}" "${ROOT}/src/*.c" "${ROOT}/src/*.h"
+  "${ROOT}/include/*.h")
 # Archives and installations still report current size without requiring Git.
 find_program(GIT git)
 if(GIT)
   execute_process(COMMAND "${GIT}" -C "${ROOT}" rev-parse --show-toplevel
     OUTPUT_VARIABLE top OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
   if(top STREQUAL ROOT)
-    execute_process(COMMAND "${GIT}" -C "${ROOT}" ls-tree -r --name-only HEAD -- src
+    execute_process(COMMAND "${GIT}" -C "${ROOT}" ls-tree -r --name-only HEAD -- src include
       OUTPUT_VARIABLE tracked RESULT_VARIABLE status ERROR_QUIET)
     if(status EQUAL 0)
       string(REPLACE "\n" ";" tracked "${tracked}")
