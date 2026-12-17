@@ -76,6 +76,7 @@ These programs run twice: under the system allocator, and under
 | `malloc_probe` | `malloc-probe`, `malloc-sparse-probe` | The footprint probe, in both modes. |
 | `pressure_probe` | `pressure-probe`, `pressure-probe-threads` | A short allocation-pressure run, with one and with four threads. |
 | `thread_probe` | `thread-probe` | The memory footprint of short-lived threads. |
+| `floor_probe` | `floor-probe` | The resident memory per thread that holds a few objects. |
 
 Each name has a `-system` and a `-nalloc` variant. `malloc_test` and
 `malloc_probe` also verify that the preloaded library provides `malloc`,

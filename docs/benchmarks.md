@@ -16,7 +16,7 @@ library.
 
 The `nbench` command, configured by
 [benchmarks/nbench_conf.py](../benchmarks/nbench_conf.py), runs
-`nalloc_bench`, `pressure_probe`, `thread_probe` and a set of application
+`nalloc_bench`, `pressure_probe`, `thread_probe`, `floor_probe` and a set of application
 workloads under several allocators, and writes a report.
 
 ## Installing nbench
@@ -377,6 +377,46 @@ threads with small working sets require, or persists after the threads
 exit. Two typical causes are huge pages that stay resident when memory is
 released in fragments smaller than a huge page, and deep per-thread caches
 retained after thread exit.
+
+## Thread floor probe
+
+`floor_probe` measures the resident memory that each thread costs when it
+allocates a few objects and keeps them:
+
+```
+floor_probe threads sizes
+```
+
+Every thread allocates one object of each of the first `sizes` sizes, from
+16, 32, 48, 64, 96, 128, 256, 512, 1024 and 4096 bytes (`sizes` is 0 to 10),
+and writes every byte. It then waits until all threads hold their objects,
+and until the main thread releases them. Before it records the start, the
+main thread allocates, writes and frees two 20 MiB blocks, so that the pages
+an allocator retains from those blocks are part of the start and not counted
+against the threads. It records the RSS from `/proc/self/statm` at four
+points, printed as KiB per thread above the start:
+
+- `alive`: all threads hold their objects.
+- `settled`: the threads are still alive, after a 300 ms sleep and the same
+  two 20 MiB allocations by the main thread. This is the
+  memory that the allocator cannot return while the threads live.
+- `exited`: after all threads are joined.
+- `later`: after another 300 ms sleep and two more 20 MiB allocations.
+
+`sizes` 0 is the control. Its threads allocate nothing, so it measures the
+stack, thread-local storage and kernel cost that every allocator pays. The
+output does not subtract it. Compare a run with the control of the same
+allocator and thread count, or with the control of glibc, to get the
+allocator's own cost per thread.
+
+nbench runs it as the `thread_floor` suite, alone on the machine: 256 threads
+with `sizes` 0, 1 and 10, or 1 and 10 with `--quick`. The primary metric is
+`settled_kb`. To run it manually:
+
+```sh
+LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
+  taskset -c 0-7 build/nano-benchmark/floor_probe 256 1
+```
 
 ## Programs
 

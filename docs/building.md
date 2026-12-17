@@ -54,7 +54,7 @@ cmake --build --preset dev --target check
 | `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. |
 | `libnalloc_core.a` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
-| `malloc_probe`, `pressure_probe`, `thread_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |
+| `malloc_probe`, `pressure_probe`, `thread_probe`, `floor_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |
 | `nalloc_bench` | | The benchmark cases, with `NALLOC_BUILD_BENCHMARKS=ON`. |
 
 `libnalloc.so` is compiled from the same sources as `libnalloc_core.a`, with
