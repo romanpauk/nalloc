@@ -36,11 +36,24 @@ static uint64_t ns_since(Clock::time_point start) {
 struct Tally {
   nbench::Counts counts{};
   int64_t faults = 0;
-  void add(const nbench::Counts &more, int64_t more_faults) {
+  Tally() {
     for (int i = 0; i < nbench::Counters::N; ++i) {
-      counts.value[i] = more.value[i] < 0 || counts.value[i] < 0
-                            ? -1
-                            : counts.value[i] + more.value[i];
+      counts.share[i] = 1;
+    }
+  }
+  void add(const nbench::Counts &more, int64_t more_faults) {
+    for (int i = 0; i < nbench::Counters::size(); ++i) {
+      if (more.value[i] < 0 || counts.value[i] < 0) {
+        if (counts.value[i] >= 0) {
+          counts.error[i] = more.error[i];
+        }
+        counts.value[i] = -1;
+      } else {
+        counts.value[i] += more.value[i];
+        if (more.share[i] < counts.share[i]) {
+          counts.share[i] = more.share[i];
+        }
+      }
     }
     faults += more_faults;
   }

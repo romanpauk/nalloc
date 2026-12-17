@@ -1,17 +1,17 @@
 # Correctness tests
 
-GoogleTest is fetched when `BUILD_TESTING=ON` (the default). Tests use ordinary `TEST`/`TEST_F`, `ASSERT_*`, and `EXPECT_*`; there is
+ntest is fetched when `BUILD_TESTING=ON` (the default). Tests use ordinary `NTEST`/`NTEST_F`, `NTEST_CHECK_*`, and `NTEST_REQUIRE_*`; there is
 no custom assertion layer.
 
 ```sh
 cmake --preset dev
 cmake --build --preset dev
 ctest --preset dev
-build/nano-dev/heap_test --gtest_filter='Heap.Remote*'
-build/nano-dev/heap_test --gtest_shuffle --gtest_repeat=30
+build/nano-dev/heap_test '^Heap\.Remote'
+build/nano-dev/heap_test --repeat 30 --shuffle
 ```
 
-`heap_test` (30 cases) exercises the C API in [heap.h](../src/heap.h) directly,
+`heap_test` (67 cases) exercises the C API in [heap.h](../src/heap.h) directly,
 each case in its own explicit heap. It covers size classes and their spacing,
 alignment through 1 GiB, calloc/realloc, failure and errno behavior, recycling
 order, the kept large run, untouched fresh memory (via `mincore`), retention,

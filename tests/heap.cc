@@ -1,5 +1,6 @@
 #include "support.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <fstream>
@@ -30,7 +31,8 @@ static size_t resident(const void *pointer, size_t bytes) {
       (reinterpret_cast<uintptr_t>(pointer) + bytes - begin + page - 1) &
       ~(page - 1);
   std::vector<unsigned char> vec(length / page);
-  EXPECT_EQ(mincore(reinterpret_cast<void *>(begin), length, vec.data()), 0);
+  NTEST_CHECK_EQ(mincore(reinterpret_cast<void *>(begin), length, vec.data()),
+                 0);
   return static_cast<size_t>(std::count_if(
       vec.begin(), vec.end(), [](unsigned char c) { return c & 1; }));
 }
@@ -41,15 +43,16 @@ static uint32_t next(uint32_t *seed) {
 }
 
 // Every test runs in its own heap, so nothing carries over between them.
-class Heap : public testing::Test {
-protected:
-  void SetUp() override {
+struct Heap {
+  Heap() {
     heap = heap_create(0);
-    ASSERT_NE(heap, nullptr);
+    NTEST_REQUIRE_NE(heap, nullptr);
   }
-  void TearDown() override {
-    ASSERT_TRUE(heap_detach(heap));
-    ASSERT_TRUE(heap_destroy(heap));
+  ~Heap() {
+    if (heap != nullptr) {
+      NTEST_REQUIRE(heap_detach(heap));
+      NTEST_REQUIRE(heap_destroy(heap));
+    }
   }
   void *alloc(size_t size) { return heap_alloc(heap, size); }
   void release(void *pointer) { heap_free(heap, pointer); }
@@ -57,7 +60,7 @@ protected:
   nalloc_heap *heap = nullptr;
 };
 
-TEST_F(Heap, EverySizeIsAlignedUsableAndDisjoint) {
+NTEST_F(Heap, "Heap.EverySizeIsAlignedUsableAndDisjoint") {
   std::vector<size_t> sizes;
   for (size_t size = 0; size <= 700; ++size) {
     sizes.push_back(size);
@@ -71,33 +74,36 @@ TEST_F(Heap, EverySizeIsAlignedUsableAndDisjoint) {
   std::vector<std::pair<uintptr_t, size_t>> live;
   for (size_t size : sizes) {
     void *pointer = alloc(size);
-    ASSERT_NE(pointer, nullptr) << size;
-    ASSERT_EQ(reinterpret_cast<uintptr_t>(pointer) % 16, 0U) << size;
+    NTEST_REQUIRE_NE_MSG(pointer, nullptr, "size=", size);
+    NTEST_REQUIRE_EQ_MSG(reinterpret_cast<uintptr_t>(pointer) % 16, 0U,
+                         "size=", size);
     size_t capacity = usable(pointer);
-    ASSERT_GE(capacity, std::max<size_t>(size, 16)) << size;
+    const size_t minimum = std::max<size_t>(size, 16);
+    NTEST_REQUIRE_GE_MSG(capacity, minimum, "size=", size);
     if (size >= 129 && size <= MAX_FIXED) {
-      ASSERT_LE(capacity, size + size / 4 + 64)
-          << size; // classes are 25% apart; big strides add a cache line
+      NTEST_REQUIRE_LE_MSG(
+          capacity, size + size / 4 + 64,
+          "size=", size); // classes are 25% apart; big strides add a cache line
     }
     if (size > MAX_FIXED) {
-      ASSERT_EQ(capacity % BLOCK, 0U) << size;
+      NTEST_REQUIRE_EQ_MSG(capacity % BLOCK, 0U, "size=", size);
     }
     memset(pointer, 0x5a, std::min<size_t>(capacity, 4096));
     live.emplace_back(reinterpret_cast<uintptr_t>(pointer), capacity);
   }
   std::sort(live.begin(), live.end());
   for (size_t i = 1; i < live.size(); ++i) {
-    ASSERT_GE(live[i].first, live[i - 1].first + live[i - 1].second);
+    NTEST_REQUIRE_GE(live[i].first, live[i - 1].first + live[i - 1].second);
   }
   for (auto [address, capacity] : live) {
     release(reinterpret_cast<void *>(address));
   }
 }
 
-TEST_F(Heap, SmallClassesAreSixteenBytesApartThroughOneTwentyEight) {
+NTEST_F(Heap, "Heap.SmallClassesAreSixteenBytesApartThroughOneTwentyEight") {
   for (size_t size = 1; size <= 128; ++size) {
     void *pointer = alloc(size);
-    EXPECT_EQ(usable(pointer), (size + 15) / 16 * 16);
+    NTEST_CHECK_EQ(usable(pointer), (size + 15) / 16 * 16);
     release(pointer);
   }
 }
@@ -105,7 +111,7 @@ TEST_F(Heap, SmallClassesAreSixteenBytesApartThroughOneTwentyEight) {
 // Big slots are a cache line longer than their size: equal objects allocated
 // one after another start on different cache sets, so walking the same offset
 // in each does not evict itself. Aligned requests still get aligned slots.
-TEST_F(Heap, EqualBigObjectsStartOnDifferentCacheSets) {
+NTEST_F(Heap, "Heap.EqualBigObjectsStartOnDifferentCacheSets") {
   for (size_t size : {size_t(1024), size_t(4096), size_t(65536)}) {
     std::set<uintptr_t> sets;
     std::vector<void *> objects;
@@ -113,9 +119,10 @@ TEST_F(Heap, EqualBigObjectsStartOnDifferentCacheSets) {
       objects.push_back(alloc(size));
       sets.insert(reinterpret_cast<uintptr_t>(objects.back()) / 64 % 64);
     }
-    EXPECT_EQ(sets.size(), 16U) << size;
+    NTEST_CHECK_EQ_MSG(sets.size(), 16U, "size=", size);
     void *aligned = heap_aligned_alloc(heap, size, size);
-    EXPECT_EQ(reinterpret_cast<uintptr_t>(aligned) % size, 0U) << size;
+    NTEST_CHECK_EQ_MSG(reinterpret_cast<uintptr_t>(aligned) % size, 0U,
+                       "size=", size);
     objects.push_back(aligned);
     for (void *p : objects) {
       release(p);
@@ -123,22 +130,22 @@ TEST_F(Heap, EqualBigObjectsStartOnDifferentCacheSets) {
   }
 }
 
-TEST_F(Heap, FreedSlotsComeBackNewestFirst) {
+NTEST_F(Heap, "Heap.FreedSlotsComeBackNewestFirst") {
   for (size_t size : {size_t(16), size_t(200), size_t(3000), size_t(20000)}) {
     void *a = alloc(size), *b = alloc(size), *c = alloc(size);
     release(a);
     release(b);
     release(c);
-    EXPECT_EQ(alloc(size), c);
-    EXPECT_EQ(alloc(size), b);
-    EXPECT_EQ(alloc(size), a);
+    NTEST_CHECK_EQ(alloc(size), c);
+    NTEST_CHECK_EQ(alloc(size), b);
+    NTEST_CHECK_EQ(alloc(size), a);
   }
 }
 
 // The allocator keeps no metadata in freed memory: freeing more slots than a
 // thread recycles, from its own thread and from another, and taking them back
 // through their spans leaves every freed byte as the program wrote it.
-TEST_F(Heap, FreedMemoryIsNeverWritten) {
+NTEST_F(Heap, "Heap.FreedMemoryIsNeverWritten") {
   for (size_t size : {size_t(16), size_t(200), size_t(3000)}) {
     std::vector<unsigned char *> own, other;
     for (int i = 0; i < 300; ++i) {
@@ -158,15 +165,16 @@ TEST_F(Heap, FreedMemoryIsNeverWritten) {
     }).join();
     heap_collect(heap); // takes the other thread's returns back
     for (size_t i = 0; i < own.size(); ++i) {
-      ASSERT_EQ(std::count(own[i], own[i] + size, 0xA5), long(size)) << size;
-      ASSERT_EQ(std::count(other[i], other[i] + size, 0x5A), long(size))
-          << size;
+      NTEST_REQUIRE_EQ_MSG(std::count(own[i], own[i] + size, 0xA5), long(size),
+                           "size=", size);
+      NTEST_REQUIRE_EQ_MSG(std::count(other[i], other[i] + size, 0x5A),
+                           long(size), "size=", size);
     }
     std::set<void *> again;
     for (size_t i = 0; i < 2 * own.size(); ++i) {
       again.insert(alloc(size)); // the freed slots come back, each once
     }
-    EXPECT_EQ(again.size(), 2 * own.size());
+    NTEST_CHECK_EQ(again.size(), 2 * own.size());
     for (void *p : again) {
       release(p);
     }
@@ -175,7 +183,7 @@ TEST_F(Heap, FreedMemoryIsNeverWritten) {
 
 // A thread recycles up to 64 slots per class through 4 KiB strides: a batch of
 // 64 freed objects comes back whole, newest first.
-TEST_F(Heap, BatchesOf64ComeBackWholeThroughFourKiB) {
+NTEST_F(Heap, "Heap.BatchesOf64ComeBackWholeThroughFourKiB") {
   for (size_t size : {size_t(2176), size_t(4000)}) {
     std::vector<void *> batch;
     for (int i = 0; i < 64; ++i) {
@@ -185,7 +193,8 @@ TEST_F(Heap, BatchesOf64ComeBackWholeThroughFourKiB) {
       release(p);
     }
     for (int i = 63; i >= 0; --i) {
-      EXPECT_EQ(alloc(size), batch[size_t(i)]) << size << " " << i;
+      NTEST_CHECK_EQ_MSG(alloc(size), batch[size_t(i)], "size=", size, " ",
+                         "i=", i);
     }
     for (void *p : batch) {
       release(p);
@@ -195,7 +204,7 @@ TEST_F(Heap, BatchesOf64ComeBackWholeThroughFourKiB) {
 
 // A batch that fits the row of recycled slots comes back whole, the newest
 // slot first.
-TEST_F(Heap, BatchesThatFitTheRowComeBackWhole) {
+NTEST_F(Heap, "Heap.BatchesThatFitTheRowComeBackWhole") {
   for (size_t size : {size_t(8192), size_t(65537)}) {
     std::vector<void *> batch;
     for (int round = 0; round < 3; ++round) {
@@ -208,7 +217,8 @@ TEST_F(Heap, BatchesThatFitTheRowComeBackWhole) {
       }
     }
     for (int i = 31; i >= 0; --i) {
-      EXPECT_EQ(alloc(size), batch[size_t(i)]) << size << " " << i;
+      NTEST_CHECK_EQ_MSG(alloc(size), batch[size_t(i)], "size=", size, " ",
+                         "i=", i);
     }
     for (void *p : batch) {
       release(p);
@@ -219,13 +229,13 @@ TEST_F(Heap, BatchesThatFitTheRowComeBackWhole) {
 // A row that has deepened and is then given back begins again where every row
 // does, and deepens once more: the batch is held whole each time, whatever the
 // number of rounds in between.
-TEST_F(Heap, ARowGivenBackDeepensAgain) {
+NTEST_F(Heap, "Heap.ARowGivenBackDeepensAgain") {
   std::vector<void *> batch(1000);
   for (int cycle = 0; cycle < 3; ++cycle) {
     for (int round = 0; round < 8; ++round) {
       for (void *&p : batch) {
         p = alloc(48);
-        ASSERT_NE(p, nullptr);
+        NTEST_REQUIRE_NE(p, nullptr);
         memset(p, cycle, 48);
       }
       for (void *p : batch) {
@@ -233,7 +243,7 @@ TEST_F(Heap, ARowGivenBackDeepensAgain) {
       }
     }
     for (size_t i = batch.size(); i-- > 0;) {
-      ASSERT_EQ(alloc(48), batch[i]) << cycle << " " << i;
+      NTEST_REQUIRE_EQ_MSG(alloc(48), batch[i], "cycle=", cycle, " ", "i=", i);
     }
     for (void *p : batch) {
       release(p);
@@ -245,7 +255,7 @@ TEST_F(Heap, ARowGivenBackDeepensAgain) {
 // A batch of small objects freed in any order comes back exactly reversed
 // once the row has deepened to hold it, a doubling for each round in which
 // the slots ran out and then overflowed: nothing was looked up in a span.
-TEST_F(Heap, ASmallBatchFreedInAnyOrderComesBackReversedOnceLearned) {
+NTEST_F(Heap, "Heap.ASmallBatchFreedInAnyOrderComesBackReversedOnceLearned") {
   std::vector<void *> batch;
   std::mt19937 random(7);
   for (int round = 0; round < 8; ++round) {
@@ -259,7 +269,7 @@ TEST_F(Heap, ASmallBatchFreedInAnyOrderComesBackReversedOnceLearned) {
     }
   }
   for (size_t i = batch.size(); i-- > 0;) {
-    EXPECT_EQ(alloc(48), batch[i]) << i;
+    NTEST_CHECK_EQ_MSG(alloc(48), batch[i], "i=", i);
   }
   for (void *p : batch) {
     release(p);
@@ -269,12 +279,12 @@ TEST_F(Heap, ASmallBatchFreedInAnyOrderComesBackReversedOnceLearned) {
 // Big slots that stay free through three passes over their class give their
 // pages back, and the ones in use are untouched. Refills of other classes make
 // the passes.
-TEST_F(Heap, BigSlotsThatStayFreeGiveTheirPagesBack) {
+NTEST_F(Heap, "Heap.BigSlotsThatStayFreeGiveTheirPagesBack") {
   const size_t size = 300000;
   std::vector<void *> live, freed;
   for (int i = 0; i < 40; ++i) {
     auto *slot = static_cast<char *>(alloc(size));
-    ASSERT_NE(slot, nullptr);
+    NTEST_REQUIRE_NE(slot, nullptr);
     memset(slot, i + 1, size);
     (i % 5 == 0 ? live : freed).push_back(slot);
   }
@@ -285,17 +295,17 @@ TEST_F(Heap, BigSlotsThatStayFreeGiveTheirPagesBack) {
   for (int i = 0; i < 1000000;
        ++i) { // refills: several passes over every class
     small.push_back(alloc(16));
-    ASSERT_NE(small.back(), nullptr);
+    NTEST_REQUIRE_NE(small.back(), nullptr);
   }
   size_t pages = 0;
   for (void *slot : freed) {
     pages += resident(slot, size);
   }
-  EXPECT_LT(pages, freed.size() * (size / 4096) / 4);
+  NTEST_CHECK_LT(pages, freed.size() * (size / 4096) / 4);
   for (size_t i = 0; i < live.size(); ++i) {
     auto *slot = static_cast<char *>(live[i]);
-    EXPECT_EQ(slot[0], char(i * 5 + 1));
-    EXPECT_EQ(slot[size - 1], char(i * 5 + 1));
+    NTEST_CHECK_EQ(slot[0], char(i * 5 + 1));
+    NTEST_CHECK_EQ(slot[size - 1], char(i * 5 + 1));
   }
   for (void *p : small) {
     release(p);
@@ -304,7 +314,7 @@ TEST_F(Heap, BigSlotsThatStayFreeGiveTheirPagesBack) {
     release(slot);
   }
   auto *again = static_cast<char *>(alloc(size)); // a released slot is usable
-  ASSERT_NE(again, nullptr);
+  NTEST_REQUIRE_NE(again, nullptr);
   memset(again, 7, size);
   release(again);
 }
@@ -312,7 +322,7 @@ TEST_F(Heap, BigSlotsThatStayFreeGiveTheirPagesBack) {
 // A container filled and drained over and over reuses the memory it had:
 // slots freed in order go back a word at a time, and the next round takes them
 // again without opening spans.
-TEST_F(Heap, SmallObjectsFilledAndDrainedAreTakenAgain) {
+NTEST_F(Heap, "Heap.SmallObjectsFilledAndDrainedAreTakenAgain") {
   for (int count : {65536, 200000}) {
     std::vector<void *> batch;
     for (int round = 0; round < 10; ++round) {
@@ -333,14 +343,14 @@ TEST_F(Heap, SmallObjectsFilledAndDrainedAreTakenAgain) {
     for (void *p : batch) {
       common += first.count(p);
     }
-    EXPECT_GT(common, size_t(count) / 100 * 99) << count;
+    NTEST_CHECK_GT_MSG(common, size_t(count) / 100 * 99, "count=", count);
     for (void *p : batch) {
       release(p);
     }
   }
 }
 
-TEST_F(Heap, TrimmingADeepClassLeavesTheNextClassItsSlots) {
+NTEST_F(Heap, "Heap.TrimmingADeepClassLeavesTheNextClassItsSlots") {
   std::vector<void *> batch, kept;
   for (int round = 0; round < 40; ++round) {
     batch.clear();
@@ -371,37 +381,41 @@ TEST_F(Heap, TrimmingADeepClassLeavesTheNextClassItsSlots) {
   }
   std::sort(kept.begin(), kept.end());
   std::sort(again.begin(), again.end());
-  EXPECT_EQ(again, kept);
+  NTEST_CHECK_EQ(again, kept);
   for (void *p : again) {
     release(p);
   }
 }
 
 // A shrink keeps the object where it is, unless it falls far below its slot.
-TEST_F(Heap, AShrinkThatKeepsMoreThanAQuarterStaysWhereItIs) {
+NTEST_F(Heap, "Heap.AShrinkThatKeepsMoreThanAQuarterStaysWhereItIs") {
   for (size_t size : {size_t(3000), size_t(70000), size_t(300000)}) {
     char *object = static_cast<char *>(alloc(size));
     memset(object, 0x31, size);
     size_t capacity = usable(object);
-    EXPECT_EQ(heap_realloc(heap, object, size / 2 + 1), object) << size;
-    EXPECT_EQ(heap_realloc(heap, object, capacity / 4 + 1), object) << size;
-    EXPECT_EQ(usable(object), capacity);
+    NTEST_CHECK_EQ_MSG(heap_realloc(heap, object, size / 2 + 1), object,
+                       "size=", size);
+    NTEST_CHECK_EQ_MSG(heap_realloc(heap, object, capacity / 4 + 1), object,
+                       "size=", size);
+    NTEST_CHECK_EQ(usable(object), capacity);
     release(object);
   }
 }
 
 // One that falls below a quarter of its slot moves to a slot of its size, with
 // its contents, and the old slot is the next one taken.
-TEST_F(Heap, AnObjectThatShrinksFarMovesToASlotOfItsSize) {
+NTEST_F(Heap, "Heap.AnObjectThatShrinksFarMovesToASlotOfItsSize") {
   for (size_t size : {size_t(5000), size_t(70000), size_t(300000)}) {
     char *object = static_cast<char *>(alloc(size));
     memset(object, 0x42, size);
     char *small = static_cast<char *>(heap_realloc(heap, object, 100));
-    ASSERT_NE(small, nullptr);
-    EXPECT_NE(small, object) << size;
-    EXPECT_LE(usable(small), 128U) << size;
-    EXPECT_EQ(std::count(small, small + 100, 0x42), 100) << size;
-    EXPECT_EQ(alloc(size), object) << size; // the slot it left is free
+    NTEST_REQUIRE_NE(small, nullptr);
+    NTEST_CHECK_NE_MSG(small, object, "size=", size);
+    NTEST_CHECK_LE_MSG(usable(small), 128U, "size=", size);
+    NTEST_CHECK_EQ_MSG(std::count(small, small + 100, 0x42), 100,
+                       "size=", size);
+    NTEST_CHECK_EQ_MSG(alloc(size), object,
+                       "size=", size); // the slot it left is free
     release(object);
     release(small);
   }
@@ -409,57 +423,58 @@ TEST_F(Heap, AnObjectThatShrinksFarMovesToASlotOfItsSize) {
 
 // A large run gives back its tail blocks, in place, while it stays above half a
 // block, and the blocks are free for others and, past the delay, not resident.
-TEST_F(Heap, ALargeRunThatShrinksGivesItsTailBack) {
+NTEST_F(Heap, "Heap.ALargeRunThatShrinksGivesItsTailBack") {
   const size_t size =
       3 << 20; // under the 8 MiB after which runs ask for huge pages
   char *run = static_cast<char *>(alloc(size));
   memset(run, 0x55, size);
   char *kept = static_cast<char *>(heap_realloc(heap, run, (1 << 20) + 5));
-  EXPECT_EQ(kept, run);
-  EXPECT_LE(usable(kept), size_t(1 << 20) + BLOCK);
-  EXPECT_EQ(kept[(1 << 20) + 4], 0x55);
+  NTEST_CHECK_EQ(kept, run);
+  NTEST_CHECK_LE(usable(kept), size_t(1 << 20) + BLOCK);
+  NTEST_CHECK_EQ(kept[(1 << 20) + 4], 0x55);
   heap_retain(heap, 0);
-  EXPECT_EQ(resident(kept + (2 << 20), 1 << 20), 0U);
-  EXPECT_GT(resident(kept, 1 << 20), 0U);
-  EXPECT_EQ(alloc(1 << 20), kept + usable(kept)); // the tail is free to take
+  NTEST_CHECK_EQ(resident(kept + (2 << 20), 1 << 20), 0U);
+  NTEST_CHECK_GT(resident(kept, 1 << 20), 0U);
+  NTEST_CHECK_EQ(alloc(1 << 20),
+                 kept + usable(kept)); // the tail is free to take
   release(kept);
 }
 
 // A run that shrinks to little moves to a slot, and the run goes back.
-TEST_F(Heap, ALargeRunThatShrinksToLittleMovesToASlot) {
+NTEST_F(Heap, "Heap.ALargeRunThatShrinksToLittleMovesToASlot") {
   const size_t size = 2 << 20;
   char *run = static_cast<char *>(alloc(size));
   memset(run, 0x66, size);
   char *small = static_cast<char *>(heap_realloc(heap, run, 3000));
-  ASSERT_NE(small, nullptr);
-  EXPECT_NE(small, run);
-  EXPECT_LE(usable(small), 3200U);
-  EXPECT_EQ(std::count(small, small + 3000, 0x66), 3000);
+  NTEST_REQUIRE_NE(small, nullptr);
+  NTEST_CHECK_NE(small, run);
+  NTEST_CHECK_LE(usable(small), 3200U);
+  NTEST_CHECK_EQ(std::count(small, small + 3000, 0x66), 3000);
   heap_retain(heap, 0);
-  EXPECT_EQ(resident(run, size), 0U);
+  NTEST_CHECK_EQ(resident(run, size), 0U);
   release(small);
 }
 
 // Objects that grew into several slots shrink like any other, and leave every
 // slot of theirs free; another thread's object is moved, not trimmed.
-TEST_F(Heap, GrownObjectsShrinkAndOtherThreadsObjectsAreMoved) {
+NTEST_F(Heap, "Heap.GrownObjectsShrinkAndOtherThreadsObjectsAreMoved") {
   const size_t first = 70000;
   char *object = static_cast<char *>(alloc(first));
   const size_t stride = usable(object);
   memset(object, 0x77, first);
   object = static_cast<char *>(heap_realloc(heap, object, 5 * first));
-  ASSERT_GT(usable(object), 4 * stride);
+  NTEST_REQUIRE_GT(usable(object), 4 * stride);
   char *small = static_cast<char *>(heap_realloc(heap, object, 200));
-  ASSERT_NE(small, nullptr);
-  EXPECT_EQ(small[199], 0x77);
+  NTEST_REQUIRE_NE(small, nullptr);
+  NTEST_CHECK_EQ(small[199], 0x77);
   std::set<uintptr_t> seen; // all its slots are single slots again
   std::vector<void *> all;
   for (int i = 0; i < 16; ++i) {
     all.push_back(alloc(first));
-    EXPECT_EQ(usable(all.back()), stride);
+    NTEST_CHECK_EQ(usable(all.back()), stride);
     seen.insert(reinterpret_cast<uintptr_t>(all.back()));
   }
-  EXPECT_EQ(seen.size(), 16U);
+  NTEST_CHECK_EQ(seen.size(), 16U);
   for (void *pointer : all) {
     release(pointer);
   }
@@ -472,34 +487,34 @@ TEST_F(Heap, GrownObjectsShrinkAndOtherThreadsObjectsAreMoved) {
     heap_detach(heap);
   }).join();
   char *mine = static_cast<char *>(heap_realloc(heap, theirs, 100));
-  ASSERT_NE(mine, nullptr);
-  EXPECT_NE(mine, theirs);
-  EXPECT_EQ(mine[99], char(0x88));
+  NTEST_REQUIRE_NE(mine, nullptr);
+  NTEST_CHECK_NE(mine, theirs);
+  NTEST_CHECK_EQ(mine[99], char(0x88));
   release(mine);
 }
 
-TEST_F(Heap, LargeRunIsKeptForTheNextRequestOfItsSize) {
+NTEST_F(Heap, "Heap.LargeRunIsKeptForTheNextRequestOfItsSize") {
   void *first = alloc(3 * BLOCK + 1);
   release(first);
-  EXPECT_EQ(alloc(3 * BLOCK + 1), first);
+  NTEST_CHECK_EQ(alloc(3 * BLOCK + 1), first);
 }
 
-TEST_F(Heap, FreshSlotsAndLargeRunsAreNeverTouched) {
+NTEST_F(Heap, "Heap.FreshSlotsAndLargeRunsAreNeverTouched") {
   std::vector<void *> objects;
   for (int i = 0; i < 100; ++i) {
     objects.push_back(alloc(16));
   }
-  EXPECT_EQ(resident(objects[0], 100 * 16), 0U);
+  NTEST_CHECK_EQ(resident(objects[0], 100 * 16), 0U);
   void *large = alloc(16 * BLOCK);
-  ASSERT_NE(large, nullptr);
-  EXPECT_EQ(resident(large, 16 * BLOCK), 0U);
+  NTEST_REQUIRE_NE(large, nullptr);
+  NTEST_CHECK_EQ(resident(large, 16 * BLOCK), 0U);
   release(large);
   for (void *pointer : objects) {
     release(pointer);
   }
 }
 
-TEST_F(Heap, RollingLifetimesKeepTheirContents) {
+NTEST_F(Heap, "Heap.RollingLifetimesKeepTheirContents") {
   constexpr size_t slots = 512;
   std::vector<unsigned char *> live(slots, nullptr);
   std::vector<size_t> length(slots, 0);
@@ -508,9 +523,10 @@ TEST_F(Heap, RollingLifetimesKeepTheirContents) {
     size_t k = next(&seed) % slots;
     if (live[k] != nullptr) {
       for (size_t o = 0; o < length[k]; o += 509) {
-        ASSERT_EQ(live[k][o], static_cast<unsigned char>(k)) << step;
+        NTEST_REQUIRE_EQ_MSG(live[k][o], static_cast<unsigned char>(k),
+                             "step=", step);
       }
-      ASSERT_EQ(live[k][length[k] - 1], static_cast<unsigned char>(k));
+      NTEST_REQUIRE_EQ(live[k][length[k] - 1], static_cast<unsigned char>(k));
       release(live[k]);
     }
     uint32_t r = next(&seed);
@@ -518,7 +534,7 @@ TEST_F(Heap, RollingLifetimesKeepTheirContents) {
                   : r % 4 == 0 ? 1 + r % 9000
                                : 1 + r % 300;
     live[k] = static_cast<unsigned char *>(alloc(size));
-    ASSERT_NE(live[k], nullptr);
+    NTEST_REQUIRE_NE(live[k], nullptr);
     length[k] = size;
     for (size_t o = 0; o < size; o += 509) {
       live[k][o] = static_cast<unsigned char>(k);
@@ -530,68 +546,68 @@ TEST_F(Heap, RollingLifetimesKeepTheirContents) {
   }
 }
 
-TEST_F(Heap, CallocZerosExactlyTheRequestAndChecksOverflow) {
+NTEST_F(Heap, "Heap.CallocZerosExactlyTheRequestAndChecksOverflow") {
   for (size_t bytes : {size_t(24), size_t(4000), 2 * MAX_FIXED}) {
     void *dirty = alloc(bytes);
     memset(dirty, 0xff, bytes);
     release(dirty);
     unsigned char *pointer =
         static_cast<unsigned char *>(heap_calloc(heap, 1, bytes));
-    ASSERT_NE(pointer, nullptr);
-    EXPECT_EQ(std::count(pointer, pointer + bytes, 0),
-              static_cast<ptrdiff_t>(bytes));
+    NTEST_REQUIRE_NE(pointer, nullptr);
+    NTEST_CHECK_EQ(std::count(pointer, pointer + bytes, 0),
+                   static_cast<ptrdiff_t>(bytes));
     release(pointer);
   }
   errno = 0;
-  EXPECT_EQ(heap_calloc(heap, SIZE_MAX / 2, 3), nullptr);
-  EXPECT_EQ(errno, ENOMEM);
+  NTEST_CHECK_EQ(heap_calloc(heap, SIZE_MAX / 2, 3), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
 }
 
-TEST_F(Heap, ReallocKeepsContentsAndCapacity) {
-  EXPECT_NE(heap_realloc(heap, nullptr, 10), nullptr);
+NTEST_F(Heap, "Heap.ReallocKeepsContentsAndCapacity") {
+  NTEST_CHECK_NE(heap_realloc(heap, nullptr, 10), nullptr);
   unsigned char *pointer = static_cast<unsigned char *>(alloc(100));
   size_t capacity = usable(pointer);
   memset(pointer, 0x33, 100);
-  EXPECT_EQ(heap_realloc(heap, pointer, capacity), pointer); // fits
-  EXPECT_EQ(heap_realloc(heap, pointer, 1), pointer);        // shrink keeps it
+  NTEST_CHECK_EQ(heap_realloc(heap, pointer, capacity), pointer); // fits
+  NTEST_CHECK_EQ(heap_realloc(heap, pointer, 1), pointer); // shrink keeps it
   for (size_t size :
        {capacity + 1, size_t(5000), size_t(300000), 2 * MAX_FIXED}) {
     pointer = static_cast<unsigned char *>(heap_realloc(heap, pointer, size));
-    ASSERT_NE(pointer, nullptr);
-    ASSERT_EQ(std::count(pointer, pointer + 100, 0x33), 100);
+    NTEST_REQUIRE_NE(pointer, nullptr);
+    NTEST_REQUIRE_EQ(std::count(pointer, pointer + 100, 0x33), 100);
   }
   errno = 0;
-  EXPECT_EQ(heap_realloc(heap, pointer, SIZE_MAX / 2), nullptr);
-  EXPECT_EQ(errno, ENOMEM);
-  EXPECT_EQ(std::count(pointer, pointer + 100, 0x33), 100); // untouched
-  EXPECT_EQ(heap_realloc(heap, pointer, 0), nullptr);       // frees
+  NTEST_CHECK_EQ(heap_realloc(heap, pointer, SIZE_MAX / 2), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
+  NTEST_CHECK_EQ(std::count(pointer, pointer + 100, 0x33), 100); // untouched
+  NTEST_CHECK_EQ(heap_realloc(heap, pointer, 0), nullptr);       // frees
 }
 
-TEST_F(Heap, LargeRunsGrowInPlaceWhenTheBlocksAfterThemAreFree) {
+NTEST_F(Heap, "Heap.LargeRunsGrowInPlaceWhenTheBlocksAfterThemAreFree") {
   const size_t first = 10 * BLOCK;
   char *run = static_cast<char *>(alloc(first));
   memset(run, 0x42, first);
   char *grown = static_cast<char *>(heap_realloc(heap, run, 25 * BLOCK));
-  EXPECT_EQ(grown, run);
-  EXPECT_GE(usable(grown), 25 * BLOCK);
-  EXPECT_EQ(std::count(grown, grown + first, 0x42),
-            static_cast<ptrdiff_t>(first));
+  NTEST_CHECK_EQ(grown, run);
+  NTEST_CHECK_GE(usable(grown), 25 * BLOCK);
+  NTEST_CHECK_EQ(std::count(grown, grown + first, 0x42),
+                 static_cast<ptrdiff_t>(first));
   memset(grown, 0x24, 25 * BLOCK);
   // With another run right behind it, growing moves the contents instead.
   char *blocker = static_cast<char *>(alloc(9 * BLOCK));
-  ASSERT_EQ(blocker, grown + 25 * BLOCK);
+  NTEST_REQUIRE_EQ(blocker, grown + 25 * BLOCK);
   char *moved = static_cast<char *>(heap_realloc(heap, grown, 40 * BLOCK));
-  ASSERT_NE(moved, nullptr);
-  EXPECT_NE(moved, grown);
-  EXPECT_EQ(std::count(moved, moved + 25 * BLOCK, 0x24),
-            static_cast<ptrdiff_t>(25 * BLOCK));
+  NTEST_REQUIRE_NE(moved, nullptr);
+  NTEST_CHECK_NE(moved, grown);
+  NTEST_CHECK_EQ(std::count(moved, moved + 25 * BLOCK, 0x24),
+                 static_cast<ptrdiff_t>(25 * BLOCK));
   release(moved);
   release(blocker);
 }
 
 // An object of a big class grows in place while the slots after it are free,
 // as a run of slots of its span, and gives them all back when it is freed.
-TEST_F(Heap, ABigSlotGrowsInPlaceIntoTheSlotsAfterIt) {
+NTEST_F(Heap, "Heap.ABigSlotGrowsInPlaceIntoTheSlotsAfterIt") {
   const size_t first = 70000;
   char *slot = static_cast<char *>(alloc(first));
   const size_t stride = usable(slot);
@@ -599,21 +615,21 @@ TEST_F(Heap, ABigSlotGrowsInPlaceIntoTheSlotsAfterIt) {
   char *grown = slot;
   for (size_t size = 2 * first; size <= 8 * first; size *= 2) {
     grown = static_cast<char *>(heap_realloc(heap, grown, size));
-    EXPECT_EQ(grown, slot) << size;
-    EXPECT_GE(usable(grown), size);
-    EXPECT_EQ(usable(grown) % stride, 0U);
+    NTEST_CHECK_EQ_MSG(grown, slot, "size=", size);
+    NTEST_CHECK_GE(usable(grown), size);
+    NTEST_CHECK_EQ(usable(grown) % stride, 0U);
   }
-  EXPECT_EQ(std::count(grown, grown + first, 0x42),
-            static_cast<ptrdiff_t>(first));
+  NTEST_CHECK_EQ(std::count(grown, grown + first, 0x42),
+                 static_cast<ptrdiff_t>(first));
   release(grown);
   std::set<uintptr_t> seen; // every slot is a slot of one again
   std::vector<void *> all;
   for (int i = 0; i < 16; ++i) {
     all.push_back(alloc(first));
-    EXPECT_EQ(usable(all.back()), stride);
+    NTEST_CHECK_EQ(usable(all.back()), stride);
     seen.insert(reinterpret_cast<uintptr_t>(all.back()));
   }
-  EXPECT_EQ(seen.size(), 16U);
+  NTEST_CHECK_EQ(seen.size(), 16U);
   for (void *pointer : all) {
     release(pointer);
   }
@@ -621,7 +637,9 @@ TEST_F(Heap, ABigSlotGrowsInPlaceIntoTheSlotsAfterIt) {
 
 // An object that ends its span cannot grow: it moves, and its slot stays out
 // of use until the span is empty, so that it is not handed out to fail again.
-TEST_F(Heap, AnObjectAtTheEndOfASpanMovesAndItsSlotIsKeptUntilTheSpanIsEmpty) {
+NTEST_F(
+    Heap,
+    "Heap.AnObjectAtTheEndOfASpanMovesAndItsSlotIsKeptUntilTheSpanIsEmpty") {
   const size_t size = 70000;
   std::set<uintptr_t> spans;
   for (int round = 0; round < 50; ++round) {
@@ -630,9 +648,9 @@ TEST_F(Heap, AnObjectAtTheEndOfASpanMovesAndItsSlotIsKeptUntilTheSpanIsEmpty) {
       auto *object = static_cast<char *>(alloc(size));
       memset(object, i + 1, size);
       object = static_cast<char *>(heap_realloc(heap, object, 2 * size + 1));
-      ASSERT_NE(object, nullptr);
-      EXPECT_EQ(object[0], char(i + 1));
-      EXPECT_EQ(object[size - 1], char(i + 1));
+      NTEST_REQUIRE_NE(object, nullptr);
+      NTEST_CHECK_EQ(object[0], char(i + 1));
+      NTEST_CHECK_EQ(object[size - 1], char(i + 1));
       objects.push_back(object);
       spans.insert(reinterpret_cast<uintptr_t>(object) / (size_t(1) << 22));
     }
@@ -640,12 +658,12 @@ TEST_F(Heap, AnObjectAtTheEndOfASpanMovesAndItsSlotIsKeptUntilTheSpanIsEmpty) {
       release(object);
     }
   }
-  EXPECT_LE(spans.size(), 40U); // the same memory, round after round
+  NTEST_CHECK_LE(spans.size(), 40U); // the same memory, round after round
 }
 
 // Objects of several slots freed by another thread, or by nobody, leave nothing
 // behind, and another thread's object is copied, not extended.
-TEST_F(Heap, ObjectsOfSeveralSlotsAreFreedByOtherThreadsAndReused) {
+NTEST_F(Heap, "Heap.ObjectsOfSeveralSlotsAreFreedByOtherThreadsAndReused") {
   const size_t size = 20000;
   std::set<uintptr_t> seen;
   for (int round = 0; round < 30; ++round) {
@@ -655,7 +673,7 @@ TEST_F(Heap, ObjectsOfSeveralSlotsAreFreedByOtherThreadsAndReused) {
         object = static_cast<char *>(alloc(size));
         memset(object, 7, size);
         object = static_cast<char *>(heap_realloc(heap, object, 3 * size));
-        ASSERT_NE(object, nullptr);
+        NTEST_REQUIRE_NE(object, nullptr);
         memset(object + size, 9, 2 * size);
       }
       std::thread other([&] {
@@ -665,9 +683,9 @@ TEST_F(Heap, ObjectsOfSeveralSlotsAreFreedByOtherThreadsAndReused) {
         for (size_t i = 1; i < objects.size(); i += 2) {
           char *moved =
               static_cast<char *>(heap_realloc(heap, objects[i], 6 * size));
-          ASSERT_NE(moved, nullptr);
-          EXPECT_EQ(moved[0], 7);
-          EXPECT_EQ(moved[3 * size - 1], 9);
+          NTEST_REQUIRE_NE(moved, nullptr);
+          NTEST_CHECK_EQ(moved[0], 7);
+          NTEST_CHECK_EQ(moved[3 * size - 1], 9);
           release(moved);
         }
       });
@@ -680,12 +698,13 @@ TEST_F(Heap, ObjectsOfSeveralSlotsAreFreedByOtherThreadsAndReused) {
       seen.insert(reinterpret_cast<uintptr_t>(object));
     }
   }
-  EXPECT_LE(seen.size(), 24U * 4);
+  NTEST_CHECK_LE(seen.size(), 24U * 4);
 }
 
 // Objects of several slots in a span their thread left: the spans are
 // abandoned with them, and the others free them and use the spans.
-TEST_F(Heap, ObjectsOfSeveralSlotsInAbandonedSpansAreFreedAndTheSpansReused) {
+NTEST_F(Heap,
+        "Heap.ObjectsOfSeveralSlotsInAbandonedSpansAreFreedAndTheSpansReused") {
   const size_t size = 20000;
   std::set<uintptr_t> seen;
   for (int round = 0; round < 20; ++round) {
@@ -698,12 +717,12 @@ TEST_F(Heap, ObjectsOfSeveralSlotsInAbandonedSpansAreFreedAndTheSpansReused) {
       }
     }).join();
     for (char *object : objects) {
-      EXPECT_EQ(object[2 * size - 1], 5);
+      NTEST_CHECK_EQ(object[2 * size - 1], 5);
       seen.insert(reinterpret_cast<uintptr_t>(object));
       release(object);
     }
   }
-  EXPECT_LE(seen.size(), 40U * 4);
+  NTEST_CHECK_LE(seen.size(), 40U * 4);
 }
 
 // Threads grow, shrink and hand objects to each other at random, and every
@@ -716,11 +735,12 @@ public:
     std::lock_guard<std::mutex> guard(lock_);
     auto at = reinterpret_cast<uintptr_t>(pointer);
     auto after = live_.lower_bound(at);
-    EXPECT_TRUE(after == live_.end() || after->first >= at + bytes)
-        << pointer << " overlaps the object after it";
-    EXPECT_TRUE(after == live_.begin() ||
-                std::prev(after)->first + std::prev(after)->second <= at)
-        << pointer << " overlaps the object before it";
+    NTEST_CHECK_MSG(after == live_.end() || after->first >= at + bytes,
+                    "pointer=", pointer, " overlaps the object after it");
+    NTEST_CHECK_MSG(after == live_.begin() ||
+                        std::prev(after)->first + std::prev(after)->second <=
+                            at,
+                    "pointer=", pointer, " overlaps the object before it");
     live_[at] = bytes;
   }
   void remove(const void *pointer) {
@@ -749,7 +769,7 @@ struct Owned {
 static void grower_new(Growers &g, Owned &o, uint32_t *seed) {
   o.size = 1000 + next(seed) % 60000;
   o.pointer = static_cast<char *>(heap_alloc(g.heap, o.size));
-  ASSERT_NE(o.pointer, nullptr);
+  NTEST_REQUIRE_NE(o.pointer, nullptr);
   g.ranges.add(o.pointer, heap_usable_size(g.heap, o.pointer));
   o.tag = static_cast<unsigned char>(next(seed));
   memset(o.pointer, o.tag, o.size);
@@ -759,11 +779,11 @@ static void grower_resize(Growers &g, Owned &o, uint32_t *seed) {
   size_t wanted = 500 + next(seed) % 200000;
   g.ranges.remove(o.pointer);
   auto *moved = static_cast<char *>(heap_realloc(g.heap, o.pointer, wanted));
-  ASSERT_NE(moved, nullptr);
+  NTEST_REQUIRE_NE(moved, nullptr);
   g.ranges.add(moved, heap_usable_size(g.heap, moved));
-  ASSERT_EQ(static_cast<unsigned char>(moved[0]), o.tag);
-  ASSERT_EQ(static_cast<unsigned char>(moved[std::min(o.size, wanted) - 1]),
-            o.tag);
+  NTEST_REQUIRE_EQ(static_cast<unsigned char>(moved[0]), o.tag);
+  NTEST_REQUIRE_EQ(
+      static_cast<unsigned char>(moved[std::min(o.size, wanted) - 1]), o.tag);
   o.pointer = moved;
   o.size = wanted;
   memset(o.pointer, o.tag, o.size);
@@ -783,15 +803,14 @@ static void grower_run(Growers &g, int index) {
   constexpr int objects = 64, steps = 20000;
   uint32_t seed = 0x9e3779b9U * static_cast<uint32_t>(index + 1);
   std::vector<Owned> mine(objects);
-  for (int step = 0; step < steps && !::testing::Test::HasFatalFailure();
-       ++step) {
+  for (int step = 0; step < steps && !::ntest::detail::stopped(); ++step) {
     Owned &o = mine[next(&seed) % objects];
     if (o.pointer == nullptr) {
       grower_new(g, o, &seed);
       continue;
     }
-    ASSERT_EQ(static_cast<unsigned char>(o.pointer[0]), o.tag);
-    ASSERT_EQ(static_cast<unsigned char>(o.pointer[o.size - 1]), o.tag);
+    NTEST_REQUIRE_EQ(static_cast<unsigned char>(o.pointer[0]), o.tag);
+    NTEST_REQUIRE_EQ(static_cast<unsigned char>(o.pointer[o.size - 1]), o.tag);
     unsigned action = next(&seed) % 8;
     if (action < 4) {
       grower_resize(g, o, &seed);
@@ -814,7 +833,7 @@ static void grower_run(Growers &g, int index) {
 
 // Threads grow, shrink and hand objects to each other at random, and every
 // object holds its own pattern and its own memory throughout.
-TEST_F(Heap, ObjectsThatGrowAreIntactUnderThreadsHandingThemOver) {
+NTEST_F(Heap, "Heap.ObjectsThatGrowAreIntactUnderThreadsHandingThemOver") {
   Growers g{heap, {}, {}};
   std::vector<std::thread> workers;
   for (int t = 0; t < 4; ++t) {
@@ -830,52 +849,54 @@ TEST_F(Heap, ObjectsThatGrowAreIntactUnderThreadsHandingThemOver) {
   }
 }
 
-TEST_F(Heap, AlignedAllocationHonorsEveryAlignment) {
+NTEST_F(Heap, "Heap.AlignedAllocationHonorsEveryAlignment") {
   std::vector<void *> live;
   for (size_t alignment = 1; alignment <= (1U << 20); alignment *= 2) {
     for (size_t size : {size_t(0), size_t(1), size_t(100), size_t(4096),
                         size_t(70000), size_t(600000)}) {
       void *pointer = heap_aligned_alloc(heap, alignment, size);
-      ASSERT_NE(pointer, nullptr) << alignment << " " << size;
-      ASSERT_EQ(reinterpret_cast<uintptr_t>(pointer) % alignment, 0U);
-      ASSERT_GE(usable(pointer), std::max<size_t>(size, 1));
+      NTEST_REQUIRE_NE_MSG(pointer, nullptr, "alignment=", alignment, " ",
+                           "size=", size);
+      NTEST_REQUIRE_EQ(reinterpret_cast<uintptr_t>(pointer) % alignment, 0U);
+      const size_t minimum = std::max<size_t>(size, 1);
+      NTEST_REQUIRE_GE(usable(pointer), minimum);
       live.push_back(pointer);
     }
   }
   void *huge = heap_aligned_alloc(heap, size_t(1) << 30, 1);
-  ASSERT_NE(huge, nullptr);
-  EXPECT_EQ(reinterpret_cast<uintptr_t>(huge) % (size_t(1) << 30), 0U);
+  NTEST_REQUIRE_NE(huge, nullptr);
+  NTEST_CHECK_EQ(reinterpret_cast<uintptr_t>(huge) % (size_t(1) << 30), 0U);
   live.push_back(huge);
   for (void *pointer : live) {
     release(pointer);
   }
 }
 
-TEST_F(Heap, AlignedRequestsValidateTheAlignment) {
+NTEST_F(Heap, "Heap.AlignedRequestsValidateTheAlignment") {
   for (size_t alignment : {size_t(0), size_t(3), size_t(24)}) {
     errno = 0;
-    EXPECT_EQ(heap_aligned_alloc(heap, alignment, 8), nullptr);
-    EXPECT_EQ(errno, EINVAL);
+    NTEST_CHECK_EQ(heap_aligned_alloc(heap, alignment, 8), nullptr);
+    NTEST_CHECK_EQ(errno, EINVAL);
   }
   errno = 0;
-  EXPECT_EQ(heap_aligned_alloc(heap, size_t(1) << 31, 8), nullptr);
-  EXPECT_EQ(errno, ENOMEM);
+  NTEST_CHECK_EQ(heap_aligned_alloc(heap, size_t(1) << 31, 8), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
 }
 
-TEST_F(Heap, FailuresSetENOMEMAndLeaveTheHeapUsable) {
+NTEST_F(Heap, "Heap.FailuresSetENOMEMAndLeaveTheHeapUsable") {
   for (size_t size : {SIZE_MAX, SIZE_MAX / 2, size_t(1) << 40}) {
     errno = 0;
-    EXPECT_EQ(alloc(size), nullptr) << size;
-    EXPECT_EQ(errno, ENOMEM);
+    NTEST_CHECK_EQ_MSG(alloc(size), nullptr, "size=", size);
+    NTEST_CHECK_EQ(errno, ENOMEM);
   }
   void *pointer = alloc(100);
-  EXPECT_NE(pointer, nullptr);
+  NTEST_CHECK_NE(pointer, nullptr);
   release(pointer);
 }
 
-TEST_F(Heap, NullIsIgnoredAndUsableSizeOfNullIsZero) {
+NTEST_F(Heap, "Heap.NullIsIgnoredAndUsableSizeOfNullIsZero") {
   release(nullptr);
-  EXPECT_EQ(usable(nullptr), 0U);
+  NTEST_CHECK_EQ(usable(nullptr), 0U);
   int local;
   release(&local); // not this heap's: ignored
 }
@@ -890,7 +911,7 @@ static void remote_rounds(nalloc_heap *heap, size_t size, size_t count,
     std::thread owner([&] {
       for (void *&pointer : objects) {
         pointer = heap_alloc(heap, size);
-        ASSERT_NE(pointer, nullptr);
+        NTEST_REQUIRE_NE(pointer, nullptr);
         *static_cast<char *>(pointer) = 1;
       }
       // Stay registered until the others have freed, then collect what they
@@ -909,10 +930,10 @@ static void remote_rounds(nalloc_heap *heap, size_t size, size_t count,
       seen.insert(reinterpret_cast<uintptr_t>(pointer));
     }
   }
-  EXPECT_LE(seen.size(), 4 * count) << size;
+  NTEST_CHECK_LE_MSG(seen.size(), 4 * count, "size=", size);
 }
 
-TEST_F(Heap, RemoteFreesAreReusedSmallBigAndLarge) {
+NTEST_F(Heap, "Heap.RemoteFreesAreReusedSmallBigAndLarge") {
   remote_rounds(heap, 16, 6000, 20); // more than one span of returned bits
   remote_rounds(heap, 48, 5000, 20);
   remote_rounds(heap, 3000, 500, 20);
@@ -924,7 +945,7 @@ TEST_F(Heap, RemoteFreesAreReusedSmallBigAndLarge) {
 // that fall in one word and posts them together, when it frees into another
 // word, on its slow path, on collect and at exit. Until then the owner cannot
 // take them back.
-TEST_F(Heap, GatheredRemoteFreesArePostedTogether) {
+NTEST_F(Heap, "Heap.GatheredRemoteFreesArePostedTogether") {
   std::vector<void *> objects(
       64); // slots 0..63 of a fresh 16-byte span: one word
   for (void *&p : objects) {
@@ -953,7 +974,7 @@ TEST_F(Heap, GatheredRemoteFreesArePostedTogether) {
     fresh.insert(alloc(16));
   }
   for (void *p : fresh) {
-    EXPECT_EQ(freed.count(p), 0U); // still gathered by the other thread
+    NTEST_CHECK_EQ(freed.count(p), 0U); // still gathered by the other thread
   }
   step = 2;
   other.join();
@@ -962,7 +983,7 @@ TEST_F(Heap, GatheredRemoteFreesArePostedTogether) {
   for (int i = 0; i < 64; ++i) {
     again.insert(alloc(16));
   }
-  EXPECT_EQ(again, freed);
+  NTEST_CHECK_EQ(again, freed);
   for (void *p : fresh) {
     release(p);
   }
@@ -971,7 +992,7 @@ TEST_F(Heap, GatheredRemoteFreesArePostedTogether) {
   }
 }
 
-TEST_F(Heap, ThreadsThatExitLeaveSpansForOthersToAdopt) {
+NTEST_F(Heap, "Heap.ThreadsThatExitLeaveSpansForOthersToAdopt") {
   std::set<uintptr_t> seen;
   std::vector<void *> objects(200);
   for (int round = 0; round < 40; ++round) {
@@ -989,12 +1010,12 @@ TEST_F(Heap, ThreadsThatExitLeaveSpansForOthersToAdopt) {
     release(pointer);
     heap_collect(heap);
   }
-  EXPECT_LE(seen.size(), 3 * objects.size());
+  NTEST_CHECK_LE(seen.size(), 3 * objects.size());
 }
 
-TEST(SizedHeap, AThreadThatAllocatesLittleAdoptsOnlyTheSpansItNeeds) {
+NTEST("SizedHeap.AThreadThatAllocatesLittleAdoptsOnlyTheSpansItNeeds") {
   nalloc_heap *heap = heap_create(size_t(8) << 20);
-  ASSERT_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(heap, nullptr);
   std::vector<void *> objects(400, nullptr), kept;
   for (int round = 0; round < 300; ++round) {
     std::thread([&] { // frees the last thread's objects and leaves its own
@@ -1006,13 +1027,13 @@ TEST(SizedHeap, AThreadThatAllocatesLittleAdoptsOnlyTheSpansItNeeds) {
       }
     })
         .join();
-    ASSERT_NE(objects[0], nullptr) << round;
-    ASSERT_NE(objects.back(), nullptr) << round;
+    NTEST_REQUIRE_NE_MSG(objects[0], nullptr, "round=", round);
+    NTEST_REQUIRE_NE_MSG(objects.back(), nullptr, "round=", round);
     // This thread needs one class: it must not take the spans of the rest,
     // which it would never visit, and which the next thread needs.
     for (int i = 0; i < 40; ++i) {
       kept.push_back(heap_alloc(heap, 64));
-      ASSERT_NE(kept.back(), nullptr) << round;
+      NTEST_REQUIRE_NE_MSG(kept.back(), nullptr, "round=", round);
     }
   }
   for (void *pointer : kept) {
@@ -1021,13 +1042,13 @@ TEST(SizedHeap, AThreadThatAllocatesLittleAdoptsOnlyTheSpansItNeeds) {
   for (void *pointer : objects) {
     heap_free(heap, pointer);
   }
-  ASSERT_TRUE(heap_detach(heap));
-  ASSERT_TRUE(heap_destroy(heap));
+  NTEST_REQUIRE(heap_detach(heap));
+  NTEST_REQUIRE(heap_destroy(heap));
 }
 
-TEST(SizedHeap, ASpanOfOneClassIsCollectedBeforeAnotherIsAdopted) {
+NTEST("SizedHeap.ASpanOfOneClassIsCollectedBeforeAnotherIsAdopted") {
   nalloc_heap *heap = heap_create(size_t(8) << 20);
-  ASSERT_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(heap, nullptr);
   std::vector<void *> objects(2000, nullptr), mine;
   for (int round = 0; round < 1000; ++round) {
     std::thread([&] { // frees what the last one and this one's owner left
@@ -1048,9 +1069,9 @@ TEST(SizedHeap, ASpanOfOneClassIsCollectedBeforeAnotherIsAdopted) {
     // every span it took, full of returns it never sees.
     for (int i = 0; i < 200; ++i) {
       mine.push_back(heap_alloc(heap, 48));
-      ASSERT_NE(mine.back(), nullptr) << round;
+      NTEST_REQUIRE_NE_MSG(mine.back(), nullptr, "round=", round);
     }
-    ASSERT_NE(objects.back(), nullptr) << round;
+    NTEST_REQUIRE_NE_MSG(objects.back(), nullptr, "round=", round);
   }
   for (void *pointer : mine) {
     heap_free(heap, pointer);
@@ -1058,11 +1079,11 @@ TEST(SizedHeap, ASpanOfOneClassIsCollectedBeforeAnotherIsAdopted) {
   for (void *pointer : objects) {
     heap_free(heap, pointer);
   }
-  ASSERT_TRUE(heap_detach(heap));
-  ASSERT_TRUE(heap_destroy(heap));
+  NTEST_REQUIRE(heap_detach(heap));
+  NTEST_REQUIRE(heap_destroy(heap));
 }
 
-TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
+NTEST_F(Heap, "Heap.EmptySpansGoToOtherClassesAfterCollectAndAfterIdling") {
   auto blocks = [](const std::vector<void *> &objects) {
     std::set<uintptr_t> set;
     for (void *pointer : objects) {
@@ -1103,8 +1124,8 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
     for (int i = 0; i < 4000; ++i) {
       second.push_back(alloc(400));
     }
-    EXPECT_GT(overlap(before, blocks(second)), blocks(second).size() / 2)
-        << collect;
+    NTEST_CHECK_GT_MSG(overlap(before, blocks(second)),
+                       blocks(second).size() / 2, "collect=", collect);
     for (void *pointer : second) {
       release(pointer);
     }
@@ -1117,7 +1138,7 @@ TEST_F(Heap, EmptySpansGoToOtherClassesAfterCollectAndAfterIdling) {
 // come back for it. A batch that fits the row of recycled slots stays there, so
 // this one overflows it, and stays under the 8 MiB after which spans of a class
 // that needs several go to the huge pages.
-TEST_F(Heap, SpansAFreeLeftEmptyGoToTheNextClassOpened) {
+NTEST_F(Heap, "Heap.SpansAFreeLeftEmptyGoToTheNextClassOpened") {
   std::set<uintptr_t> before;
   std::vector<void *> first, second;
   for (int i = 0; i < 256; ++i) {
@@ -1134,7 +1155,7 @@ TEST_F(Heap, SpansAFreeLeftEmptyGoToTheNextClassOpened) {
   for (void *pointer : second) {
     common += before.count(reinterpret_cast<uintptr_t>(pointer) / BLOCK);
   }
-  EXPECT_GT(common, second.size() / 2);
+  NTEST_CHECK_GT(common, second.size() / 2);
   for (void *pointer : second) {
     release(pointer);
   }
@@ -1142,7 +1163,7 @@ TEST_F(Heap, SpansAFreeLeftEmptyGoToTheNextClassOpened) {
 
 // A thread that frees a stream of another thread's objects does not hand them
 // out: they would come to live in its neighbours' spans, and pin them.
-TEST_F(Heap, AStreamOfForeignFreesIsNotHandedOutByTheFreeingThread) {
+NTEST_F(Heap, "Heap.AStreamOfForeignFreesIsNotHandedOutByTheFreeingThread") {
   std::vector<void *> theirs;
   std::atomic<bool> ready = false, done = false;
   std::thread owner([&] { // alive throughout, so its span stays its own
@@ -1166,7 +1187,7 @@ TEST_F(Heap, AStreamOfForeignFreesIsNotHandedOutByTheFreeingThread) {
   }
   std::set<void *> given(theirs.begin(), theirs.end());
   void *next = alloc(32);
-  EXPECT_EQ(given.count(next), 0U);
+  NTEST_CHECK_EQ(given.count(next), 0U);
   release(next);
   for (void *pointer : mine) {
     release(pointer);
@@ -1178,7 +1199,7 @@ TEST_F(Heap, AStreamOfForeignFreesIsNotHandedOutByTheFreeingThread) {
 // One foreign object freed among a thread's own is not handed out again by
 // that thread: it goes back to its span, away from the neighbours other
 // threads may be writing.
-TEST_F(Heap, AStrayForeignFreeIsNotReused) {
+NTEST_F(Heap, "Heap.AStrayForeignFreeIsNotReused") {
   std::atomic<void *> stray = nullptr;
   std::atomic<bool> done = false;
   std::thread owner([&] { // alive throughout, so its span stays its own
@@ -1196,7 +1217,7 @@ TEST_F(Heap, AStrayForeignFreeIsNotReused) {
       release(stray);
     }
     void *next = alloc(32);
-    EXPECT_NE(next, stray) << round;
+    NTEST_CHECK_NE_MSG(next, stray, "round=", round);
     release(next);
     release(own);
   }
@@ -1207,7 +1228,7 @@ TEST_F(Heap, AStrayForeignFreeIsNotReused) {
 // A thread that takes over the spans an exited thread left does not take more
 // than it needs: another thread starting meanwhile finds spans with room to
 // take too, instead of opening its own.
-TEST_F(Heap, ASpanLeftByAnExitedThreadIsNotHoardedByTheFirstToAdopt) {
+NTEST_F(Heap, "Heap.ASpanLeftByAnExitedThreadIsNotHoardedByTheFirstToAdopt") {
   std::set<uintptr_t> left;
   std::vector<void *> leaked;
   std::thread([&] {
@@ -1223,7 +1244,7 @@ TEST_F(Heap, ASpanLeftByAnExitedThreadIsNotHoardedByTheFirstToAdopt) {
       leaked.push_back(objects[i]);
     }
   }).join();
-  ASSERT_GT(left.size(), 2U);
+  NTEST_REQUIRE_GT(left.size(), 2U);
   std::atomic<bool> first_has = false, done = false;
   std::thread first([&] {
     void *p = alloc(48);
@@ -1237,7 +1258,7 @@ TEST_F(Heap, ASpanLeftByAnExitedThreadIsNotHoardedByTheFirstToAdopt) {
     std::this_thread::yield();
   }
   void *p = alloc(48);
-  EXPECT_EQ(left.count(reinterpret_cast<uintptr_t>(p) / BLOCK), 1U);
+  NTEST_CHECK_EQ(left.count(reinterpret_cast<uintptr_t>(p) / BLOCK), 1U);
   release(p);
   done = true;
   first.join();
@@ -1249,7 +1270,7 @@ TEST_F(Heap, ASpanLeftByAnExitedThreadIsNotHoardedByTheFirstToAdopt) {
 
 // Slots a thread adopted go back to their spans when it exits, so the owner
 // gets every one of them back.
-TEST_F(Heap, AdoptedSlotsGoHomeWhenTheThreadExits) {
+NTEST_F(Heap, "Heap.AdoptedSlotsGoHomeWhenTheThreadExits") {
   std::vector<void *> mine;
   for (int i = 0; i < 256; ++i) {
     mine.push_back(alloc(48));
@@ -1264,7 +1285,7 @@ TEST_F(Heap, AdoptedSlotsGoHomeWhenTheThreadExits) {
   for (int i = 0; i < 256; ++i) {
     again.insert(alloc(48));
   }
-  EXPECT_EQ(again, given);
+  NTEST_CHECK_EQ(again, given);
   for (void *pointer : again) {
     release(pointer);
   }
@@ -1272,7 +1293,7 @@ TEST_F(Heap, AdoptedSlotsGoHomeWhenTheThreadExits) {
 
 // Classes that alternate in phases reuse each other's blocks every round: the
 // emptied class lets its spans go, and the pool hands the blocks to the next.
-TEST_F(Heap, ClassesThatAlternateReuseEachOthersBlocks) {
+NTEST_F(Heap, "Heap.ClassesThatAlternateReuseEachOthersBlocks") {
   auto round = [&] {
     std::vector<void *> first, second;
     std::set<uintptr_t> blocks;
@@ -1295,28 +1316,28 @@ TEST_F(Heap, ClassesThatAlternateReuseEachOthersBlocks) {
     return common;
   };
   for (int i = 0; i < 8; ++i) {
-    EXPECT_GT(round(), 0U) << i;
+    NTEST_CHECK_GT_MSG(round(), 0U, "i=", i);
   }
 }
 
-TEST_F(Heap, RetainGivesFreeBlocksBackAndKeepAllDoesNot) {
+NTEST_F(Heap, "Heap.RetainGivesFreeBlocksBackAndKeepAllDoesNot") {
   const size_t size = 32 * BLOCK;
   char *run = static_cast<char *>(alloc(size));
   memset(run, 1, size);
-  ASSERT_EQ(resident(run, size), size / 4096);
+  NTEST_REQUIRE_EQ(resident(run, size), size / 4096);
   release(run);
   heap_retain(heap, SIZE_MAX);
-  EXPECT_EQ(resident(run, size), size / 4096);
+  NTEST_CHECK_EQ(resident(run, size), size / 4096);
   heap_retain(heap, 0);
-  EXPECT_EQ(resident(run, size), 0U);
+  NTEST_CHECK_EQ(resident(run, size), 0U);
   run = static_cast<char *>(alloc(size));
-  EXPECT_EQ(std::count(run, run + size, 0), static_cast<ptrdiff_t>(size));
+  NTEST_CHECK_EQ(std::count(run, run + size, 0), static_cast<ptrdiff_t>(size));
   release(run);
 }
 
 // A thread that leaves after freeing much of its memory has no later free to
 // purge it, so the blocks it gave back do not wait out the delay.
-TEST_F(Heap, ABusyThreadsBlocksAreGivenBackWhenItExits) {
+NTEST_F(Heap, "Heap.ABusyThreadsBlocksAreGivenBackWhenItExits") {
   const size_t size = 2048, count = 1000; // some thirty spans
   std::vector<char *> objects(count);
   std::thread([&] {
@@ -1329,13 +1350,13 @@ TEST_F(Heap, ABusyThreadsBlocksAreGivenBackWhenItExits) {
     }
   }).join();
   auto [low, high] = std::minmax_element(objects.begin(), objects.end());
-  EXPECT_EQ(resident(*low, static_cast<size_t>(*high - *low) + size), 0U);
+  NTEST_CHECK_EQ(resident(*low, static_cast<size_t>(*high - *low) + size), 0U);
 }
 
 // Spans a thread left in use are abandoned, and if the others give the rest
 // back and none adopts them, they are released all the same by the next free
 // that gives blocks back after the delay.
-TEST_F(Heap, AbandonedSpansThatOtherThreadsEmptiedAreReleased) {
+NTEST_F(Heap, "Heap.AbandonedSpansThatOtherThreadsEmptiedAreReleased") {
   const size_t size = 2048, count = 1000; // some thirty spans
   std::vector<char *> objects(count);
   std::thread([&] {
@@ -1352,21 +1373,21 @@ TEST_F(Heap, AbandonedSpansThatOtherThreadsEmptiedAreReleased) {
   release(run);
   auto [low, high] = std::minmax_element(objects.begin(), objects.end());
   // The last slots freed wait to be posted: one span stays.
-  EXPECT_LE(resident(*low, static_cast<size_t>(*high - *low) + size),
-            BLOCK / 4096);
+  NTEST_CHECK_LE(resident(*low, static_cast<size_t>(*high - *low) + size),
+                 BLOCK / 4096);
 }
 
 // What another thread gives back reaches the owner, as many slots as there are:
 // the slots of twenty spans freed by another thread are handed out again before
 // new spans are opened, and so are those of far more spans than the owner's
 // queues hold, which are posted the other way.
-TEST_F(Heap, SlotsGivenBackByAnotherThreadAreHandedOutAgain) {
+NTEST_F(Heap, "Heap.SlotsGivenBackByAnotherThreadAreHandedOutAgain") {
   const size_t size = 4000; // a span of sixteen
   for (size_t spans : {size_t(20), size_t(400)}) {
     std::vector<void *> objects(spans * 16);
     for (void *&o : objects) {
       o = alloc(size);
-      ASSERT_NE(o, nullptr);
+      NTEST_REQUIRE_NE(o, nullptr);
     }
     std::set<void *> first(objects.begin(), objects.end());
     std::thread([&] {
@@ -1379,10 +1400,11 @@ TEST_F(Heap, SlotsGivenBackByAnotherThreadAreHandedOutAgain) {
     size_t fresh = 0;
     for (void *&o : objects) {
       o = alloc(size);
-      ASSERT_NE(o, nullptr);
+      NTEST_REQUIRE_NE(o, nullptr);
       fresh += first.count(o) == 0;
     }
-    EXPECT_LE(fresh, 2U * 16) << spans; // the last words wait to be posted
+    NTEST_CHECK_LE_MSG(fresh, 2U * 16,
+                       "spans=", spans); // the last words wait to be posted
     for (void *o : objects) {
       release(o);
     }
@@ -1392,7 +1414,7 @@ TEST_F(Heap, SlotsGivenBackByAnotherThreadAreHandedOutAgain) {
 // An owner that exits with returns still in its queues applies them first: its
 // spans, all emptied by another thread, are released, and the blocks are the
 // next ones taken.
-TEST_F(Heap, ReturnsStillQueuedWhenTheirOwnerExitsAreApplied) {
+NTEST_F(Heap, "Heap.ReturnsStillQueuedWhenTheirOwnerExitsAreApplied") {
   const size_t size = 4000, count = 16 * 20;
   std::vector<void *> objects(count);
   std::atomic<int> stage = 0;
@@ -1420,13 +1442,13 @@ TEST_F(Heap, ReturnsStillQueuedWhenTheirOwnerExitsAreApplied) {
   release(run);
   auto [low, high] = std::minmax_element(objects.begin(), objects.end());
   // The last slots freed wait in the freeing thread's cell: one span stays.
-  EXPECT_LE(resident(*low, static_cast<size_t>(static_cast<char *>(*high) -
-                                               static_cast<char *>(*low)) +
-                               size),
-            BLOCK / 4096);
+  NTEST_CHECK_LE(resident(*low, static_cast<size_t>(static_cast<char *>(*high) -
+                                                    static_cast<char *>(*low)) +
+                                    size),
+                 BLOCK / 4096);
 }
 
-TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
+NTEST_F(Heap, "Heap.FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay") {
   const size_t size = 9 << 20; // above the run a thread keeps
   heap_retain(heap, 50);
   char *old = static_cast<char *>(alloc(size));
@@ -1437,56 +1459,56 @@ TEST_F(Heap, FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay) {
   usleep(150000);
   release(young); // this free finds `old` past the delay and gives it back
   // On huge pages, all but the one `old` shares with `young`.
-  EXPECT_LE(resident(old, size), size_t(2 << 20) / 4096);
-  EXPECT_EQ(resident(young, size), size / 4096);
+  NTEST_CHECK_LE(resident(old, size), size_t(2 << 20) / 4096);
+  NTEST_CHECK_EQ(resident(young, size), size / 4096);
 }
 
 // On huge pages blocks go back only as whole huge pages, since the kernel
 // would fill a partly given back one again: the one a freed run shares with a
 // live run stays until that is freed too.
-TEST_F(Heap, HugePagesGoBackWhole) {
+NTEST_F(Heap, "Heap.HugePagesGoBackWhole") {
   const size_t size = 9 << 20, huge = 2 << 20; // runs past the one kept
   void *filler = alloc(16 << 20); // a heap that used 8 MiB asks for huge pages
   char *first = static_cast<char *>(alloc(size));
   char *second = static_cast<char *>(alloc(size));
-  ASSERT_EQ(second, first + size);
+  NTEST_REQUIRE_EQ(second, first + size);
   memset(first, 1, size);
   memset(second, 1, size);
   release(first);
   heap_retain(heap, 0);
   size_t shared = (reinterpret_cast<uintptr_t>(second) % huge) / 4096;
-  EXPECT_EQ(resident(first, size), shared);
+  NTEST_CHECK_EQ(resident(first, size), shared);
   release(second);
   heap_retain(heap, 0);
-  EXPECT_EQ(resident(first, 2 * size), 0U);
+  NTEST_CHECK_EQ(resident(first, 2 * size), 0U);
   release(filler);
 }
 
-TEST_F(Heap, CallocOfLargeRunsWritesOnlyBlocksThatWereUsed) {
+NTEST_F(Heap, "Heap.CallocOfLargeRunsWritesOnlyBlocksThatWereUsed") {
   auto zeroed = [](const char *run, size_t size) {
     return std::count(run, run + size, 0) == static_cast<ptrdiff_t>(size);
   };
   const size_t size = 16 << 20;
   char *fresh = static_cast<char *>(heap_calloc(heap, 1, size));
-  ASSERT_NE(fresh, nullptr);
-  EXPECT_EQ(resident(fresh, size), 0U); // nothing was written
-  EXPECT_TRUE(zeroed(fresh, size));
+  NTEST_REQUIRE_NE(fresh, nullptr);
+  NTEST_CHECK_EQ(resident(fresh, size), 0U); // nothing was written
+  NTEST_CHECK(zeroed(fresh, size));
   release(fresh);
   char *dirty = static_cast<char *>(alloc(size));
   memset(dirty, 0xff, size);
   release(dirty);
   char *again = static_cast<char *>(heap_calloc(heap, 1, size));
-  EXPECT_TRUE(zeroed(again, size)); // the same blocks, written before
+  NTEST_CHECK(zeroed(again, size)); // the same blocks, written before
   release(again);
   heap_retain(heap, 0);
   char *given = static_cast<char *>(heap_calloc(heap, 1, size));
-  EXPECT_EQ(resident(given, size), 0U); // given back: zero pages already
+  NTEST_CHECK_EQ(resident(given, size), 0U); // given back: zero pages already
   release(given);
   char *kept = static_cast<char *>(alloc(3 * BLOCK + 1)); // a kept run
   memset(kept, 0xff, 3 * BLOCK + 1);
   release(kept);
   kept = static_cast<char *>(heap_calloc(heap, 1, 3 * BLOCK + 1));
-  EXPECT_TRUE(zeroed(kept, 3 * BLOCK + 1));
+  NTEST_CHECK(zeroed(kept, 3 * BLOCK + 1));
   release(kept);
 }
 
@@ -1504,8 +1526,8 @@ static void take_run(nalloc_heap *heap, uint32_t r, char id,
   size_t alignment = (r >> 16) % 4 == 0 ? size_t(1) << (12 + (r >> 20) % 8) : 1;
   char *run = static_cast<char *>(heap_aligned_alloc(
       heap, alignment < 16 ? 16 : alignment, alignment == 1 ? size : size + 1));
-  ASSERT_NE(run, nullptr);
-  ASSERT_EQ(reinterpret_cast<uintptr_t>(run) % alignment, 0U);
+  NTEST_REQUIRE_NE(run, nullptr);
+  NTEST_REQUIRE_EQ(reinterpret_cast<uintptr_t>(run) % alignment, 0U);
   for (size_t o = 0; o < size; o += 4096) {
     run[o] = id;
   }
@@ -1525,7 +1547,7 @@ static long foreign_pages(const Held &held, char id) {
 // Threads take and give runs of blocks through the lock-free pool while the
 // blocks age past a 1 ms delay and are purged. A run that two threads held at
 // once would show a foreign id before it is given back.
-TEST_F(Heap, ConcurrentRunsOfBlocksNeverOverlap) {
+NTEST_F(Heap, "Heap.ConcurrentRunsOfBlocksNeverOverlap") {
   heap_retain(heap, 1);
   std::atomic<long> bad = 0;
   std::vector<std::thread> workers;
@@ -1557,68 +1579,68 @@ TEST_F(Heap, ConcurrentRunsOfBlocksNeverOverlap) {
   for (auto &worker : workers) {
     worker.join();
   }
-  EXPECT_EQ(bad.load(), 0);
+  NTEST_CHECK_EQ(bad.load(), 0);
 }
 
-TEST_F(Heap, HeapsAreIndependent) {
+NTEST_F(Heap, "Heap.HeapsAreIndependent") {
   nalloc_heap *other = heap_create(0);
-  ASSERT_NE(other, nullptr);
+  NTEST_REQUIRE_NE(other, nullptr);
   void *a = alloc(100), *b = heap_alloc(other, 100);
-  EXPECT_NE(a, b);
+  NTEST_CHECK_NE(a, b);
   memset(a, 1, 100);
   memset(b, 2, 100);
-  EXPECT_EQ(heap_usable_size(other, b), 112U);
+  NTEST_CHECK_EQ(heap_usable_size(other, b), 112U);
   heap_free(other, b);
-  EXPECT_EQ(static_cast<unsigned char *>(a)[99], 1);
+  NTEST_CHECK_EQ(static_cast<unsigned char *>(a)[99], 1);
   release(a);
-  EXPECT_FALSE(heap_destroy(other)); // this thread is registered
-  EXPECT_EQ(errno, EBUSY);
-  EXPECT_TRUE(heap_detach(other));
-  EXPECT_TRUE(heap_destroy(other));
+  NTEST_CHECK(!(heap_destroy(other))); // this thread is registered
+  NTEST_CHECK_EQ(errno, EBUSY);
+  NTEST_CHECK(heap_detach(other));
+  NTEST_CHECK(heap_destroy(other));
 }
 
-TEST(Destroy, WaitsForThreadsToExitOrDetach) {
+NTEST("Destroy.WaitsForThreadsToExitOrDetach") {
   nalloc_heap *heap = heap_create(0);
-  ASSERT_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(heap, nullptr);
   std::thread([&] { heap_free(heap, heap_alloc(heap, 100)); }).join();
   void *pointer = heap_alloc(heap, 100); // this thread registers
   errno = 0;
-  EXPECT_FALSE(heap_destroy(heap));
-  EXPECT_EQ(errno, EBUSY);
+  NTEST_CHECK(!(heap_destroy(heap)));
+  NTEST_CHECK_EQ(errno, EBUSY);
   heap_free(heap, pointer); // the heap stays usable
-  EXPECT_TRUE(heap_detach(heap));
-  EXPECT_TRUE(heap_destroy(heap));
+  NTEST_CHECK(heap_detach(heap));
+  NTEST_CHECK(heap_destroy(heap));
 }
 
 // A sized heap never hands out more than its size: every class still works,
 // classes whose spans would crowd a small heap take runs, alignment is bounded
 // by the size, and memory the thread holds idle is given back before a request
 // fails.
-TEST(SizedHeap, HoldsNoMoreThanItsSize) {
+NTEST("SizedHeap.HoldsNoMoreThanItsSize") {
   for (size_t size : {size_t(1), size_t(1) << 19, size_t(1) << 48}) {
     errno = 0;
     nalloc_heap *heap = heap_create(size);
-    EXPECT_EQ(heap, nullptr) << size;
-    EXPECT_EQ(errno, EINVAL) << size;
+    NTEST_CHECK_EQ_MSG(heap, nullptr, "size=", size);
+    NTEST_CHECK_EQ_MSG(errno, EINVAL, "size=", size);
   }
   const size_t size = size_t(4) << 20;
   nalloc_heap *heap = heap_create(size);
-  ASSERT_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(heap, nullptr);
   void *aligned = heap_aligned_alloc(heap, size / 2, 1);
-  ASSERT_NE(aligned, nullptr);
-  EXPECT_EQ(reinterpret_cast<uintptr_t>(aligned) % (size / 2), 0U);
+  NTEST_REQUIRE_NE(aligned, nullptr);
+  NTEST_CHECK_EQ(reinterpret_cast<uintptr_t>(aligned) % (size / 2), 0U);
   heap_free(heap, aligned);
   errno = 0;
-  EXPECT_EQ(heap_aligned_alloc(heap, size * 2, 1), nullptr);
-  EXPECT_EQ(errno, ENOMEM);
+  NTEST_CHECK_EQ(heap_aligned_alloc(heap, size * 2, 1), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
   std::vector<void *> live;
   for (size_t request = 16; request <= MAX_FIXED; request *= 2) {
     live.push_back(heap_alloc(heap, request));
-    ASSERT_NE(live.back(), nullptr) << request;
+    NTEST_REQUIRE_NE_MSG(live.back(), nullptr, "request=", request);
   }
   errno = 0;
-  EXPECT_EQ(heap_alloc(heap, size), nullptr);
-  EXPECT_EQ(errno, ENOMEM);
+  NTEST_CHECK_EQ(heap_alloc(heap, size), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
   for (void *pointer : live) {
     heap_free(heap, pointer);
   }
@@ -1628,17 +1650,17 @@ TEST(SizedHeap, HoldsNoMoreThanItsSize) {
     live.push_back(p);
     held += 1000;
   }
-  EXPECT_EQ(errno, ENOMEM);
-  EXPECT_GT(held, size / 10 * 9); // all but spans' last slots
-  EXPECT_LT(held, size);
+  NTEST_CHECK_EQ(errno, ENOMEM);
+  NTEST_CHECK_GT(held, size / 10 * 9); // all but spans' last slots
+  NTEST_CHECK_LT(held, size);
   for (void *pointer : live) {
     heap_free(heap, pointer);
   }
   void *again = heap_alloc(heap, MAX_FIXED);
-  EXPECT_NE(again, nullptr); // the emptied spans serve other sizes
+  NTEST_CHECK_NE(again, nullptr); // the emptied spans serve other sizes
   heap_free(heap, again);
-  EXPECT_TRUE(heap_detach(heap));
-  EXPECT_TRUE(heap_destroy(heap));
+  NTEST_CHECK(heap_detach(heap));
+  NTEST_CHECK(heap_destroy(heap));
 }
 
 // A run is at most 2^24 blocks (1 TiB) even in a heap that could hold more.
@@ -1662,54 +1684,54 @@ static std::string page_flags(const void *address) {
 // Small spans stay on small pages; once the heap has used 8 MiB, large runs
 // go where it asks for huge pages, past its first 64 MiB here. A small heap
 // has no huge part.
-TEST(SizedHeap, LargeRunsGoOnHugePagesSmallSpansDoNot) {
+NTEST("SizedHeap.LargeRunsGoOnHugePagesSmallSpansDoNot") {
   nalloc_heap *heap = heap_create(size_t(256) << 20);
-  ASSERT_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(heap, nullptr);
   void *small = heap_alloc(heap, 16);
   auto *early = static_cast<char *>(heap_alloc(heap, size_t(16) << 20));
   auto *run = static_cast<char *>(heap_alloc(heap, size_t(8) << 20));
-  ASSERT_NE(small, nullptr);
-  ASSERT_NE(early, nullptr);
-  ASSERT_NE(run, nullptr);
-  EXPECT_NE(page_flags(small).find(" nh"), std::string::npos);
-  EXPECT_NE(page_flags(early).find(" nh"), std::string::npos);
-  EXPECT_NE(page_flags(run).find(" hg"), std::string::npos);
+  NTEST_REQUIRE_NE(small, nullptr);
+  NTEST_REQUIRE_NE(early, nullptr);
+  NTEST_REQUIRE_NE(run, nullptr);
+  NTEST_CHECK_NE(page_flags(small).find(" nh"), std::string::npos);
+  NTEST_CHECK_NE(page_flags(early).find(" nh"), std::string::npos);
+  NTEST_CHECK_NE(page_flags(run).find(" hg"), std::string::npos);
   heap_free(heap, run);
   heap_free(heap, early);
   heap_free(heap, small);
-  EXPECT_TRUE(heap_detach(heap));
-  EXPECT_TRUE(heap_destroy(heap));
+  NTEST_CHECK(heap_detach(heap));
+  NTEST_CHECK(heap_destroy(heap));
   heap = heap_create(size_t(16) << 20);
-  ASSERT_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(heap, nullptr);
   run = static_cast<char *>(heap_alloc(heap, size_t(8) << 20));
-  ASSERT_NE(run, nullptr);
-  EXPECT_NE(page_flags(run).find(" nh"), std::string::npos);
+  NTEST_REQUIRE_NE(run, nullptr);
+  NTEST_CHECK_NE(page_flags(run).find(" nh"), std::string::npos);
   heap_free(heap, run);
-  EXPECT_TRUE(heap_detach(heap));
-  EXPECT_TRUE(heap_destroy(heap));
+  NTEST_CHECK(heap_detach(heap));
+  NTEST_CHECK(heap_destroy(heap));
 }
 
 // A class that fills its first span goes on huge pages, unless one span is half
 // a huge page or more: its slots are freed one by one, and a huge page would
 // keep them all resident while any is in use.
-TEST(SizedHeap, SpansOfBigSlotsStayOnSmallPages) {
+NTEST("SizedHeap.SpansOfBigSlotsStayOnSmallPages") {
   nalloc_heap *heap = heap_create(size_t(256) << 20);
-  ASSERT_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(heap, nullptr);
   void *early = heap_alloc(heap, size_t(16) << 20); // the heap is dense now
-  ASSERT_NE(early, nullptr);
+  NTEST_REQUIRE_NE(early, nullptr);
   std::vector<void *> slots, bigger;
   for (int i = 0; i < 40;
        ++i) { // 4 KiB slots: a span holds 16 of a block's worth
     slots.push_back(heap_alloc(heap, 4096));
-    ASSERT_NE(slots.back(), nullptr);
+    NTEST_REQUIRE_NE(slots.back(), nullptr);
   }
   for (int i = 0; i < 40; ++i) { // 300 KB slots: a span is 16 of them, 5 MiB
     bigger.push_back(heap_alloc(heap, 300000));
-    ASSERT_NE(bigger.back(), nullptr);
+    NTEST_REQUIRE_NE(bigger.back(), nullptr);
   }
-  EXPECT_NE(page_flags(slots.back()).find(" hg"), std::string::npos);
+  NTEST_CHECK_NE(page_flags(slots.back()).find(" hg"), std::string::npos);
   for (void *pointer : bigger) {
-    EXPECT_NE(page_flags(pointer).find(" nh"), std::string::npos);
+    NTEST_CHECK_NE(page_flags(pointer).find(" nh"), std::string::npos);
   }
   for (void *pointer : slots) {
     heap_free(heap, pointer);
@@ -1718,43 +1740,43 @@ TEST(SizedHeap, SpansOfBigSlotsStayOnSmallPages) {
     heap_free(heap, pointer);
   }
   heap_free(heap, early);
-  EXPECT_TRUE(heap_detach(heap));
-  EXPECT_TRUE(heap_destroy(heap));
+  NTEST_CHECK(heap_detach(heap));
+  NTEST_CHECK(heap_destroy(heap));
 }
 
-TEST(SizedHeap, RunsLargerThanATebibyteFailInALargerHeap) {
+NTEST("SizedHeap.RunsLargerThanATebibyteFailInALargerHeap") {
   const size_t tebibyte = size_t(1) << 40;
   nalloc_heap *heap = heap_create(2 * tebibyte);
   if (heap == nullptr) {
-    GTEST_SKIP() << "no room for a 2 TiB reservation";
+    NTEST_SKIP("no room for a 2 TiB reservation");
   }
   errno = 0;
-  EXPECT_EQ(heap_alloc(heap, tebibyte), nullptr);
-  EXPECT_EQ(errno, ENOMEM);
+  NTEST_CHECK_EQ(heap_alloc(heap, tebibyte), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
   void *pointer = heap_alloc(heap, tebibyte - BLOCK);
-  ASSERT_NE(pointer, nullptr);
-  EXPECT_EQ(heap_usable_size(heap, pointer), tebibyte - BLOCK);
-  EXPECT_EQ(heap_realloc(heap, pointer, tebibyte), nullptr);
-  EXPECT_EQ(heap_usable_size(heap, pointer), tebibyte - BLOCK);
+  NTEST_REQUIRE_NE(pointer, nullptr);
+  NTEST_CHECK_EQ(heap_usable_size(heap, pointer), tebibyte - BLOCK);
+  NTEST_CHECK_EQ(heap_realloc(heap, pointer, tebibyte), nullptr);
+  NTEST_CHECK_EQ(heap_usable_size(heap, pointer), tebibyte - BLOCK);
   heap_free(heap, pointer);
-  EXPECT_TRUE(heap_detach(heap));
-  EXPECT_TRUE(heap_destroy(heap));
+  NTEST_CHECK(heap_detach(heap));
+  NTEST_CHECK(heap_destroy(heap));
 }
 
-TEST_F(Heap, DetachedThreadRegistersAgain) {
+NTEST_F(Heap, "Heap.DetachedThreadRegistersAgain") {
   void *first = alloc(100);
   release(first);
-  ASSERT_TRUE(heap_detach(heap));
+  NTEST_REQUIRE(heap_detach(heap));
   void *second = alloc(100);
-  ASSERT_NE(second, nullptr);
+  NTEST_REQUIRE_NE(second, nullptr);
   release(second);
-  ASSERT_TRUE(heap_detach(heap));
-  ASSERT_TRUE(heap_detach(heap)); // and again is harmless
+  NTEST_REQUIRE(heap_detach(heap));
+  NTEST_REQUIRE(heap_detach(heap)); // and again is harmless
 }
 
 // Threads hand blocks to each other through shared slots and free what they
 // displace: every free but the first few is remote, and every block is checked.
-TEST_F(Heap, ThreadsExchangingBlocksNeverCorruptEachOther) {
+NTEST_F(Heap, "Heap.ThreadsExchangingBlocksNeverCorruptEachOther") {
   constexpr unsigned threads = 6, slots = 1024;
   static std::atomic<unsigned char *> shared[slots];
   for (auto &slot : shared) {
@@ -1769,7 +1791,7 @@ TEST_F(Heap, ThreadsExchangingBlocksNeverCorruptEachOther) {
         uint32_t r = next(&seed);
         size_t size = r % 5 == 0 ? 1 + r % 70000 : 1 + r % 600;
         unsigned char *pointer = static_cast<unsigned char *>(alloc(size));
-        ASSERT_NE(pointer, nullptr);
+        NTEST_REQUIRE_NE(pointer, nullptr);
         memset(pointer, static_cast<int>(id), std::min<size_t>(size, 64));
         pointer[size - 1] = static_cast<unsigned char>(id);
         unsigned char *old = shared[next(&seed) % slots].exchange(pointer);
@@ -1787,31 +1809,31 @@ TEST_F(Heap, ThreadsExchangingBlocksNeverCorruptEachOther) {
   for (auto &slot : shared) {
     release(slot.load());
   }
-  EXPECT_EQ(bad.load(), 0);
+  NTEST_CHECK_EQ(bad.load(), 0);
 }
 
 // Run with NALLOC_HEAP_SIZE=1M by its own ctest entry; skipped otherwise.
-TEST(ProcessHeap, SizeComesFromTheEnvironment) {
+NTEST("ProcessHeap.SizeComesFromTheEnvironment") {
   const char *size = getenv("NALLOC_HEAP_SIZE");
   if (size == nullptr || strcmp(size, "1M") != 0) {
-    GTEST_SKIP() << "needs NALLOC_HEAP_SIZE=1M";
+    NTEST_SKIP("needs NALLOC_HEAP_SIZE=1M");
   }
   errno = 0;
-  EXPECT_EQ(heap_alloc(nullptr, (size_t(1) << 20) + 1), nullptr);
-  EXPECT_EQ(errno, ENOMEM);
+  NTEST_CHECK_EQ(heap_alloc(nullptr, (size_t(1) << 20) + 1), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
   // The whole budget is there: recycled slots live outside the heap.
   void *whole = heap_alloc(nullptr, size_t(1) << 20);
-  EXPECT_NE(whole, nullptr);
+  NTEST_CHECK_NE(whole, nullptr);
   heap_free(nullptr, whole);
   void *pointer = heap_alloc(nullptr, MAX_FIXED);
-  EXPECT_NE(pointer, nullptr);
+  NTEST_CHECK_NE(pointer, nullptr);
   heap_free(nullptr, pointer);
 }
 
-TEST(ProcessHeap, NullSelectsTheProcessHeapWhichSurvivesFork) {
+NTEST("ProcessHeap.NullSelectsTheProcessHeapWhichSurvivesFork") {
   void *pointer = heap_alloc(nullptr, 100);
-  ASSERT_NE(pointer, nullptr);
-  EXPECT_EQ(heap_usable_size(nullptr, pointer), 112U);
+  NTEST_REQUIRE_NE(pointer, nullptr);
+  NTEST_CHECK_EQ(heap_usable_size(nullptr, pointer), 112U);
   heap_free(nullptr, pointer);
   std::atomic<bool> stop = false;
   std::thread noise([&] {
@@ -1835,8 +1857,8 @@ TEST(ProcessHeap, NullSelectsTheProcessHeapWhichSurvivesFork) {
       _exit(0);
     }
     int status = 0;
-    ASSERT_EQ(waitpid(child, &status, 0), child);
-    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
+    NTEST_REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
   }
   stop = true;
   noise.join();
@@ -1857,7 +1879,7 @@ static long resident_kib() {
 // Only the forking thread exists in the child. Objects of another thread are
 // freed there, and its spans are adopted, emptied and reused: resident memory
 // stays near what the child already had instead of doubling.
-TEST(ProcessHeap, ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork) {
+NTEST("ProcessHeap.ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork") {
   constexpr int count = 20000;
   static void *objects[count];
   std::atomic<bool> ready = false, done = false;
@@ -1893,8 +1915,8 @@ TEST(ProcessHeap, ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork) {
     _exit(resident_kib() - before < 30000 ? 0 : 1);
   }
   int status = 0;
-  ASSERT_EQ(waitpid(child, &status, 0), child);
-  EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
+  NTEST_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
   done = true;
   other.join();
   for (void *pointer : objects) {
@@ -1947,23 +1969,23 @@ static int child_work() {
 // make the list a cycle and its first adoption spin forever.
 // Every class's recycled slots read as empty before a thread registers and
 // after it detaches, whatever the thread's first call is.
-TEST(ProcessHeap, EveryClassWorksBeforeRegisteringAndAfterDetaching) {
+NTEST("ProcessHeap.EveryClassWorksBeforeRegisteringAndAfterDetaching") {
   void *foreign = heap_alloc(nullptr, 100);
   std::thread([foreign] {
     heap_free(nullptr, foreign);
     for (int pass = 0; pass < 2; ++pass) {
       for (size_t size = 16; size <= MAX_FIXED; size += size / 4) {
         void *pointer = heap_alloc(nullptr, size);
-        ASSERT_NE(pointer, nullptr) << size;
+        NTEST_REQUIRE_NE_MSG(pointer, nullptr, "size=", size);
         memset(pointer, 1, size);
         heap_free(nullptr, pointer);
       }
-      EXPECT_TRUE(heap_detach(nullptr));
+      NTEST_CHECK(heap_detach(nullptr));
     }
   }).join();
 }
 
-TEST(ProcessHeap, ChildAdoptsSpansAbandonedBeforeTheFork) {
+NTEST("ProcessHeap.ChildAdoptsSpansAbandonedBeforeTheFork") {
   void *kept = nullptr;
   std::thread([&] { kept = heap_alloc(nullptr, 100); }).join();
   pid_t child = fork();
@@ -1973,12 +1995,12 @@ TEST(ProcessHeap, ChildAdoptsSpansAbandonedBeforeTheFork) {
     _exit(pointer != nullptr && pointer != kept ? 0 : 1);
   }
   int status = 0;
-  ASSERT_EQ(waitpid(child, &status, 0), child);
-  EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
+  NTEST_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
   heap_free(nullptr, kept);
 }
 
-TEST(ProcessHeap, ForkWhileThreadsChurnLeavesAWorkingChild) {
+NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
   std::atomic<bool> stop = false;
   std::vector<std::thread> churners;
   for (unsigned id = 1; id <= 4; ++id) {
@@ -1991,8 +2013,9 @@ TEST(ProcessHeap, ForkWhileThreadsChurnLeavesAWorkingChild) {
       _exit(child_work());
     }
     int status = 0;
-    ASSERT_EQ(waitpid(child, &status, 0), child);
-    ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << status;
+    NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
+    NTEST_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                      "status=", status);
   }
   stop = true;
   for (auto &churner : churners) {

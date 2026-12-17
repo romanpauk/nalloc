@@ -24,8 +24,8 @@ reserves 256 GiB.
 Requires Linux, CMake 3.25+, Ninja, Clang, clang-format, clang-tidy, and GNU/LLVM
 size. The shared library uses full link-time optimization by default; the linker
 must support Clang LTO (LLVMgold or LLD). `-DNALLOC_LTO=OFF` builds without it.
-The core targets 64-bit C17 with lock-free 64-bit atomics. GoogleTest and, for
-benchmarks, Google Benchmark are fetched at configure time; see the
+The core targets 64-bit C17 with lock-free 64-bit atomics. ntest and, for
+benchmarks, nbench are fetched at configure time; see the
 [test guide](tests/README.md).
 
 ```sh
@@ -45,7 +45,7 @@ test commands. Instrumented builds are correctness checks, never performance
 evidence.
 
 Comparison executables call standard allocation functions and do not link
-nalloc. Select the allocator through the environment, including for GoogleTest:
+nalloc. Select the allocator through the environment, including for the tests:
 
 ```sh
 cmake --preset benchmark
@@ -73,6 +73,6 @@ every allocator and writes a report; see the
 - `src/heap.h`: the API; `src/heap.c`, `pool.c`, `region.c`, `stack.c`,
   `class.h`, `internal.h`: the allocator; `src/preload.c`: the malloc
   ABI (`libnalloc.so`, exported through `src/preload.map`).
-- `tests/`: GoogleTest cases for the API and for the preload library.
+- `tests/`: ntest cases for the API and for the preload library.
 - `benchmarks/`, `experiments/`: the public allocator benchmark driver and the
   footprint probe, which run against any allocator through `LD_PRELOAD`.

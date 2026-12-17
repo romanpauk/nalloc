@@ -7,7 +7,7 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(NALLOC_SANITIZER "" CACHE STRING "Sanitizer: empty, address, or thread")
 set_property(CACHE NALLOC_SANITIZER PROPERTY STRINGS "" address thread)
-option(NALLOC_BUILD_BENCHMARKS "Build Google Benchmark allocator workloads" OFF)
+option(NALLOC_BUILD_BENCHMARKS "Build nbench allocator workloads" OFF)
 option(NALLOC_LTO "Optimize the shared allocator across source files" ON)
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -74,25 +74,25 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
 endif()
 if(BUILD_TESTING)
   if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    message(FATAL_ERROR "GoogleTest tests require Clang/clang++ (C _Atomic in C++ headers)")
+    message(FATAL_ERROR "tests require Clang/clang++ (C _Atomic in C++ headers)")
   endif()
-  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
-  set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
-  FetchContent_Declare(googletest
-    URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz
-    URL_HASH SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-  FetchContent_MakeAvailable(googletest)
-  include(GoogleTest)
+  # Compile ntest once, outside the tests' clang-tidy runs.
+  set(NTEST_HEADER_ONLY OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(ntest
+    GIT_REPOSITORY https://github.com/romanpauk/ntest.git
+    GIT_TAG ef56d6fe9b489b9b88650a1697f48d436083fb0a)
+  FetchContent_MakeAvailable(ntest)
+  target_include_directories(ntest_ntest SYSTEM INTERFACE
+    "${ntest_SOURCE_DIR}/include")
+  include("${ntest_SOURCE_DIR}/cmake/ntest.cmake")
   add_executable(heap_test tests/heap.cc)
   target_compile_features(heap_test PRIVATE cxx_std_20)
   set_target_properties(heap_test PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(heap_test PRIVATE nalloc_core GTest::gtest_main Threads::Threads)
-  gtest_discover_tests(heap_test DISCOVERY_MODE PRE_TEST
-    DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 60)
+  target_link_libraries(heap_test PRIVATE nalloc_core ntest::main Threads::Threads)
+  ntest_discover_tests(heap_test DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 60)
   add_test(NAME heap-size-environment COMMAND "${CMAKE_COMMAND}" -E env
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
-    --gtest_filter=ProcessHeap.SizeComesFromTheEnvironment)
+    --run ProcessHeap.SizeComesFromTheEnvironment)
   list(APPEND nalloc_targets heap_test)
   list(APPEND nalloc_sources tests/heap.cc tests/support.h)
   if(TARGET nalloc)
@@ -111,7 +111,7 @@ if(BUILD_TESTING)
     add_executable(malloc_test tests/malloc.cc)
     target_compile_features(malloc_test PRIVATE cxx_std_20)
     target_compile_options(malloc_test PRIVATE -fno-builtin)
-    target_link_libraries(malloc_test PRIVATE GTest::gtest Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_libraries(malloc_test PRIVATE ntest::ntest Threads::Threads ${CMAKE_DL_LIBS})
     add_allocator_test(malloc malloc_test)
     list(APPEND nalloc_targets malloc_test malloc_probe pressure_probe
       thread_probe)
@@ -125,7 +125,7 @@ if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc)
   # only the cases.
   FetchContent_Declare(nbench
     GIT_REPOSITORY https://github.com/romanpauk/nbench.git
-    GIT_TAG 2890bb481f93bbfa4ff93508fe3a83da1fc5505a)
+    GIT_TAG 5790131ffa84e41200ec517bcdd95c1052c6a60c)
   FetchContent_MakeAvailable(nbench)
   set(nalloc_bench_sources benchmarks/main.cc benchmarks/allocation.cc
     benchmarks/threads.cc benchmarks/latency.cc benchmarks/containers.cc)
@@ -135,7 +135,7 @@ if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc)
   # Keep direct allocation calls as calls: no builtin elision or merging.
   set_source_files_properties(benchmarks/allocation.cc benchmarks/threads.cc
     benchmarks/latency.cc PROPERTIES COMPILE_OPTIONS -fno-builtin)
-  target_link_libraries(nalloc_bench PRIVATE nbench::bench Threads::Threads ${CMAKE_DL_LIBS})
+  target_link_libraries(nalloc_bench PRIVATE nbench::nbench Threads::Threads ${CMAKE_DL_LIBS})
   list(APPEND nalloc_targets nalloc_bench)
   list(APPEND nalloc_sources ${nalloc_bench_sources})
   if(BUILD_TESTING)

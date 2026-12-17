@@ -84,7 +84,7 @@ cmake --preset release && cmake --build --preset release   # prints .text
 ```
 
 Also run `sanitize` and `tsan` presets and
-`build/nano-dev/heap_test --gtest_repeat=30 --gtest_shuffle` for changes to
+`build/nano-dev/heap_test --repeat 30 --shuffle` for changes to
 threads, spans or retention. Tests use only the public API in `src/heap.h`; add a
 case in `tests/heap.cc` for every behavior change and every bug fixed. Format with
 the `format` target (LLVM style, 80 columns); C17, `-Wconversion -Werror`.
