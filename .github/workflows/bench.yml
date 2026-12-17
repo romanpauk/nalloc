@@ -6,10 +6,13 @@
 # history.tar.zst archive, downloaded via gh from an earlier completed run).
 # A PR compares with that same master history, fails on regressions of the
 # metrics below, and never updates the history. Gated metrics are instructions
-# (comparable across machines) and memory: resident_per_live (with 10% noise)
-# and the MB values freed_mb, later_mb, alive_mb, exited_mb, peak_mb, rss_mb
-# and peak_rss_mb (each with 1 MB absolute tolerance); huge_mb is reported but
-# not gated. Times are not gated because shared runners vary with other load.
+# where the runner exposes perf_event_open (a self-hosted machine; GitHub-hosted
+# runners return ENOENT) and memory: resident_per_live (with 10% noise) and the
+# MB values freed_mb, later_mb, alive_mb, exited_mb, peak_mb, rss_mb and
+# peak_rss_mb (each with 1 MB absolute tolerance); huge_mb is reported but not
+# gated. Times are not gated because shared runners vary with other load. Without
+# hardware counters the gate enforces memory metrics and warns that instructions
+# were not counted.
 #
 # History updates are serialized through the nbench-history concurrency group
 # for non-PR runs, so two pushes to master cannot each start from the same
@@ -106,11 +109,21 @@ jobs:
           if [ -f ci/history.tar.zst ]; then
             baseline=(--baseline ci/history.tar.zst --baseline-run "branch:master")
           fi
+          metrics='resident_per_live,rss_mb,peak_rss_mb,peak_mb,freed_mb,later_mb,alive_mb,exited_mb'
+          probe=$(LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
+            ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
+            build/nano-benchmark/nalloc_bench --run allocation/local/16/1 \
+            --iterations 1 2>/dev/null || true)
+          if grep -q '"instructions"' <<< "$probe"; then
+            metrics="instructions,$metrics"
+          else
+            echo "::warning::perf_event_open unavailable; gating memory metrics only"
+          fi
           nbench run --quick \
             -s 'allocation|threads|containers|latency|pressure|thread_memory' \
             -v nalloc=build/nano-benchmark \
             --fail-on regression \
-            --fail-metrics 'instructions,resident_per_live,rss_mb,peak_rss_mb,peak_mb,freed_mb,later_mb,alive_mb,exited_mb' \
+            --fail-metrics "$metrics" \
             "${baseline[@]}"
 
       - name: Update history
