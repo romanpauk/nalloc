@@ -114,7 +114,9 @@ jobs:
             ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
             build/nano-benchmark/nalloc_bench --run allocation/local/16/1 \
             --iterations 1 2>/dev/null || true)
-          if grep -q '"instructions"' <<< "$probe"; then
+          # A run that could not count lists the event under "uncounted"
+          # with a reason, so require a number.
+          if grep -q '"instructions":[0-9]' <<< "$probe"; then
             metrics="instructions,$metrics"
           else
             echo "::warning::perf_event_open unavailable; gating memory metrics only"
