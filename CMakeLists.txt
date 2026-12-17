@@ -24,7 +24,7 @@ set(nalloc_align_options -falign-functions=64)
 
 set(nalloc_c src/heap.c src/pool.c src/region.c src/stack.c)
 add_library(nalloc_core STATIC ${nalloc_c})
-target_include_directories(nalloc_core PUBLIC src)
+target_include_directories(nalloc_core PUBLIC include PRIVATE src)
 set_target_properties(nalloc_core PROPERTIES POSITION_INDEPENDENT_CODE ON
   C_VISIBILITY_PRESET hidden)
 target_compile_options(nalloc_core PRIVATE -ftls-model=initial-exec
@@ -32,11 +32,12 @@ target_compile_options(nalloc_core PRIVATE -ftls-model=initial-exec
 find_package(Threads REQUIRED)
 target_link_libraries(nalloc_core PUBLIC Threads::Threads)
 set(nalloc_targets nalloc_core)
-set(nalloc_sources ${nalloc_c} src/heap.h src/internal.h src/class.h)
+set(nalloc_sources ${nalloc_c} include/nalloc/nalloc.h src/internal.h src/class.h)
 # Sanitizer runtimes own malloc interposition; instrument the explicit core.
 if(NALLOC_SANITIZER STREQUAL "")
   # Compile the same source with LTO into the malloc-family library.
   add_library(nalloc SHARED src/preload.c ${nalloc_c})
+  target_include_directories(nalloc PRIVATE include src)
   target_link_libraries(nalloc PRIVATE Threads::Threads)
   set_source_files_properties(src/preload.c PROPERTIES COMPILE_OPTIONS -fno-builtin)
   target_compile_options(nalloc PRIVATE -ftls-model=initial-exec

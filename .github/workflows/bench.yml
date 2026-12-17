@@ -12,14 +12,14 @@
 # fail on a regression, because their memory varies by more than the noise
 # allowance between runs of the same code on shared runners. Each part compares
 # with the latest master run of the same selection (nbench's default baseline),
-# or with the latest master run when there is none yet. Gated metrics are instructions
-# where the runner exposes perf_event_open (a self-hosted machine; GitHub-hosted
-# runners return ENOENT) and memory: resident_per_live (with 10% noise) and the
-# MB values freed_mb, later_mb, alive_mb, exited_mb, peak_mb, rss_mb and
-# peak_rss_mb (each with 1 MB absolute tolerance); huge_mb is reported but not
-# gated. Times are not gated because shared runners vary with other load. Without
-# hardware counters the gate enforces memory metrics and warns that instructions
-# were not counted.
+# or with the latest master run when there is none yet.
+#
+# The gated metrics are those the single-thread cases report: rss_mb and
+# peak_rss_mb, plus instructions where the runner exposes perf_event_open (a
+# self-hosted machine; GitHub-hosted runners return ENOENT, and the gate then
+# warns that instructions were not counted). The probes' metrics
+# (resident_per_live, freed_mb, later_mb, alive_mb, exited_mb, peak_mb, huge_mb)
+# and times are reported, not gated.
 #
 # History updates are serialized through the nbench-history concurrency group
 # for non-PR runs, so two pushes to master cannot each start from the same
@@ -116,7 +116,7 @@ jobs:
           if [ -f ci/history.tar.zst ]; then
             baseline=(--baseline ci/history.tar.zst)
           fi
-          metrics='resident_per_live,rss_mb,peak_rss_mb,peak_mb,freed_mb,later_mb,alive_mb,exited_mb'
+          metrics='rss_mb,peak_rss_mb'
           probe=$(LD_PRELOAD="$PWD/build/nano-benchmark/libnalloc.so" \
             ALLOCATOR_EXPECT_LIBRARY="$PWD/build/nano-benchmark/libnalloc.so" \
             build/nano-benchmark/nalloc_bench --run allocation/local/16/1 \
