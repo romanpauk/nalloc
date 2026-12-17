@@ -21,10 +21,13 @@ LD_PRELOAD="$PWD/build/nano-release/libnalloc.so" your-program
 the process heap exactly that size, a hard limit on what it hands out. Unset, it
 reserves 256 GiB.
 
-Requires Linux, CMake 3.25+, Ninja, Clang, clang-format, clang-tidy, and GNU/LLVM
-size. The shared library uses full link-time optimization by default; the linker
-must support Clang LTO (LLVMgold or LLD). `-DNALLOC_LTO=OFF` builds without it.
-The core targets 64-bit C17 with lock-free 64-bit atomics. ntest and, for
+Requires Linux, CMake 3.25+, Ninja, GCC or Clang C/C++ compilers, clang-format,
+clang-tidy, and GNU/LLVM size. The shared library uses full link-time
+optimization by default; the linker must support the compiler's LTO (LLVMgold
+or LLD for Clang, the GNU linker plugin for GCC). `-DNALLOC_LTO=OFF` builds
+without it. The presets default to Clang; override `CMAKE_C_COMPILER` and
+`CMAKE_CXX_COMPILER` to use GCC. The core targets 64-bit C17 with lock-free
+64-bit atomics. ntest and, for
 benchmarks, nbench are fetched at configure time; see the
 [test guide](tests/README.md).
 

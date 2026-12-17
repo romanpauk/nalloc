@@ -36,7 +36,7 @@ void *aligned_alloc(size_t alignment, size_t size) {
 
 void *memalign(size_t alignment, size_t size)
     __attribute__((alias("aligned_alloc")));
-void cfree(void *pointer) __attribute__((alias("free")));
+void cfree(void *pointer) __attribute__((alias("free"), leaf, nothrow));
 
 int posix_memalign(void **result, size_t alignment, size_t size) {
   if (alignment < sizeof(void *) || (alignment & (alignment - 1U)) != 0) {
@@ -91,12 +91,12 @@ __attribute__((flatten)) void *new_scalar(size_t size) {
 }
 
 void delete_scalar(void *pointer) __asm__("_ZdlPv")
-    __attribute__((alias("free")));
+    __attribute__((alias("free"), leaf, nothrow));
 
 void *new_array(size_t size) __asm__("_Znam") __attribute__((alias("_Znwm")));
 void delete_array(void *pointer) __asm__("_ZdaPv")
-    __attribute__((alias("_ZdlPv")));
-void delete_scalar_sized(void *pointer, size_t size) __asm__("_ZdlPvm")
-    __attribute__((alias("_ZdlPv")));
-void delete_array_sized(void *pointer, size_t size) __asm__("_ZdaPvm")
-    __attribute__((alias("_ZdlPv")));
+    __attribute__((alias("_ZdlPv"), leaf, nothrow));
+void delete_scalar_sized(void *pointer) __asm__("_ZdlPvm")
+    __attribute__((alias("_ZdlPv"), leaf, nothrow));
+void delete_array_sized(void *pointer) __asm__("_ZdaPvm")
+    __attribute__((alias("_ZdlPv"), leaf, nothrow));

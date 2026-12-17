@@ -1,0 +1,152 @@
+# nalloc's own checks: every build form (Debug, Release, AddressSanitizer+UBSan,
+# ThreadSanitizer) by GCC 14 and 15 and Clang 20 and 22 on Ubuntu 26.04 x86_64
+# and arm64. Each tree builds the C17 core and runs its C++20 test suite serially
+# so allocation and timing cases are not disturbed by parallel tests. The x86_64
+# Clang 22 Debug tree also runs the check target (format, clang-tidy, size), the
+# Release tree repeats heap_test 30 times in shuffled order, and a separate
+# benchmark job builds nalloc_bench and runs its smoke test.
+
+name: ci
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 0 * * *" # Daily
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: ${{ matrix.arch }} / ${{ matrix.compiler }} / ${{ matrix.preset }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        compiler: [gcc-14, gcc-15, clang-20, clang-22]
+        preset: [dev, release, sanitize, tsan]
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Install tools
+        run: |
+          compiler=${{ matrix.compiler }}
+          case "$compiler" in
+            gcc-*) cc="$compiler"; cxx="g++-${compiler#gcc-}" ;;
+            clang-*) cc="$compiler"; cxx="clang++-${compiler#clang-}" ;;
+          esac
+          missing=()
+          for tool in "$cc" "$cxx" clang-format-22 clang-tidy-22 lld-22 ninja-build; do
+            if ! command -v "$tool" >/dev/null; then
+              missing+=("$tool")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Configure
+        run: |
+          compiler=${{ matrix.compiler }}
+          case "$compiler" in
+            gcc-*) cc="$compiler"; cxx="g++-${compiler#gcc-}" ;;
+            clang-*) cc="$compiler"; cxx="clang++-${compiler#clang-}" ;;
+          esac
+          linker=()
+          if [[ "$compiler" == clang-* ]]; then
+            linker=(
+              "-DCMAKE_EXE_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-22"
+              "-DCMAKE_SHARED_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-22"
+              "-DCMAKE_MODULE_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-22"
+            )
+          fi
+          cmake --preset ${{ matrix.preset }} \
+            -DCMAKE_C_COMPILER="$cc" \
+            -DCMAKE_CXX_COMPILER="$cxx" \
+            -DNALLOC_FORMAT="$(command -v clang-format-22)" \
+            -DNALLOC_TIDY="$(command -v clang-tidy-22)" \
+            "${linker[@]}"
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+
+      - name: Check format, clang-tidy, and size
+        if: matrix.arch == 'x64' && matrix.compiler == 'clang-22' && matrix.preset == 'dev'
+        run: cmake --build --preset dev --target check
+
+      - name: Repeat heap tests in shuffled order
+        if: matrix.arch == 'x64' && matrix.compiler == 'clang-22' && matrix.preset == 'release'
+        run: build/nano-release/heap_test --repeat 30 --shuffle
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-${{ matrix.arch }}-${{ matrix.compiler }}-${{ matrix.preset }}
+          if-no-files-found: ignore
+          path: |
+            build/nano-${{ matrix.preset }}/CMakeFiles/CMakeOutput.log
+            build/nano-${{ matrix.preset }}/CMakeFiles/CMakeError.log
+            build/nano-${{ matrix.preset }}/Testing/Temporary
+
+  benchmark:
+    name: benchmark / clang-22
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Install tools
+        run: |
+          missing=()
+          for tool in clang-22 clang++-22 clang-format-22 clang-tidy-22 lld-22 ninja-build; do
+            if ! command -v "$tool" >/dev/null; then
+              missing+=("$tool")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Configure
+        run: |
+          cmake --preset benchmark \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DNALLOC_FORMAT="$(command -v clang-format-22)" \
+            -DNALLOC_TIDY="$(command -v clang-tidy-22)" \
+            -DCMAKE_EXE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_SHARED_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_MODULE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22"
+
+      - name: Build nalloc and benchmark harness
+        run: cmake --build --preset benchmark --target nalloc nalloc_bench
+
+      - name: Smoke test
+        run: ctest --preset benchmark -R nalloc_bench-smoke --output-on-failure
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-benchmark
+          if-no-files-found: ignore
+          path: |
+            build/nano-benchmark/CMakeFiles/CMakeOutput.log
+            build/nano-benchmark/CMakeFiles/CMakeError.log
+            build/nano-benchmark/Testing/Temporary
