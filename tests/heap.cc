@@ -24,6 +24,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 // The geometry the tests rely on; see DESIGN.md.
@@ -47,6 +48,13 @@ static size_t resident(const void *pointer, size_t bytes) {
 static uint32_t next(uint32_t *seed) {
   *seed = *seed * 1664525U + 1013904223U;
   return *seed >> 8;
+}
+
+// Sleep for at least the requested time, even when a signal interrupts it.
+static void sleep_ms(long milliseconds) {
+  struct timespec left = {milliseconds / 1000, milliseconds % 1000 * 1000000L};
+  while (nanosleep(&left, &left) != 0 && errno == EINTR) {
+  }
 }
 
 // Every test runs in its own heap, so nothing carries over between them.
@@ -1375,7 +1383,7 @@ NTEST_F(Heap, "Heap.AbandonedSpansThatOtherThreadsEmptiedAreReleased") {
   for (char *o : objects) {
     release(o);
   }
-  usleep(50000);
+  sleep_ms(50);
   void *run = alloc(9 << 20); // above the run a thread keeps
   release(run);
   auto [low, high] = std::minmax_element(objects.begin(), objects.end());
@@ -1444,7 +1452,7 @@ NTEST_F(Heap, "Heap.ReturnsStillQueuedWhenTheirOwnerExitsAreApplied") {
   }
   stage = 2;
   owner.join();
-  usleep(50000);
+  sleep_ms(50);
   void *run = alloc(9 << 20); // a free of a run above the one kept gives back
   release(run);
   auto [low, high] = std::minmax_element(objects.begin(), objects.end());
@@ -1463,7 +1471,7 @@ NTEST_F(Heap, "Heap.FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay") {
   memset(old, 1, size);
   memset(young, 1, size);
   release(old);
-  usleep(150000);
+  sleep_ms(150);
   release(young); // this free finds `old` past the delay and gives it back
   // On huge pages, all but the one `old` shares with `young`.
   NTEST_CHECK_LE(resident(old, size), size_t(2 << 20) / 4096);
@@ -1574,7 +1582,7 @@ NTEST_F(Heap, "Heap.ConcurrentRunsOfBlocksNeverOverlap") {
           held.pop_back();
         }
         if (step % 500 == 0) {
-          usleep(2000); // let blocks age past the delay
+          sleep_ms(2); // let blocks age past the delay
         }
       }
       for (const Held &h : held) {
@@ -1897,11 +1905,11 @@ NTEST("ProcessHeap.ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork") {
     }
     ready = true;
     while (!done) {
-      usleep(1000);
+      sleep_ms(1);
     }
   });
   while (!ready) {
-    usleep(1000);
+    sleep_ms(1);
   }
   pid_t child = fork();
   if (child == 0) {
@@ -2014,7 +2022,7 @@ NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
     churners.emplace_back(churn, &stop, id * 977);
   }
   for (int i = 0; i < 30; ++i) {
-    usleep(2000);
+    sleep_ms(2);
     pid_t child = fork();
     if (child == 0) {
       _exit(child_work());
