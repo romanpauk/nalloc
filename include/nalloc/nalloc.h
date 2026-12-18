@@ -23,9 +23,11 @@ typedef struct nalloc_heap nalloc_heap;
 /* A heap reserves size bytes of address space, rounded up to 64 KiB, and no
  * memory; it never holds more than that. Size 0 reserves 16 GiB, or less if
  * that fails. Sizes below 1 MiB or above 128 TiB set EINVAL; a failed
- * reservation sets ENOMEM. The process heap takes its size from the
- * NALLOC_HEAP_SIZE environment variable (bytes, or a K, M, G or T suffix);
- * unset, it reserves 256 GiB, or less if that fails. */
+ * reservation sets ENOMEM. Each heap takes one thread-specific key, of the
+ * PTHREAD_KEYS_MAX the whole process shares; with none left, create sets
+ * EAGAIN. The process heap takes its size from the NALLOC_HEAP_SIZE environment
+ * variable (bytes, or a K, M, G or T suffix); unset, it reserves 256 GiB, or
+ * less if that fails. */
 nalloc_heap *nalloc_heap_create(size_t size);
 /* Unmaps the heap and everything in it. EBUSY, and the heap stays usable, while
  * a thread is still registered: detach or exit first. */

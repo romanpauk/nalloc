@@ -54,7 +54,6 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->blocks = blocks;
     heap->size = size;
     heap->align = align;
-    pthread_key_create(&heap->key, heap_exit);
     heap->base = (char *)(((uintptr_t)heap->map + meta + align - 1) &
                           ~(uintptr_t)(align - 1));
     /* Past a sixteenth, between 64 MiB and 4 GiB, blocks ask for huge pages;
@@ -65,6 +64,12 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->split = heap->hint[1] = small + 4 * CHUNK <= blocks ? small : blocks;
     madvise(heap->base + (heap->split << SHIFT),
             (blocks - heap->split) << SHIFT, MADV_HUGEPAGE);
+  }
+  int err = heap->base != NULL ? pthread_key_create(&heap->key, heap_exit) : 0;
+  if (err != 0) {
+    munmap(heap->map, heap->length);
+    heap->base = NULL;
+    errno = err;
   }
   return heap->base != NULL;
 }
@@ -92,7 +97,7 @@ bool region_boot(nalloc_heap *heap) {
   return heap->base != NULL;
 }
 
-/* A failed map sets ENOMEM. */
+/* A failed map sets ENOMEM, a missing thread-specific key EAGAIN. */
 nalloc_heap *nalloc_heap_create(size_t size) {
   nalloc_heap *heap = mmap(NULL, sizeof *heap, PROT_READ | PROT_WRITE,
                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
