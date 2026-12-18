@@ -269,6 +269,45 @@ NTEST_F(Heap, "Heap.ARowGivenBackDeepensAgain") {
   }
 }
 
+// Giving back the pages of a deep row leaves the rows of the other classes
+// alone: the slots on the largest class's row come back after the smallest
+// class's deep row is drained.
+NTEST_F(Heap, "Heap.DrainingADeepRowLeavesOtherRowsIntact") {
+  std::thread([&] { // a slot of its own
+    std::vector<void *> big;
+    for (int i = 0; i < 5; ++i) {
+      big.push_back(alloc(MAX_FIXED));
+    }
+    void *kept = big.back(); // keeps the span
+    big.pop_back();
+    for (void *p : big) {
+      release(p); // onto the largest class's row
+    }
+    std::vector<void *> small(4096);
+    std::mt19937 order(7);
+    for (int round = 0; round < 8; ++round) { // the row deepens
+      for (void *&p : small) {
+        p = alloc(16);
+      }
+      std::shuffle(small.begin(), small.end(), order);
+      for (void *p : small) {
+        release(p);
+      }
+    }
+    nalloc_heap_collect(heap); // drains every row
+    std::set<void *> again;
+    for (size_t i = 0; i < big.size(); ++i) {
+      again.insert(alloc(MAX_FIXED));
+    }
+    NTEST_CHECK_EQ(again, std::set<void *>(big.begin(), big.end()));
+    for (void *p : again) {
+      release(p);
+    }
+    release(kept);
+  })
+      .join();
+}
+
 // A batch of small objects freed in any order comes back exactly reversed
 // once the row has deepened to hold it, a doubling for each round in which
 // the slots ran out and then overflowed: nothing was looked up in a span.
@@ -1314,6 +1353,31 @@ NTEST_F(Heap, "Heap.AdoptedSlotsGoHomeWhenTheThreadExits") {
   for (void *pointer : again) {
     release(pointer);
   }
+}
+
+// A thread that collects adopts the abandoned spans of a class it never used,
+// and when it exits gives them back once others have freed their objects.
+NTEST_F(Heap, "Heap.SpansOfAClassAThreadNeverUsedAreGivenBackAfterCollect") {
+  const size_t size = 512, count = 1024; // eight full spans, all adopted
+  std::vector<char *> objects(count);
+  std::thread([&] {
+    for (char *&o : objects) {
+      o = static_cast<char *>(alloc(size));
+      memset(o, 1, size);
+    }
+  }).join(); // exits with every object live: its spans are abandoned
+  std::thread([&] {
+    release(alloc(16)); // registers, in another class
+    nalloc_heap_collect(heap);
+    std::thread([&] {
+      for (char *o : objects) {
+        release(o);
+      }
+    }).join();
+  }).join();
+  nalloc_heap_retain(heap, 0);
+  auto [low, high] = std::minmax_element(objects.begin(), objects.end());
+  NTEST_CHECK_EQ(resident(*low, static_cast<size_t>(*high - *low) + size), 0U);
 }
 
 // Classes that alternate in phases reuse each other's blocks every round: the

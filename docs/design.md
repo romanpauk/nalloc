@@ -210,7 +210,8 @@ Free slots are tracked in a three-level bitmap hierarchy. Each level is a
 A **group** (`grp`) describes up to 64 spans of one class owned by one thread.
 Besides `avail`, it has `occ`, with a bit per occupied position, and `blk`, the
 first block of the span at each position. A thread's groups of one class form
-a singly linked list through `next`, starting at `gh[c]` in the thread record.
+a singly linked list through `next`, starting at `gh` in the class's lane (see
+[The thread record](#the-thread-record)).
 Groups are entries of the heap's `grps` array, not part of the thread record.
 A thread that frees a remote slot can therefore reach the owner's group without
 the owner's record.
@@ -245,13 +246,15 @@ container that is filled and drained in batches thus ends up with a row that
 takes back every slot of a batch, in any order, without a bitmap update, and
 serves them again.
 
-The first 64 entries of every class's row are contiguous at the start of the
-thread slot. A thread that uses a few classes touches one or two pages for all
-of them. A row that grows past 64 entries is copied to a separate area of its
-own, and moves back to the front area when it is drained. A row fills from its
-base upward, so a thread commits only the pages up to the depth it uses. When a
-row returns to its initial capacity, the pages of the rest are released with
-`madvise(MADV_DONTNEED)`.
+The first 64 entries of each class's row are in the class's lane, and the lanes
+of all classes follow the thread record in the thread slot. A thread that uses a
+few classes touches one or two pages for the record and all of their rows. A row
+that grows past 64 entries is copied to a separate area of its own, and moves
+back to its lane when it is drained. A row fills from its base upward, so a
+thread commits only the pages up to the depth it uses. When a row returns to its
+initial capacity, the pages of the rest are released with
+`madvise(MADV_DONTNEED)`. The separate areas start on a page and span whole
+pages, so the release never reaches the words of another class.
 
 ### The cell
 
@@ -269,41 +272,46 @@ is returned to the span.
 
 When a thread registers with a heap, it claims a **thread slot**: a fixed-size
 region (`STACK_BYTES`) of one reservation that lies outside all heaps. The slot
-holds the thread's rows for that heap and, for a heap other than the process
-heap, the thread record. The reservation is made once, for 65536 slots, and the
-count is halved while `mmap` fails. It is advised `MADV_NOHUGEPAGE`, a class's
-row in it is not touched until the class is used, and it does not count against
-any heap's size.
+holds the thread record for that heap, a lane for each class, and the areas of
+rows that grow (see [The row](#the-row)). The reservation is made once, for
+65536 slots, and the count is halved while `mmap` fails. It is advised
+`MADV_NOHUGEPAGE`, a class's lane in it is not touched until the class is used,
+and it does not count against any heap's size.
 
 A bitmap (`used`) has one bit per slot. A thread claims the lowest clear bit
 with compare-and-swap and clears it at exit. Thread creation and exit therefore
 never call `mmap` or `munmap`, and the committed memory follows the peak number
 of concurrent threads and the classes each of them uses.
 
-At thread exit, the pages of a record stored in the slot are released with
-`madvise(MADV_DONTNEED)`, so the next thread that claims the slot finds a
-zero-filled record. A record is never initialised as a whole, because that
-would commit all of its pages.
-
-The pages of the rows stay committed at exit, and a second bitmap (`left`)
+The pages of the slot stay committed at exit, and a second bitmap (`left`)
 marks the slot. The purge check of any heap (see
 [The retention delay](#the-retention-delay)) claims each marked slot that is
-still free, releases its row pages with `madvise(MADV_DONTNEED)`, and clears
-both bits. A thread that registers before the check takes the lowest free slot
-and reuses its committed row pages. A thread's first use of a class writes the
-NULL word below the row, so a row needs no zeroed pages.
+still free, releases its pages with `madvise(MADV_DONTNEED)`, and clears both
+bits. A thread that registers before the check takes the lowest free slot and
+reuses its committed pages. Registration therefore overwrites the whole record,
+and a class's first use clears the class's lane up to the NULL word below its
+row; the rest of a row needs no zeroed pages.
 
 ### The thread record
 
-The **thread record** (`thread`) holds one thread's state in one heap: `top`
-and `end` of every row, the cells, the group lists and the other per-thread
-fields.
+The **thread record** (`thread`) holds the part of one thread's state in one
+heap that the allocation and free paths read: `top` and `end` of every row, the
+cells, and the per-thread fields of the remote-free and refill paths. It is at
+the start of the thread slot. The rest of a class's state is in the class's
+**lane** (`lane`), which follows the record in the slot: the group list (`gh`),
+the group that the next word comes from (`gc`), where the class's sweep stopped
+(`scan`), the row depth at the last pass (`fill`), the plain span (`plain`),
+the last slot that overflowed the row (`sp`), and the first 64 entries of the
+row. A class that the thread never uses leaves its lane untouched.
 
-- For the process heap, the record is the `_Thread_local` variable `here`. Its
-  static initialiser sets every class's `top` just past one shared NULL word,
-  so the thread's first allocation in a class finds the row empty, enters
-  refill, and registers there. `malloc` and `free` compute the record's address
-  once and address every field relative to it.
+- For the process heap, the record is found through the `_Thread_local`
+  pointer `here`. Until the thread registers, `here` points to a shared record
+  (`idle`) that is never written: every class's `top` is just past one shared
+  NULL word, so the thread's first allocation in a class finds the row empty,
+  enters refill, and registers there. A thread's thread-local storage is thus
+  one pointer, and a thread that never allocates commits none of the record.
+  `malloc` and `free` load the pointer once and address every field relative
+  to it.
 - For any other heap, the record is found through a `pthread` key, with a
   one-entry thread-local cache.
 
@@ -396,9 +404,9 @@ fetch-ORs.
 The owner validates each entry as it consumes it. If the span has meanwhile
 moved to another owner or group, the owner forwards the entry as a bitmap post.
 
-The queue is part of the group, in the heap, and not of the owner's record. For
-the process heap, the record is in thread-local storage, which is freed when
-the thread exits. A post therefore writes only memory that outlives the owner.
+The queue is part of the group, in the heap, and not of the owner's record. The
+record is in the owner's thread slot, which another thread may take after the
+owner exits. A post therefore writes only memory that outlives the owner.
 
 A post loads the span's group (`sid`) before its first fetch-OR. Once the owner
 has collected the bits, it may release the span and reopen it. After its last
@@ -599,8 +607,8 @@ purge decommits every free block older than the delay with
 `madvise(MADV_DONTNEED)`. The mapping stays, and only the pages are released.
 A block reused later faults its pages back in, one page at a time.
 
-The purge check also releases the row pages of the thread slots that threads
-have left (see [Thread slots](#thread-slots)).
+The purge check also releases the pages of the thread slots that threads have
+left (see [Thread slots](#thread-slots)).
 
 There is no timer and no background thread. An idle process keeps its
 committed memory until it next frees blocks to the pool, except for exiting
