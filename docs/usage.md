@@ -108,7 +108,7 @@ These rules apply to every function:
 - A `NULL` heap argument selects the **process heap**. The process heap is
   initialized by its first allocation and exists until process exit. It
   serves `malloc` in `libnalloc.so`. Every function except `nalloc_heap_destroy`
-  accepts `NULL`.
+  and `nalloc_heap_reset` accepts `NULL`.
 - Every allocation is aligned to 16 bytes.
 - Any thread may free an allocation. The caller passes the heap that the
   allocation came from, and frees each allocation exactly once.
@@ -146,6 +146,8 @@ more than `size` bytes.
 
 A separate heap gives one component of a program its own size limit, and
 lets it release everything the component allocated in a single call.
+A thread that fills a heap, drops its contents and fills it again calls
+`nalloc_heap_reset` between rounds instead of destroying and creating the heap.
 
 ### nalloc_heap_destroy
 
@@ -310,6 +312,43 @@ The delay persists. After `nalloc_heap_retain(heap, 0)`, the heap releases free
 blocks without delay. [Releasing pages to the
 kernel](#releasing-pages-to-the-kernel) describes when the release happens.
 
+### nalloc_heap_reset
+
+```c
+bool nalloc_heap_reset(nalloc_heap *heap);
+```
+
+Frees every allocation of the heap at once. The heap keeps its reservation,
+its size, its retention delay and its thread-specific key, and the calling
+thread stays registered. The memory that was in use becomes free blocks, as if
+each allocation had been freed at this call, and follows the retention delay:
+it stays committed for the delay and is then released to the kernel (see
+[Releasing pages to the kernel](#releasing-pages-to-the-kernel)). Allocations
+after the call open their spans again.
+
+- **Preconditions:** `heap` comes from `nalloc_heap_create`. No thread other
+  than the caller is registered with the heap: every other thread that
+  allocated from it has exited or called `nalloc_heap_detach`. No other call
+  on the heap is in progress. The caller may be registered or not.
+- **Returns:** `true` on success. `false` if the call is refused; the heap
+  then stays unchanged.
+- **Errors:** `EINVAL` if `heap` is `NULL`; the process heap cannot be reset.
+  `EBUSY` if a thread other than the caller is registered.
+- **Thread safety:** not safe concurrently with any other call on the same
+  heap, as for `nalloc_heap_destroy`.
+- **Lifetime:** live allocations are not checked. On success, every pointer
+  into the heap becomes invalid; the heap pointer stays valid.
+- **Cost:** it grows with the blocks the heap has used so far, the size classes
+  the caller has touched and the slots the caller's caches hold. It does not
+  grow with the size of the heap. The heap does not give back the highest
+  address it has used, so a later round on a large heap can lay out its spans
+  differently from a fresh heap.
+
+A thread that repeatedly creates a heap, fills it and drops it calls
+`nalloc_heap_reset` once per round, and `nalloc_heap_destroy` when it is done.
+This avoids the reservation, the registration and the unmapping of every
+round.
+
 ### nalloc_heap_detach
 
 ```c
@@ -325,8 +364,9 @@ registered, the call has no effect.
 - **Returns:** `true`.
 - **Thread safety:** thread-safe. Affects only the calling thread's state.
 
-A thread calls `nalloc_heap_detach` before `nalloc_heap_destroy`, or when it no
-longer uses a heap but keeps running.
+A thread calls `nalloc_heap_detach` before `nalloc_heap_destroy`, before
+`nalloc_heap_reset` by another thread, or when it no longer uses a heap but
+keeps running.
 
 ## Releasing pages to the kernel
 
@@ -359,6 +399,8 @@ These rules also affect RSS:
 - A thread that stops allocating without exiting keeps its cached slots
   until other activity in the heap collects them. `nalloc_heap_collect` releases
   them immediately.
+- The blocks that `nalloc_heap_reset` frees wait for the delay like any other
+  free block.
 
 `nalloc_heap_retain` changes the delay of a heap. Under `LD_PRELOAD`, the delay
 is fixed at 20 ms, because `libnalloc.so` does not export `nalloc_heap_retain`.

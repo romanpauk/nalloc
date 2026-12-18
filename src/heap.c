@@ -1419,6 +1419,39 @@ void nalloc_heap_retain(nalloc_heap *heap, size_t milliseconds) {
   pool_purge(heap, pool_now());
 }
 
+/* Only the caller may be registered. Its spans take in what other threads
+ * returned or queued to them, and the abandoned spans what was returned to
+ * them, so that their words are clean; then every span and run left is
+ * released as a free releases it. The queues are empty, so the groups start
+ * again unused, and the record as registration leaves it. */
+bool nalloc_heap_reset(nalloc_heap *heap) {
+  bool own = heap_pick(heap) != &process;
+  thread *t = own ? heap_self(heap) : NULL;
+  if (!own || atomic_load_explicit(&heap->threads, memory_order_relaxed) >
+                  (t != NULL)) {
+    errno = own ? EBUSY : EINVAL;
+    return false;
+  }
+  if (t != NULL) {
+    heap_flush(heap, t, false);
+    *t = idle;
+    t->heap = heap;
+    t->live = true;
+  }
+  heap_reap(heap);
+  memset((void *)heap->orphans, 0, sizeof heap->orphans);
+  for (size_t i = 0; i < heap->top; ++i) {
+    span *s = heap->route[i];
+    if (s == &heap->desc[i]) {
+      i += s->blocks - 1;
+      heap_release(heap, s);
+    }
+  }
+  heap->gtop = 0;
+  heap->gfree = 0;
+  return true;
+}
+
 __attribute__((cold)) bool nalloc_heap_detach(nalloc_heap *heap) {
   heap = heap_pick(heap);
   thread *t = heap_self(heap);

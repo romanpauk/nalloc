@@ -28,7 +28,8 @@ reason.
 - No new layer, file, type or abstraction for a single caller. No API in `src/`
   that only tests use; test through `nalloc/nalloc.h`. The explicit-heap API in
   `nalloc/nalloc.h` (`nalloc_heap_create`, `nalloc_heap_destroy`,
-  `nalloc_heap_detach`, `nalloc_heap_collect`, `nalloc_heap_retain`) is a
+  `nalloc_heap_detach`, `nalloc_heap_collect`, `nalloc_heap_retain`,
+  `nalloc_heap_reset`) is a
   product feature for embedders: `preload.c` does not call it, and the tests
   must keep covering it.
 - A feature that costs lines and has no measured or required use is a candidate

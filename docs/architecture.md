@@ -252,6 +252,10 @@ it holds, closes its groups' queues, releases its empty spans and abandons the
 rest onto a lock-free list per class. A refill whose own spans have no free
 word adopts from its class's list until one has a free word, and abandons the
 rest again ([Thread exit](design.md#thread-exit-and-abandoned-spans)).
+`nalloc_heap_reset` is the call for a heap that its one remaining thread fills
+and drops repeatedly: it returns the caller's record, releases every span and
+run of the heap to the pool and keeps the mapping, the key and the caller's
+registration, and it is refused while another thread is registered.
 
 Thread slots are reserved once, and a vacated slot's pages are released by the
 next purge check. This rejects mapping and unmapping per thread, and a release
@@ -350,8 +354,8 @@ keeps a free block committed for 20 ms, so a burst of frees followed by
 allocations takes resident blocks. Each thread's cached large run, up to 8 MiB,
 serves the next request of its block count with no pool operation and no
 fault; it is outside the pool, so no purge decommits it, and the thread
-releases it at exit, `nalloc_heap_collect`, `nalloc_heap_retain` and a full
-pool ([Large runs](design.md#large-runs)). A row returns the most recently
+releases it at exit, `nalloc_heap_collect`, `nalloc_heap_retain`,
+`nalloc_heap_reset` and a full pool ([Large runs](design.md#large-runs)). A row returns the most recently
 freed slot of its class, and the cell the lowest free slot of its word, so
 freed slots, whose pages are committed, are reused before untouched ones.
 

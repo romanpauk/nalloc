@@ -403,7 +403,30 @@ unless the delay is set to never.
 
 `nalloc_heap_collect` does steps 1 to 4 without closing the queues, keeps the
 spans that are in use and the groups, and then adopts abandoned spans of every
-class. A refill or a large run that finds no free run in the pool does the
+class.
+
+`nalloc_heap_reset` frees the whole heap for the calling thread. It fails with
+`EINVAL` for the process heap and with `EBUSY`, changing nothing, while any
+other thread is registered; no other thread uses the heap while it runs. It
+proceeds in four steps:
+
+1. `heap_flush` does steps 1 to 4 for the caller's record, as
+   `nalloc_heap_collect` does, and the record is set to what registration
+   leaves. The caller stays registered.
+2. `heap_reap` takes in the `ret` words of abandoned spans, and the lists in
+   `orphans` are cleared.
+3. Every span and run in blocks below `top` is released through `heap_release`,
+   as a free releases it: `pool_give` stamps `freed` with the current time,
+   clears the bits and lowers `hint`. The blocks wait for the retention delay
+   like any free block, and `calloc` of a large run still zeroes the blocks
+   whose `freed` is set.
+4. `gtop` and `gfree` are cleared, since every queue is empty and the groups
+   start again unused.
+
+`top`, `checked`, the delay, the mapping and the key stay. The cost grows with
+the blocks below `top`, the classes the caller has touched and the entries on
+its rows, and not with the size of the heap. `top` stays at its high-water
+mark. Reset adds no check to allocation or free. A refill or a large run that finds no free run in the pool does the
 same steps without adopting, and retries once.
 
 A refill whose own spans have no free word adopts abandoned spans
@@ -522,8 +545,8 @@ blocks) and reuses it for its next request of the same block count and an
 alignment of at most a block. While `spare` is occupied, the other large runs
 that the thread frees return to the pool. The cached run is not in the pool, so
 no purge decommits it: the thread releases it at exit, at
-`nalloc_heap_collect` and `nalloc_heap_retain`, and when the pool has no free
-run.
+`nalloc_heap_collect`, `nalloc_heap_retain` and `nalloc_heap_reset`, and when
+the pool has no free run.
 
 ## realloc and multi-slot objects
 
@@ -711,7 +734,12 @@ Only the process heap has a fork handler.
   larger heaps.
 - **`nalloc_heap_destroy` does not count live allocations.** It fails while
   threads are registered, but destroying a heap invalidates every allocation in
-  it.
+  it. `nalloc_heap_reset` does the same, and refuses while a thread other than
+  the caller is registered.
+- **`top` does not fall on a reset.** The blocks below it are released one span
+  or run at a time, so the cost of a reset follows the high-water mark of the
+  heap, and on a large heap the layout of a later round differs from that of a
+  fresh heap.
 - **Spans take at least 64 KiB of address space.** A process with many threads
   and classes reserves more address space than it touches.
 - **`calloc` of a large run zeroes only the blocks freed to the pool since
