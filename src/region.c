@@ -51,9 +51,10 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->desc = (span *)(heap->tag + blocks);
     heap->ret = (_Atomic uint64_t *)(heap->desc + blocks);
     heap->loc = (uint64_t *)(heap->ret + blocks * 64);
-    heap->freed = (_Atomic uint32_t *)(heap->loc + blocks * 64);
-    heap->bits = (_Atomic uint64_t *)(heap->freed + blocks);
+    heap->bits = (_Atomic uint64_t *)(heap->loc + blocks * 64);
     heap->grps = (grp *)(heap->bits + (blocks + 63) / 64);
+    /* Last: with an odd count of blocks it would misalign what follows. */
+    heap->freed = (_Atomic uint32_t *)(heap->grps + blocks + GROUPS);
     heap->gmax = blocks + GROUPS;
     heap->blocks = blocks;
     heap->size = size;
