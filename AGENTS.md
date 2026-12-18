@@ -3,9 +3,11 @@
 A small C17 allocator for Linux (`src/`, `include/nalloc/nalloc.h` its API,
 `preload.c` the malloc ABI). Goals, in order: minimal code, speed above
 jemalloc/tcmalloc/mimalloc, comparable RSS.
-[docs/design.md](docs/design.md) describes the structure and its limits, and
-[docs/decisions.md](docs/decisions.md) the reasons for each choice. Read both
-before changing the allocator.
+[docs/architecture.md](docs/architecture.md) explains how it is built and why,
+[docs/design.md](docs/design.md) is the reference for the structure and its
+limits, and [docs/decisions.md](docs/decisions.md) gives the measured
+comparisons behind each choice. Read all three, in that order, before changing
+the allocator.
 
 ## Code size is a budget
 
