@@ -85,26 +85,27 @@ typedef struct grp {
 
 struct nalloc_heap {
   pthread_key_t key;
+  uint32_t delay; /* Milliseconds a free block stays. */
   char *base, *map;
   size_t size, blocks, length, align; /* align: of the base */
-  size_t split; /* Blocks from here up may be huge pages, or none if blocks. */
-  _Atomic size_t hint[2],   /* Lowest block that may be free, and from split. */
-      top;                  /* Blocks ever used. */
-  uint32_t delay;           /* Milliseconds a free block stays. */
-  _Atomic uint32_t checked; /* When free blocks were last given back. */
-  span **route, *desc;
   _Atomic uint64_t *tag; /* Per block, its span's owner's address + class. */
-  _Atomic(span *) orphans[CLASSES];
+  span **route, *desc;
   _Atomic uint64_t *ret; /* 64 words of returned-slot bits per block. */
   uint64_t *loc;         /* 64 words of free-slot bits per block. */
   _Atomic uint64_t *bits;
   _Atomic uint32_t
-      *freed; /* When each free block was freed, in ms; 0 if clean. */
-  _Atomic size_t threads;
-  grp *grps;           /* Groups, from number 1: */
-  _Atomic size_t gtop; /* those ever used, of gmax, */
+      *freed;   /* When each free block was freed, in ms; 0 if clean. */
+  size_t split; /* Blocks from here up may be huge pages, or none if blocks. */
+  grp *grps;    /* Groups, from number 1, gmax of them. */
+  /* On lines apart from what frees read: what changes at run time, and gmax. */
+  _Alignas(64) _Atomic size_t threads;
+  _Atomic size_t hint[2],   /* Lowest block that may be free, and from split. */
+      top;                  /* Blocks ever used. */
+  _Atomic uint32_t checked; /* When free blocks were last given back. */
+  _Atomic(span *) orphans[CLASSES];
   size_t gmax;
-  _Atomic uint64_t gfree; /* those given back: first, changes above */
+  _Atomic size_t gtop;    /* Groups ever used, */
+  _Atomic uint64_t gfree; /* and given back: first, changes above */
 };
 
 /* A cell: the freed slots of one 64-slot word of a span, held by the thread

@@ -710,8 +710,8 @@ static __attribute__((noinline)) thread *heap_attach(nalloc_heap *heap) {
   return t;
 }
 
-/* Open a span of class c with the given stride: sixteen slots, or one block,
- * whichever is larger, every slot free. */
+/* Open a span of class c with the given stride: the fewest whole blocks that
+ * hold sixteen slots, as many slots as fit in them, every slot free. */
 static __attribute__((noinline)) span *heap_open(nalloc_heap *heap, thread *t,
                                                  unsigned c, uint32_t stride) {
   size_t n = ((size_t)stride * 16 + BLOCK - 1) >> SHIFT;
@@ -1059,12 +1059,6 @@ heap_free_extent(nalloc_heap *heap, thread *t, void *p, uint64_t tag) {
   }
 }
 
-/* A free of another thread's slot: a thread that frees a stream of them in a
- * class, without freeing its own between, adopts them, and otherwise they go
- * back to their spans. */
-/* A free of another thread's slot: a thread that frees a stream of them in a
- * class, without freeing its own between, adopts them, and otherwise they go
- * back to their spans. */
 /* A free of another thread's slot: it is not kept, since the thread would hand
  * it out again and its objects would come to live in spans of others, which
  * they pin. It is gathered with the others of its word, which are posted
