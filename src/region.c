@@ -16,9 +16,10 @@ nalloc_heap process = {.delay = DELAY};
 
 /* Reserve the region: size bytes rounded up to a block, 1 MiB to 128 TiB
  * (EINVAL otherwise), or for size 0 the largest of fallback halved down to
- * 1 GiB that maps. The base is aligned to the largest power of two up to 1 GiB
- * that fits in the size. The reservation is not memory: nothing is committed
- * or touched until used. */
+ * 1 GiB that maps. The map starts with room for a heap's struct, then the
+ * metadata. The base is aligned to the largest power of two up to 1 GiB that
+ * fits in the size. The reservation is not memory: nothing is committed or
+ * touched until used. */
 static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
   if (size != 0 && (size < (1 << 20) || size > (size_t)1 << 47)) {
     errno = EINVAL;
@@ -32,7 +33,10 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     while (align > size) {
       align /= 2;
     }
+    /* The struct's size is a multiple of its 64-byte alignment: the arrays
+     * after it start on lines of their own. */
     size_t meta =
+        sizeof *heap +
         blocks * (sizeof(span *) + 8 + sizeof(span) + 1024 + sizeof(uint32_t)) +
         (blocks + 63) / 64 * sizeof(uint64_t) + (blocks + GROUPS) * sizeof(grp);
     heap->length = meta + size + align;
@@ -42,7 +46,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
       continue;
     }
     madvise(heap->map, heap->length, MADV_NOHUGEPAGE);
-    heap->route = (span **)heap->map;
+    heap->route = (span **)(heap->map + sizeof *heap);
     heap->tag = (_Atomic uint64_t *)(heap->route + blocks);
     heap->desc = (span *)(heap->tag + blocks);
     heap->ret = (_Atomic uint64_t *)(heap->desc + blocks);
@@ -62,8 +66,10 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
                    : blocks / 16 > 65536 ? 65536
                                          : blocks / 16 & ~(size_t)(CHUNK - 1);
     heap->split = heap->hint[1] = small + 4 * CHUNK <= blocks ? small : blocks;
-    madvise(heap->base + (heap->split << SHIFT),
-            (blocks - heap->split) << SHIFT, MADV_HUGEPAGE);
+    if (heap->split < blocks) {
+      madvise(heap->base + (heap->split << SHIFT),
+              (blocks - heap->split) << SHIFT, MADV_HUGEPAGE);
+    }
   }
   int err = heap->base != NULL ? pthread_key_create(&heap->key, heap_exit) : 0;
   if (err != 0) {
@@ -97,19 +103,14 @@ bool region_boot(nalloc_heap *heap) {
   return heap->base != NULL;
 }
 
-/* A failed map sets ENOMEM, a missing thread-specific key EAGAIN. */
+/* A failed map sets ENOMEM, a missing thread-specific key EAGAIN. The heap
+ * is filled on the stack, then copied to the start of its map: none of its
+ * fields points into itself. */
 nalloc_heap *nalloc_heap_create(size_t size) {
-  nalloc_heap *heap = mmap(NULL, sizeof *heap, PROT_READ | PROT_WRITE,
-                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (heap == MAP_FAILED) {
-    return NULL;
-  }
-  heap->delay = DELAY;
-  if (!region_reserve(heap, size, (size_t)1 << HEAP_SHIFT)) {
-    munmap(heap, sizeof *heap);
-    return NULL;
-  }
-  return heap;
+  nalloc_heap heap = {.delay = DELAY};
+  return region_reserve(&heap, size, (size_t)1 << HEAP_SHIFT)
+             ? memcpy(heap.map, &heap, sizeof heap)
+             : NULL;
 }
 
 bool nalloc_heap_destroy(nalloc_heap *heap) {
@@ -118,7 +119,6 @@ bool nalloc_heap_destroy(nalloc_heap *heap) {
     return false;
   }
   pthread_key_delete(heap->key);
-  munmap(heap->map, heap->length);
-  munmap(heap, sizeof *heap);
+  munmap(heap->map, heap->length); /* the map holds the struct */
   return true;
 }
