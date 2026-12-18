@@ -103,8 +103,8 @@ struct nalloc_heap {
   _Atomic size_t threads;
   grp *grps; /* Groups, from number 1: */
   size_t gtop, gmax;
-  uint32_t gfree;    /* those given back, chained, */
-  atomic_flag glock; /* under this lock. */
+  uint32_t gfree;     /* those given back, chained, */
+  _Atomic bool glock; /* under this lock. */
 };
 
 /* A cell: the freed slots of one 64-slot word of a span, held by the thread

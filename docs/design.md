@@ -113,7 +113,9 @@ scans that entry to find the existing spans. The other entries still point to
 the released descriptor, but no code path reads the entry of a free block.
 
 Freed groups are kept on a free list (`gfree`, linked through `next`) under a
-spin lock (`glock`).
+spin lock (`glock`). A waiter spins on a relaxed load and retries the exchange
+only when the lock looks free, so waiters do not hold off the release of the
+holder, as many threads exiting at once would under ThreadSanitizer.
 
 The `tag` entry of each block of a span is the address of the owner's thread
 record, plus the class, plus 64 if the span contains multi-slot objects (`ext`;

@@ -1480,6 +1480,30 @@ NTEST_F(Heap, "Heap.SlotsThatThreadsLeftServeTheNextThreads") {
   release(kept);
 }
 
+// Many threads that leave groups in every class through 8 KiB exit at once.
+NTEST_F(Heap, "Heap.ManyThreadsGiveBackTheirGroupsAtOnce") {
+  constexpr int threads = 32;
+  std::atomic<int> ready = 0;
+  std::vector<std::thread> pool;
+  for (int i = 0; i < threads; ++i) {
+    pool.emplace_back([&] {
+      for (size_t size = 16; size <= 8192; size += size < 128 ? 16 : size / 4) {
+        release(alloc(size));
+      }
+      ++ready;
+      while (ready < threads) {
+        sleep_ms(1);
+      }
+    });
+  }
+  for (std::thread &thread : pool) {
+    thread.join();
+  }
+  void *p = alloc(100);
+  NTEST_CHECK_NE(p, nullptr);
+  release(p);
+}
+
 // Spans a thread left in use are abandoned, and if the others give the rest
 // back and none adopts them, they are released all the same by the next free
 // that gives blocks back after the delay.
