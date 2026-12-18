@@ -112,10 +112,13 @@ Releasing a span clears only the `route` entry of its first block. Fork recovery
 scans that entry to find the existing spans. The other entries still point to
 the released descriptor, but no code path reads the entry of a free block.
 
-Freed groups are kept on a free list (`gfree`, linked through `next`) under a
-spin lock (`glock`). A waiter spins on a relaxed load and retries the exchange
-only when the lock looks free, so waiters do not hold off the release of the
-holder, as many threads exiting at once would under ThreadSanitizer.
+Groups that threads give back are kept on a lock-free LIFO list (`gfree`). Its
+head is one 64-bit word: the first group's number in the low half and a count
+of changes in the high half, so a compare-and-swap fails if the group was taken
+and given back since the head was read. A free group's queue is closed and
+empty, so its `tail` holds the link to the next free group, and the queue
+reopens at its `head`. When the list is empty, a group never used is taken by
+an atomic increment of `gtop`.
 
 The `tag` entry of each block of a span is the address of the owner's thread
 record, plus the class, plus 64 if the span contains multi-slot objects (`ext`;
@@ -667,7 +670,8 @@ The following remain lost in the child:
   their spans;
 - their thread slots, which the handler cannot distinguish from the caller's
   own slots in other heaps;
-- the large run each of them cached.
+- the large run each of them cached;
+- their groups.
 
 Only the process heap has a fork handler.
 
