@@ -85,7 +85,11 @@ into a record whose slot another thread may already have taken. A queue in the
 group is contended only by the producers for one class of one owner. A producer
 that finds the queue contended or full does not wait, and makes a bitmap post
 instead. Threads that only free make a bitmap post for every object, because a
-queue entry per object costs the owner more than three fetch-ORs.
+queue entry per object costs the owner more than three fetch-ORs. The queue
+holds eight entries. Every group of every thread carries the queue, so its
+entries are resident in each class a thread uses; a queue of four times as many
+entries overflows less often in workloads of random remote frees, and measured
+no faster there.
 
 **The record in the thread slot, reached through a thread-local pointer.** The
 process heap's thread record is in the thread slot, and thread-local storage

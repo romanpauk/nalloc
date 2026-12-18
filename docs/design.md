@@ -392,7 +392,7 @@ A **post** (`heap_post`) uses one of two mechanisms:
   with one load per group. A bitmap post spreads contention over several cache
   lines and never waits.
 
-The queue is a bounded MPSC queue of 32 entries (`MAIL`): many producers, and
+The queue is a bounded MPSC queue of 8 entries (`MAIL`): many producers, and
 the owner as its only consumer. A producer reserves an entry with one
 compare-and-swap on `tail` and does not retry. It makes a bitmap post instead
 if the queue is full or closed, if the span has no owner, or if the

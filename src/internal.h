@@ -36,7 +36,7 @@ enum { SMALL = 19 };
  * spans one group covers; SWEEP: spans a pass checks; TICK: refills between
  * passes over another class; GROUPS: groups a heap has besides one per block.
  */
-enum { MAIL = 32 };
+enum { MAIL = 8 };
 #define MAIL_OPEN (UINT64_C(1) << 63)
 enum { ROW = 64, DEEPEST = 1 << 18, GROUP = 64, SWEEP = 8, TICK = 8 };
 enum { ROWBYTES = 1 << 22, GROUPS = 4096 };
