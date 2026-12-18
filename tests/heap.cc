@@ -1804,6 +1804,43 @@ NTEST("Destroy.WaitsForThreadsToExitOrDetach") {
   NTEST_CHECK(nalloc_heap_destroy(heap));
 }
 
+// The process has a limited number of thread-specific keys, one per heap.
+NTEST("Create.FailsCleanlyWhenNoThreadKeyIsLeft") {
+  std::vector<nalloc_heap *> heaps;
+  std::vector<void *> objects;
+  errno = 0;
+  for (int i = 0; i < 2048; ++i) {
+    nalloc_heap *heap = nalloc_heap_create(size_t(1) << 20);
+    if (heap == nullptr) {
+      break;
+    }
+    heaps.push_back(heap);
+  }
+  NTEST_CHECK_EQ(errno, EAGAIN);
+  NTEST_CHECK_LT(heaps.size(), size_t(2048));
+  for (size_t i = 0; i < heaps.size(); ++i) {
+    void *pointer = nalloc_heap_alloc(heaps[i], 100);
+    NTEST_REQUIRE_NE_MSG(pointer, nullptr, "i=", i);
+    NTEST_CHECK_NE(nalloc_heap_usable_size(heaps[i], pointer), size_t(0));
+    memset(pointer, static_cast<int>(i % 251 + 1), 100);
+    objects.push_back(pointer);
+  }
+  for (size_t i = 0; i < heaps.size(); ++i) {
+    const unsigned char *bytes = static_cast<unsigned char *>(objects[i]);
+    for (size_t k = 0; k < 100; ++k) {
+      NTEST_CHECK_EQ_MSG(bytes[k], i % 251 + 1, "i=", i);
+    }
+    nalloc_heap_free(heaps[i], objects[i]);
+    NTEST_CHECK(nalloc_heap_detach(heaps[i]));
+  }
+  for (nalloc_heap *heap : heaps) {
+    NTEST_CHECK(nalloc_heap_destroy(heap));
+  }
+  nalloc_heap *again = nalloc_heap_create(size_t(1) << 20);
+  NTEST_REQUIRE_NE(again, nullptr);
+  NTEST_CHECK(nalloc_heap_destroy(again));
+}
+
 // A sized heap never hands out more than its size: every class still works,
 // classes whose spans would crowd a small heap take runs, alignment is bounded
 // by the size, and memory the thread holds idle is given back before a request
