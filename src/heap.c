@@ -41,7 +41,7 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
  * abandoned for the caller to adopt. */
 __attribute__((cold)) void heap_fork(void) {
   nalloc_heap *heap = &process;
-  atomic_flag_clear(&heap->glock);
+  heap->glock = false;
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
   memset((void *)heap->orphans, 0, sizeof heap->orphans); /* rebuilt below */
   for (size_t i = 0; i < heap->top; ++i) {
@@ -170,8 +170,9 @@ static inline bool heap_plain_span(const span *s) {
 }
 
 static uint32_t heap_galloc(nalloc_heap *heap) {
-  while (
-      atomic_flag_test_and_set_explicit(&heap->glock, memory_order_acquire)) {
+  while (atomic_exchange_explicit(&heap->glock, true, memory_order_acquire)) {
+    while (atomic_load_explicit(&heap->glock, memory_order_relaxed)) {
+    }
   }
   uint32_t id = heap->gfree;
   if (id != 0) {
@@ -179,7 +180,7 @@ static uint32_t heap_galloc(nalloc_heap *heap) {
   } else if (heap->gtop < heap->gmax) {
     id = (uint32_t)++heap->gtop;
   }
-  atomic_flag_clear_explicit(&heap->glock, memory_order_release);
+  atomic_store_explicit(&heap->glock, false, memory_order_release);
   if (id != 0) {
     memset(heap_g(heap, id), 0, sizeof(grp));
     atomic_store_explicit(&heap_g(heap, id)->tail, MAIL_OPEN,
@@ -189,12 +190,13 @@ static uint32_t heap_galloc(nalloc_heap *heap) {
 }
 
 static void heap_gfree(nalloc_heap *heap, uint32_t id) {
-  while (
-      atomic_flag_test_and_set_explicit(&heap->glock, memory_order_acquire)) {
+  while (atomic_exchange_explicit(&heap->glock, true, memory_order_acquire)) {
+    while (atomic_load_explicit(&heap->glock, memory_order_relaxed)) {
+    }
   }
   heap_g(heap, id)->next = heap->gfree;
   heap->gfree = id;
-  atomic_flag_clear_explicit(&heap->glock, memory_order_release);
+  atomic_store_explicit(&heap->glock, false, memory_order_release);
 }
 
 /* Give span s a place in the thread's groups of its class; false if there is
