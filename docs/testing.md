@@ -55,6 +55,10 @@ The cases cover these areas:
 - **Threads:** remote frees and the reuse of those slots, spans orphaned by
   exited threads, and empty spans reused by other size classes, after a
   collection and after an idle period.
+- **Reset:** `nalloc_heap_reset` over repeated rounds of one heap, the
+  refusals for the process heap and for another registered thread, a heap with
+  no thread registered, spans of detached threads, remote frees not yet taken
+  in, and the retention delay of the freed memory.
 - **Concurrency:** concurrent claims of block runs, and a stress test in
   which six threads exchange blocks. The claims test crashes an allocator
   variant that skips the check of taken bits.

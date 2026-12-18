@@ -2031,6 +2031,314 @@ NTEST_F(Heap, "Heap.DetachedThreadRegistersAgain") {
   NTEST_REQUIRE(nalloc_heap_detach(heap)); // and again is harmless
 }
 
+// The size bytes at pointer all hold byte.
+static bool holds(const void *pointer, size_t size, unsigned char byte) {
+  const auto *bytes = static_cast<const unsigned char *>(pointer);
+  return size == 0 ||
+         (bytes[0] == byte && memcmp(bytes, bytes + 1, size - 1) == 0);
+}
+
+// An object of one round of a heap's use, chosen by r, of size bytes: in big
+// classes' aligned slots and in runs aligned past a block, in a large run,
+// grown by realloc through classes into a run, or zeroed by calloc in a class
+// or a run, which must read zero.
+static void *round_object(nalloc_heap *heap, uint32_t r, size_t &size) {
+  size = r % 4 < 2 ? 1 + r % 1000 : 1000 + r % 40000;
+  void *pointer = nullptr;
+  if (r % 8 == 4) {
+    size_t align = r % 16 == 4 ? 4 * BLOCK : size_t(128) << (r >> 4) % 6;
+    pointer = nalloc_heap_aligned_alloc(heap, align, size);
+    NTEST_CHECK_EQ(reinterpret_cast<uintptr_t>(pointer) % align, 0U);
+  } else if (r % 8 == 5) {
+    size = MAX_FIXED + 1 + r % BLOCK;
+    pointer = nalloc_heap_alloc(heap, size);
+  } else if (r % 8 == 6) {
+    pointer = nalloc_heap_alloc(heap, 100);
+    size = r % 3 == 0 ? MAX_FIXED + 1 : size;
+    for (size_t grown : {size_t(3000), size / 2, size}) {
+      if (pointer != nullptr) {
+        memset(pointer, 9, 100);
+        pointer = nalloc_heap_realloc(heap, pointer, grown);
+        NTEST_CHECK(pointer == nullptr || holds(pointer, 100, 9));
+      }
+    }
+  } else if (r % 8 == 7) {
+    size =
+        8 * (r % 4 == 0 ? MAX_FIXED / 8 + 1 + r % (BLOCK / 8) : 1 + r % 2500);
+    pointer = nalloc_heap_calloc(heap, size / 8, 8);
+    NTEST_CHECK_MSG(pointer == nullptr || holds(pointer, size, 0), "calloc of ",
+                    size);
+  } else {
+    pointer = nalloc_heap_alloc(heap, size);
+  }
+  return pointer;
+}
+
+// One round of a heap's use, every fifth object freed again. Each object holds
+// its own byte, checked at the end. False if an allocation failed.
+static bool fill_round(nalloc_heap *heap, uint32_t seed, size_t count) {
+  struct Object {
+    unsigned char *pointer;
+    size_t size;
+    unsigned char byte;
+  };
+  std::vector<Object> live;
+  for (size_t i = 0; i < count; ++i) {
+    size_t size = 0;
+    void *pointer = round_object(heap, next(&seed), size);
+    if (pointer == nullptr) {
+      break;
+    }
+    NTEST_CHECK_GE(nalloc_heap_usable_size(heap, pointer), size);
+    auto byte = static_cast<unsigned char>((i * 31 + seed) | 1);
+    memset(pointer, byte, size);
+    live.push_back({static_cast<unsigned char *>(pointer), size, byte});
+    if (i % 5 == 4) {
+      nalloc_heap_free(heap, live[i / 2].pointer);
+      live[i / 2].size = 0;
+    }
+  }
+  for (const Object &object : live) {
+    NTEST_CHECK(holds(object.pointer, object.size, object.byte));
+  }
+  return live.size() == count;
+}
+
+NTEST("Reset.FillAndResetRoundsReuseTheHeap") {
+  nalloc_heap *heap = nalloc_heap_create(0);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  for (uint32_t round = 0; round < 50; ++round) {
+    NTEST_REQUIRE_MSG(fill_round(heap, round, 200), "round=", round);
+    NTEST_REQUIRE(nalloc_heap_reset(heap));
+    if (round % 10 == 5) { // a reset heap collects like a fresh one
+      nalloc_heap_collect(heap);
+    }
+  }
+  NTEST_REQUIRE(nalloc_heap_detach(heap));
+  NTEST_REQUIRE(nalloc_heap_destroy(heap));
+}
+
+// The smallest heap that holds one round holds every round after a reset: the
+// reset frees all of it.
+NTEST("Reset.AHeapThatHoldsOneRoundHoldsEveryRound") {
+  auto fits = [](size_t size) {
+    nalloc_heap *heap = nalloc_heap_create(size);
+    NTEST_CHECK_NE(heap, nullptr);
+    bool all = fill_round(heap, 1, 100);
+    NTEST_CHECK(nalloc_heap_detach(heap) && nalloc_heap_destroy(heap));
+    return all;
+  };
+  const size_t step = size_t(4) << 20;
+  size_t size = size_t(1) << 20;
+  while (!fits(size + step)) {
+    size += step;
+    NTEST_REQUIRE_LT(size, size_t(256) << 20);
+  }
+  while (!fits(size)) { // where one round just fits
+    size += BLOCK;
+  }
+  nalloc_heap *heap = nalloc_heap_create(size);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  for (int round = 0; round < 200; ++round) {
+    NTEST_REQUIRE_MSG(fill_round(heap, 1, 100), "round=", round);
+    NTEST_REQUIRE(nalloc_heap_reset(heap));
+  }
+  NTEST_REQUIRE(nalloc_heap_detach(heap));
+  NTEST_REQUIRE(nalloc_heap_destroy(heap));
+}
+
+NTEST("Reset.RefusesWhileAnotherThreadIsRegistered") {
+  nalloc_heap *heap = nalloc_heap_create(0);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  auto *mine = static_cast<unsigned char *>(nalloc_heap_alloc(heap, 100));
+  memset(mine, 1, 100);
+  unsigned char *theirs = nullptr;
+  std::atomic<int> step = 0;
+  std::thread other([&] {
+    theirs = static_cast<unsigned char *>(nalloc_heap_alloc(heap, 5000));
+    memset(theirs, 2, 5000);
+    step = 1;
+    while (step != 2) {
+      sleep_ms(1);
+    }
+    nalloc_heap_free(heap, theirs);
+    nalloc_heap_detach(heap);
+  });
+  while (step != 1) {
+    sleep_ms(1);
+  }
+  errno = 0;
+  NTEST_CHECK(!nalloc_heap_reset(heap));
+  NTEST_CHECK_EQ(errno, EBUSY);
+  NTEST_CHECK(nalloc_heap_detach(heap)); // and with the caller not registered
+  errno = 0;
+  NTEST_CHECK(!nalloc_heap_reset(heap));
+  NTEST_CHECK_EQ(errno, EBUSY);
+  // Nothing was freed: both objects keep their bytes, and new ones go
+  // elsewhere.
+  void *more = nalloc_heap_alloc(heap, 100);
+  NTEST_CHECK_NE(more, static_cast<void *>(mine));
+  memset(more, 3, 100);
+  NTEST_CHECK(holds(mine, 100, 1));
+  NTEST_CHECK(holds(theirs, 5000, 2));
+  nalloc_heap_free(heap, mine);
+  nalloc_heap_free(heap, more);
+  step = 2;
+  other.join();
+  NTEST_CHECK(nalloc_heap_reset(heap));
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
+NTEST("Reset.RefusesTheProcessHeap") {
+  void *pointer = nalloc_heap_alloc(nullptr, 100);
+  NTEST_REQUIRE_NE(pointer, nullptr);
+  memset(pointer, 4, 100);
+  errno = 0;
+  NTEST_CHECK(!nalloc_heap_reset(nullptr));
+  NTEST_CHECK_EQ(errno, EINVAL);
+  NTEST_CHECK(holds(pointer, 100, 4));
+  nalloc_heap_free(nullptr, pointer);
+}
+
+// Partly full spans of a class and big slots, then runs until the heap is
+// full; how many runs fit, or 0 if the spans did not.
+static size_t fill_up(nalloc_heap *heap) {
+  for (int i = 0; i < 1020; ++i) {
+    if (nalloc_heap_alloc(heap, i < 1000 ? 48 : 3000) == nullptr) {
+      return 0;
+    }
+  }
+  size_t runs = 0;
+  while (nalloc_heap_alloc(heap, 2 * BLOCK) != nullptr) {
+    ++runs;
+  }
+  return runs;
+}
+
+// A heap whose threads have all left is reset by a thread that never
+// registered: the spans they abandoned and their runs are free again.
+NTEST("Reset.WorksWithNoThreadRegistered") {
+  nalloc_heap *heap = nalloc_heap_create(size_t(8) << 20);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  size_t first = 0, second = 0;
+  std::thread([&] { first = fill_up(heap); }).join();
+  NTEST_CHECK(nalloc_heap_reset(heap));
+  std::thread([&] { second = fill_up(heap); }).join();
+  NTEST_CHECK_GT(first, 0U);
+  NTEST_CHECK_EQ(second, first);
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
+// A thread fills the heap and detaches; the caller, registered all along,
+// resets it and fills it again.
+NTEST("Reset.FreesTheSpansOfThreadsThatDetached") {
+  nalloc_heap *heap = nalloc_heap_create(size_t(8) << 20);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(nalloc_heap_alloc(heap, 100), nullptr);
+  size_t first = 0;
+  std::thread([&] {
+    first = fill_up(heap);
+    NTEST_CHECK(nalloc_heap_detach(heap));
+  }).join();
+  NTEST_CHECK(nalloc_heap_reset(heap));
+  NTEST_CHECK_GT(first, 0U);
+  NTEST_CHECK_GE(fill_up(heap), first);
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
+// Frees that other threads made into the caller's span and an abandoned one,
+// and that nobody took in, must not reach the spans opened there after the
+// reset: the caller would hand out slots in use, and returns to a new span
+// would never be seen.
+NTEST("Reset.DropsFreesNobodyTookIn") {
+  nalloc_heap *heap = nalloc_heap_create(0);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  std::vector<void *> mine(64), theirs(64), more(64);
+  auto fill = [heap](std::vector<void *> &objects) {
+    for (void *&pointer : objects) {
+      pointer = nalloc_heap_alloc(heap, 16);
+      NTEST_CHECK_NE(pointer, nullptr);
+    }
+  };
+  auto abandon = [&] { // a span of the class that nobody owns
+    std::thread([&] {
+      fill(theirs);
+      nalloc_heap_detach(heap);
+    }).join();
+  };
+  fill(mine);
+  abandon();
+  std::thread([&] { // registered: its frees are queued to this thread
+    nalloc_heap_free(heap, nalloc_heap_alloc(heap, 5000));
+    std::for_each(mine.begin() + 1, mine.end(),
+                  [heap](void *pointer) { nalloc_heap_free(heap, pointer); });
+    nalloc_heap_detach(heap);
+  })
+      .join();
+  std::thread([&] { // not registered: its frees go to the abandoned span
+    std::for_each(theirs.begin() + 1, theirs.end(),
+                  [heap](void *pointer) { nalloc_heap_free(heap, pointer); });
+  })
+      .join();
+  NTEST_REQUIRE(nalloc_heap_reset(heap));
+  fill(mine);
+  fill(more);
+  std::set<void *> distinct(mine.begin(), mine.end());
+  distinct.insert(more.begin(), more.end());
+  NTEST_CHECK_EQ(distinct.size(), mine.size() + more.size());
+  abandon();
+  std::thread([&] {
+    for (void *pointer : theirs) {
+      nalloc_heap_free(heap, pointer);
+    }
+  }).join();
+  nalloc_heap_collect(heap); // adopts the span, empty, and lets it go
+  NTEST_CHECK_EQ(nalloc_heap_alloc(heap, MAX_FIXED + 1), theirs[0]);
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
+// The caller stays registered after a reset: destroy waits for it to detach.
+NTEST("Reset.ThenDetachAndDestroy") {
+  nalloc_heap *heap = nalloc_heap_create(0);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  NTEST_REQUIRE_NE(nalloc_heap_alloc(heap, 100), nullptr);
+  NTEST_REQUIRE_NE(nalloc_heap_alloc(heap, 4 * MAX_FIXED), nullptr);
+  NTEST_CHECK(nalloc_heap_reset(heap));
+  errno = 0;
+  NTEST_CHECK(!nalloc_heap_destroy(heap));
+  NTEST_CHECK_EQ(errno, EBUSY);
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
+// What a reset frees stays resident for the retain delay, for the next round,
+// and reads zero through calloc; with no delay it goes back at once.
+NTEST("Reset.FreedMemoryFollowsTheRetainDelay") {
+  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE)),
+               bytes = 4 * BLOCK;
+  nalloc_heap *heap = nalloc_heap_create(0);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  void *run = nalloc_heap_alloc(heap, bytes);
+  NTEST_REQUIRE_NE(run, nullptr);
+  memset(run, 5, bytes);
+  NTEST_CHECK(nalloc_heap_reset(heap));
+  NTEST_CHECK_EQ(resident(run, bytes), bytes / page);
+  void *zeroed = nalloc_heap_calloc(heap, 1, bytes);
+  NTEST_REQUIRE_NE(zeroed, nullptr);
+  NTEST_CHECK(holds(zeroed, bytes, 0));
+  nalloc_heap_retain(heap, 0);
+  memset(zeroed, 6, bytes);
+  NTEST_CHECK(nalloc_heap_reset(heap));
+  NTEST_CHECK_EQ(resident(zeroed, bytes), 0U);
+  NTEST_CHECK(fill_round(heap, 7, 200));
+  NTEST_CHECK(nalloc_heap_reset(heap));
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
 // Threads hand blocks to each other through shared slots and free what they
 // displace: every free but the first few is remote, and every block is checked.
 NTEST_F(Heap, "Heap.ThreadsExchangingBlocksNeverCorruptEachOther") {

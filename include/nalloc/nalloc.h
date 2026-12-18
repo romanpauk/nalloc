@@ -56,5 +56,11 @@ void nalloc_heap_collect(nalloc_heap *heap);
 void nalloc_heap_retain(nalloc_heap *heap, size_t milliseconds);
 /* Unregisters this thread from the heap, as thread exit does. */
 bool nalloc_heap_detach(nalloc_heap *heap);
+/* Frees every allocation of the heap at once; the heap keeps its reservation
+ * and the caller stays registered. EBUSY, and the heap stays unchanged, while
+ * another thread is registered: it detaches or exits first. The memory that was
+ * in use is free as if freed now, and stays resident for the retain delay. The
+ * process heap (NULL) sets EINVAL. */
+bool nalloc_heap_reset(nalloc_heap *heap);
 
 #endif
