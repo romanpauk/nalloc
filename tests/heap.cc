@@ -1804,6 +1804,33 @@ NTEST("Destroy.WaitsForThreadsToExitOrDetach") {
   NTEST_CHECK(nalloc_heap_destroy(heap));
 }
 
+// Any count of blocks, odd or even, lays the metadata out aligned: groups take
+// spans and other threads' frees post to them in every heap.
+NTEST("Create.AnyBlockCountWorks") {
+  for (size_t blocks = 17; blocks <= 20; ++blocks) {
+    nalloc_heap *heap = nalloc_heap_create(blocks << 16);
+    NTEST_REQUIRE_NE(heap, nullptr);
+    std::vector<void *> objects;
+    for (size_t size = 16; size <= 4096; size *= 2) {
+      for (int i = 0; i < 20; ++i) {
+        void *pointer = nalloc_heap_alloc(heap, size);
+        NTEST_REQUIRE_NE(pointer, nullptr);
+        memset(pointer, 1, size);
+        objects.push_back(pointer);
+      }
+    }
+    std::thread([&] {
+      for (void *pointer : objects) {
+        nalloc_heap_free(heap, pointer);
+      }
+      nalloc_heap_detach(heap);
+    }).join();
+    nalloc_heap_collect(heap);
+    NTEST_CHECK(nalloc_heap_detach(heap));
+    NTEST_CHECK(nalloc_heap_destroy(heap));
+  }
+}
+
 // The process has a limited number of thread-specific keys, one per heap.
 NTEST("Create.FailsCleanlyWhenNoThreadKeyIsLeft") {
   std::vector<nalloc_heap *> heaps;
