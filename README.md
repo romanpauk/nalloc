@@ -23,10 +23,13 @@ A heap is a single reservation of virtual address space, partitioned into
 64 KiB blocks. Each thread owns spans of blocks, and each span holds slots of
 one size class. A thread reuses its most recently freed slots first (LIFO).
 A remote free, a free by a thread other than the span's owner, sets bits that
-are posted to the span.
+are posted to the span. [Architecture](docs/architecture.md) builds up the
+structure one layer at a time and explains why each part is there.
 
 ## Documentation
 
+- [Architecture](docs/architecture.md): the place to start. How nalloc is
+  built and why, one layer at a time, and the common paths that result.
 - [Using nalloc](docs/usage.md): `LD_PRELOAD` interposition, the heap size,
   the explicit heap API reference, page release, and limits.
 - [Building nalloc](docs/building.md): requirements, CMake presets, options,
@@ -35,10 +38,10 @@ are posted to the span.
   sanitizer builds, and CI.
 - [Benchmarks](docs/benchmarks.md): the benchmark cases, the probes, the
   application workloads, and A/B comparison of two builds.
-- [Design](docs/design.md): the allocator's data structures and the
-  algorithm of each operation.
-- [Design decisions](docs/decisions.md): the rationale for each part of the
-  design, and the cost of removing it.
+- [Design](docs/design.md): the reference for the data structures, the
+  rules of each operation, their edge cases, and the limits.
+- [Design decisions](docs/decisions.md): the measured comparisons with the
+  alternatives, and prior art.
 
 ## License
 
