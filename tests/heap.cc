@@ -375,6 +375,45 @@ NTEST_F(Heap, "Heap.BigSlotsThatStayFreeGiveTheirPagesBack") {
   release(again);
 }
 
+// A big slot whose pages went back, taken again by an aligned request, used and
+// freed, gives its pages back again once it stays free. A live slot keeps the
+// span; refills of another class make the passes.
+NTEST_F(Heap, "Heap.AlignedBigSlotsGiveTheirPagesBackEveryTime") {
+  const size_t size = 8192;
+  std::vector<void *> small;
+  auto passes = [&] {
+    for (int i = 0; i < 1 << 18; ++i) {
+      small.push_back(alloc(16));
+      NTEST_REQUIRE_NE(small.back(), nullptr);
+    }
+  };
+  std::vector<char *> slots;
+  for (int i = 0; i < 8; ++i) {
+    slots.push_back(
+        static_cast<char *>(nalloc_heap_aligned_alloc(heap, size, size)));
+    NTEST_REQUIRE_NE(slots.back(), nullptr);
+    memset(slots.back(), 1, size);
+  }
+  for (size_t i = 1; i < slots.size(); ++i) {
+    release(slots[i]);
+  }
+  passes();
+  for (size_t i = 1; i < slots.size(); ++i) {
+    NTEST_CHECK_EQ_MSG(resident(slots[i], size), 0U, "i=", i);
+  }
+  auto *again =
+      static_cast<char *>(nalloc_heap_aligned_alloc(heap, size, size));
+  NTEST_REQUIRE_EQ(again, slots[1]);
+  memset(again, 2, size);
+  release(again);
+  passes();
+  NTEST_CHECK_EQ(resident(again, size), 0U);
+  for (void *p : small) {
+    release(p);
+  }
+  release(slots[0]);
+}
+
 // A container filled and drained over and over reuses the memory it had:
 // slots freed in order go back a word at a time, and the next round takes them
 // again without opening spans.

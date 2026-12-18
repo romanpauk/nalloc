@@ -1356,6 +1356,7 @@ static __attribute__((noinline)) void *heap_plain(nalloc_heap *heap, thread *t,
       uint64_t *word = &heap->loc[(size_t)(s - heap->desc) * 64], bits = *word;
       if (bits != 0) {
         *word = bits & (bits - 1);
+        word[3] &= *word | ~bits; /* the slot taken loses its given mark */
         s->mask = *word != 0;
         s->used++;
         return heap_start(heap, s) + (size_t)__builtin_ctzll(bits) * s->stride;
