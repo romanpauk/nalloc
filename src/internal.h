@@ -76,7 +76,7 @@ typedef struct grp {
   /* Slots other threads give back to the group's spans: a bounded queue, many
    * writers and the owner reading. head is where the owner has read to; a cell
    * is empty when its bits are 0. */
-  _Atomic uint64_t tail; /* position, MAIL_OPEN while open */
+  _Atomic uint64_t tail; /* position, MAIL_OPEN while open; next free group */
   _Atomic uint64_t head;
   struct {
     _Atomic uint64_t loc, bits;
@@ -101,10 +101,10 @@ struct nalloc_heap {
   _Atomic uint32_t
       *freed; /* When each free block was freed, in ms; 0 if clean. */
   _Atomic size_t threads;
-  grp *grps; /* Groups, from number 1: */
-  size_t gtop, gmax;
-  uint32_t gfree;     /* those given back, chained, */
-  _Atomic bool glock; /* under this lock. */
+  grp *grps;           /* Groups, from number 1: */
+  _Atomic size_t gtop; /* those ever used, of gmax, */
+  size_t gmax;
+  _Atomic uint64_t gfree; /* those given back: first, changes above */
 };
 
 /* A cell: the freed slots of one 64-slot word of a span, held by the thread

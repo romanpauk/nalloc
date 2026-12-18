@@ -41,7 +41,6 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
  * abandoned for the caller to adopt. */
 __attribute__((cold)) void heap_fork(void) {
   nalloc_heap *heap = &process;
-  heap->glock = false;
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
   memset((void *)heap->orphans, 0, sizeof heap->orphans); /* rebuilt below */
   for (size_t i = 0; i < heap->top; ++i) {
@@ -169,34 +168,36 @@ static inline bool heap_plain_span(const span *s) {
   return s->stride == class_size(s->cls) && s->stride >= BIG;
 }
 
+/* A group given back, else one never used. A free group's queue is closed and
+ * empty: its tail links the list, and it reopens where its head is. */
 static uint32_t heap_galloc(nalloc_heap *heap) {
-  while (atomic_exchange_explicit(&heap->glock, true, memory_order_acquire)) {
-    while (atomic_load_explicit(&heap->glock, memory_order_relaxed)) {
-    }
+  uint64_t h = atomic_load_explicit(&heap->gfree, memory_order_acquire);
+  while ((uint32_t)h != 0 &&
+         !atomic_compare_exchange_weak_explicit(
+             &heap->gfree, &h,
+             ((h >> 32) + 1) << 32 |
+                 (uint32_t)atomic_load_explicit(
+                     &heap_g(heap, (uint32_t)h)->tail, memory_order_relaxed),
+             memory_order_acquire, memory_order_acquire)) {
   }
-  uint32_t id = heap->gfree;
-  if (id != 0) {
-    heap->gfree = heap_g(heap, id)->next;
-  } else if (heap->gtop < heap->gmax) {
-    id = (uint32_t)++heap->gtop;
+  size_t id = (uint32_t)h != 0 ? (uint32_t)h : ++heap->gtop;
+  if (id > heap->gmax) {
+    return 0;
   }
-  atomic_store_explicit(&heap->glock, false, memory_order_release);
-  if (id != 0) {
-    memset(heap_g(heap, id), 0, sizeof(grp));
-    atomic_store_explicit(&heap_g(heap, id)->tail, MAIL_OPEN,
-                          memory_order_relaxed);
-  }
-  return id;
+  grp *q = heap_g(heap, (uint32_t)id);
+  memset(q, 0, offsetof(grp, tail));
+  atomic_store_explicit(&q->tail, MAIL_OPEN | q->head, memory_order_relaxed);
+  return (uint32_t)id;
 }
 
 static void heap_gfree(nalloc_heap *heap, uint32_t id) {
-  while (atomic_exchange_explicit(&heap->glock, true, memory_order_acquire)) {
-    while (atomic_load_explicit(&heap->glock, memory_order_relaxed)) {
-    }
-  }
-  heap_g(heap, id)->next = heap->gfree;
-  heap->gfree = id;
-  atomic_store_explicit(&heap->glock, false, memory_order_release);
+  uint64_t h = atomic_load_explicit(&heap->gfree, memory_order_relaxed);
+  do {
+    atomic_store_explicit(&heap_g(heap, id)->tail, (uint32_t)h,
+                          memory_order_relaxed);
+  } while (!atomic_compare_exchange_weak_explicit(
+      &heap->gfree, &h, ((h >> 32) + 1) << 32 | id, memory_order_release,
+      memory_order_relaxed));
 }
 
 /* Give span s a place in the thread's groups of its class; false if there is
