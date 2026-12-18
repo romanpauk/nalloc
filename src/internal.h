@@ -36,7 +36,7 @@ enum { SMALL = 19 };
  * spans one group covers; SWEEP: spans a pass checks; TICK: refills between
  * passes over another class; GROUPS: groups a heap has besides one per block.
  */
-enum { MAIL = 32 };
+enum { MAIL = 8 };
 #define MAIL_OPEN (UINT64_C(1) << 63)
 enum { ROW = 64, DEEPEST = 1 << 18, GROUP = 64, SWEEP = 8, TICK = 8 };
 enum { ROWBYTES = 1 << 22, GROUPS = 4096 };
@@ -117,9 +117,9 @@ typedef struct cell {
       len; /* the slots' bytes: less than 64 slots in a last word */
 } cell;
 
-/* One thread's state in one heap. Its rows of recycled slots live in the
- * thread's slot in the reservation of stack.c, where a class that is never
- * used touches nothing. */
+/* One thread's state in one heap, at the start of the thread's slot in the
+ * reservation of stack.c: what the fast paths read. A lane for each class
+ * follows it there, where a class that is never used touches nothing. */
 typedef struct thread {
   _Alignas(128) nalloc_heap
       *heap; /* aligned: a tag is its address + class, + 64 if ext */
@@ -128,16 +128,8 @@ typedef struct thread {
    * NULL and its end NULL. */
   void **top[CLASSES], **end[CLASSES];
   cell cel[CLASSES];
-  /* Each class's first group, the group its next word comes from, and where
-   * its sweep stops. */
-  uint32_t gh[CLASSES], gc[CLASSES], scan[CLASSES];
-  span *plain[CLASSES]; /* Big classes' unpadded spans, for aligned requests. */
-  span *spare;          /* A large run kept for the next request of its size. */
-  char *slot;           /* The thread's slot in the reservation. */
-  char *sp[CLASSES]; /* The last slot each class could not keep on its row. */
-  uint32_t fill[CLASSES]; /* Recycled slots each class had when a pass last
-                             looked. */
-  uint64_t emptied;       /* Classes with a span left empty. */
+  span *spare;      /* A large run kept for the next request of its size. */
+  uint64_t emptied; /* Classes with a span left empty. */
   uint64_t
       dry; /* Classes that ran out of recycled slots since they overflowed. */
   /* Slots of another thread's span the thread gave back and has not posted:
@@ -150,14 +142,24 @@ typedef struct thread {
   bool live;
 } thread;
 
-/* A thread's slot in the reservation: the first ROW words of every class's row,
- * each after a NULL word, then DEEPEST words for each class below SMALL, then
- * the record of a heap other than the process heap. */
-enum {
-  ROWWORDS = (CLASSES * (ROW + 1) + SMALL * (DEEPEST + 1) + 15) / 16 * 16
-};
-#define STACK_RECORD (ROWWORDS * sizeof(void *))
-#define STACK_BYTES ((STACK_RECORD + sizeof(thread) + 4095) & ~(size_t)4095)
+/* A class's state that the fast paths do not read, and the first ROW words of
+ * its row after a NULL word. Set up when the class is first used. */
+typedef struct lane {
+  /* The first group, the group the next word comes from, where the sweep
+   * stops, and the recycled slots when a pass last looked. */
+  uint32_t gh, gc, scan, fill;
+  span *plain; /* A big class's unpadded span, for aligned requests. */
+  char *sp;    /* The last slot the class could not keep on its row. */
+  void *row[ROW + 1];
+} lane;
+
+/* A thread's slot in the reservation: its record, a lane for every class, then
+ * from the next page DEEPAREA words, whole pages, for each class below SMALL:
+ * giving back the pages of a deep row never reaches another class's words. */
+enum { DEEPAREA = DEEPEST + 4096 / sizeof(void *) };
+#define STACK_DEEP                                                             \
+  ((sizeof(thread) + CLASSES * sizeof(lane) + 4095) & ~(size_t)4095)
+#define STACK_BYTES (STACK_DEEP + SMALL * DEEPAREA * sizeof(void *))
 
 extern nalloc_heap process;
 
@@ -171,6 +173,7 @@ uint32_t pool_now(void);
 /* stack.c: every thread's slot in the reservation. */
 char *stack_claim(void);
 void stack_release(thread *t);
+void stack_purge(void);
 
 /* region.c: a heap's reservation. */
 bool region_boot(nalloc_heap *heap);

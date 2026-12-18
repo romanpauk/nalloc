@@ -81,11 +81,38 @@ hand-offs of objects between two threads. No other workload gains from it.
 group and never waits on it. A queue in each thread record instead would put
 every producer on one `tail`. That costs more than it saves when many threads
 free into one owner, enlarges the record of every thread, and directs producers
-into thread-local storage that may already be freed. A queue in the group is
-contended only by the producers for one class of one owner. A producer that
-finds the queue contended or full does not wait, and makes a bitmap post
+into a record whose slot another thread may already have taken. A queue in the
+group is contended only by the producers for one class of one owner. A producer
+that finds the queue contended or full does not wait, and makes a bitmap post
 instead. Threads that only free make a bitmap post for every object, because a
-queue entry per object costs the owner more than three fetch-ORs.
+queue entry per object costs the owner more than three fetch-ORs. The queue
+holds eight entries. Every group of every thread carries the queue, so its
+entries are resident in each class a thread uses; a queue of four times as many
+entries overflows less often in workloads of random remote frees, and measured
+no faster there.
+
+**The record in the thread slot, reached through a thread-local pointer.** The
+process heap's thread record is in the thread slot, and thread-local storage
+holds only a pointer to it. A record in thread-local storage is copied into
+every thread at creation, so it commits its pages in threads that never
+allocate, and in a thread that allocates it takes a page of its own beside the
+stack where the record in the slot shares a page with the lanes of the first
+classes. Loading the pointer costs the fast paths the same number of
+instructions as computing the address of a thread-local record.
+
+**Per-class state in the class's lane.** The fields of a class that the fast
+paths do not read are in the class's lane, next to its row, and not in the
+record. In the record they would make it span a page more, which a thread that
+uses one class touches as well.
+
+**Pages of a left slot released by the purge check.** The pages of a slot that
+a thread leaves are released by the next purge check, not at thread exit. A
+release at exit costs every exiting thread a `madvise` call and a TLB
+shootdown, which slows workloads of short-lived threads measurably, and the
+next thread takes the same slot and faults the pages in again. The check runs
+at most once per quarter of the retention delay. The cost is that the slots of
+exited threads stay resident until a free gives blocks back to the pool after
+that interval.
 
 ## Reclaiming memory
 

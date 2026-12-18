@@ -6,7 +6,7 @@
 #
 
 """nalloc's benchmarks for nbench: nalloc_bench, pressure_probe,
-thread_probe and real programs under several allocators, selected by
+thread_probe, floor_probe and real programs under several allocators, selected by
 LD_PRELOAD and checked by the benchmark itself. See docs/benchmarks.md.
 
     nbench run                                   every case, default allocators
@@ -141,6 +141,18 @@ def parse_threads(stdout, stderr, returncode):
     if returncode != 0 or not found:
         return {"error": "failed"}
     return dict(zip(("alive_mb", "exited_mb", "later_mb", "huge_mb"),
+                    map(float, found.groups())))
+
+
+FLOOR_LINE = re.compile(r"alive (-?[\d.]+), settled (-?[\d.]+), exited "
+                        r"(-?[\d.]+), later (-?[\d.]+)")
+
+
+def parse_floor(stdout, stderr, returncode):
+    found = FLOOR_LINE.search(stdout)
+    if returncode != 0 or not found:
+        return {"error": "failed"}
+    return dict(zip(("alive_kb", "settled_kb", "exited_kb", "later_kb"),
                     map(float, found.groups())))
 
 
@@ -299,6 +311,19 @@ config = Config(
                 case="threads:{threads}/batch:{batch}", threads="{threads}",
                 placement="alone", parse=parse_threads, primary="later_mb",
                 repetitions=1),
+        Command("thread_floor", "{tools}/floor_probe {threads} {sizes}",
+                title="Thread floor",
+                values=[{"threads": 256, "sizes": n} for n in (0, 1, 10)],
+                quick_values=[{"threads": 256, "sizes": n} for n in (1, 10)],
+                case="threads:{threads}/sizes:{sizes}", threads="{threads}",
+                placement="alone", parse=parse_floor, primary="settled_kb",
+                repetitions=1,
+                description="floor_probe: resident KiB per thread above the "
+                            "start while 256 threads hold one object of each "
+                            "of the first `sizes` sizes, after a pause "
+                            "(settled), after they exit, and 300 ms later. "
+                            "Sizes 0 is the control: the thread cost that "
+                            "every allocator pays."),
         Programs("programs", PROGRAMS, title="Programs",
                  params=lambda name: {"program": name}),
     ],
@@ -309,6 +334,14 @@ config = Config(
         Metric("later_mb", "300 ms later", "MB", section="memory", abs_tol=1),
         Metric("alive_mb", "Threads alive", "MB", section="memory", abs_tol=1),
         Metric("exited_mb", "Threads exited", "MB", section="memory",
+               abs_tol=1),
+        Metric("alive_kb", "Alive", "KiB per thread", section="memory",
+               abs_tol=1),
+        Metric("settled_kb", "Settled", "KiB per thread", section="memory",
+               abs_tol=1),
+        Metric("exited_kb", "Exited", "KiB per thread", section="memory",
+               abs_tol=1),
+        Metric("later_kb", "300 ms later", "KiB per thread", section="memory",
                abs_tol=1),
         Metric("huge_mb", "Huge pages", "MB", section="memory"),
         Metric("peak_mb", abs_tol=1),
