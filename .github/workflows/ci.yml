@@ -5,6 +5,14 @@
 # Clang 22 Debug tree also runs the check target (format, clang-tidy, size), the
 # Release tree repeats heap_test 30 times in shuffled order, and a separate
 # benchmark job builds nalloc_bench and runs its smoke test.
+#
+# The coverage job builds the coverage preset (Clang 22 source-based coverage),
+# runs the test suite with a profile per process, and prints the line, function
+# and region coverage of src/ in the job summary. On a push to master it also
+# writes the line percentage as a shields.io endpoint file, coverage.json, to
+# the orphan branch badges, which the README badge reads. No external service
+# or token is involved: the job's GITHUB_TOKEN, with write access to contents
+# in this job only, is what pushes the branch.
 
 name: ci
 
@@ -150,3 +158,94 @@ jobs:
             build/nano-benchmark/CMakeFiles/CMakeOutput.log
             build/nano-benchmark/CMakeFiles/CMakeError.log
             build/nano-benchmark/Testing/Temporary
+
+  coverage:
+    name: coverage / clang-22
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Install tools
+        run: |
+          missing=()
+          for tool in clang-22 clang++-22 clang-format-22 clang-tidy-22 lld-22 ninja-build llvm-profdata-22 llvm-cov-22; do
+            if ! command -v "$tool" >/dev/null; then
+              missing+=("$tool")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}" llvm-22 libclang-rt-22-dev
+          fi
+
+      - name: Configure
+        run: |
+          cmake --preset coverage \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DNALLOC_FORMAT="$(command -v clang-format-22)" \
+            -DNALLOC_TIDY="$(command -v clang-tidy-22)" \
+            -DCMAKE_EXE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_SHARED_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_MODULE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22"
+
+      - name: Build
+        run: cmake --build --preset coverage
+
+      - name: Test
+        run: |
+          mkdir -p build/coverage
+          LLVM_PROFILE_FILE="$PWD/build/coverage/%p-%m.profraw" \
+            ctest --preset coverage --output-on-failure
+
+      - name: Report coverage of src/
+        run: |
+          set -euo pipefail
+          bin=build/nano-coverage
+          llvm-profdata-22 merge -sparse build/coverage/*.profraw -o build/coverage/all.profdata
+          # heap_test and model_test link the core; the preload library carries
+          # its own counters for the tests that run under it.
+          llvm-cov-22 report "$bin/heap_test" -object "$bin/model_test" \
+            -object "$bin/libnalloc.so" -instr-profile=build/coverage/all.profdata \
+            -show-branch-summary=false -use-color=false "$PWD/src/" \
+            | tee build/coverage/report.txt
+          { echo '```'; cat build/coverage/report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          pct=$(awk '$1 == "TOTAL" { sub("%", "", $10); printf "%.1f", $10 }' build/coverage/report.txt)
+          color=$(awk -v p="$pct" 'BEGIN { print (p >= 90 ? "brightgreen" : p >= 80 ? "green" : p >= 70 ? "yellowgreen" : p >= 60 ? "yellow" : p >= 50 ? "orange" : "red") }')
+          printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$pct" "$color" > build/coverage/coverage.json
+          cat build/coverage/coverage.json
+
+      - name: Publish coverage badge
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/badges"
+          if git ls-remote --exit-code --heads origin badges >/dev/null; then
+            git fetch --depth=1 origin badges
+            git worktree add -B badges "$dir" FETCH_HEAD
+          else
+            git worktree add --orphan -b badges "$dir"
+          fi
+          cp build/coverage/coverage.json "$dir/coverage.json"
+          cd "$dir"
+          git add coverage.json
+          if [ -n "$(git status --porcelain)" ]; then
+            git -c user.name=github-actions[bot] \
+              -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+              commit -m "Update coverage badge"
+            git push origin badges
+          fi
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-coverage
+          if-no-files-found: ignore
+          path: |
+            build/nano-coverage/CMakeFiles/CMakeOutput.log
+            build/nano-coverage/CMakeFiles/CMakeError.log
+            build/nano-coverage/Testing/Temporary

@@ -38,6 +38,14 @@
       "name": "fuzz",
       "inherits": "dev",
       "cacheVariables": { "NALLOC_SANITIZER": "fuzzer" }
+    },
+    {
+      "name": "coverage",
+      "inherits": "dev",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "-fprofile-instr-generate -fcoverage-mapping",
+        "CMAKE_CXX_FLAGS": "-fprofile-instr-generate -fcoverage-mapping"
+      }
     }
   ],
   "buildPresets": [
@@ -46,7 +54,8 @@
     { "name": "benchmark", "configurePreset": "benchmark" },
     { "name": "sanitize", "configurePreset": "sanitize" },
     { "name": "tsan", "configurePreset": "tsan" },
-    { "name": "fuzz", "configurePreset": "fuzz" }
+    { "name": "fuzz", "configurePreset": "fuzz" },
+    { "name": "coverage", "configurePreset": "coverage" }
   ],
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
@@ -54,6 +63,7 @@
     { "name": "benchmark", "configurePreset": "benchmark", "output": { "outputOnFailure": true } },
     { "name": "sanitize", "configurePreset": "sanitize", "output": { "outputOnFailure": true } },
     { "name": "tsan", "configurePreset": "tsan", "output": { "outputOnFailure": true } },
-    { "name": "fuzz", "configurePreset": "fuzz", "output": { "outputOnFailure": true } }
+    { "name": "fuzz", "configurePreset": "fuzz", "output": { "outputOnFailure": true } },
+    { "name": "coverage", "configurePreset": "coverage", "output": { "outputOnFailure": true } }
   ]
 }
