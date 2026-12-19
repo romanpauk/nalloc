@@ -19,11 +19,25 @@
 
 ## Platforms
 
-| Platform | Explicit heaps and the process heap (`libnalloc_core.a`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI |
-|---|---|---|---|---|
-| Linux, x86_64 and arm64 | yes | yes | yes | GCC and Clang, every preset |
-| macOS, arm64 and x86_64 | yes | no | no | Apple Clang and Homebrew LLVM, `dev` and `release` |
-| FreeBSD, x86_64 | yes | no | no | the base system's Clang, `dev` and `release` |
+| Platform | Explicit heaps and the process heap (`libnalloc_core.a`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
+|---|---|---|---|---|---|
+| Linux, x86_64 and arm64 | yes | yes | yes | Ubuntu 26.04; GCC 14 and 15, Clang 20 and 22 | `dev`, `release`, `sanitize`, `tsan` |
+| macOS, arm64 | yes | no | no | macOS 15; Apple Clang and Homebrew LLVM | `dev`, `release` |
+| macOS, x86_64 | yes | no | no | macOS 15; Apple Clang only | `dev`, `release` |
+| FreeBSD, x86_64 | yes | no | no | FreeBSD 14.5 in a virtual machine; the base system's Clang | `dev`, `release` |
+
+Each CI tree is built and run with `ctest`. On Linux that is `heap_test`,
+`model_test` and the tests that preload `libnalloc.so`; on macOS and FreeBSD it
+is `heap_test` and `model_test`. These run on Linux only:
+
+- the `sanitize` and `tsan` presets;
+- the `check` target (format, clang-tidy, size), on x86_64 with Clang 22 in the
+  `dev` tree;
+- 30 shuffled repetitions of `heap_test`, on x86_64 with Clang 22 in the
+  `release` tree;
+- the `fuzz` preset (libFuzzer, Clang 20 and 22 on both architectures) and the
+  five-minute `long` model runs;
+- the `coverage` preset and the `benchmark` preset's smoke test.
 
 Where `libnalloc.so` is not built, neither are the programs that preload it
 (`malloc_test` and the probes), and `ctest` runs `heap_test` and

@@ -17,6 +17,12 @@ calling thread writes: no lock, no atomic RMW, no load from the freed object,
 no per-object header, and no search whose length depends on heap state. All
 other work is on slow paths amortized over many objects.
 
+The system calls named here are Linux's. macOS and FreeBSD reserve the same
+way, take no huge-page advice, and give pages back by mapping fresh ones over
+them, since their `madvise` keeps the contents
+([Reservation](design.md#reservation), [The retention
+delay](design.md#the-retention-delay)).
+
 ## 1. One reservation
 
 A heap is one `mmap` reservation with `MAP_NORESERVE`: the metadata arrays,

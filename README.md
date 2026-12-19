@@ -4,9 +4,10 @@
 [![fuzz](https://github.com/romanpauk/nalloc/actions/workflows/fuzz.yml/badge.svg?branch=master)](https://github.com/romanpauk/nalloc/actions/workflows/fuzz.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/romanpauk/nalloc/badges/coverage.json)](https://github.com/romanpauk/nalloc/actions/workflows/ci.yml)
 
-nalloc is a C17 memory allocator for Linux, macOS and FreeBSD. On Linux it
-implements the malloc ABI for symbol interposition through `LD_PRELOAD`, and on
-every platform it has first-class explicit heaps: a program creates heaps with
+nalloc is a portable C17 memory allocator. It runs on Linux, macOS and
+FreeBSD ([tested platforms](#tested-platforms)). On Linux it implements the
+malloc ABI for symbol interposition through `LD_PRELOAD`, and on every platform
+it has first-class explicit heaps: a program creates heaps with
 their own size limits, allocates from them on any thread, and frees everything
 in a heap at once. Its targets are higher throughput than jemalloc, tcmalloc
 and mimalloc on the [benchmarks](docs/benchmarks.md), comparable resident set
@@ -22,6 +23,20 @@ LD_PRELOAD="$PWD/build/nano-release/libnalloc.so" your-program
 
 [Building nalloc](docs/building.md) lists the requirements and the other
 presets.
+
+## Tested platforms
+
+CI builds and tests nalloc on these platforms.
+
+| Platform | Architectures | Compilers | Explicit heaps and process heap | `LD_PRELOAD` malloc replacement |
+|---|---|---|---|---|
+| Linux, Ubuntu 26.04 | x86_64, arm64 | GCC 14 and 15, Clang 20 and 22 | yes | yes |
+| macOS 15 | arm64 | Apple Clang, Homebrew LLVM | yes | no |
+| macOS 15 | x86_64 | Apple Clang | yes | no |
+| FreeBSD 14.5 | x86_64 | the base system's Clang | yes | no |
+
+[Building nalloc](docs/building.md#platforms) lists the presets and tests that
+each platform runs.
 
 ## Explicit heaps
 
