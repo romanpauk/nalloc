@@ -169,6 +169,7 @@ bool pool_claim(nalloc_heap *heap, size_t i, size_t n);
 size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge);
 void pool_give(nalloc_heap *heap, size_t i, size_t n);
 void pool_purge(nalloc_heap *heap, uint32_t now);
+bool pool_discard(void *from, size_t size);
 uint32_t pool_now(void);
 
 /* stack.c: every thread's slot in the reservation. */

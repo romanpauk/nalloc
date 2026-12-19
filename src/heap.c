@@ -421,7 +421,7 @@ static void heap_trim(nalloc_heap *heap, span *s) {
                      (size_t)__builtin_ctzll(m) * s->stride,
               from = (slot + 4095) & ~(uintptr_t)4095,
               to = (slot + class_size(s->cls)) & ~(uintptr_t)4095;
-    madvise((void *)from, to - from, MADV_DONTNEED);
+    pool_discard((void *)from, to - from);
   }
   bits[3] |= cold;
   bits[2] = bits[1] & bits[0];
@@ -510,7 +510,7 @@ static void heap_drain(nalloc_heap *heap, thread *t, unsigned c) {
       heap_front(t, c)) { /* back to the front, the deep row's pages go */
     uintptr_t from = (uintptr_t)row & ~(uintptr_t)4095,
               to = ((uintptr_t)(row + depth) + 4095) & ~(uintptr_t)4095;
-    madvise((void *)from, to - from, MADV_DONTNEED);
+    pool_discard((void *)from, to - from);
     t->top[c] = heap_front(t, c);
     t->end[c] = t->top[c] + first;
   } else {

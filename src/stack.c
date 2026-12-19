@@ -7,6 +7,7 @@
 
 #include "internal.h"
 
+#include <errno.h>
 #include <sys/mman.h>
 
 /* Every thread's slot, of STACK_BYTES, is a part of one reservation outside the
@@ -23,7 +24,9 @@ static struct {
       left[THREADS / 64]; /* free, its pages not given back */
 } stacks;
 
+/* The failed maps and the advice leave errno as it was. */
 static void stack_reserve(void) {
+  int saved = errno;
   for (size_t n = THREADS; stacks.base == NULL && n >= 64; n /= 2) {
     void *map = mmap(NULL, n * STACKS, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -33,6 +36,7 @@ static void stack_reserve(void) {
       stacks.count = n;
     }
   }
+  errno = saved;
 }
 
 /* The lowest free slot, claimed; NULL if none is free. */
@@ -72,8 +76,9 @@ void stack_purge(void) {
     }
     if (take != 0) {
       for (uint64_t m = take; m != 0; m &= m - 1) {
-        madvise(stacks.base + (w * 64 + (size_t)__builtin_ctzll(m)) * STACKS,
-                STACKS, MADV_DONTNEED);
+        pool_discard(stacks.base +
+                         (w * 64 + (size_t)__builtin_ctzll(m)) * STACKS,
+                     STACKS);
       }
       atomic_fetch_and(&stacks.left[w], ~take);
       atomic_fetch_and(&stacks.used[w], ~take);
