@@ -877,7 +877,7 @@ static bool heap_gather(nalloc_heap *heap, thread *t, unsigned c) {
 }
 
 /* The recycled slots and cell had nothing. A class whose span would take more
- * than an eighth of the heap takes runs. */
+ * than an eighth of the heap takes a run per object, of the unpadded size. */
 static __attribute__((noinline)) void *heap_refill(nalloc_heap *heap, thread *t,
                                                    unsigned c) {
   if (!t->live && (t = heap_attach(heap)) == NULL) {
@@ -890,7 +890,7 @@ static __attribute__((noinline)) void *heap_refill(nalloc_heap *heap, thread *t,
   t->dry |= UINT64_C(1) << c;
   heap_publish(heap, t);
   if (class_size(c) >= BIG && (size_t)class_stride(c) * 128 > heap->size) {
-    return heap_large(heap, t, class_stride(c), 1, false);
+    return heap_large(heap, t, class_size(c), 1, false);
   }
   heap_pace(heap, t, c);
   heap_remote(heap, t, c);
@@ -1384,14 +1384,12 @@ void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
     }
     unsigned c =
         rounded <= 1024 ? class_small[(rounded + 15) >> 4] : class_of(rounded);
-    if (class_size(c) < BIG) {
+    if (class_size(c) < BIG || /* else a run from refill, on a block */
+        (size_t)class_stride(c) * 128 > heap_pick(heap)->size) {
       return nalloc_heap_alloc(heap, rounded);
     }
     heap = heap_pick(heap);
     thread *t = heap_mine(heap);
-    if (t != NULL && (size_t)class_stride(c) * 128 > heap->size) {
-      return heap_large(heap, t, class_stride(c), 1, false); /* as refill */
-    }
     return t == NULL ? NULL : heap_plain(heap, t, c, alignment);
   }
   heap = heap_pick(heap);
