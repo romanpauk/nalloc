@@ -6,8 +6,9 @@
 # Release tree repeats heap_test 30 times in shuffled order, and a separate
 # benchmark job builds nalloc_bench and runs its smoke test.
 #
-# The macos jobs build the Debug and Release trees with Apple Clang and with
-# Homebrew's LLVM on macOS 15, arm64 and x86_64, and run the test suite; the
+# The macos jobs build the Debug and Release trees on macOS 15 and run the test
+# suite: on arm64 with Apple Clang and with Homebrew's LLVM, on x86_64 with
+# Apple Clang only, since Homebrew has no prebuilt LLVM for Intel Macs; the
 # freebsd job builds both trees with the base system's Clang in a FreeBSD
 # x86_64 virtual machine and runs the suite. There nalloc builds the explicit
 # heap API only: no preload library and none of the programs that preload it.
@@ -127,6 +128,10 @@ jobs:
         arch: [arm64, x64]
         compiler: [apple-clang, llvm]
         preset: [dev, release]
+        exclude:
+          # Homebrew builds LLVM from source on Intel macOS: Apple Clang only.
+          - arch: x64
+            compiler: llvm
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       HOMEBREW_NO_INSTALL_CLEANUP: 1
@@ -134,11 +139,31 @@ jobs:
       - uses: actions/checkout@v7.0.0
 
       - name: Install tools
-        run: brew install llvm ninja
+        run: |
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            brew install llvm ninja
+          else
+            python3 -m pip install --user --break-system-packages ninja
+            echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
+          fi
 
       - name: Configure
         run: |
-          llvm="$(brew --prefix llvm)"
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            llvm="$(brew --prefix llvm)"
+            tools=(
+              -DNALLOC_FORMAT="$llvm/bin/clang-format"
+              -DNALLOC_TIDY="$llvm/bin/clang-tidy"
+              -DNALLOC_SIZE="$llvm/bin/llvm-size"
+            )
+          else
+            # format and clang-tidy run only in the Linux check job.
+            tools=(
+              -DNALLOC_FORMAT=/usr/bin/true
+              -DNALLOC_TIDY=/usr/bin/true
+              -DNALLOC_SIZE="$(xcrun --find size)"
+            )
+          fi
           if [ "${{ matrix.compiler }}" = llvm ]; then
             # Homebrew's clang++ compiles against its own libc++: link that one.
             compilers=(
@@ -149,10 +174,7 @@ jobs:
           else
             compilers=(-DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++)
           fi
-          cmake --preset ${{ matrix.preset }} "${compilers[@]}" \
-            -DNALLOC_FORMAT="$llvm/bin/clang-format" \
-            -DNALLOC_TIDY="$llvm/bin/clang-tidy" \
-            -DNALLOC_SIZE="$llvm/bin/llvm-size"
+          cmake --preset ${{ matrix.preset }} "${compilers[@]}" "${tools[@]}"
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
