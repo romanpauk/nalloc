@@ -1975,6 +1975,83 @@ NTEST("SizedHeap.RunsOfOneObjectTakeTheClassSizeNotTheStride") {
   }
 }
 
+// An aligned request of a big class that finds the heap full gives back the
+// spans the thread holds empty, as any other request does, before it fails.
+NTEST("SizedHeap.AlignedBigRequestsReleaseIdleSpansBeforeTheyFail") {
+  nalloc_heap *heap = nalloc_heap_create(size_t(1) << 20);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  std::vector<void *> live;
+  for (void *p; (p = nalloc_heap_alloc(heap, 16)) != nullptr;) {
+    live.push_back(p);
+  }
+  for (void *pointer : live) {
+    nalloc_heap_free(heap, pointer);
+  }
+  void *aligned = nalloc_heap_aligned_alloc(heap, 4096, 1);
+  NTEST_CHECK_NE(aligned, nullptr);
+  NTEST_CHECK_EQ(reinterpret_cast<uintptr_t>(aligned) % 4096, 0U);
+  nalloc_heap_free(heap, aligned);
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
+// Aligned slots freed in spans that are no longer the thread's newest serve
+// aligned requests again: a heap filled with them, half freed, takes as many.
+NTEST("SizedHeap.AlignedBigSlotsFreedInOlderSpansAreReused") {
+  nalloc_heap *heap = nalloc_heap_create(size_t(4) << 20);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  std::vector<void *> live;
+  for (void *p;
+       (p = nalloc_heap_aligned_alloc(heap, 16384, 16384)) != nullptr;) {
+    live.push_back(p);
+  }
+  NTEST_REQUIRE_GT(live.size(), size_t(64));
+  std::thread([&] { // remote frees, and local ones past the row
+    for (size_t i = 0; i < live.size(); i += 4) {
+      nalloc_heap_free(heap, live[i]);
+    }
+  })
+      .join();
+  for (size_t i = 2; i < live.size(); i += 4) {
+    nalloc_heap_free(heap, live[i]);
+  }
+  for (size_t i = 0; i < live.size(); i += 2) {
+    live[i] = nalloc_heap_aligned_alloc(heap, 16384, 16384);
+    NTEST_REQUIRE_NE_MSG(live[i], nullptr, "i=", i);
+  }
+  for (void *pointer : live) {
+    nalloc_heap_free(heap, pointer);
+  }
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
+// Threads that exit holding an aligned object of a big class leave the free
+// slots of their spans to the next thread that makes such a request: each must
+// not take spans of its own until the heap is full of one object each.
+NTEST("SizedHeap.AlignedBigSlotsOfExitedThreadsAreReused") {
+  nalloc_heap *heap = nalloc_heap_create(size_t(4) << 20);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  std::vector<void *> left(128, nullptr);
+  for (void *&pointer : left) {
+    std::thread([&] {
+      pointer = nalloc_heap_aligned_alloc(heap, 16384, 16);
+    }).join();
+    NTEST_REQUIRE_NE_MSG(pointer, nullptr, "thread=", &pointer - &left[0]);
+  }
+  nalloc_heap_collect(heap); // this thread adopts them all
+  for (int i = 0; i < 64; ++i) {
+    void *pointer = nalloc_heap_aligned_alloc(heap, 16384, 16);
+    NTEST_REQUIRE_NE_MSG(pointer, nullptr, "i=", i);
+    left.push_back(pointer);
+  }
+  for (void *pointer : left) {
+    nalloc_heap_free(heap, pointer);
+  }
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+
 // The process has a limited number of thread-specific keys, one per heap.
 NTEST("Create.FailsCleanlyWhenNoThreadKeyIsLeft") {
   std::vector<nalloc_heap *> heaps;
