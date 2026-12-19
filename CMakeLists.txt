@@ -88,7 +88,7 @@ if(BUILD_TESTING)
   target_include_directories(ntest_ntest SYSTEM INTERFACE
     "${ntest_SOURCE_DIR}/include")
   include("${ntest_SOURCE_DIR}/cmake/ntest.cmake")
-  add_executable(heap_test tests/heap.cc)
+  add_executable(heap_test tests/heap.cc tests/support.cc)
   target_compile_features(heap_test PRIVATE cxx_std_20)
   set_target_properties(heap_test PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(heap_test PRIVATE nalloc_core ntest::main Threads::Threads)
@@ -97,7 +97,7 @@ if(BUILD_TESTING)
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
     --run ProcessHeap.SizeComesFromTheEnvironment)
   list(APPEND nalloc_targets heap_test)
-  list(APPEND nalloc_sources tests/heap.cc tests/support.h)
+  list(APPEND nalloc_sources tests/heap.cc tests/support.cc tests/support.h)
   # Model-based random tester: a seeded run here, libFuzzer in the fuzzer mode.
   add_executable(model_test tests/model.cc)
   target_compile_features(model_test PRIVATE cxx_std_20)
