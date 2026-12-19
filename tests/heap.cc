@@ -23,6 +23,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -2809,4 +2810,50 @@ NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
   for (auto &churner : churners) {
     churner.join();
   }
+}
+
+// The maps that fail while a reservation is halved to fit, and the advice a
+// kernel without huge pages refuses, are not the caller's errors. In a child,
+// since the limit is the process's: the address space it has, and 8 GiB more.
+NTEST("Errno.ASuccessfulFirstAllocationLeavesItAlone") {
+  pid_t child = fork();
+  if (child == 0) {
+    long pages = 0, ignored = 0;
+    FILE *file = fopen("/proc/self/statm", "r");
+    if (file == nullptr || fscanf(file, "%ld %ld", &pages, &ignored) != 2) {
+      _exit(2);
+    }
+    fclose(file);
+    rlim_t limit = static_cast<rlim_t>(pages) * 4096 + (rlim_t(8) << 30);
+    struct rlimit rlimit = {limit, limit};
+    if (setrlimit(RLIMIT_AS, &rlimit) != 0) {
+      _exit(2);
+    }
+    errno = EDOM;
+    nalloc_heap *heap = nalloc_heap_create(0);
+    void *pointer = heap != nullptr ? nalloc_heap_alloc(heap, 16) : nullptr;
+    _exit(pointer == nullptr ? 3 : errno == EDOM ? 0 : 1);
+  }
+  int status = 0;
+  NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
+  NTEST_CHECK(WIFEXITED(status));
+  NTEST_CHECK_EQ(WEXITSTATUS(status), 0);
+}
+
+// Free is not allowed to touch errno, whether or not the pages come back: a
+// locked page makes the kernel refuse to take the run's pages back.
+NTEST_F(Heap, "Errno.FreeLeavesItAloneWhenTheKernelRefusesThePages") {
+  nalloc_heap_retain(heap, 0);  // a free gives back at once
+  const size_t size = 16 << 20; // above the blocks a thread keeps
+  char *run = static_cast<char *>(alloc(size));
+  NTEST_REQUIRE_NE(run, nullptr);
+  memset(run, 1, size);
+  if (mlock(run + (4 << 20), 4096) != 0) {
+    release(run);
+    NTEST_SKIP("cannot lock a page");
+  }
+  errno = EDOM;
+  release(run);
+  NTEST_CHECK_EQ(errno, EDOM);
+  munlock(run + (4 << 20), 4096);
 }

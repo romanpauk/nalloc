@@ -7,6 +7,7 @@
 
 #include "internal.h"
 
+#include <errno.h>
 #include <sys/mman.h>
 #include <time.h>
 
@@ -95,6 +96,14 @@ size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
   return SIZE_MAX;
 }
 
+/* Give pages back, true if the kernel did. Free must not change errno. */
+bool pool_discard(void *from, size_t size) {
+  int saved = errno;
+  bool done = madvise(from, size, MADV_DONTNEED) == 0;
+  errno = saved;
+  return done;
+}
+
 uint32_t pool_now(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
@@ -117,8 +126,7 @@ void pool_purge(nalloc_heap *heap, uint32_t now) {
     if (j == i) {
       j = i + (i % 64 == 0 && heap->bits[i / 64] == UINT64_MAX ? 64 : 1);
     } else if (from < to && pool_claim(heap, from, to - from)) {
-      if (madvise(heap->base + (from << SHIFT), (to - from) << SHIFT,
-                  MADV_DONTNEED) == 0) {
+      if (pool_discard(heap->base + (from << SHIFT), (to - from) << SHIFT)) {
         for (size_t k = from; k < to; ++k) {
           atomic_store_explicit(&heap->freed[k], 0, memory_order_relaxed);
         }

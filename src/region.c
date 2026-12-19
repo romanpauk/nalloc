@@ -27,6 +27,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
   }
   size = (size + BLOCK - 1) & ~(size_t)(BLOCK - 1);
   size_t least = size != 0 ? size : ALIGN;
+  int saved = errno;
   for (size = size != 0 ? size : fallback; heap->base == NULL && size >= least;
        size /= 2) {
     size_t blocks = size >> SHIFT, align = ALIGN;
@@ -72,6 +73,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
               (blocks - heap->split) << SHIFT, MADV_HUGEPAGE);
     }
   }
+  errno = heap->base != NULL ? saved : errno; /* failed maps and advice */
   int err = heap->base != NULL ? pthread_key_create(&heap->key, heap_exit) : 0;
   if (err != 0) {
     munmap(heap->map, heap->length);
@@ -115,7 +117,7 @@ nalloc_heap *nalloc_heap_create(size_t size) {
 }
 
 bool nalloc_heap_destroy(nalloc_heap *heap) {
-  if (atomic_load_explicit(&heap->threads, memory_order_relaxed) != 0) {
+  if (atomic_load_explicit(&heap->threads, memory_order_acquire) != 0) {
     errno = EBUSY;
     return false;
   }
