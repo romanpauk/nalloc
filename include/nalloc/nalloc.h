@@ -39,9 +39,9 @@ void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
                                 size_t size);
 /* Checks count*size and zeros exactly that many bytes. */
 void *nalloc_heap_calloc(nalloc_heap *heap, size_t count, size_t size);
-/* NULL behaves like alloc. A live pointer with zero size is freed and returns
- * NULL. A request that fits the current capacity keeps the pointer, including
- * on shrink; a failed move leaves the original intact. */
+/* NULL behaves like alloc; size zero frees a live pointer and returns NULL. A
+ * request that fits the capacity keeps the pointer, unless it shrinks below a
+ * quarter of it by 1 KiB or more; a failed move leaves the original intact. */
 void *nalloc_heap_realloc(nalloc_heap *heap, void *pointer, size_t size);
 /* Capacity of a live allocation start; zero for NULL. */
 size_t nalloc_heap_usable_size(nalloc_heap *heap, const void *pointer);
