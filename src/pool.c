@@ -8,8 +8,6 @@
 #include "internal.h"
 
 #include <errno.h>
-#include <sys/mman.h>
-#include <time.h>
 
 /* Bits of blocks i.. that lie in i's word, at most n (at least 1) of them. */
 static uint64_t pool_mask(size_t i, size_t n) {
@@ -96,19 +94,20 @@ size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
   return SIZE_MAX;
 }
 
-/* Give pages back, true if the kernel did. Free must not change errno. */
-bool pool_discard(void *from, size_t size) {
+/* Free must not change errno. */
+int os_decommit(void *p, size_t n) {
   int saved = errno;
-  bool done = madvise(from, size, MADV_DONTNEED) == 0;
+#ifdef __linux__
+  int failed = madvise(p, n, MADV_DONTNEED);
+#else
+  int failed = mmap(p, n, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED;
+#endif
   errno = saved;
-  return done;
+  return failed;
 }
 
-uint32_t pool_now(void) {
-  struct timespec now;
-  clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
-  return (uint32_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000) | 1;
-}
+uint32_t pool_now(void) { return (uint32_t)os_ms() | 1; }
 
 /* Give back the free blocks that have been free for the delay, having claimed
  * them so that nobody takes them meanwhile; from split, only whole huge pages,
@@ -126,7 +125,8 @@ void pool_purge(nalloc_heap *heap, uint32_t now) {
     if (j == i) {
       j = i + (i % 64 == 0 && heap->bits[i / 64] == UINT64_MAX ? 64 : 1);
     } else if (from < to && pool_claim(heap, from, to - from)) {
-      if (pool_discard(heap->base + (from << SHIFT), (to - from) << SHIFT)) {
+      if (os_decommit(heap->base + (from << SHIFT), (to - from) << SHIFT) ==
+          0) {
         for (size_t k = from; k < to; ++k) {
           atomic_store_explicit(&heap->freed[k], 0, memory_order_relaxed);
         }

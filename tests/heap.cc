@@ -31,19 +31,23 @@
 // The geometry the tests rely on; see docs/design.md.
 static constexpr size_t BLOCK = 65536;
 static constexpr size_t MAX_FIXED = 512 * 1024;
+static const size_t PAGE = static_cast<size_t>(sysconf(_SC_PAGESIZE));
 
 // Pages of [pointer, pointer + bytes) that are resident.
 static size_t resident(const void *pointer, size_t bytes) {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  uintptr_t begin = reinterpret_cast<uintptr_t>(pointer) & ~(page - 1);
+  uintptr_t begin = reinterpret_cast<uintptr_t>(pointer) & ~(PAGE - 1);
   size_t length =
-      (reinterpret_cast<uintptr_t>(pointer) + bytes - begin + page - 1) &
-      ~(page - 1);
-  std::vector<unsigned char> vec(length / page);
+      (reinterpret_cast<uintptr_t>(pointer) + bytes - begin + PAGE - 1) &
+      ~(PAGE - 1);
+#ifdef __linux__
+  std::vector<unsigned char> vec(length / PAGE);
+#else
+  std::vector<char> vec(length / PAGE); // the BSDs' mincore takes char
+#endif
   NTEST_CHECK_EQ(mincore(reinterpret_cast<void *>(begin), length, vec.data()),
                  0);
-  return static_cast<size_t>(std::count_if(
-      vec.begin(), vec.end(), [](unsigned char c) { return c & 1; }));
+  return static_cast<size_t>(
+      std::count_if(vec.begin(), vec.end(), [](auto c) { return c & 1; }));
 }
 
 static uint32_t next(uint32_t *seed) {
@@ -358,7 +362,7 @@ NTEST_F(Heap, "Heap.BigSlotsThatStayFreeGiveTheirPagesBack") {
   for (void *slot : freed) {
     pages += resident(slot, size);
   }
-  NTEST_CHECK_LT(pages, freed.size() * (size / 4096) / 4);
+  NTEST_CHECK_LT(pages, freed.size() * (size / PAGE) / 4);
   for (size_t i = 0; i < live.size(); ++i) {
     auto *slot = static_cast<char *>(live[i]);
     NTEST_CHECK_EQ(slot[0], char(i * 5 + 1));
@@ -380,7 +384,7 @@ NTEST_F(Heap, "Heap.BigSlotsThatStayFreeGiveTheirPagesBack") {
 // freed, gives its pages back again once it stays free. A live slot keeps the
 // span; refills of another class make the passes.
 NTEST_F(Heap, "Heap.AlignedBigSlotsGiveTheirPagesBackEveryTime") {
-  const size_t size = 8192;
+  const size_t size = std::max<size_t>(8192, 2 * PAGE); // two pages at least
   std::vector<void *> small;
   auto passes = [&] {
     for (int i = 0; i < 1 << 18; ++i) {
@@ -1524,10 +1528,10 @@ NTEST_F(Heap, "Heap.RetainGivesFreeBlocksBackAndKeepAllDoesNot") {
   const size_t size = 32 * BLOCK;
   char *run = static_cast<char *>(alloc(size));
   memset(run, 1, size);
-  NTEST_REQUIRE_EQ(resident(run, size), size / 4096);
+  NTEST_REQUIRE_EQ(resident(run, size), size / PAGE);
   release(run);
   nalloc_heap_retain(heap, SIZE_MAX);
-  NTEST_CHECK_EQ(resident(run, size), size / 4096);
+  NTEST_CHECK_EQ(resident(run, size), size / PAGE);
   nalloc_heap_retain(heap, 0);
   NTEST_CHECK_EQ(resident(run, size), 0U);
   run = static_cast<char *>(alloc(size));
@@ -1636,7 +1640,7 @@ NTEST_F(Heap, "Heap.AbandonedSpansThatOtherThreadsEmptiedAreReleased") {
   auto [low, high] = std::minmax_element(objects.begin(), objects.end());
   // The last slots freed wait to be posted: one span stays.
   NTEST_CHECK_LE(resident(*low, static_cast<size_t>(*high - *low) + size),
-                 BLOCK / 4096);
+                 BLOCK / PAGE);
 }
 
 // What another thread gives back reaches the owner, as many slots as there are:
@@ -1707,7 +1711,7 @@ NTEST_F(Heap, "Heap.ReturnsStillQueuedWhenTheirOwnerExitsAreApplied") {
   NTEST_CHECK_LE(resident(*low, static_cast<size_t>(static_cast<char *>(*high) -
                                                     static_cast<char *>(*low)) +
                                     size),
-                 BLOCK / 4096);
+                 BLOCK / PAGE);
 }
 
 NTEST_F(Heap, "Heap.FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay") {
@@ -1721,8 +1725,8 @@ NTEST_F(Heap, "Heap.FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay") {
   sleep_ms(150);
   release(young); // this free finds `old` past the delay and gives it back
   // On huge pages, all but the one `old` shares with `young`.
-  NTEST_CHECK_LE(resident(old, size), size_t(2 << 20) / 4096);
-  NTEST_CHECK_EQ(resident(young, size), size / 4096);
+  NTEST_CHECK_LE(resident(old, size), size_t(2 << 20) / PAGE);
+  NTEST_CHECK_EQ(resident(young, size), size / PAGE);
 }
 
 // On huge pages blocks go back only as whole huge pages, since the kernel
@@ -1738,7 +1742,7 @@ NTEST_F(Heap, "Heap.HugePagesGoBackWhole") {
   memset(second, 1, size);
   release(first);
   nalloc_heap_retain(heap, 0);
-  size_t shared = (reinterpret_cast<uintptr_t>(second) % huge) / 4096;
+  size_t shared = (reinterpret_cast<uintptr_t>(second) % huge) / PAGE;
   NTEST_CHECK_EQ(resident(first, size), shared);
   release(second);
   nalloc_heap_retain(heap, 0);
@@ -2163,6 +2167,9 @@ static std::string page_flags(const void *address) {
 // go where it asks for huge pages, past its first 64 MiB here. A small heap
 // has no huge part.
 NTEST("SizedHeap.LargeRunsGoOnHugePagesSmallSpansDoNot") {
+#ifndef __linux__
+  NTEST_SKIP("only Linux takes huge-page advice");
+#endif
   nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
   NTEST_REQUIRE_NE(heap, nullptr);
   void *small = nalloc_heap_alloc(heap, 16);
@@ -2193,6 +2200,9 @@ NTEST("SizedHeap.LargeRunsGoOnHugePagesSmallSpansDoNot") {
 // a huge page or more: its slots are freed one by one, and a huge page would
 // keep them all resident while any is in use.
 NTEST("SizedHeap.SpansOfBigSlotsStayOnSmallPages") {
+#ifndef __linux__
+  NTEST_SKIP("only Linux takes huge-page advice");
+#endif
   nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
   NTEST_REQUIRE_NE(heap, nullptr);
   void *early =
@@ -2539,15 +2549,14 @@ NTEST("Reset.ThenDetachAndDestroy") {
 // What a reset frees stays resident for the retain delay, for the next round,
 // and reads zero through calloc; with no delay it goes back at once.
 NTEST("Reset.FreedMemoryFollowsTheRetainDelay") {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE)),
-               bytes = 4 * BLOCK;
+  const size_t bytes = 4 * BLOCK;
   nalloc_heap *heap = nalloc_heap_create(0);
   NTEST_REQUIRE_NE(heap, nullptr);
   void *run = nalloc_heap_alloc(heap, bytes);
   NTEST_REQUIRE_NE(run, nullptr);
   memset(run, 5, bytes);
   NTEST_CHECK(nalloc_heap_reset(heap));
-  NTEST_CHECK_EQ(resident(run, bytes), bytes / page);
+  NTEST_CHECK_EQ(resident(run, bytes), bytes / PAGE);
   void *zeroed = nalloc_heap_calloc(heap, 1, bytes);
   NTEST_REQUIRE_NE(zeroed, nullptr);
   NTEST_CHECK(holds(zeroed, bytes, 0));

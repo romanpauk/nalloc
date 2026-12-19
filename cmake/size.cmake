@@ -89,7 +89,8 @@ function(report_binary label path)
   execute_process(COMMAND "${SIZE}" -A -d "${path}"
     OUTPUT_VARIABLE report COMMAND_ERROR_IS_FATAL ANY)
   message(STATUS "${label} sections (instrumentation included when enabled):\n${report}")
-  string(REGEX MATCHALL "[.]text[^ \t\r\n]*[ \t]+[0-9]+" sections "${report}")
+  # ELF names it .text, Mach-O __text.
+  string(REGEX MATCHALL "([.]|__)text[^ \t\r\n]*[ \t]+[0-9]+" sections "${report}")
   if(NOT sections)
     message(FATAL_ERROR "Cannot read .text from size output")
   endif()

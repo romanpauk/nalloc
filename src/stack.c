@@ -8,7 +8,6 @@
 #include "internal.h"
 
 #include <errno.h>
-#include <sys/mman.h>
 
 /* Every thread's slot, of STACK_BYTES, is a part of one reservation outside the
  * heaps, up to THREADS of them, halved while the map fails: untouched until
@@ -28,13 +27,8 @@ static struct {
 static void stack_reserve(void) {
   int saved = errno;
   for (size_t n = THREADS; stacks.base == NULL && n >= 64; n /= 2) {
-    void *map = mmap(NULL, n * STACKS, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (map != MAP_FAILED) {
-      madvise(map, n * STACKS, MADV_NOHUGEPAGE);
-      stacks.base = map;
-      stacks.count = n;
-    }
+    stacks.base = os_reserve(n * STACKS);
+    stacks.count = stacks.base != NULL ? n : 0;
   }
   errno = saved;
 }
@@ -49,8 +43,10 @@ char *stack_claim(void) {
                                                        bits | (bits + 1))) {
     }
     if (~bits != 0) {
-      size_t i = w * 64 + (size_t)__builtin_ctzll(~bits);
-      return stacks.base + i * STACKS;
+      char *slot =
+          stacks.base + (w * 64 + (size_t)__builtin_ctzll(~bits)) * STACKS;
+      os_commit(slot, STACK_DEEP); /* the record and the lanes */
+      return slot;
     }
   }
   return NULL;
@@ -76,9 +72,9 @@ void stack_purge(void) {
     }
     if (take != 0) {
       for (uint64_t m = take; m != 0; m &= m - 1) {
-        pool_discard(stacks.base +
-                         (w * 64 + (size_t)__builtin_ctzll(m)) * STACKS,
-                     STACKS);
+        os_decommit(stacks.base +
+                        (w * 64 + (size_t)__builtin_ctzll(m)) * STACKS,
+                    STACKS);
       }
       atomic_fetch_and(&stacks.left[w], ~take);
       atomic_fetch_and(&stacks.used[w], ~take);

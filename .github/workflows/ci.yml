@@ -6,6 +6,12 @@
 # Release tree repeats heap_test 30 times in shuffled order, and a separate
 # benchmark job builds nalloc_bench and runs its smoke test.
 #
+# The macos jobs build the Debug and Release trees with Apple Clang and with
+# Homebrew's LLVM on macOS 15, arm64 and x86_64, and run the test suite; the
+# freebsd job builds both trees with the base system's Clang in a FreeBSD
+# x86_64 virtual machine and runs the suite. There nalloc builds the explicit
+# heap API only: no preload library and none of the programs that preload it.
+#
 # The coverage job builds the coverage preset (Clang 22 source-based coverage),
 # runs the test suite with a profile per process, and prints the line, function
 # and region coverage of src/ in the job summary. On a push to master it also
@@ -110,6 +116,87 @@ jobs:
             build/nano-${{ matrix.preset }}/CMakeFiles/CMakeOutput.log
             build/nano-${{ matrix.preset }}/CMakeFiles/CMakeError.log
             build/nano-${{ matrix.preset }}/Testing/Temporary
+
+  macos:
+    name: macos / ${{ matrix.arch }} / ${{ matrix.compiler }} / ${{ matrix.preset }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x64]
+        compiler: [apple-clang, llvm]
+        preset: [dev, release]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Install tools
+        run: brew install llvm ninja
+
+      - name: Configure
+        run: |
+          llvm="$(brew --prefix llvm)"
+          if [ "${{ matrix.compiler }}" = llvm ]; then
+            # Homebrew's clang++ compiles against its own libc++: link that one.
+            compilers=(
+              "-DCMAKE_C_COMPILER=$llvm/bin/clang"
+              "-DCMAKE_CXX_COMPILER=$llvm/bin/clang++"
+              "-DCMAKE_EXE_LINKER_FLAGS=-L$llvm/lib/c++ -L$llvm/lib/unwind -lunwind"
+            )
+          else
+            compilers=(-DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++)
+          fi
+          cmake --preset ${{ matrix.preset }} "${compilers[@]}" \
+            -DNALLOC_FORMAT="$llvm/bin/clang-format" \
+            -DNALLOC_TIDY="$llvm/bin/clang-tidy" \
+            -DNALLOC_SIZE="$llvm/bin/llvm-size"
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }} --output-on-failure
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-macos-${{ matrix.arch }}-${{ matrix.compiler }}-${{ matrix.preset }}
+          if-no-files-found: ignore
+          path: |
+            build/nano-${{ matrix.preset }}/CMakeFiles/CMakeOutput.log
+            build/nano-${{ matrix.preset }}/CMakeFiles/CMakeError.log
+            build/nano-${{ matrix.preset }}/Testing/Temporary
+
+  freebsd:
+    name: freebsd / x64 / clang / dev and release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Build and test in FreeBSD
+        uses: vmactions/freebsd-vm@v1.6.1
+        with:
+          release: "14.5"
+          copyback: false
+          prepare: pkg install -y cmake ninja git llvm
+          run: |
+            set -e
+            # clang-format, clang-tidy and llvm-size from the newest LLVM package;
+            # the compilers are the base system's clang and clang++.
+            llvm="$(ls -d /usr/local/llvm[0-9]* | sort -V | tail -n 1)"
+            for preset in dev release; do
+              cmake --preset "$preset" \
+                -DNALLOC_FORMAT="$llvm/bin/clang-format" \
+                -DNALLOC_TIDY="$llvm/bin/clang-tidy" \
+                -DNALLOC_SIZE="$llvm/bin/llvm-size"
+              cmake --build --preset "$preset"
+              ctest --preset "$preset" --output-on-failure
+            done
 
   benchmark:
     name: benchmark / clang-22

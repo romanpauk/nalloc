@@ -9,7 +9,6 @@
 
 #include <errno.h>
 #include <string.h>
-#include <sys/mman.h>
 
 /* The record of a thread not registered with the process heap: every class's
  * recycled slots are empty, they end at a word that reads NULL, and it is not
@@ -185,6 +184,7 @@ static uint32_t heap_galloc(nalloc_heap *heap) {
     return 0;
   }
   grp *q = heap_g(heap, (uint32_t)id);
+  os_commit(q, sizeof *q);
   memset(&q->avail, 0, offsetof(grp, tail) - offsetof(grp, avail));
   atomic_store_explicit(&q->tail, MAIL_OPEN | q->head, memory_order_relaxed);
   return (uint32_t)id;
@@ -403,7 +403,7 @@ static void heap_remote(nalloc_heap *heap, thread *t, unsigned c) {
  * block's next three words, the slots that were free at the last pass, at the
  * one before, and those whose pages went back (given). */
 static inline bool heap_trimmable(const span *s) {
-  return s->cls >= SMALL && s->stride >= 8192;
+  return s->cls >= SMALL && s->stride >= 2 * PAGE;
 }
 
 /* Slots that stayed free through three passes give their pages back, in the
@@ -419,9 +419,9 @@ static void heap_trim(nalloc_heap *heap, span *s) {
   for (uint64_t m = cold; m != 0; m &= m - 1) {
     uintptr_t slot = (uintptr_t)heap_start(heap, s) +
                      (size_t)__builtin_ctzll(m) * s->stride,
-              from = (slot + 4095) & ~(uintptr_t)4095,
-              to = (slot + class_size(s->cls)) & ~(uintptr_t)4095;
-    pool_discard((void *)from, to - from);
+              from = (slot + PAGE - 1) & ~(uintptr_t)(PAGE - 1),
+              to = (slot + class_size(s->cls)) & ~(uintptr_t)(PAGE - 1);
+    os_discard((void *)from, to - from);
   }
   bits[3] |= cold;
   bits[2] = bits[1] & bits[0];
@@ -508,9 +508,10 @@ static void heap_drain(nalloc_heap *heap, thread *t, unsigned c) {
   t->dry &= ~(UINT64_C(1) << c);
   if (row !=
       heap_front(t, c)) { /* back to the front, the deep row's pages go */
-    uintptr_t from = (uintptr_t)row & ~(uintptr_t)4095,
-              to = ((uintptr_t)(row + depth) + 4095) & ~(uintptr_t)4095;
-    pool_discard((void *)from, to - from);
+    uintptr_t from = (uintptr_t)row & ~(uintptr_t)(PAGE - 1),
+              to = ((uintptr_t)(row + depth) + PAGE - 1) &
+                   ~(uintptr_t)(PAGE - 1);
+    os_decommit((void *)from, to - from);
     t->top[c] = heap_front(t, c);
     t->end[c] = t->top[c] + first;
   } else {
@@ -1005,6 +1006,7 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
       t->dry &= ~(UINT64_C(1) << c);
       void **row = heap_row(t, c);
       depth += depth * 2 <= class_most(c) ? depth : class_most(c) - depth;
+      os_commit(heap_deep(t, c) - 1, (depth + 1) * sizeof(void *));
       if (depth > ROW && row == heap_front(t, c)) { /* to its own area */
         void **deep = heap_deep(t, c);
         size_t held = (size_t)(t->top[c] - row);

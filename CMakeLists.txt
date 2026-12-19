@@ -10,8 +10,8 @@ set_property(CACHE NALLOC_SANITIZER PROPERTY STRINGS "" address thread fuzzer)
 option(NALLOC_BUILD_BENCHMARKS "Build nbench allocator workloads" OFF)
 option(NALLOC_LTO "Optimize the shared allocator across source files" ON)
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  message(FATAL_ERROR "nalloc reserves address space with Linux mmap and madvise")
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|FreeBSD)$")
+  message(FATAL_ERROR "nalloc builds on Linux, macOS and FreeBSD")
 endif()
 
 # Hot entries must not depend on where the linker places them: at the default
@@ -34,7 +34,8 @@ target_link_libraries(nalloc_core PUBLIC Threads::Threads)
 set(nalloc_targets nalloc_core)
 set(nalloc_sources ${nalloc_c} include/nalloc/nalloc.h src/internal.h src/class.h)
 # Sanitizer runtimes own malloc interposition; instrument the explicit core.
-if(NALLOC_SANITIZER STREQUAL "")
+# The malloc ABI is preloaded only on Linux.
+if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   # Compile the same source with LTO into the malloc-family library.
   add_library(nalloc SHARED src/preload.c ${nalloc_c})
   target_include_directories(nalloc PRIVATE include src)

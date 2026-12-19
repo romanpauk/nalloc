@@ -13,8 +13,58 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
+#include <sys/mman.h>
+#include <time.h>
 
 #pragma GCC visibility push(hidden)
+
+/* The system. os_reserve maps address space that nothing commits; os_commit
+ * makes a range of it usable, which POSIX systems do at first touch.
+ * os_decommit gives pages back, 0 if it did, and they read zero when touched
+ * again: calloc writes no block marked clean. os_discard gives back pages that
+ * stay usable and whose contents do not matter. MADV_DONTNEED zeroes private
+ * anonymous pages only on Linux; elsewhere madvise may keep them, and a fresh
+ * mapping replaces them. Only Linux takes huge-page advice. PAGE: the page
+ * size, which every range given back is cut to. */
+#ifdef __linux__
+#define os_huge(p, n) madvise(p, n, MADV_HUGEPAGE)
+#define os_small(p, n) madvise(p, n, MADV_NOHUGEPAGE)
+#else
+#define os_huge(p, n) ((void)0)
+#define os_small(p, n) ((void)0)
+#endif
+int os_decommit(void *p, size_t n); /* in pool.c, errno left alone */
+/* Elsewhere madvise may leave the pages resident. */
+#define os_discard os_decommit
+#define os_release(p, n) munmap(p, n)
+#define os_atfork(child) pthread_atfork(NULL, NULL, child)
+static inline void os_commit(void *p, size_t n) { (void)p, (void)n; }
+#ifndef CLOCK_MONOTONIC_COARSE /* macOS has none */
+#define CLOCK_MONOTONIC_COARSE CLOCK_MONOTONIC
+#endif
+#ifndef MAP_NORESERVE /* FreeBSD's mappings reserve no swap anyway */
+#define MAP_NORESERVE 0
+#endif
+#if defined(__APPLE__) && defined(__aarch64__)
+enum { PAGE = 16384 };
+#else
+enum { PAGE = 4096 };
+#endif
+
+/* n bytes of address space on small pages, untouched until used; NULL if the
+ * map fails. */
+static inline void *os_reserve(size_t n) {
+  void *p = mmap(NULL, n, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  return p == MAP_FAILED ? NULL : (os_small(p, n), p);
+}
+
+/* Milliseconds of a clock that never goes back, a coarse one where it is. */
+static inline uint64_t os_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
+  return (uint64_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
+}
 
 /* A heap is one reserved region of 64-KiB blocks. A span is a run of blocks
  * holding slots of one size class, owned by one thread; a large allocation is
@@ -157,9 +207,9 @@ typedef struct lane {
 /* A thread's slot in the reservation: its record, a lane for every class, then
  * from the next page DEEPAREA words, whole pages, for each class below SMALL:
  * giving back the pages of a deep row never reaches another class's words. */
-enum { DEEPAREA = DEEPEST + 4096 / sizeof(void *) };
+enum { DEEPAREA = DEEPEST + PAGE / sizeof(void *) };
 #define STACK_DEEP                                                             \
-  ((sizeof(thread) + CLASSES * sizeof(lane) + 4095) & ~(size_t)4095)
+  ((sizeof(thread) + CLASSES * sizeof(lane) + PAGE - 1) & ~(size_t)(PAGE - 1))
 #define STACK_BYTES (STACK_DEEP + SMALL * DEEPAREA * sizeof(void *))
 
 extern nalloc_heap process;
@@ -169,7 +219,6 @@ bool pool_claim(nalloc_heap *heap, size_t i, size_t n);
 size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge);
 void pool_give(nalloc_heap *heap, size_t i, size_t n);
 void pool_purge(nalloc_heap *heap, uint32_t now);
-bool pool_discard(void *from, size_t size);
 uint32_t pool_now(void);
 
 /* stack.c: every thread's slot in the reservation. */
