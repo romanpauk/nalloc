@@ -211,7 +211,8 @@ epochs or reference counts. The remote-free protocol relies on the invariant:
 - Consumers tolerate late and stale bits. The owner skips a `ret` word that
   reads zero and a group position that is not occupied, checks each queue entry
   against the span's `owner` and group, and forwards an entry whose span has
-  moved as a bitmap post.
+  moved as a bitmap post. A group taken again keeps its `rpend`: a stale bit
+  costs its new owner at most one look at a span's `returned`.
 
 The shared lists avoid ABA without a reclamation scheme. Abandoned spans
 (layer 9) are pushed with CAS and taken whole with one exchange, so no thread

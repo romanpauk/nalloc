@@ -185,7 +185,7 @@ static uint32_t heap_galloc(nalloc_heap *heap) {
     return 0;
   }
   grp *q = heap_g(heap, (uint32_t)id);
-  memset(q, 0, offsetof(grp, tail));
+  memset(&q->avail, 0, offsetof(grp, tail) - offsetof(grp, avail));
   atomic_store_explicit(&q->tail, MAIL_OPEN | q->head, memory_order_relaxed);
   return (uint32_t)id;
 }

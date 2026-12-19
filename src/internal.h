@@ -69,8 +69,8 @@ _Static_assert(sizeof(span) == 64, "one cache line per descriptor");
  * other threads. Groups live in the heap, numbered from 1, so a thread giving
  * back a slot can reach the owner's group without the owner's record. */
 typedef struct grp {
+  _Atomic uint64_t rpend; /* kept when reused: a late poster may still set it */
   uint64_t avail, occ;
-  _Atomic uint64_t rpend;
   uint32_t next; /* The class's next group, 0 if none. */
   uint32_t blk[GROUP];
   /* Slots other threads give back to the group's spans: a bounded queue, many
@@ -85,7 +85,7 @@ typedef struct grp {
 
 struct nalloc_heap {
   pthread_key_t key;
-  uint32_t delay; /* Milliseconds a free block stays. */
+  _Atomic uint32_t delay; /* Milliseconds a free block stays. */
   char *base, *map;
   size_t size, blocks, length, align; /* align: of the base */
   _Atomic uint64_t *tag; /* Per block, its span's owner's address + class. */
