@@ -122,9 +122,10 @@ the row without touching a bitmap
 ([Recycling](decisions.md#recycling-and-free-slot-tracking)).
 
 Each class a thread uses costs a floor: a span, a group (layer 6) and the
-class's lane in the thread slot. Slots on a row count as in use, and an idle
-thread keeps them until one of its refills runs a pass over the class
-(layer 10). A grown row costs eight bytes per slot it holds.
+class's lane in the thread slot. In a small heap the spans alone can take
+most of the blocks ([Limits](design.md#limits)). Slots on a row count as in
+use, and an idle thread keeps them until one of its refills runs a pass over
+the class (layer 10). A grown row costs eight bytes per slot it holds.
 
 ## 6. Cells, groups and the summary bitmaps
 
