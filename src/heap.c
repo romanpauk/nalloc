@@ -153,7 +153,7 @@ static inline bool heap_spent(const nalloc_heap *heap, const span *s) {
                                                    *heap_dead(heap, s)));
 }
 
-/* The bytes of the object at p of span s. */
+/* The bytes of the object at p of span s, for any thread that holds it. */
 static inline size_t heap_capacity(const nalloc_heap *heap, const span *s,
                                    const void *p) {
   return s->cls == LARGE ? (size_t)s->blocks << SHIFT
@@ -1240,7 +1240,7 @@ static __attribute__((noinline)) bool heap_extend(nalloc_heap *heap, span *s,
   __atomic_store_n(ext, __atomic_load_n(ext, __ATOMIC_RELAXED) | need,
                    __ATOMIC_RELAXED);
   if (!s->ext) {
-    s->ext = 1;
+    atomic_store_explicit(&s->ext, true, memory_order_relaxed);
     heap_tag(heap, s, t);
   }
   return true;
@@ -1267,7 +1267,7 @@ static __attribute__((noinline)) void heap_outgrown(nalloc_heap *heap, span *s,
   }
   *heap_dead(h, s) |= bits;
   if (!s->ext) {
-    s->ext = 1;
+    atomic_store_explicit(&s->ext, true, memory_order_relaxed);
     heap_tag(h, s, t);
   }
 }

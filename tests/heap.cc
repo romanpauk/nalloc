@@ -802,6 +802,39 @@ NTEST_F(Heap, "Heap.ObjectsOfSeveralSlotsAreFreedByOtherThreadsAndReused") {
   NTEST_CHECK_LE(seen.size(), 24U * 4);
 }
 
+// Another thread asks the size of an object it holds and grows it while the
+// span's owner grows its own objects in place for the first time in that span:
+// a data race under the thread sanitizer if either reads what the other writes.
+NTEST_F(Heap, "Heap.OthersSizeAndGrowTheirObjectsWhileTheOwnerGrowsInPlace") {
+  for (size_t size : {3000U, 5000U, 20000U}) {
+    auto *theirs = static_cast<char *>(alloc(size)); // in a span not yet grown
+    memset(theirs, 3, size);
+    std::thread other([&] {
+      for (int i = 0; i < 100; ++i) {
+        NTEST_CHECK_GE(usable(theirs), size);
+      }
+      char *moved =
+          static_cast<char *>(nalloc_heap_realloc(heap, theirs, 4 * size));
+      NTEST_REQUIRE_NE(moved, nullptr);
+      NTEST_CHECK_EQ(moved[size - 1], 3);
+      NTEST_CHECK_GE(usable(moved), 4 * size);
+      release(moved);
+    });
+    std::vector<char *> mine;
+    for (int i = 0; i < 4; ++i) {
+      auto *object = static_cast<char *>(alloc(size));
+      NTEST_REQUIRE_NE(object, nullptr);
+      NTEST_CHECK_EQ(nalloc_heap_realloc(heap, object, 2 * size), object);
+      NTEST_CHECK_GE(usable(object), 2 * size);
+      mine.push_back(object);
+    }
+    other.join();
+    for (char *object : mine) {
+      release(object);
+    }
+  }
+}
+
 // Objects of several slots in a span their thread left: the spans are
 // abandoned with them, and the others free them and use the spans.
 NTEST_F(Heap,
