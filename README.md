@@ -4,13 +4,13 @@
 [![fuzz](https://github.com/romanpauk/nalloc/actions/workflows/fuzz.yml/badge.svg?branch=master)](https://github.com/romanpauk/nalloc/actions/workflows/fuzz.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/romanpauk/nalloc/badges/coverage.json)](https://github.com/romanpauk/nalloc/actions/workflows/ci.yml)
 
-nalloc is a C17 memory allocator for Linux. It implements the malloc ABI for
-symbol interposition through `LD_PRELOAD`, and it has first-class explicit
-heaps: a program creates heaps with their own size limits, allocates from them
-on any thread, and frees everything in a heap at once. Its targets are higher
-throughput than jemalloc, tcmalloc and mimalloc on the
-[benchmarks](docs/benchmarks.md), comparable resident set size (RSS), and a
-fraction of their code size.
+nalloc is a C17 memory allocator for Linux, macOS and FreeBSD. On Linux it
+implements the malloc ABI for symbol interposition through `LD_PRELOAD`, and on
+every platform it has first-class explicit heaps: a program creates heaps with
+their own size limits, allocates from them on any thread, and frees everything
+in a heap at once. Its targets are higher throughput than jemalloc, tcmalloc
+and mimalloc on the [benchmarks](docs/benchmarks.md), comparable resident set
+size (RSS), and a fraction of their code size.
 
 ## Quick start
 

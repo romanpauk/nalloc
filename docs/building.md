@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- Linux on a 64-bit architecture with lock-free 64-bit atomics. The
-  configure step fails on other systems.
+- Linux, macOS or FreeBSD on a 64-bit architecture with lock-free 64-bit
+  atomics. The configure step fails on other systems.
 - CMake 3.25 or newer, and Ninja.
 - GCC or Clang, with both the C and the C++ compiler. The allocator is C17;
   the tests and benchmarks are C++20.
@@ -16,6 +16,20 @@
   [ntest](https://github.com/romanpauk/ntest) for the tests and, for the
   benchmarks, [nbench](https://github.com/romanpauk/nbench), mimalloc and
   jemalloc.
+
+## Platforms
+
+| Platform | Explicit heaps and the process heap (`libnalloc_core.a`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI |
+|---|---|---|---|---|
+| Linux, x86_64 and arm64 | yes | yes | yes | GCC and Clang, every preset |
+| macOS, arm64 and x86_64 | yes | no | no | Apple Clang and Homebrew LLVM, `dev` and `release` |
+| FreeBSD, x86_64 | yes | no | no | the base system's Clang, `dev` and `release` |
+
+Where `libnalloc.so` is not built, neither are the programs that preload it
+(`malloc_test` and the probes), and `ctest` runs `heap_test` and
+`model_test`. On macOS and FreeBSD, `heap_test` skips the cases that read the
+huge-page advice from `/proc`. The differences in behavior are listed in
+[Using nalloc](usage.md#platforms).
 
 ## Presets
 
@@ -53,7 +67,7 @@ cmake --build --preset dev --target check
 
 | File | Target | Contents |
 |---|---|---|
-| `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. |
+| `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. Linux only. |
 | `libnalloc_core.a` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
 | `malloc_probe`, `pressure_probe`, `thread_probe`, `floor_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |
