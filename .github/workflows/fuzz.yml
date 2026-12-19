@@ -1,0 +1,305 @@
+# Fuzzing and long runs of the model-based random tester (tests/model.cc).
+#
+# ci.yml already runs the fixed-seed model tests (model, model-mixed,
+# model-pressure, model-churn) in every build form by every compiler, GCC
+# included. What runs here is what a fixed seed cannot give:
+#
+# - smoke: every pull request, push to master, dispatch and nightly run builds
+#   model_fuzz (libFuzzer, AddressSanitizer, UBSan, coverage) with Clang 20
+#   and 22 on x86_64 and arm64 and fuzzes for two minutes from the saved
+#   corpus plus the generated seeds. libFuzzer is Clang-only, so GCC gets no
+#   fuzzer build; it gets the fixed-seed entries in ci.yml and the long run
+#   below.
+# - fuzz: nightly and on dispatch, with Clang 22 on both architectures, about
+#   twenty minutes on every core of the runner. The corpus is then minimized with -merge=1 and saved under a new cache key, so the
+#   next run restores the newest one by key prefix.
+# - long: nightly and on dispatch, the model-long ctest entry (five minutes of
+#   every profile from a random seed, printed in the log) in a Release build
+#   with Clang 22, a ThreadSanitizer build with Clang 22 and a Debug build with
+#   GCC 15, on both architectures. The Release long run on arm64 exposes
+#   ordering bugs that TSan cannot see, because TSan does not model weak
+#   memory.
+#
+# Any finding fails the job: libFuzzer exits nonzero on a crash, leak, timeout,
+# out-of-memory or sanitizer error (also with -fork), the steps after it are
+# skipped, and so the corpus is saved only by a clean run.
+#
+# The corpus lives in the Actions cache, never in git; the nightly fuzz job is
+# the only writer. Pull requests restore the newest corpus saved on master.
+# Failures upload the inputs libFuzzer saved (crash-, timeout-, oom-, leak-
+# files and its logs), or the input the long run saved to replay with
+# model_test --repeat.
+
+name: fuzz
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * *" # Daily
+  pull_request:
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  smoke:
+    name: smoke / ${{ matrix.arch }} / ${{ matrix.compiler }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        compiler: [clang-20, clang-22]
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Install tools
+        run: |
+          version=${{ matrix.compiler }}
+          version=${version#clang-}
+          missing=()
+          for tool in clang-$version clang++-$version clang-format-22 clang-tidy-22 lld-22 ninja-build; do
+            if ! command -v "$tool" >/dev/null; then
+              missing+=("$tool")
+            fi
+          done
+          if ! dpkg -s "libclang-rt-$version-dev" >/dev/null 2>&1; then
+            missing+=("libclang-rt-$version-dev")
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Configure
+        run: |
+          version=${{ matrix.compiler }}
+          version=${version#clang-}
+          cmake --preset fuzz \
+            -DCMAKE_C_COMPILER=clang-$version \
+            -DCMAKE_CXX_COMPILER=clang++-$version \
+            -DNALLOC_FORMAT="$(command -v clang-format-22)" \
+            -DNALLOC_TIDY="$(command -v clang-tidy-22)" \
+            -DCMAKE_EXE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_SHARED_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_MODULE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22"
+
+      - name: Build
+        run: cmake --build --preset fuzz --target model_fuzz model_test
+
+      - name: Generate seeds
+        run: |
+          mkdir -p build/scratch/seeds
+          build/nano-fuzz/model_test --write-seeds build/scratch/seeds
+
+      - name: Restore corpus
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ matrix.arch }}-none
+          restore-keys: fuzz-corpus-${{ matrix.arch }}-
+
+      - name: Fuzz for two minutes
+        run: |
+          mkdir -p corpus fuzz-artifacts
+          cd fuzz-artifacts
+          "$GITHUB_WORKSPACE/build/nano-fuzz/model_fuzz" \
+            -max_total_time=120 -timeout=60 -rss_limit_mb=2048 \
+            -print_final_stats=1 \
+            -artifact_prefix="$GITHUB_WORKSPACE/fuzz-artifacts/" \
+            "$GITHUB_WORKSPACE/corpus" "$GITHUB_WORKSPACE/build/scratch/seeds"
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-smoke-${{ matrix.arch }}-${{ matrix.compiler }}
+          if-no-files-found: ignore
+          path: |
+            fuzz-artifacts
+            build/nano-fuzz/CMakeFiles/CMakeOutput.log
+            build/nano-fuzz/CMakeFiles/CMakeError.log
+
+  fuzz:
+    name: fuzz / ${{ matrix.arch }} / clang-22
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Install tools
+        run: |
+          missing=()
+          for tool in clang-22 clang++-22 clang-format-22 clang-tidy-22 lld-22 ninja-build; do
+            if ! command -v "$tool" >/dev/null; then
+              missing+=("$tool")
+            fi
+          done
+          if ! dpkg -s libclang-rt-22-dev >/dev/null 2>&1; then
+            missing+=(libclang-rt-22-dev)
+          fi
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Configure
+        run: |
+          cmake --preset fuzz \
+            -DCMAKE_C_COMPILER=clang-22 \
+            -DCMAKE_CXX_COMPILER=clang++-22 \
+            -DNALLOC_FORMAT="$(command -v clang-format-22)" \
+            -DNALLOC_TIDY="$(command -v clang-tidy-22)" \
+            -DCMAKE_EXE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_SHARED_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22" \
+            -DCMAKE_MODULE_LINKER_FLAGS="--ld-path=/usr/bin/ld.lld-22"
+
+      - name: Build
+        run: cmake --build --preset fuzz --target model_fuzz model_test
+
+      - name: Generate seeds
+        run: |
+          mkdir -p build/scratch/seeds
+          build/nano-fuzz/model_test --write-seeds build/scratch/seeds
+
+      - name: Restore corpus
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ matrix.arch }}-none
+          restore-keys: fuzz-corpus-${{ matrix.arch }}-
+
+      # One forked child per core; the children's new inputs go to corpus.
+      - name: Fuzz for twenty minutes
+        run: |
+          mkdir -p corpus fuzz-artifacts
+          cd fuzz-artifacts
+          "$GITHUB_WORKSPACE/build/nano-fuzz/model_fuzz" \
+            -fork="$(nproc)" -max_total_time=1200 -timeout=60 \
+            -rss_limit_mb=2048 -print_final_stats=1 \
+            -artifact_prefix="$GITHUB_WORKSPACE/fuzz-artifacts/" \
+            "$GITHUB_WORKSPACE/corpus" "$GITHUB_WORKSPACE/build/scratch/seeds"
+
+      # Keeps only the inputs that add coverage, then replaces the corpus.
+      - name: Minimize corpus
+        run: |
+          set -eo pipefail
+          mkdir -p corpus-min
+          cd fuzz-artifacts
+          "$GITHUB_WORKSPACE/build/nano-fuzz/model_fuzz" \
+            -merge=1 -timeout=60 -rss_limit_mb=2048 \
+            -artifact_prefix="$GITHUB_WORKSPACE/fuzz-artifacts/" \
+            "$GITHUB_WORKSPACE/corpus-min" "$GITHUB_WORKSPACE/corpus" \
+            "$GITHUB_WORKSPACE/build/scratch/seeds"
+          cd "$GITHUB_WORKSPACE"
+          rm -rf corpus
+          mv corpus-min corpus
+          ls corpus | wc -l
+
+      - name: Save corpus
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: corpus
+          key: fuzz-corpus-${{ matrix.arch }}-${{ github.run_id }}
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-fuzz-${{ matrix.arch }}
+          if-no-files-found: ignore
+          path: |
+            fuzz-artifacts
+            build/nano-fuzz/CMakeFiles/CMakeOutput.log
+            build/nano-fuzz/CMakeFiles/CMakeError.log
+
+  long:
+    name: long / ${{ matrix.arch }} / ${{ matrix.target.compiler }} / ${{ matrix.target.preset }}
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    timeout-minutes: 45
+    env:
+      NALLOC_MODEL_FAILURE: ${{ github.workspace }}/failure/model-failure.bin
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        target:
+          - { compiler: clang-22, preset: release }
+          - { compiler: clang-22, preset: tsan }
+          - { compiler: gcc-15, preset: dev }
+    steps:
+      - uses: actions/checkout@v7.0.0
+
+      - name: Install tools
+        run: |
+          compiler=${{ matrix.target.compiler }}
+          case "$compiler" in
+            gcc-*) cc="$compiler"; cxx="g++-${compiler#gcc-}" ;;
+            clang-*) cc="$compiler"; cxx="clang++-${compiler#clang-}" ;;
+          esac
+          missing=()
+          for tool in "$cc" "$cxx" clang-format-22 clang-tidy-22 lld-22 ninja-build; do
+            if ! command -v "$tool" >/dev/null; then
+              missing+=("$tool")
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Configure
+        run: |
+          compiler=${{ matrix.target.compiler }}
+          case "$compiler" in
+            gcc-*) cc="$compiler"; cxx="g++-${compiler#gcc-}" ;;
+            clang-*) cc="$compiler"; cxx="clang++-${compiler#clang-}" ;;
+          esac
+          linker=()
+          if [[ "$compiler" == clang-* ]]; then
+            linker=(
+              "-DCMAKE_EXE_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-22"
+              "-DCMAKE_SHARED_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-22"
+              "-DCMAKE_MODULE_LINKER_FLAGS=--ld-path=/usr/bin/ld.lld-22"
+            )
+          fi
+          cmake --preset ${{ matrix.target.preset }} \
+            -DCMAKE_C_COMPILER="$cc" \
+            -DCMAKE_CXX_COMPILER="$cxx" \
+            -DNALLOC_FORMAT="$(command -v clang-format-22)" \
+            -DNALLOC_TIDY="$(command -v clang-tidy-22)" \
+            "${linker[@]}"
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.target.preset }}
+
+      - name: Long run
+        run: |
+          mkdir -p failure
+          ctest --preset ${{ matrix.target.preset }} -C long -L long --output-on-failure
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-long-${{ matrix.arch }}-${{ matrix.target.compiler }}-${{ matrix.target.preset }}
+          if-no-files-found: ignore
+          path: |
+            failure
+            build/nano-${{ matrix.target.preset }}/CMakeFiles/CMakeOutput.log
+            build/nano-${{ matrix.target.preset }}/CMakeFiles/CMakeError.log
+            build/nano-${{ matrix.target.preset }}/Testing/Temporary

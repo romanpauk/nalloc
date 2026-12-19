@@ -33,6 +33,11 @@
       "name": "tsan",
       "inherits": "dev",
       "cacheVariables": { "NALLOC_SANITIZER": "thread" }
+    },
+    {
+      "name": "fuzz",
+      "inherits": "dev",
+      "cacheVariables": { "NALLOC_SANITIZER": "fuzzer" }
     }
   ],
   "buildPresets": [
@@ -40,13 +45,15 @@
     { "name": "release", "configurePreset": "release" },
     { "name": "benchmark", "configurePreset": "benchmark" },
     { "name": "sanitize", "configurePreset": "sanitize" },
-    { "name": "tsan", "configurePreset": "tsan" }
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "fuzz", "configurePreset": "fuzz" }
   ],
   "testPresets": [
     { "name": "dev", "configurePreset": "dev", "output": { "outputOnFailure": true } },
     { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
     { "name": "benchmark", "configurePreset": "benchmark", "output": { "outputOnFailure": true } },
     { "name": "sanitize", "configurePreset": "sanitize", "output": { "outputOnFailure": true } },
-    { "name": "tsan", "configurePreset": "tsan", "output": { "outputOnFailure": true } }
+    { "name": "tsan", "configurePreset": "tsan", "output": { "outputOnFailure": true } },
+    { "name": "fuzz", "configurePreset": "fuzz", "output": { "outputOnFailure": true } }
   ]
 }
