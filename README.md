@@ -1,5 +1,9 @@
 # nalloc
 
+[![ci](https://github.com/romanpauk/nalloc/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/romanpauk/nalloc/actions/workflows/ci.yml)
+[![fuzz](https://github.com/romanpauk/nalloc/actions/workflows/fuzz.yml/badge.svg?branch=master)](https://github.com/romanpauk/nalloc/actions/workflows/fuzz.yml)
+[![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/romanpauk/nalloc/badges/coverage.json)](https://github.com/romanpauk/nalloc/actions/workflows/ci.yml)
+
 nalloc is a C17 memory allocator for Linux. It implements the malloc ABI for
 symbol interposition through `LD_PRELOAD`, and a C API for explicit heaps. Its
 targets are higher throughput than jemalloc, tcmalloc and mimalloc on the

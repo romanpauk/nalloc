@@ -19,7 +19,7 @@
 
 ## Presets
 
-[CMakePresets.json](../CMakePresets.json) defines five presets. Each name has
+[CMakePresets.json](../CMakePresets.json) defines seven presets. Each name has
 a configure, a build and a test preset, and uses the binary directory
 `build/nano-<preset>/`.
 
@@ -30,6 +30,8 @@ a configure, a build and a test preset, and uses the binary directory
 | `benchmark` | `Release` | `release` with `NALLOC_BUILD_BENCHMARKS=ON`. |
 | `sanitize` | `Debug` | AddressSanitizer and UndefinedBehaviorSanitizer. |
 | `tsan` | `Debug` | ThreadSanitizer. |
+| `fuzz` | `Debug` | `model_fuzz` with libFuzzer, AddressSanitizer and UndefinedBehaviorSanitizer (Clang only). |
+| `coverage` | `Debug` | `dev` with source-based coverage (Clang only). |
 
 The presets set Clang as the compiler. To build with GCC, override the
 compilers at the configure step:
@@ -107,6 +109,38 @@ They do not build `libnalloc.so` or the programs that preload it, because
 the sanitizer runtime interposes `malloc` itself, and a preloaded
 `libnalloc.so` would conflict with it. Instrumented builds are correctness
 checks only. They are not valid for performance measurement.
+
+## Random testing, fuzzing and coverage
+
+`model_test` (tests/model.cc) drives the heap API from random bytes and checks
+every result against a model of the live blocks, with threads, pressure and
+thread churn. `ctest` runs it on fixed seeds in every preset; the `long`
+configuration runs it for five minutes:
+
+```sh
+ctest --preset dev -C long -L long
+```
+
+The `fuzz` preset builds the same tester as a libFuzzer target. Seeds come from
+`model_test --write-seeds DIR`:
+
+```sh
+cmake --preset fuzz
+cmake --build --preset fuzz
+build/nano-fuzz/model_test --write-seeds build/scratch/seeds
+build/nano-fuzz/model_fuzz -max_total_time=300 build/scratch/corpus build/scratch/seeds
+```
+
+The `coverage` preset counts which lines of `src/` the tests run:
+
+```sh
+cmake --preset coverage
+cmake --build --preset coverage
+LLVM_PROFILE_FILE="$PWD/build/scratch/cov/%p-%m.profraw" ctest --preset coverage
+llvm-profdata merge -o build/scratch/cov.profdata build/scratch/cov/*.profraw
+llvm-cov report build/nano-coverage/heap_test -object build/nano-coverage/model_test \
+  -instr-profile build/scratch/cov.profdata "$PWD/src/"
+```
 
 ## Selecting the allocator for a program
 
