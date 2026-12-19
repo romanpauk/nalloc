@@ -346,8 +346,13 @@ after the call open their spans again.
 
 A thread that repeatedly creates a heap, fills it and drops it calls
 `nalloc_heap_reset` once per round, and `nalloc_heap_destroy` when it is done.
-This avoids the reservation, the registration and the unmapping of every
-round.
+A new heap pays for its reservation, for the first touch of its metadata and
+data pages, and for registering the thread, and destroying it unmaps all of
+them. A reset heap pays none of these again: the blocks a reset frees stay
+committed for the retention delay, so a round that starts within the delay
+reuses pages that are already resident. For short-lived heaps, keep one heap
+per thread, or a small pool, and reset it after each use; if rounds are further
+apart than the delay, `nalloc_heap_retain` lengthens it.
 
 ### nalloc_heap_detach
 

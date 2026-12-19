@@ -5,8 +5,10 @@
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/romanpauk/nalloc/badges/coverage.json)](https://github.com/romanpauk/nalloc/actions/workflows/ci.yml)
 
 nalloc is a C17 memory allocator for Linux. It implements the malloc ABI for
-symbol interposition through `LD_PRELOAD`, and a C API for explicit heaps. Its
-targets are higher throughput than jemalloc, tcmalloc and mimalloc on the
+symbol interposition through `LD_PRELOAD`, and it has first-class explicit
+heaps: a program creates heaps with their own size limits, allocates from them
+on any thread, and frees everything in a heap at once. Its targets are higher
+throughput than jemalloc, tcmalloc and mimalloc on the
 [benchmarks](docs/benchmarks.md), comparable resident set size (RSS), and a
 fraction of their code size.
 
@@ -20,6 +22,27 @@ LD_PRELOAD="$PWD/build/nano-release/libnalloc.so" your-program
 
 [Building nalloc](docs/building.md) lists the requirements and the other
 presets.
+
+## Explicit heaps
+
+Include `<nalloc/nalloc.h>` and link `libnalloc_core.a`. A heap is used like
+the process heap, by any number of threads, and is freed whole:
+
+```c
+nalloc_heap *heap = nalloc_heap_create(64 << 20); /* at most 64 MiB */
+for (int round = 0; round < 1000; ++round) {
+  char *buffer = nalloc_heap_alloc(heap, 4096);
+  /* ... any number of allocations, frees and reallocs ... */
+  nalloc_heap_reset(heap); /* frees every allocation of the round */
+}
+nalloc_heap_detach(heap);
+nalloc_heap_destroy(heap);
+```
+
+A heap that is reset and used again costs far less than a new one: it keeps its
+mapping, its metadata and the calling thread's registration, and its freed
+pages stay resident for the retention delay. [Using
+nalloc](docs/usage.md#the-explicit-heap-api) is the API reference.
 
 ## Design
 

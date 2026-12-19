@@ -16,6 +16,20 @@ nalloc with other allocators and writes a report to `build/reports/`.
 kept in the repository, because they depend on the host, and the development
 host drifts considerably between runs.
 
+## Heaps
+
+**A heap is its own reservation, not a run of the process heap.** A heap carved
+from a run of the process heap would skip the mapping and could reuse pages the
+process heap already has resident. It would not skip its metadata: the route
+table, the descriptors, the bitmaps and the groups must start out zeroed, so
+they need a fresh mapping or zeroing that grows with the heap's size, and
+taking and returning a large run costs the process heap a walk of its blocks.
+A plain `free` of such a heap's pointer would also land inside a live run of
+the process heap and corrupt it, where a pointer outside the process heap's
+reservation fails its address check. A heap reused through
+`nalloc_heap_reset` keeps its mapping, metadata, registration and resident
+pages, and costs a small fraction of either.
+
 ## Size classes
 
 **A cache line of padding in big strides.** Without it, appending to many equal
