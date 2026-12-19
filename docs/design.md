@@ -737,7 +737,9 @@ The following remain lost in the child:
 - the large run each of them cached;
 - their groups.
 
-Only the process heap has a fork handler.
+Only the process heap has a fork handler. The first thread that registers in
+it installs the handler once its record is in place, because FreeBSD's
+`pthread_atfork` allocates.
 
 ## Limits
 

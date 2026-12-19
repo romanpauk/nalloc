@@ -231,7 +231,6 @@ bool region_boot(nalloc_heap *heap);
 
 /* heap.c: spans and threads. */
 void heap_exit(void *argument);
-void heap_fork(void);
 size_t heap_reap(nalloc_heap *heap);
 
 #pragma GCC visibility pop

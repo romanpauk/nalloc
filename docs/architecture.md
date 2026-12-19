@@ -450,8 +450,8 @@ layers together are in [Limits](design.md#limits).
 | Where | Who waits, and for what | When |
 |---|---|---|
 | Closing a group's queue | The exiting thread, for a producer preempted between its CAS on `tail` and the store of its entry; producers never wait for it, they find the queue closed and post bits | Thread exit and `nalloc_heap_detach`, once per group |
-| `pthread_once` | Threads that register while the first registration reserves the process heap or the thread slots | The first registrations of the process |
-| glibc's internal locks | Callers of `pthread_atfork` and `dlsym` | Reservation of the process heap; a failed `new` |
+| `pthread_once` | Threads that register while the first registration reserves the process heap or the thread slots, or registers the fork handler | The first registrations of the process |
+| The system libraries' internal locks | Callers of `pthread_atfork` and `dlsym` | The first registration in the process heap; a failed `new` |
 | The kernel | Callers of `mmap` and `madvise`, and page faults, on the memory-map lock and TLB shootdowns | Reservation, purges, trims, row drains, first touch of a page |
 
 ## The common paths

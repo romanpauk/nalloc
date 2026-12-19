@@ -38,7 +38,7 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
  * flight and what the others held can be reclaimed: the bitmap is rebuilt from
  * the spans and runs that exist, and the spans of the other threads are
  * abandoned for the caller to adopt. */
-__attribute__((cold)) void heap_fork(void) {
+static __attribute__((cold)) void heap_fork(void) {
   nalloc_heap *heap = &process;
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
   memset((void *)heap->orphans, 0, sizeof heap->orphans); /* rebuilt below */
@@ -702,11 +702,15 @@ __attribute__((cold)) void heap_exit(void *argument) {
   stack_release(t);
 }
 
+/* Registered after the first record: FreeBSD's pthread_atfork allocates. */
+static void heap_forks(void) { os_atfork(heap_fork); }
+
 /* Register the calling thread, with a record at the start of a slot of its
  * own. A slot taken again holds what the last thread left. Registering may
  * allocate (glibc grows its key table); that reenters through the record set
  * up here. */
 static __attribute__((noinline)) thread *heap_attach(nalloc_heap *heap) {
+  static pthread_once_t forks = PTHREAD_ONCE_INIT;
   thread *t = region_boot(heap) ? (thread *)stack_claim() : NULL;
   if (t == NULL) {
     return NULL;
@@ -718,6 +722,9 @@ static __attribute__((noinline)) thread *heap_attach(nalloc_heap *heap) {
   here = heap == &process ? t : here;
   last = heap == &process ? last : t;
   pthread_setspecific(heap->key, t);
+  if (heap == &process) {
+    pthread_once(&forks, heap_forks);
+  }
   return t;
 }
 
