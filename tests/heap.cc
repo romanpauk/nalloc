@@ -2668,8 +2668,9 @@ NTEST("ProcessHeap.NullSelectsTheProcessHeapWhichSurvivesFork") {
   noise.join();
 }
 
-// The resident memory of the process in KiB, or -1 if it cannot be read.
-static long resident_kib() {
+// The process's resident memory, or with mapped its address space, in KiB; -1
+// if it cannot be read.
+static long process_kib(bool mapped) {
 #if defined(__APPLE__)
   mach_task_basic_info_data_t info;
   mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
@@ -2677,7 +2678,8 @@ static long resident_kib() {
                 reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) {
     return -1;
   }
-  return static_cast<long>(info.resident_size / 1024);
+  return static_cast<long>((mapped ? info.virtual_size : info.resident_size) /
+                           1024);
 #elif defined(__FreeBSD__)
   int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
   kinfo_proc info;
@@ -2685,19 +2687,57 @@ static long resident_kib() {
   if (sysctl(name, 4, &info, &length, nullptr, 0) != 0) {
     return -1;
   }
-  return static_cast<long>(info.ki_rssize) * (getpagesize() / 1024);
+  return mapped ? static_cast<long>(info.ki_size / 1024)
+                : static_cast<long>(info.ki_rssize) * (getpagesize() / 1024);
 #else
-  long pages = -1, ignored = 0;
+  long size = -1, resident = -1;
   FILE *file = fopen("/proc/self/statm", "r");
   if (file == nullptr) {
     return -1;
   }
-  if (fscanf(file, "%ld %ld", &ignored, &pages) != 2) {
-    pages = -1;
+  if (fscanf(file, "%ld %ld", &size, &resident) != 2) {
+    size = resident = -1;
   }
   fclose(file);
+  long pages = mapped ? size : resident;
   return pages < 0 ? -1 : pages * (sysconf(_SC_PAGESIZE) / 1024);
 #endif
+}
+
+// The child's part: free the objects of 4000 bytes a lost thread left, then
+// allocate and free as many ten times; 0 if resident memory grew by less than
+// 30000 KiB, 1 if not, 2 if it cannot be read.
+static int reuse_in_child(void *const *objects, int count) {
+  // A child's resident memory need not count the pages it shares with the
+  // parent until it touches them (macOS): read them first.
+  int sum = 0;
+  for (int i = 0; i < count; ++i) {
+    sum += static_cast<volatile unsigned char *>(objects[i])[0] +
+           static_cast<volatile unsigned char *>(objects[i])[3999];
+  }
+  long before = process_kib(false);
+  if (before < 0 || sum != 2 * count) {
+    return 2; // a check that reads nothing must not pass
+  }
+  for (int i = 0; i < count; ++i) {
+    nalloc_heap_free(nullptr, objects[i]);
+  }
+  std::vector<void *> again(static_cast<size_t>(count));
+  for (int round = 0; round < 10; ++round) {
+    for (void *&pointer : again) {
+      pointer = nalloc_heap_alloc(nullptr, 4000);
+      memset(pointer, 2, 4000);
+    }
+    for (void *pointer : again) {
+      nalloc_heap_free(nullptr, pointer);
+    }
+  }
+  long after = process_kib(false);
+  int status = after < 0 ? 2 : after - before < 30000 ? 0 : 1;
+  if (status != 0) {
+    fprintf(stderr, "resident KiB: before=%ld after=%ld\n", before, after);
+  }
+  return status;
 }
 
 // Only the forking thread exists in the child. Objects of another thread are
@@ -2722,29 +2762,12 @@ NTEST("ProcessHeap.ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork") {
   }
   pid_t child = fork();
   if (child == 0) {
-    long before = resident_kib();
-    if (before < 0) {
-      _exit(2); // a check that reads nothing must not pass
-    }
-    for (void *pointer : objects) {
-      nalloc_heap_free(nullptr, pointer);
-    }
-    for (int round = 0; round < 10; ++round) {
-      static void *again[count];
-      for (void *&pointer : again) {
-        pointer = nalloc_heap_alloc(nullptr, 4000);
-        memset(pointer, 2, 4000);
-      }
-      for (void *pointer : again) {
-        nalloc_heap_free(nullptr, pointer);
-      }
-    }
-    long after = resident_kib();
-    _exit(after < 0 ? 2 : after - before < 30000 ? 0 : 1);
+    _exit(reuse_in_child(objects, count));
   }
   int status = 0;
   NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
-  NTEST_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  NTEST_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                  "status=", status);
   done = true;
   other.join();
   for (void *pointer : objects) {
@@ -2858,16 +2881,14 @@ NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
 NTEST("Errno.ASuccessfulFirstAllocationLeavesItAlone") {
   pid_t child = fork();
   if (child == 0) {
-    long pages = 0, ignored = 0;
-    FILE *file = fopen("/proc/self/statm", "r");
-    if (file == nullptr || fscanf(file, "%ld %ld", &pages, &ignored) != 2) {
+    long mapped = process_kib(true);
+    if (mapped < 0) {
       _exit(2);
     }
-    fclose(file);
-    rlim_t limit = static_cast<rlim_t>(pages) * 4096 + (rlim_t(8) << 30);
+    rlim_t limit = static_cast<rlim_t>(mapped) * 1024 + (rlim_t(8) << 30);
     struct rlimit rlimit = {limit, limit};
     if (setrlimit(RLIMIT_AS, &rlimit) != 0) {
-      _exit(2);
+      _exit(4);
     }
     errno = EDOM;
     nalloc_heap *heap = nalloc_heap_create(0);
