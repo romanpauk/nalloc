@@ -684,7 +684,9 @@ Padded big strides guarantee only 64-byte alignment. A request in a big class
 with an alignment above 64 bytes therefore takes the top entry of the class's
 row if that slot is aligned. Otherwise it takes a slot from the thread's plain
 span of the class (`plain` in the lane), whose stride is the unpadded class
-size.
+size. In a heap where a span of the class would take more than an eighth of it
+(see [Limits](#limits)), the request takes a one-object large run instead, as
+a plain allocation of the class does; runs start on a block, so it is aligned.
 
 Any other aligned request is served by a large run placed at the alignment.
 The alignment can be up to the alignment of `base`, which is 1 GiB in heaps of

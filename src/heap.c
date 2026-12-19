@@ -1389,6 +1389,9 @@ void *nalloc_heap_aligned_alloc(nalloc_heap *heap, size_t alignment,
     }
     heap = heap_pick(heap);
     thread *t = heap_mine(heap);
+    if (t != NULL && (size_t)class_stride(c) * 128 > heap->size) {
+      return heap_large(heap, t, class_stride(c), 1, false); /* as refill */
+    }
     return t == NULL ? NULL : heap_plain(heap, t, c, alignment);
   }
   heap = heap_pick(heap);
