@@ -269,6 +269,10 @@ struct Reader {
     }
     return pos < size ? data[pos++] : 0;
   }
+  size_t next16() {
+    size_t low = next();
+    return low | size_t{next()} << 8;
+  }
 };
 
 // The byte the model expects at an offset of a block with a seed.
@@ -1128,7 +1132,8 @@ struct Model {
   // Starts a mixed worker on the next script of the input. A worker that ends
   // first is joined, so that the new one may take its thread slot.
   void spawn_next(Reader &in) {
-    size_t length = std::min(size_t{in.next()} * SEGMENT, in.size - in.pos);
+    size_t length = size_t{in.next()} * SEGMENT; // before pos is read
+    length = std::min(length, in.size - in.pos);
     Reader script{in.data + in.pos, length};
     in.pos += length;
     spawn(script, Plan{});
@@ -1138,10 +1143,10 @@ struct Model {
   // anywhere in the input and wraps; its plan comes from the spawner.
   void spawn_planned() {
     Reader &s = shared.spawner;
-    size_t offset = (s.next() | size_t{s.next()} << 8) % s.size;
+    size_t offset = s.next16() % s.size;
     Plan how;
     size_t span = shared.life_max - shared.life_min + 1;
-    how.lifetime = shared.life_min + (s.next() | size_t{s.next()} << 8) % span;
+    how.lifetime = shared.life_min + s.next16() % span;
     unsigned kind = s.next();
     how.kind = kind < shared.free_only                     ? Kind::FreeOnly
                : kind < shared.free_only + shared.detacher ? Kind::Detacher
