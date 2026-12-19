@@ -256,9 +256,9 @@ record.
 
 | Field | Contents |
 |---|---|
+| `rpend` | Atomic. A bit per position whose span has posted `ret` words. A group taken again keeps it, since a late poster may set it at any time. |
 | `avail` | A bit per position whose span has a `loc` word with free slots. |
 | `occ` | A bit per occupied position. |
-| `rpend` | Atomic. A bit per position whose span has posted `ret` words. |
 | `next` | The number of the class's next group, 0 if none. |
 | `blk[64]` | The first block of the span at each position. |
 | `tail` | Atomic. The queue's write position, with bit 63 (`MAIL_OPEN`) set while the queue is open; the link while the group is free. |

@@ -1116,6 +1116,44 @@ NTEST_F(Heap, "Heap.ThreadsThatExitLeaveSpansForOthersToAdopt") {
   NTEST_CHECK_LE(seen.size(), 3 * objects.size());
 }
 
+// A thread exits holding its objects, so its groups go back while its spans
+// still name them. A thread that only frees posts those objects through the
+// spans' old groups while another thread opens spans of several classes and
+// takes the same groups again. The next owner adopts the spans and finds every
+// slot back.
+NTEST_F(Heap, "Heap.LateFreesIntoAbandonedSpansMeetTheirGroupsReused") {
+  std::set<uintptr_t> seen;
+  std::vector<void *> objects(2048);
+  for (int round = 0; round < 40; ++round) {
+    std::thread([&] {
+      for (void *&pointer : objects) {
+        pointer = alloc(48);
+        NTEST_REQUIRE_NE(pointer, nullptr);
+        seen.insert(reinterpret_cast<uintptr_t>(pointer));
+      }
+    }).join();
+    std::thread freer([&] {
+      for (void *pointer : objects) {
+        release(pointer);
+      }
+    });
+    std::thread opener([&] {
+      void *pointers[64];
+      for (size_t c = 0; c < 8; ++c) {
+        for (void *&pointer : pointers) {
+          pointer = alloc((size_t(64) << c) + 16);
+        }
+        for (void *pointer : pointers) {
+          release(pointer);
+        }
+      }
+    });
+    freer.join();
+    opener.join();
+  }
+  NTEST_CHECK_LE(seen.size(), 3 * objects.size());
+}
+
 NTEST("SizedHeap.AThreadThatAllocatesLittleAdoptsOnlyTheSpansItNeeds") {
   nalloc_heap *heap = nalloc_heap_create(size_t(8) << 20);
   NTEST_REQUIRE_NE(heap, nullptr);
@@ -1770,6 +1808,32 @@ NTEST_F(Heap, "Heap.ConcurrentRunsOfBlocksNeverOverlap") {
     worker.join();
   }
   NTEST_CHECK_EQ(bad.load(), 0);
+}
+
+// The delay changes while another thread gives runs back to the pool, which
+// reads it to decide when to purge; the delay set last holds. The delays are
+// long enough that setting them purges nothing.
+NTEST_F(Heap, "Heap.TheDelayChangesWhileAnotherThreadGivesBlocksBack") {
+  const size_t size = 1 << 20;
+  char *last = nullptr;
+  std::atomic<bool> done = false;
+  std::thread other([&] {
+    for (int i = 0; i < 2000; ++i) {
+      last = static_cast<char *>(alloc(size));
+      NTEST_REQUIRE_NE(last, nullptr);
+      memset(last, 1, size);
+      release(last);
+      nalloc_heap_collect(heap); // gives the kept run to the pool
+    }
+    nalloc_heap_detach(heap);
+    done = true;
+  });
+  for (size_t i = 0; !done; ++i) {
+    nalloc_heap_retain(heap, i % 2 == 0 ? 1000000 : SIZE_MAX);
+  }
+  other.join();
+  nalloc_heap_retain(heap, 0);
+  NTEST_CHECK_EQ(resident(last, size), 0U);
 }
 
 NTEST_F(Heap, "Heap.HeapsAreIndependent") {

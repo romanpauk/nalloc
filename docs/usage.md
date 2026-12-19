@@ -305,8 +305,8 @@ kernel. It then releases the blocks that have already been free for that long.
   `SIZE_MAX` retains free blocks indefinitely. 0 releases every free block
   immediately.
 - **Thread safety:** the collection affects only the calling thread. The
-  delay is a single heap-wide value, written without atomic access or
-  locking.
+  delay is a single heap-wide value, read and written atomically without
+  locking; of concurrent calls, the last to write it sets it.
 
 The delay persists. After `nalloc_heap_retain(heap, 0)`, the heap releases free
 blocks without delay. [Releasing pages to the
