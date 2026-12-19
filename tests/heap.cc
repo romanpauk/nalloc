@@ -27,6 +27,13 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#elif defined(__FreeBSD__)
+#include <sys/param.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#endif
 
 // The geometry the tests rely on; see docs/design.md.
 static constexpr size_t BLOCK = 65536;
@@ -2661,16 +2668,36 @@ NTEST("ProcessHeap.NullSelectsTheProcessHeapWhichSurvivesFork") {
   noise.join();
 }
 
+// The resident memory of the process in KiB, or -1 if it cannot be read.
 static long resident_kib() {
-  long pages = 0, ignored = 0;
+#if defined(__APPLE__)
+  mach_task_basic_info_data_t info;
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
+                reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) {
+    return -1;
+  }
+  return static_cast<long>(info.resident_size / 1024);
+#elif defined(__FreeBSD__)
+  int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+  kinfo_proc info;
+  size_t length = sizeof(info);
+  if (sysctl(name, 4, &info, &length, nullptr, 0) != 0) {
+    return -1;
+  }
+  return static_cast<long>(info.ki_rssize) * (getpagesize() / 1024);
+#else
+  long pages = -1, ignored = 0;
   FILE *file = fopen("/proc/self/statm", "r");
-  if (file != nullptr && fscanf(file, "%ld %ld", &ignored, &pages) != 2) {
-    pages = 0;
+  if (file == nullptr) {
+    return -1;
   }
-  if (file != nullptr) {
-    fclose(file);
+  if (fscanf(file, "%ld %ld", &ignored, &pages) != 2) {
+    pages = -1;
   }
-  return pages * 4;
+  fclose(file);
+  return pages < 0 ? -1 : pages * (sysconf(_SC_PAGESIZE) / 1024);
+#endif
 }
 
 // Only the forking thread exists in the child. Objects of another thread are
@@ -2696,6 +2723,9 @@ NTEST("ProcessHeap.ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork") {
   pid_t child = fork();
   if (child == 0) {
     long before = resident_kib();
+    if (before < 0) {
+      _exit(2); // a check that reads nothing must not pass
+    }
     for (void *pointer : objects) {
       nalloc_heap_free(nullptr, pointer);
     }
@@ -2709,7 +2739,8 @@ NTEST("ProcessHeap.ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork") {
         nalloc_heap_free(nullptr, pointer);
       }
     }
-    _exit(resident_kib() - before < 30000 ? 0 : 1);
+    long after = resident_kib();
+    _exit(after < 0 ? 2 : after - before < 30000 ? 0 : 1);
   }
   int status = 0;
   NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
