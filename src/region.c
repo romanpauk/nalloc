@@ -117,7 +117,7 @@ nalloc_heap *nalloc_heap_create(size_t size) {
 }
 
 bool nalloc_heap_destroy(nalloc_heap *heap) {
-  if (atomic_load_explicit(&heap->threads, memory_order_relaxed) != 0) {
+  if (atomic_load_explicit(&heap->threads, memory_order_acquire) != 0) {
     errno = EBUSY;
     return false;
   }

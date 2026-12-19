@@ -696,7 +696,8 @@ __attribute__((cold)) void heap_exit(void *argument) {
   t->live = false;
   last = last == t ? NULL : last;
   here = here == t ? &idle : here;
-  atomic_fetch_sub_explicit(&heap->threads, 1, memory_order_relaxed);
+  /* Release: what the thread did is seen by whoever counts it gone. */
+  atomic_fetch_sub_explicit(&heap->threads, 1, memory_order_release);
   stack_release(t);
 }
 
@@ -1443,7 +1444,7 @@ void nalloc_heap_retain(nalloc_heap *heap, size_t milliseconds) {
 bool nalloc_heap_reset(nalloc_heap *heap) {
   bool own = heap_pick(heap) != &process;
   thread *t = own ? heap_self(heap) : NULL;
-  if (!own || atomic_load_explicit(&heap->threads, memory_order_relaxed) >
+  if (!own || atomic_load_explicit(&heap->threads, memory_order_acquire) >
                   (t != NULL)) {
     errno = own ? EBUSY : EINVAL;
     return false;
