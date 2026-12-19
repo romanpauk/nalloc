@@ -1953,6 +1953,28 @@ NTEST("SizedHeap.AlignedRequestsOfBigClassesSucceedInSmallHeaps") {
   }
 }
 
+// A run that holds one object of a big class has no neighbour to pad against:
+// a class that is a multiple of a block fills its blocks exactly, aligned or
+// not.
+NTEST("SizedHeap.RunsOfOneObjectTakeTheClassSizeNotTheStride") {
+  for (size_t alignment : {size_t(1), size_t(4096)}) {
+    for (size_t size : {BLOCK, 2 * BLOCK}) {
+      nalloc_heap *heap = nalloc_heap_create(size_t(4) << 20);
+      NTEST_REQUIRE_NE(heap, nullptr);
+      size_t count = 0, usable = 0;
+      while (void *pointer = nalloc_heap_aligned_alloc(heap, alignment, size)) {
+        usable = nalloc_heap_usable_size(heap, pointer);
+        ++count;
+      }
+      NTEST_CHECK_EQ_MSG(usable, size, "alignment=", alignment);
+      NTEST_CHECK_EQ_MSG(count, (size_t(4) << 20) / size, "size=", size,
+                         " alignment=", alignment);
+      NTEST_CHECK(nalloc_heap_detach(heap));
+      NTEST_CHECK(nalloc_heap_destroy(heap));
+    }
+  }
+}
+
 // The process has a limited number of thread-specific keys, one per heap.
 NTEST("Create.FailsCleanlyWhenNoThreadKeyIsLeft") {
   std::vector<nalloc_heap *> heaps;
