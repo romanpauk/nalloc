@@ -157,11 +157,15 @@ jobs:
               -DNALLOC_SIZE="$llvm/bin/llvm-size"
             )
           else
-            # format and clang-tidy run only in the Linux check job.
+            # format and clang-tidy run only in the Linux check job. Xcode's
+            # size has no -A: take an llvm-size the runner already has.
+            size=$(xcrun --find llvm-size 2>/dev/null ||
+              ls "$(brew --prefix)"/opt/llvm*/bin/llvm-size 2>/dev/null | tail -1)
+            echo "llvm-size: ${size:-none}"
             tools=(
               -DNALLOC_FORMAT=/usr/bin/true
               -DNALLOC_TIDY=/usr/bin/true
-              -DNALLOC_SIZE="$(xcrun --find size)"
+              -DNALLOC_SIZE="$size"
             )
           fi
           if [ "${{ matrix.compiler }}" = llvm ]; then
