@@ -158,7 +158,8 @@ The span descriptor (`span`) is 64 bytes, one cache line:
 | `used` | The slots not set in the `loc` words: allocated, on the owner's row, in its cell, kept, or freed remotely and not yet collected. |
 | `stride`, `slots` | The slot size, and the slot count. |
 | `sid` | The span's group number shifted left by 6, plus its position in the group. |
-| `blocks`, `cls`, `ext` | Bit fields: the block count (24 bits), the class (7 bits), and the multi-slot flag. |
+| `blocks`, `cls` | Bit fields: the block count (24 bits) and the class (7 bits). |
+| `ext` | Atomic. The multi-slot flag, set only by the owner, apart from the bit fields: other threads read `blocks` and `cls` meanwhile, and the flag for the size of an object they hold. |
 | `next` | The link in the abandoned list of its class. |
 | `owner` | Atomic. The owner's thread record; NULL while the span is abandoned. |
 
@@ -594,7 +595,7 @@ word. Plain spans take no multi-slot objects. To grow an object, realloc needs
 every slot between the end of the object and the end of the new size. Each
 must be free, either in the span's `loc` word 0 or in the owner's cell. If all
 are, realloc clears them there and sets their extent bits. The first time this
-happens in a span, the span's `ext` bit is set and 64 is added to the tag of
+happens in a span, the span's `ext` flag is set and 64 is added to the tag of
 each of its blocks.
 
 **Freeing.** With the 64 flag in the tag, every free in the span takes the
@@ -620,7 +621,7 @@ in use.
 
 **Kept slots.** If the new size would extend past the end of the span, the old
 slots are not freed. They are marked in the span's kept word, `loc` word 5,
-and stay out of use until the span is empty; the span's `ext` bit and tag flag
+and stay out of use until the span is empty; the span's `ext` flag and tag flag
 are set as for a multi-slot object. If freed, they would become the next
 object's slots, which could not grow either, and the same would repeat for
 every later object of the class. Kept slots count as in use (`used`), and a

@@ -57,8 +57,8 @@ typedef struct span {
   uint64_t inv;                 /* ceil(2^48 / stride) */
   uint32_t used, stride, slots; /* Slots in use, their size, and in all. */
   uint32_t sid; /* Its group and place in it: group << 6 | place. */
-  uint32_t blocks : 24, cls : 7,
-      ext : 1;       /* ext: has objects of several slots */
+  uint32_t blocks : 24, cls : 7;
+  _Atomic bool ext;  /* Has objects of several slots; set by the owner alone. */
   struct span *next; /* Abandoned spans of a class. */
   _Atomic(void *) owner;
 } span;
