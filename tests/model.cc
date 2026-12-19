@@ -1108,7 +1108,8 @@ struct Model {
       sched_yield();
       return;
     }
-    for (volatile size_t i = 0; i < length * 64; i = i + 1) {
+    for (size_t i = 0; i < length * 64; ++i) {
+      __asm__ volatile("" ::: "memory");
     }
   }
 
