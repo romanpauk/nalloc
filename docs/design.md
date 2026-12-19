@@ -733,6 +733,13 @@ Only the process heap has a fork handler.
   one block. In a small heap, a class whose span would take more than an eighth
   of the heap is served by large runs of one object each instead. In a 1 MiB
   heap, these are the strides above 8 KiB.
+- **In a small heap, threads and classes divide the blocks.** Each thread
+  keeps a span of its own for each class it uses, and only that thread
+  allocates from the span's free slots; a span of a big class is 16 slots and
+  can take several blocks. A span of every class takes more blocks than a 1 to
+  4 MiB heap has, so such a heap can run out while most of its blocks are free
+  slots in other threads' spans. Size a heap for the threads times the classes
+  they use.
 - **A large run has fewer than 2^24 blocks** (1 TiB). This matters only in
   larger heaps.
 - **`nalloc_heap_destroy` does not count live allocations.** It fails while
