@@ -31,8 +31,7 @@ CI builds and tests nalloc on these platforms.
 | Platform | Architectures | Compilers | Explicit heaps and process heap | `LD_PRELOAD` malloc replacement |
 |---|---|---|---|---|
 | Linux, Ubuntu 26.04 | x86_64, arm64 | GCC 14 and 15, Clang 20 and 22 | yes | yes |
-| macOS 15 | arm64 | Apple Clang, Homebrew LLVM | yes | no |
-| macOS 15 | x86_64 | Apple Clang | yes | no |
+| macOS 15 | arm64, x86_64 | Apple Clang | yes | no |
 | FreeBSD 14.5 | x86_64 | the base system's Clang | yes | yes |
 
 [Building nalloc](docs/building.md#platforms) lists the presets and tests that

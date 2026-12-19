@@ -22,8 +22,7 @@
 | Platform | Explicit heaps and the process heap (`libnalloc_core.a`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
 |---|---|---|---|---|---|
 | Linux, x86_64 and arm64 | yes | yes | yes | Ubuntu 26.04; GCC 14 and 15, Clang 20 and 22 | `dev`, `release`, `sanitize`, `tsan` |
-| macOS, arm64 | yes | no | no | macOS 15; Apple Clang and Homebrew LLVM | `dev`, `release` |
-| macOS, x86_64 | yes | no | no | macOS 15; Apple Clang only | `dev`, `release` |
+| macOS, arm64 and x86_64 | yes | no | no | macOS 15; Apple Clang | `dev`, `release` |
 | FreeBSD, x86_64 | yes | yes | no | FreeBSD 14.5 in a virtual machine; the base system's Clang | `dev`, `release` |
 
 Each CI tree is built and run with `ctest`. On Linux and FreeBSD that is

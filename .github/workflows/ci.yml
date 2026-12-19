@@ -6,13 +6,12 @@
 # Release tree repeats heap_test 30 times in shuffled order, and a separate
 # benchmark job builds nalloc_bench and runs its smoke test.
 #
-# The macos jobs build the Debug and Release trees on macOS 15 and run the test
-# suite: on arm64 with Apple Clang and with Homebrew's LLVM, on x86_64 with
-# Apple Clang only, since Homebrew has no prebuilt LLVM for Intel Macs. There
-# nalloc builds the explicit heap API only: no preload library and none of the
-# programs that preload it. The freebsd job builds both trees with the base
-# system's Clang in a FreeBSD x86_64 virtual machine and runs the suite, the
-# preload tests included.
+# The macos jobs build the Debug and Release trees on macOS 15, on arm64 and
+# x86_64, with Apple Clang, and run the test suite. There nalloc builds the
+# explicit heap API only: no preload library and none of the programs that
+# preload it. The freebsd job builds both trees with the base system's Clang in
+# a FreeBSD x86_64 virtual machine and runs the suite, the preload tests
+# included.
 #
 # The coverage job builds the coverage preset (Clang 22 source-based coverage),
 # runs the test suite with a profile per process, and prints the line, function
@@ -120,66 +119,34 @@ jobs:
             build/nano-${{ matrix.preset }}/Testing/Temporary
 
   macos:
-    name: macos / ${{ matrix.arch }} / ${{ matrix.compiler }} / ${{ matrix.preset }}
+    name: macos / ${{ matrix.arch }} / ${{ matrix.preset }}
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         arch: [arm64, x64]
-        compiler: [apple-clang, llvm]
         preset: [dev, release]
-        exclude:
-          # Homebrew builds LLVM from source on Intel macOS: Apple Clang only.
-          - arch: x64
-            compiler: llvm
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: 1
-      HOMEBREW_NO_INSTALL_CLEANUP: 1
     steps:
       - uses: actions/checkout@v7.0.0
 
       - name: Install tools
         run: |
-          if [ "${{ matrix.arch }}" = arm64 ]; then
-            brew install llvm ninja
-          else
-            python3 -m pip install --user --break-system-packages ninja
-            echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
-          fi
+          python3 -m pip install --user --break-system-packages ninja
+          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
 
       - name: Configure
         run: |
-          if [ "${{ matrix.arch }}" = arm64 ]; then
-            llvm="$(brew --prefix llvm)"
-            tools=(
-              -DNALLOC_FORMAT="$llvm/bin/clang-format"
-              -DNALLOC_TIDY="$llvm/bin/clang-tidy"
-              -DNALLOC_SIZE="$llvm/bin/llvm-size"
-            )
-          else
-            # format and clang-tidy run only in the Linux check job. Xcode's
-            # size has no -A: take an llvm-size the runner already has.
-            size=$(xcrun --find llvm-size 2>/dev/null ||
-              ls "$(brew --prefix)"/opt/llvm*/bin/llvm-size 2>/dev/null | tail -1)
-            echo "llvm-size: ${size:-none}"
-            tools=(
-              -DNALLOC_FORMAT=/usr/bin/true
-              -DNALLOC_TIDY=/usr/bin/true
-              -DNALLOC_SIZE="$size"
-            )
-          fi
-          if [ "${{ matrix.compiler }}" = llvm ]; then
-            # Homebrew's clang++ compiles against its own libc++: link that one.
-            compilers=(
-              "-DCMAKE_C_COMPILER=$llvm/bin/clang"
-              "-DCMAKE_CXX_COMPILER=$llvm/bin/clang++"
-              "-DCMAKE_EXE_LINKER_FLAGS=-L$llvm/lib/c++ -L$llvm/lib/unwind -lunwind"
-            )
-          else
-            compilers=(-DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++)
-          fi
-          cmake --preset ${{ matrix.preset }} "${compilers[@]}" "${tools[@]}"
+          # format and clang-tidy run only in the Linux check job. Xcode's
+          # size has no -A: use its llvm-size.
+          size=$(xcrun --find llvm-size)
+          echo "llvm-size: $size"
+          cmake --preset ${{ matrix.preset }} \
+            -DCMAKE_C_COMPILER=/usr/bin/clang \
+            -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
+            -DNALLOC_FORMAT=/usr/bin/true \
+            -DNALLOC_TIDY=/usr/bin/true \
+            -DNALLOC_SIZE="$size"
 
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
@@ -191,7 +158,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7.0.1
         with:
-          name: failure-macos-${{ matrix.arch }}-${{ matrix.compiler }}-${{ matrix.preset }}
+          name: failure-macos-${{ matrix.arch }}-${{ matrix.preset }}
           if-no-files-found: ignore
           path: |
             build/nano-${{ matrix.preset }}/CMakeFiles/CMakeOutput.log
