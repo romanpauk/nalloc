@@ -1831,6 +1831,31 @@ NTEST("Create.AnyBlockCountWorks") {
   }
 }
 
+// A small heap serves a big class by runs, so aligned requests of such a class
+// do too: they cannot open a span of 16 slots.
+NTEST("SizedHeap.AlignedRequestsOfBigClassesSucceedInSmallHeaps") {
+  for (size_t mib : {size_t(1), size_t(2), size_t(4)}) {
+    nalloc_heap *heap = nalloc_heap_create(mib << 20);
+    NTEST_REQUIRE_NE(heap, nullptr);
+    for (int round = 0; round < 2; ++round) {
+      for (size_t alignment = 32; alignment <= BLOCK; alignment *= 2) {
+        for (size_t size :
+             {size_t(1000), size_t(5000), size_t(9000), size_t(70000),
+              size_t(131072), size_t(300000), MAX_FIXED}) {
+          void *pointer = nalloc_heap_aligned_alloc(heap, alignment, size);
+          NTEST_REQUIRE_NE_MSG(pointer, nullptr, "heap=", mib, " ",
+                               "alignment=", alignment, " ", "size=", size);
+          NTEST_CHECK_EQ(reinterpret_cast<uintptr_t>(pointer) % alignment, 0U);
+          NTEST_CHECK_GE(nalloc_heap_usable_size(heap, pointer), size);
+          nalloc_heap_free(heap, pointer);
+        }
+      }
+    }
+    NTEST_CHECK(nalloc_heap_detach(heap));
+    NTEST_CHECK(nalloc_heap_destroy(heap));
+  }
+}
+
 // The process has a limited number of thread-specific keys, one per heap.
 NTEST("Create.FailsCleanlyWhenNoThreadKeyIsLeft") {
   std::vector<nalloc_heap *> heaps;
