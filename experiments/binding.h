@@ -11,6 +11,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#ifdef __FreeBSD__
+#include <sys/param.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#endif
 
 /* Observation only: allocation calls remain ordinary linked libc symbols. */
 static inline const char *allocation_provider(void) {
@@ -42,5 +48,25 @@ static inline const char *allocation_provider(void) {
   }
   fprintf(stderr, "Allocation provider: %s\n", provider);
   return provider;
+}
+
+/* The process's resident pages; 0 if they cannot be read. */
+static inline long resident_pages(void) {
+#ifdef __FreeBSD__
+  int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+  struct kinfo_proc info;
+  size_t length = sizeof info;
+  return sysctl(name, 4, &info, &length, NULL, 0) == 0 ? info.ki_rssize : 0;
+#else
+  long pages = 0, resident = 0;
+  FILE *file = fopen("/proc/self/statm", "r");
+  if (file != NULL && fscanf(file, "%ld %ld", &pages, &resident) != 2) {
+    resident = 0;
+  }
+  if (file != NULL) {
+    fclose(file);
+  }
+  return resident;
+#endif
 }
 #endif

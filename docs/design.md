@@ -19,16 +19,16 @@ functions carry the prefix `nalloc_heap_`.
 | `region.c` | The reservation of a heap's address space and metadata. |
 | `stack.c` | The thread slots, which hold each thread's rows. |
 | `class.h` | Size classes, strides and stride reciprocals. |
-| `internal.h` | The types and constants that the files above share. |
+| `internal.h` | The types and constants that the files above share, and the system calls (`os_*`) that differ between platforms. |
 | [`include/nalloc/nalloc.h`](../include/nalloc/nalloc.h) | The public API. |
 | `preload.c` | The malloc ABI and the C++ operators of the preload library. |
 
 ## Reservation
 
-A heap (`nalloc_heap`) reserves its address space with one anonymous `mmap`
-with `MAP_NORESERVE`. The reservation holds the metadata arrays, followed by
-the data area that starts at `base`. Its size depends on how the heap is
-created:
+A heap (`nalloc_heap`) reserves its address space with one anonymous `mmap`,
+with `MAP_NORESERVE` on Linux. The reservation holds the metadata arrays,
+followed by the data area that starts at `base`. Its size depends on how the
+heap is created:
 
 - A sized heap reserves exactly its size, rounded up to a multiple of the block
   size. The size comes from `nalloc_heap_create(size)` or, for the process heap,
@@ -476,12 +476,13 @@ and cell hold slots of.
 
 ### Decommitting free big slots
 
-Spans of big slots with a stride from 8 KiB decommit the pages of free slots
-while the span is live. `loc` words 1 to 3 of the span's first block record
-which slots were free at the last sweep, which were free at the sweep before,
-and which have been decommitted. A sweep decommits, with
-`madvise(MADV_DONTNEED)`, the whole pages inside the slots that have been free
-at three consecutive sweeps, and marks them. Detaching a word, or claiming
+Spans of big slots with a stride from two pages, 8 KiB with 4 KiB pages,
+decommit the pages of free slots while the span is live. `loc` words 1 to 3 of
+the span's first block record which slots were free at the last sweep, which
+were free at the sweep before, and which have been decommitted. A sweep
+decommits the whole pages inside the slots that have been free at three
+consecutive sweeps, and marks them; the slots stay usable, and nothing relies
+on their contents. Detaching a word, or claiming
 slots to grow an object, clears their marks.
 
 Only spans below `split` are trimmed, because a partial release would split a
@@ -491,18 +492,24 @@ pages stay committed.
 ### The retention delay
 
 Each block records the time it was freed (`freed`, in ms of
-`CLOCK_MONOTONIC_COARSE`, never 0). A free block stays committed for 20 ms
-(`DELAY`). When blocks are freed to the pool, the pool also runs a purge
-check, at most once per quarter of the delay (5 ms); the thread whose
-compare-and-swap on `checked` succeeds runs it. The check first reaps the
-abandoned spans (see [Thread exit](#thread-exit-and-abandoned-spans)). The
-purge then claims each run of free blocks older than the delay in the pool,
-decommits it with `madvise(MADV_DONTNEED)`, marks its blocks clean (`freed`
-0), and frees it again. In the huge-page part, it decommits only whole,
-aligned huge pages (see [Huge-page placement](#huge-page-placement)). The
-mapping stays, and a block reused later faults its pages back in, one page at
-a time. Last, the check releases the pages of the thread slots that threads
-have left (see [Thread slots](#thread-slots)).
+`CLOCK_MONOTONIC_COARSE`, `CLOCK_MONOTONIC` on macOS, never 0). A free block
+stays committed for 20 ms (`DELAY`). When blocks are freed to the pool, the pool
+also runs a purge check, at most once per quarter of the delay (5 ms); the
+thread whose compare-and-swap on `checked` succeeds runs it. The check first
+reaps the abandoned spans (see [Thread exit](#thread-exit-and-abandoned-spans)).
+The purge then claims each run of free blocks older than the delay in the pool,
+decommits it, marks its blocks clean (`freed` 0), and frees it again. A clean
+block must read zero, since `calloc` writes only blocks whose `freed` is set.
+Linux decommits with `madvise(MADV_DONTNEED)`, which zeroes private anonymous
+pages. On macOS and FreeBSD, `madvise` may keep the contents, so a fresh
+anonymous mapping (`mmap` with `MAP_FIXED`) replaces the range. The other
+decommits, of big slots, deep rows and thread slots, rely on no zeros and use
+the same call, since `madvise` there may leave the pages resident. In the
+huge-page part, the purge decommits only whole, aligned huge pages (see
+[Huge-page placement](#huge-page-placement)). The mapping stays, and a block
+reused later faults its pages back in, one page at a time. Last, the check
+releases the pages of the thread slots that threads have left (see [Thread
+slots](#thread-slots)).
 
 `nalloc_heap_retain(ms)` first does what `nalloc_heap_collect` does for the
 calling thread. It then sets the delay (`SIZE_MAX` means never) and decommits
@@ -515,7 +522,9 @@ Block `split` divides the data area into two parts:
 
 - The blocks below `split` are a sixteenth of the heap, at least 64 MiB and at
   most 4 GiB. They are advised `MADV_NOHUGEPAGE`, as is the metadata.
-- The blocks from `split` up are advised `MADV_HUGEPAGE`. If fewer than four
+- The blocks from `split` up are advised `MADV_HUGEPAGE`. Only Linux takes
+  the advice; elsewhere the placement and the purge in whole huge pages are
+  the same, without it. If fewer than four
   huge pages fit above the small-page part, `split` equals the block count and
   the heap has no huge-page part.
 
@@ -704,11 +713,11 @@ The alignment can be up to the alignment of `base`, which is 1 GiB in heaps of
 
 The preload library defines `operator new` and `operator delete` in their
 scalar, array and sized forms. They run the same fast paths as `malloc` and
-`free`, inlined into each entry point. They bypass libstdc++'s wrappers, which
-add a call and their own checks to every `new` and `delete` pair. When `new`
-fails, it calls libstdc++'s own operator, which calls the new handler and
-throws. The aligned and nothrow forms remain in libstdc++ and call the
-preloaded `malloc` and `free`.
+`free`, inlined into each entry point. They bypass the C++ library's wrappers,
+which add a call and their own checks to every `new` and `delete` pair. When
+`new` fails, it calls the library's own operator, which calls the new handler
+and throws. The aligned and nothrow forms remain in the C++ library and call
+the preloaded `malloc` and `free`.
 
 ### Fork
 
@@ -728,7 +737,9 @@ The following remain lost in the child:
 - the large run each of them cached;
 - their groups.
 
-Only the process heap has a fork handler.
+Only the process heap has a fork handler. The first thread that registers in
+it installs the handler once its record is in place, because FreeBSD's
+`pthread_atfork` allocates.
 
 ## Limits
 

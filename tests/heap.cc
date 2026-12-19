@@ -10,17 +10,20 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
-#include <fstream>
+#include <functional>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <random>
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <errno.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -31,20 +34,7 @@
 // The geometry the tests rely on; see docs/design.md.
 static constexpr size_t BLOCK = 65536;
 static constexpr size_t MAX_FIXED = 512 * 1024;
-
-// Pages of [pointer, pointer + bytes) that are resident.
-static size_t resident(const void *pointer, size_t bytes) {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  uintptr_t begin = reinterpret_cast<uintptr_t>(pointer) & ~(page - 1);
-  size_t length =
-      (reinterpret_cast<uintptr_t>(pointer) + bytes - begin + page - 1) &
-      ~(page - 1);
-  std::vector<unsigned char> vec(length / page);
-  NTEST_CHECK_EQ(mincore(reinterpret_cast<void *>(begin), length, vec.data()),
-                 0);
-  return static_cast<size_t>(std::count_if(
-      vec.begin(), vec.end(), [](unsigned char c) { return c & 1; }));
-}
+static const size_t PAGE = page_size();
 
 static uint32_t next(uint32_t *seed) {
   *seed = *seed * 1664525U + 1013904223U;
@@ -358,7 +348,7 @@ NTEST_F(Heap, "Heap.BigSlotsThatStayFreeGiveTheirPagesBack") {
   for (void *slot : freed) {
     pages += resident(slot, size);
   }
-  NTEST_CHECK_LT(pages, freed.size() * (size / 4096) / 4);
+  NTEST_CHECK_LT(pages, freed.size() * (size / PAGE) / 4);
   for (size_t i = 0; i < live.size(); ++i) {
     auto *slot = static_cast<char *>(live[i]);
     NTEST_CHECK_EQ(slot[0], char(i * 5 + 1));
@@ -380,7 +370,7 @@ NTEST_F(Heap, "Heap.BigSlotsThatStayFreeGiveTheirPagesBack") {
 // freed, gives its pages back again once it stays free. A live slot keeps the
 // span; refills of another class make the passes.
 NTEST_F(Heap, "Heap.AlignedBigSlotsGiveTheirPagesBackEveryTime") {
-  const size_t size = 8192;
+  const size_t size = std::max<size_t>(8192, 2 * PAGE); // two pages at least
   std::vector<void *> small;
   auto passes = [&] {
     for (int i = 0; i < 1 << 18; ++i) {
@@ -1524,10 +1514,10 @@ NTEST_F(Heap, "Heap.RetainGivesFreeBlocksBackAndKeepAllDoesNot") {
   const size_t size = 32 * BLOCK;
   char *run = static_cast<char *>(alloc(size));
   memset(run, 1, size);
-  NTEST_REQUIRE_EQ(resident(run, size), size / 4096);
+  NTEST_REQUIRE_EQ(resident(run, size), size / PAGE);
   release(run);
   nalloc_heap_retain(heap, SIZE_MAX);
-  NTEST_CHECK_EQ(resident(run, size), size / 4096);
+  NTEST_CHECK_EQ(resident(run, size), size / PAGE);
   nalloc_heap_retain(heap, 0);
   NTEST_CHECK_EQ(resident(run, size), 0U);
   run = static_cast<char *>(alloc(size));
@@ -1636,7 +1626,7 @@ NTEST_F(Heap, "Heap.AbandonedSpansThatOtherThreadsEmptiedAreReleased") {
   auto [low, high] = std::minmax_element(objects.begin(), objects.end());
   // The last slots freed wait to be posted: one span stays.
   NTEST_CHECK_LE(resident(*low, static_cast<size_t>(*high - *low) + size),
-                 BLOCK / 4096);
+                 BLOCK / PAGE);
 }
 
 // What another thread gives back reaches the owner, as many slots as there are:
@@ -1707,7 +1697,7 @@ NTEST_F(Heap, "Heap.ReturnsStillQueuedWhenTheirOwnerExitsAreApplied") {
   NTEST_CHECK_LE(resident(*low, static_cast<size_t>(static_cast<char *>(*high) -
                                                     static_cast<char *>(*low)) +
                                     size),
-                 BLOCK / 4096);
+                 BLOCK / PAGE);
 }
 
 NTEST_F(Heap, "Heap.FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay") {
@@ -1721,8 +1711,8 @@ NTEST_F(Heap, "Heap.FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay") {
   sleep_ms(150);
   release(young); // this free finds `old` past the delay and gives it back
   // On huge pages, all but the one `old` shares with `young`.
-  NTEST_CHECK_LE(resident(old, size), size_t(2 << 20) / 4096);
-  NTEST_CHECK_EQ(resident(young, size), size / 4096);
+  NTEST_CHECK_LE(resident(old, size), size_t(2 << 20) / PAGE);
+  NTEST_CHECK_EQ(resident(young, size), size / PAGE);
 }
 
 // On huge pages blocks go back only as whole huge pages, since the kernel
@@ -1738,7 +1728,7 @@ NTEST_F(Heap, "Heap.HugePagesGoBackWhole") {
   memset(second, 1, size);
   release(first);
   nalloc_heap_retain(heap, 0);
-  size_t shared = (reinterpret_cast<uintptr_t>(second) % huge) / 4096;
+  size_t shared = (reinterpret_cast<uintptr_t>(second) % huge) / PAGE;
   NTEST_CHECK_EQ(resident(first, size), shared);
   release(second);
   nalloc_heap_retain(heap, 0);
@@ -2141,28 +2131,13 @@ NTEST("SizedHeap.HoldsNoMoreThanItsSize") {
   NTEST_CHECK(nalloc_heap_destroy(heap));
 }
 
-// A run is at most 2^24 blocks (1 TiB) even in a heap that could hold more.
-// The kernel's flags for the mapping that holds an address: "hg" when it asks
-// for huge pages, "nh" when it refuses them.
-static std::string page_flags(const void *address) {
-  std::ifstream smaps("/proc/self/smaps");
-  auto at = reinterpret_cast<uintptr_t>(address);
-  bool inside = false;
-  for (std::string line; std::getline(smaps, line);) {
-    uintptr_t low = 0, high = 0;
-    if (std::sscanf(line.c_str(), "%lx-%lx ", &low, &high) == 2) {
-      inside = low <= at && at < high;
-    } else if (inside && line.rfind("VmFlags:", 0) == 0) {
-      return line;
-    }
-  }
-  return "";
-}
-
 // Small spans stay on small pages; once the heap has used 8 MiB, large runs
 // go where it asks for huge pages, past its first 64 MiB here. A small heap
 // has no huge part.
 NTEST("SizedHeap.LargeRunsGoOnHugePagesSmallSpansDoNot") {
+#ifndef __linux__
+  NTEST_SKIP("only Linux takes huge-page advice");
+#endif
   nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
   NTEST_REQUIRE_NE(heap, nullptr);
   void *small = nalloc_heap_alloc(heap, 16);
@@ -2193,6 +2168,9 @@ NTEST("SizedHeap.LargeRunsGoOnHugePagesSmallSpansDoNot") {
 // a huge page or more: its slots are freed one by one, and a huge page would
 // keep them all resident while any is in use.
 NTEST("SizedHeap.SpansOfBigSlotsStayOnSmallPages") {
+#ifndef __linux__
+  NTEST_SKIP("only Linux takes huge-page advice");
+#endif
   nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
   NTEST_REQUIRE_NE(heap, nullptr);
   void *early =
@@ -2539,15 +2517,14 @@ NTEST("Reset.ThenDetachAndDestroy") {
 // What a reset frees stays resident for the retain delay, for the next round,
 // and reads zero through calloc; with no delay it goes back at once.
 NTEST("Reset.FreedMemoryFollowsTheRetainDelay") {
-  const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE)),
-               bytes = 4 * BLOCK;
+  const size_t bytes = 4 * BLOCK;
   nalloc_heap *heap = nalloc_heap_create(0);
   NTEST_REQUIRE_NE(heap, nullptr);
   void *run = nalloc_heap_alloc(heap, bytes);
   NTEST_REQUIRE_NE(run, nullptr);
   memset(run, 5, bytes);
   NTEST_CHECK(nalloc_heap_reset(heap));
-  NTEST_CHECK_EQ(resident(run, bytes), bytes / page);
+  NTEST_CHECK_EQ(resident(run, bytes), bytes / PAGE);
   void *zeroed = nalloc_heap_calloc(heap, 1, bytes);
   NTEST_REQUIRE_NE(zeroed, nullptr);
   NTEST_CHECK(holds(zeroed, bytes, 0));
@@ -2652,16 +2629,40 @@ NTEST("ProcessHeap.NullSelectsTheProcessHeapWhichSurvivesFork") {
   noise.join();
 }
 
-static long resident_kib() {
-  long pages = 0, ignored = 0;
-  FILE *file = fopen("/proc/self/statm", "r");
-  if (file != nullptr && fscanf(file, "%ld %ld", &ignored, &pages) != 2) {
-    pages = 0;
+// The child's part: free the objects of 4000 bytes a lost thread left, then
+// allocate and free as many ten times; 0 if resident memory grew by less than
+// 30000 KiB, 1 if not, 2 if it cannot be read.
+static int reuse_in_child(void *const *objects, int count) {
+  // A child's resident memory need not count the pages it shares with the
+  // parent until it touches them (macOS): read them first.
+  int sum = 0;
+  for (int i = 0; i < count; ++i) {
+    sum += static_cast<volatile unsigned char *>(objects[i])[0] +
+           static_cast<volatile unsigned char *>(objects[i])[3999];
   }
-  if (file != nullptr) {
-    fclose(file);
+  long before = process_kib(false);
+  if (before < 0 || sum != 2 * count) {
+    return 2; // a check that reads nothing must not pass
   }
-  return pages * 4;
+  for (int i = 0; i < count; ++i) {
+    nalloc_heap_free(nullptr, objects[i]);
+  }
+  std::vector<void *> again(static_cast<size_t>(count));
+  for (int round = 0; round < 10; ++round) {
+    for (void *&pointer : again) {
+      pointer = nalloc_heap_alloc(nullptr, 4000);
+      memset(pointer, 2, 4000);
+    }
+    for (void *pointer : again) {
+      nalloc_heap_free(nullptr, pointer);
+    }
+  }
+  long after = process_kib(false);
+  int status = after < 0 ? 2 : after - before < 30000 ? 0 : 1;
+  if (status != 0) {
+    fprintf(stderr, "resident KiB: before=%ld after=%ld\n", before, after);
+  }
+  return status;
 }
 
 // Only the forking thread exists in the child. Objects of another thread are
@@ -2686,25 +2687,12 @@ NTEST("ProcessHeap.ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork") {
   }
   pid_t child = fork();
   if (child == 0) {
-    long before = resident_kib();
-    for (void *pointer : objects) {
-      nalloc_heap_free(nullptr, pointer);
-    }
-    for (int round = 0; round < 10; ++round) {
-      static void *again[count];
-      for (void *&pointer : again) {
-        pointer = nalloc_heap_alloc(nullptr, 4000);
-        memset(pointer, 2, 4000);
-      }
-      for (void *pointer : again) {
-        nalloc_heap_free(nullptr, pointer);
-      }
-    }
-    _exit(resident_kib() - before < 30000 ? 0 : 1);
+    _exit(reuse_in_child(objects, count));
   }
   int status = 0;
   NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
-  NTEST_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  NTEST_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                  "status=", status);
   done = true;
   other.join();
   for (void *pointer : objects) {
@@ -2818,16 +2806,14 @@ NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
 NTEST("Errno.ASuccessfulFirstAllocationLeavesItAlone") {
   pid_t child = fork();
   if (child == 0) {
-    long pages = 0, ignored = 0;
-    FILE *file = fopen("/proc/self/statm", "r");
-    if (file == nullptr || fscanf(file, "%ld %ld", &pages, &ignored) != 2) {
+    long mapped = process_kib(true);
+    if (mapped < 0) {
       _exit(2);
     }
-    fclose(file);
-    rlim_t limit = static_cast<rlim_t>(pages) * 4096 + (rlim_t(8) << 30);
+    rlim_t limit = static_cast<rlim_t>(mapped) * 1024 + (rlim_t(8) << 30);
     struct rlimit rlimit = {limit, limit};
     if (setrlimit(RLIMIT_AS, &rlimit) != 0) {
-      _exit(2);
+      _exit(4);
     }
     errno = EDOM;
     nalloc_heap *heap = nalloc_heap_create(0);

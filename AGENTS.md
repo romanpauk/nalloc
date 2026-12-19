@@ -1,7 +1,8 @@
 # nalloc
 
-A small C17 allocator for Linux (`src/`, `include/nalloc/nalloc.h` its API,
-`preload.c` the malloc ABI). Goals, in order: minimal code, speed above
+A small C17 allocator for Linux, macOS and FreeBSD (`src/`,
+`include/nalloc/nalloc.h` its API, `preload.c` the malloc ABI on Linux and
+FreeBSD). Goals, in order: minimal code, speed above
 jemalloc/tcmalloc/mimalloc, comparable RSS.
 [docs/architecture.md](docs/architecture.md) explains how it is built and why,
 [docs/design.md](docs/design.md) is the reference for the structure and its

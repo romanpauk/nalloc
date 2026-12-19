@@ -10,8 +10,8 @@ set_property(CACHE NALLOC_SANITIZER PROPERTY STRINGS "" address thread fuzzer)
 option(NALLOC_BUILD_BENCHMARKS "Build nbench allocator workloads" OFF)
 option(NALLOC_LTO "Optimize the shared allocator across source files" ON)
 
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  message(FATAL_ERROR "nalloc reserves address space with Linux mmap and madvise")
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|FreeBSD)$")
+  message(FATAL_ERROR "nalloc builds on Linux, macOS and FreeBSD")
 endif()
 
 # Hot entries must not depend on where the linker places them: at the default
@@ -34,7 +34,8 @@ target_link_libraries(nalloc_core PUBLIC Threads::Threads)
 set(nalloc_targets nalloc_core)
 set(nalloc_sources ${nalloc_c} include/nalloc/nalloc.h src/internal.h src/class.h)
 # Sanitizer runtimes own malloc interposition; instrument the explicit core.
-if(NALLOC_SANITIZER STREQUAL "")
+# The malloc ABI is preloaded on Linux and FreeBSD.
+if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$")
   # Compile the same source with LTO into the malloc-family library.
   add_library(nalloc SHARED src/preload.c ${nalloc_c})
   target_include_directories(nalloc PRIVATE include src)
@@ -87,7 +88,7 @@ if(BUILD_TESTING)
   target_include_directories(ntest_ntest SYSTEM INTERFACE
     "${ntest_SOURCE_DIR}/include")
   include("${ntest_SOURCE_DIR}/cmake/ntest.cmake")
-  add_executable(heap_test tests/heap.cc)
+  add_executable(heap_test tests/heap.cc tests/support.cc)
   target_compile_features(heap_test PRIVATE cxx_std_20)
   set_target_properties(heap_test PROPERTIES CXX_EXTENSIONS OFF)
   target_link_libraries(heap_test PRIVATE nalloc_core ntest::main Threads::Threads)
@@ -96,7 +97,7 @@ if(BUILD_TESTING)
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
     --run ProcessHeap.SizeComesFromTheEnvironment)
   list(APPEND nalloc_targets heap_test)
-  list(APPEND nalloc_sources tests/heap.cc tests/support.h)
+  list(APPEND nalloc_sources tests/heap.cc tests/support.cc tests/support.h)
   # Model-based random tester: a seeded run here, libFuzzer in the fuzzer mode.
   add_executable(model_test tests/model.cc)
   target_compile_features(model_test PRIVATE cxx_std_20)

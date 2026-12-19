@@ -2,8 +2,10 @@
 
 nalloc has two interfaces. `libnalloc.so` replaces the malloc family and C++
 `operator new` and `operator delete` through symbol interposition with
-`LD_PRELOAD`. The static library `libnalloc_core.a` provides the explicit
-heap API declared in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h).
+`LD_PRELOAD`, on Linux and FreeBSD. The static library `libnalloc_core.a` provides the
+explicit heap API declared in
+[include/nalloc/nalloc.h](../include/nalloc/nalloc.h), on Linux, macOS and
+FreeBSD ([Platforms](#platforms)).
 
 [Design](design.md) describes the internal structure.
 
@@ -29,6 +31,14 @@ LD_PRELOAD="$PWD/build/nano-release/libnalloc.so" your-program
 All of them allocate from the process heap. The explicit heap API is not
 exported, so a preloaded program cannot call it.
 
+FreeBSD's libc also exports the jemalloc API of `<malloc_np.h>`: `mallocx`,
+`rallocx`, `xallocx`, `sallocx`, `dallocx`, `sdallocx`, `nallocx`, the
+`mallctl` functions and `malloc_stats_print`. `libnalloc.so` does not replace
+them, so they keep using jemalloc. A pointer from the malloc family must not
+be passed to them, and a pointer from them must not be passed to `free` or
+`realloc`. `reallocarray` and `reallocf` call `realloc` and `free`, so they use
+nalloc.
+
 ## The heap size
 
 The process heap reserves a fixed range of virtual address space at the
@@ -47,9 +57,9 @@ NALLOC_HEAP_SIZE=64G \
 | Default | 256 GiB. If the `mmap` of that size fails, the size is halved until the mapping succeeds, down to 1 GiB. |
 | Invalid value | A size outside the range leaves the process without a heap, and every allocation fails. A value that does not start with a digit is treated as unset. |
 
-The reservation is an anonymous `MAP_NORESERVE` mapping. Physical pages are
-allocated on first access. The mapping counts against the virtual address
-space and `RLIMIT_AS`, not against RSS.
+The reservation is an anonymous mapping, `MAP_NORESERVE` on Linux. Physical
+pages are allocated on first access. The mapping counts against the virtual
+address space and `RLIMIT_AS`, not against RSS.
 
 The size is a hard limit on the memory that the heap can allocate. When an
 allocation finds no free blocks, the calling thread releases its cached
@@ -380,9 +390,10 @@ span consists of whole blocks. When a span becomes empty, its blocks return
 to the heap's block pool. A free block stays committed for the retention
 delay, 20 ms by default, so that a burst of frees followed by allocations
 does not cause page faults. After the delay, nalloc releases the block's
-pages with `madvise(MADV_DONTNEED)`. The address range stays reserved. A
-released block that is reused faults its pages in again on first access,
-one page at a time.
+pages: with `madvise(MADV_DONTNEED)` on Linux, and on macOS and FreeBSD by
+mapping fresh anonymous memory over them (`mmap` with `MAP_FIXED`). The
+address range stays reserved. A released block that is reused faults its
+pages in again on first access, one page at a time, and reads as zero.
 
 nalloc has no timer and no background thread. The check for expired blocks
 runs when blocks return to the pool, at most once per quarter of the delay.
@@ -396,11 +407,11 @@ These rules also affect RSS:
 
 - Each thread keeps the last large run it freed, up to 8 MiB, as a spare
   for its next request of the same size.
-- Part of the heap is advised for transparent huge pages
+- On Linux, part of the heap is advised for transparent huge pages
   (`MADV_HUGEPAGE`). Free blocks in that part are released only in whole
-  huge pages.
-- Free slots of 8 KiB and more release their pages while the rest of their
-  span is in use.
+  huge pages, on every platform.
+- Free slots of two pages and more, 8 KiB with 4 KiB pages, release their
+  pages while the rest of their span is in use.
 - A thread that stops allocating without exiting keeps its cached slots
   until other activity in the heap collects them. `nalloc_heap_collect` releases
   them immediately.
@@ -415,13 +426,13 @@ is fixed at 20 ms, because `libnalloc.so` does not export `nalloc_heap_retain`.
 `libnalloc.so` defines the scalar and array forms of `operator new` and
 `operator delete` (`_Znwm`, `_Znam`, `_ZdlPv`, `_ZdaPv`), and the sized
 forms of `operator delete` (`_ZdlPvm`, `_ZdaPvm`). They share the code paths
-of `malloc` and `free`, without the libstdc++ wrappers. When an allocation
-fails, `operator new` calls the next definition of `_Znwm` in symbol lookup
-order, normally the libstdc++ one, which runs the new-handler and throws
-`std::bad_alloc`.
+of `malloc` and `free`, without the wrappers of the C++ library (libstdc++
+on Linux, libc++ on FreeBSD). When an allocation fails, `operator new` calls
+the next definition of `_Znwm` in symbol lookup order, normally the C++
+library's, which runs the new-handler and throws `std::bad_alloc`.
 
-The aligned and `nothrow` forms are not replaced. libstdc++ implements them
-on top of the malloc family, so they still allocate from nalloc.
+The aligned and `nothrow` forms are not replaced. The C++ library implements
+them on top of the malloc family, so they still allocate from nalloc.
 
 ## Alignment
 
@@ -448,9 +459,27 @@ in the child.
 Heaps created by `nalloc_heap_create` have no fork handler. In the child, the
 memory that other threads held in such a heap remains allocated.
 
+## Platforms
+
+The explicit heap API and the process heap behave the same on Linux, macOS and
+FreeBSD, with these differences:
+
+| | Linux | macOS | FreeBSD |
+|---|---|---|---|
+| `libnalloc.so` and `LD_PRELOAD` | yes | no | yes |
+| Reservation | `MAP_NORESERVE` | plain anonymous mapping | plain anonymous mapping |
+| Release of free pages | `madvise(MADV_DONTNEED)` | a fresh mapping over them | a fresh mapping over them |
+| Huge-page advice | `MADV_HUGEPAGE`, `MADV_NOHUGEPAGE` | none | none |
+| Page size, and the smallest big slot that releases its pages | 4 KiB, 8 KiB | 16 KiB and 32 KiB on arm64, 4 KiB and 8 KiB on x86_64 | 4 KiB, 8 KiB |
+
+The reservation sizes, their fallbacks and the limits below are the same on
+every platform.
+
 ## Limits
 
-- nalloc requires 64-bit Linux with lock-free 64-bit atomics.
+- nalloc requires 64-bit Linux, macOS or FreeBSD with lock-free 64-bit
+  atomics. The malloc replacement, `libnalloc.so`, is built on Linux and
+  FreeBSD.
 - A heap's size is fixed at creation, between 1 MiB and 128 TiB.
 - A single allocation is at most 1 TiB. The limit applies only in larger
   heaps.

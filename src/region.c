@@ -10,7 +10,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 
 nalloc_heap process = {.delay = DELAY};
 
@@ -41,12 +40,9 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
         blocks * (sizeof(span *) + 8 + sizeof(span) + 1024 + sizeof(uint32_t)) +
         (blocks + 63) / 64 * sizeof(uint64_t) + (blocks + GROUPS) * sizeof(grp);
     heap->length = meta + size + align;
-    heap->map = mmap(NULL, heap->length, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (heap->map == MAP_FAILED) {
+    if ((heap->map = os_reserve(heap->length)) == NULL) {
       continue;
     }
-    madvise(heap->map, heap->length, MADV_NOHUGEPAGE);
     heap->route = (span **)(heap->map + sizeof *heap);
     heap->tag = (_Atomic uint64_t *)(heap->route + blocks);
     heap->desc = (span *)(heap->tag + blocks);
@@ -56,6 +52,8 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->grps = (grp *)(heap->bits + (blocks + 63) / 64);
     /* Last: with an odd count of blocks it would misalign what follows. */
     heap->freed = (_Atomic uint32_t *)(heap->grps + blocks + GROUPS);
+    os_commit(heap->map, sizeof *heap);
+    os_commit((void *)heap->bits, (blocks + 63) / 64 * sizeof(uint64_t));
     heap->gmax = blocks + GROUPS;
     heap->blocks = blocks;
     heap->size = size;
@@ -69,14 +67,14 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
                                          : blocks / 16 & ~(size_t)(CHUNK - 1);
     heap->split = heap->hint[1] = small + 4 * CHUNK <= blocks ? small : blocks;
     if (heap->split < blocks) {
-      madvise(heap->base + (heap->split << SHIFT),
-              (blocks - heap->split) << SHIFT, MADV_HUGEPAGE);
+      os_huge(heap->base + (heap->split << SHIFT), (blocks - heap->split)
+                                                       << SHIFT);
     }
   }
   errno = heap->base != NULL ? saved : errno; /* failed maps and advice */
   int err = heap->base != NULL ? pthread_key_create(&heap->key, heap_exit) : 0;
   if (err != 0) {
-    munmap(heap->map, heap->length);
+    os_release(heap->map, heap->length);
     heap->base = NULL;
     errno = err;
   }
@@ -94,7 +92,6 @@ static void region_boot_process(void) {
     size = size <= SIZE_MAX >> shift ? size << shift : SIZE_MAX;
   }
   region_reserve(&process, size, (size_t)1 << PROCESS_SHIFT);
-  pthread_atfork(NULL, NULL, heap_fork);
 }
 
 /* The process heap is reserved by its first allocation. */
@@ -122,6 +119,6 @@ bool nalloc_heap_destroy(nalloc_heap *heap) {
     return false;
   }
   pthread_key_delete(heap->key);
-  munmap(heap->map, heap->length); /* the map holds the struct */
+  os_release(heap->map, heap->length); /* the map holds the struct */
   return true;
 }

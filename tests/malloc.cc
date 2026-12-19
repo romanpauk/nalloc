@@ -146,28 +146,35 @@ NTEST("Malloc.AlignedFamilyUsesTheSameHeap") {
 }
 
 NTEST("Malloc.LegacyAlignment") {
-  // Some libraries omit pvalloc. Do not pass a foreign libc object to their
-  // malloc_usable_size/free; report the incomplete replacement explicitly.
+  // Some libraries omit pvalloc, and FreeBSD's libc has none. Do not pass a
+  // foreign libc object to their malloc_usable_size/free; report the
+  // incomplete replacement explicitly.
+  std::vector<const char *> names{"memalign", "valloc", "malloc_usable_size"};
+#ifdef __linux__
+  names.push_back("pvalloc");
+#endif
   Dl_info provider{}, actual{};
   NTEST_REQUIRE_NE(dladdr(dlsym(RTLD_DEFAULT, "malloc"), &provider), 0);
-  for (const char *name :
-       {"memalign", "valloc", "pvalloc", "malloc_usable_size"}) {
+  for (const char *name : names) {
     NTEST_REQUIRE_NE(dladdr(dlsym(RTLD_DEFAULT, name), &actual), 0);
     NTEST_REQUIRE_EQ_MSG(actual.dli_fbase, provider.dli_fbase, "name=", name);
   }
-  auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-  for (void *pointer : {memalign(256, 17), valloc(17), pvalloc(17)}) {
+  for (void *pointer : {memalign(256, 17), valloc(17)}) {
     NTEST_REQUIRE_NE(pointer, nullptr);
     NTEST_CHECK_EQ(reinterpret_cast<uintptr_t>(pointer) % 256U, 0U);
     memset(pointer, 19, 17);
     free(pointer);
   }
+#ifdef __linux__
+  auto page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   void *pointer = pvalloc(17);
   NTEST_REQUIRE_NE(pointer, nullptr);
   NTEST_CHECK_EQ(reinterpret_cast<uintptr_t>(pointer) % page, 0U);
   NTEST_CHECK_GE(malloc_usable_size(pointer), page);
+  memset(pointer, 19, page);
   free(pointer);
   free(pvalloc(0));
+#endif
 }
 
 NTEST("Malloc.CrossThreadResizeAndReturnAfterOwnerExit") {
@@ -250,7 +257,8 @@ NTEST("Malloc.CxxNewAndDeleteShareTheHeapAndFailNormally") {
   owned.reset();
   ::operator delete[](::operator new[](24), size_t(24));
   ::operator delete(::operator new(24), size_t(24));
-  // A failing new runs libstdc++'s path: the exception, or null for nothrow.
+  // A failing new runs the C++ library's path: the exception, or null for
+  // nothrow.
   volatile size_t huge = size_t(1) << 50;
   NTEST_CHECK_THROWS_AS((void)new char[huge], std::bad_alloc);
   NTEST_CHECK_EQ(new (std::nothrow) char[huge], nullptr);

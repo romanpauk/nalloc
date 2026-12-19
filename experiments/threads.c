@@ -6,6 +6,7 @@
 //
 
 #define _GNU_SOURCE
+#include "binding.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,15 +27,7 @@ static int batch;
 static pthread_barrier_t done, stop;
 
 static double resident_mb(void) {
-  long pages = 0, resident = 0;
-  FILE *file = fopen("/proc/self/statm", "r");
-  if (file != NULL) {
-    if (fscanf(file, "%ld %ld", &pages, &resident) != 2) {
-      resident = 0;
-    }
-    fclose(file);
-  }
-  return (double)resident * (double)sysconf(_SC_PAGESIZE) / (1 << 20);
+  return (double)resident_pages() * (double)sysconf(_SC_PAGESIZE) / (1 << 20);
 }
 
 static double huge_mb(void) {

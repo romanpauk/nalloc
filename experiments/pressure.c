@@ -6,6 +6,7 @@
 //
 
 #define _GNU_SOURCE
+#include "binding.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -45,15 +46,7 @@ static double seconds(void) {
 }
 
 static long resident_mb(void) {
-  long pages = 0, ignored = 0;
-  FILE *file = fopen("/proc/self/statm", "r");
-  if (file == NULL || fscanf(file, "%ld %ld", &ignored, &pages) != 2) {
-    pages = 0;
-  }
-  if (file != NULL) {
-    fclose(file);
-  }
-  return pages * (PAGE / 1024) / 1024;
+  return resident_pages() * (PAGE / 1024) / 1024;
 }
 
 static uint64_t next(uint64_t *state) {
