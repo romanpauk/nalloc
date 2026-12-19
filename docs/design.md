@@ -427,14 +427,17 @@ proceeds in four steps:
 `top`, `checked`, the delay, the mapping and the key stay. The cost grows with
 the blocks below `top`, the classes the caller has touched and the entries on
 its rows, and not with the size of the heap. `top` stays at its high-water
-mark. Reset adds no check to allocation or free. A refill or a large run that finds no free run in the pool does the
-same steps without adopting, and retries once.
+mark. Reset adds no check to allocation or free. A request that finds no free
+run in the pool for a span or a large run does the same steps without
+adopting, and retries once.
 
 A refill whose own spans have no free word adopts abandoned spans
 (`heap_adopt`). It takes the class's list whole and adopts its spans one by
 one: it sets `owner`, retags the blocks, gives the span a place in a group,
 and applies its posted bits. It releases a span that this empties. Once a
-span has a free word, it abandons the rest again for other threads.
+span has a free word, a plain span for an aligned request (see
+[Alignment](#alignment)) and another span otherwise, it abandons the rest again
+for other threads.
 
 Remote frees to an abandoned span accumulate until a thread adopts it, or until
 the next purge check. The check (`heap_reap`) takes the abandoned list of every
@@ -685,9 +688,13 @@ Padded big strides guarantee only 64-byte alignment. A request in a big class
 with an alignment above 64 bytes therefore takes the top entry of the class's
 row if that slot is aligned. Otherwise it takes a slot from the thread's plain
 span of the class (`plain` in the lane), whose stride is the unpadded class
-size. In a heap where a span of the class would take more than an eighth of it
-(see [Limits](#limits)), the request takes a one-object large run instead, as
-a plain allocation of the class does; runs start on a block, so it is aligned.
+size. When that span is full, the request sweeps up to 64 spans of the class
+and adopts abandoned ones until one is a plain span with free slots, which
+becomes the lane's; only if there is none does it open a plain span. Any sweep,
+flush or adoption hands the lane such a span when its own has no free slot. In
+a heap where a span of the class would take more than an eighth of it (see
+[Limits](#limits)), the request takes a one-object large run instead, as a
+plain allocation of the class does; runs start on a block, so it is aligned.
 
 Any other aligned request is served by a large run placed at the alignment.
 The alignment can be up to the alignment of `base`, which is 1 GiB in heaps of

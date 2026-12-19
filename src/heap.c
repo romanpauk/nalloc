@@ -518,6 +518,23 @@ static void heap_drain(nalloc_heap *heap, thread *t, unsigned c) {
   }
 }
 
+/* Take over what other threads returned to span s, and release it if that
+ * leaves it empty; false if so. A plain span kept with free slots serves the
+ * class's aligned requests if the lane's has none. */
+static bool heap_settle(nalloc_heap *heap, thread *t, span *s) {
+  heap_returns(heap, t, s);
+  if (heap_spent(heap, s)) {
+    heap_drop(heap, t, s);
+    return false;
+  }
+  span **plain = &heap_lane(t, s->cls)->plain;
+  if (heap_plain_span(s) && s->mask != 0 &&
+      (*plain == NULL || (*plain)->mask == 0)) {
+    *plain = s;
+  }
+  return true;
+}
+
 /* Check up to budget of a class's spans from where the last check stopped: take
  * over what other threads returned, release the spans left empty, and give back
  * the pages of big slots that stayed free. */
@@ -534,10 +551,7 @@ static void heap_sweep(nalloc_heap *heap, thread *t, unsigned c,
       }
       --budget;
       span *s = &heap->desc[q->blk[i]];
-      heap_returns(heap, t, s);
-      if (heap_spent(heap, s)) {
-        heap_drop(heap, t, s);
-      } else {
+      if (heap_settle(heap, t, s)) {
         heap_trim(heap, s);
       }
     }
@@ -624,10 +638,9 @@ static __attribute__((noinline)) size_t heap_flush(nalloc_heap *heap, thread *t,
           continue;
         }
         span *s = &heap->desc[q->blk[i]];
-        heap_returns(heap, t, s);
-        if (heap_spent(heap, s)) {
-          given += s->blocks;
-          heap_drop(heap, t, s);
+        size_t blocks = s->blocks;
+        if (!heap_settle(heap, t, s)) {
+          given += blocks;
         } else if (exiting) {
           heap_leave(heap, t, s);
           heap_abandon(heap, s);
@@ -650,11 +663,11 @@ static void heap_classinit(thread *t, unsigned c) {
   t->end[c] = t->top[c] + class_room(c);
 }
 
-/* Take over abandoned spans of class c until one has a word of free slots; the
- * rest stay for other threads, which would otherwise open spans of their own
- * while this one holds room it does not use. */
+/* Take over abandoned spans of class c until one has a word of free slots, of a
+ * plain span if plain; the rest stay for other threads, which would otherwise
+ * open spans of their own while this one holds room it does not use. */
 static __attribute__((cold)) void heap_adopt(nalloc_heap *heap, thread *t,
-                                             unsigned c) {
+                                             unsigned c, bool plain) {
   span *s = atomic_exchange(&heap->orphans[c], NULL);
   bool found = false;
   for (span *next; s != NULL; s = next) {
@@ -665,12 +678,8 @@ static __attribute__((cold)) void heap_adopt(nalloc_heap *heap, thread *t,
     }
     atomic_store_explicit(&s->owner, t, memory_order_relaxed);
     heap_tag(heap, s, t);
-    heap_returns(heap, t, s);
-    if (heap_spent(heap, s)) {
-      heap_drop(heap, t, s);
-    } else {
-      found = s->mask != 0 && !heap_plain_span(s);
-    }
+    found =
+        heap_settle(heap, t, s) && s->mask != 0 && heap_plain_span(s) == plain;
   }
 }
 
@@ -720,9 +729,13 @@ static __attribute__((noinline)) span *heap_open(nalloc_heap *heap, thread *t,
    * another has shown it fills them, and goes where huge pages are asked,
    * unless it is half a huge page or more: its slots are freed one by one, and
    * a huge page keeps all of them resident while any is used. */
-  size_t i = pool_take(heap, n, 1,
-                       n * 2 < CHUNK && heap_lane(t, c)->gh != 0 &&
-                           heap_g(heap, heap_lane(t, c)->gh)->occ != 0);
+  bool huge = n * 2 < CHUNK && heap_lane(t, c)->gh != 0 &&
+              heap_g(heap, heap_lane(t, c)->gh)->occ != 0;
+  size_t i = pool_take(heap, n, 1, huge);
+  if (i == SIZE_MAX) { /* the pool is full: give back what is idle */
+    heap_flush(heap, t, false);
+    i = pool_take(heap, n, 1, huge);
+  }
   if (i == SIZE_MAX) {
     return NULL;
   }
@@ -824,20 +837,12 @@ static bool heap_more(nalloc_heap *heap, thread *t, unsigned c) {
     heap_sweep(heap, t, c, GROUP);
   }
   if (heap->orphans[c] != NULL) {
-    heap_adopt(heap, t, c);
+    heap_adopt(heap, t, c, false);
   }
-  span *s = NULL;
   uint32_t id = heap_lane(t, c)->gh;
   for (; id != 0 && heap_g(heap, id)->avail == 0; id = heap_g(heap, id)->next) {
   }
-  if (id != 0) {
-    return true;
-  }
-  if ((s = heap_open(heap, t, c, class_stride(c))) == NULL) {
-    heap_flush(heap, t, false); /* the pool is full: give back what is idle */
-    s = heap_open(heap, t, c, class_stride(c));
-  }
-  return s != NULL;
+  return id != 0 || heap_open(heap, t, c, class_stride(c)) != NULL;
 }
 
 /* Between refills, each pass over another class gives its recycled slots and
@@ -1332,18 +1337,20 @@ void *nalloc_heap_realloc(nalloc_heap *heap, void *pointer, size_t size) {
 
 /* A slot of big class c aligned to align beyond 64 bytes: the newest recycled
  * slot if it is, else one from a plain span, whose stride is the class size, a
- * multiple of the alignment, rather than the padded one. */
+ * multiple of the alignment, rather than the padded one. A sweep or adoption
+ * finds another plain span with free slots, else one is opened. */
 static __attribute__((noinline)) void *heap_plain(nalloc_heap *heap, thread *t,
                                                   unsigned c, size_t align) {
-  if (t->end[c] == NULL) {
-    heap_classinit(t, c);
-  }
-  void **q = t->top[c];
-  if (q[-1] != NULL && ((uintptr_t)q[-1] & (align - 1)) == 0) {
+  void **q = t->top[c]; /* reads NULL until the class is used */
+  if (__builtin_expect(q[-1] != NULL && ((uintptr_t)q[-1] & (align - 1)) == 0,
+                       1)) {
     t->top[c] = q - 1;
     return q[-1];
   }
-  for (;;) {
+  if (t->end[c] == NULL) {
+    heap_classinit(t, c);
+  }
+  for (bool again = false;; again = true) {
     span *s = heap_lane(t, c)->plain;
     if (s != NULL) {
       heap_returns(heap, t, s);
@@ -1356,11 +1363,19 @@ static __attribute__((noinline)) void *heap_plain(nalloc_heap *heap, thread *t,
         return heap_start(heap, s) + (size_t)__builtin_ctzll(bits) * s->stride;
       }
     }
-    if ((s = heap_open(heap, t, c, class_size(c))) == NULL) {
+    if (again) {
       errno = ENOMEM;
       return NULL;
     }
-    heap_lane(t, c)->plain = s;
+    heap_sweep(heap, t, c, GROUP);
+    if (heap->orphans[c] != NULL) {
+      heap_adopt(heap, t, c, true);
+    }
+    s = heap_lane(t, c)->plain;
+    if ((s == NULL || s->mask == 0) &&
+        (s = heap_open(heap, t, c, class_size(c))) != NULL) {
+      heap_lane(t, c)->plain = s;
+    }
   }
 }
 
@@ -1407,7 +1422,7 @@ void nalloc_heap_collect(nalloc_heap *heap) {
         if (t->end[c] == NULL) { /* spans it adopts join the class's lane */
           heap_classinit(t, c);
         }
-        heap_adopt(heap, t, c);
+        heap_adopt(heap, t, c, false);
       }
     }
   }
