@@ -713,11 +713,11 @@ The alignment can be up to the alignment of `base`, which is 1 GiB in heaps of
 
 The preload library defines `operator new` and `operator delete` in their
 scalar, array and sized forms. They run the same fast paths as `malloc` and
-`free`, inlined into each entry point. They bypass libstdc++'s wrappers, which
-add a call and their own checks to every `new` and `delete` pair. When `new`
-fails, it calls libstdc++'s own operator, which calls the new handler and
-throws. The aligned and nothrow forms remain in libstdc++ and call the
-preloaded `malloc` and `free`.
+`free`, inlined into each entry point. They bypass the C++ library's wrappers,
+which add a call and their own checks to every `new` and `delete` pair. When
+`new` fails, it calls the library's own operator, which calls the new handler
+and throws. The aligned and nothrow forms remain in the C++ library and call
+the preloaded `malloc` and `free`.
 
 ### Fork
 

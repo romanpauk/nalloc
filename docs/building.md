@@ -24,11 +24,11 @@
 | Linux, x86_64 and arm64 | yes | yes | yes | Ubuntu 26.04; GCC 14 and 15, Clang 20 and 22 | `dev`, `release`, `sanitize`, `tsan` |
 | macOS, arm64 | yes | no | no | macOS 15; Apple Clang and Homebrew LLVM | `dev`, `release` |
 | macOS, x86_64 | yes | no | no | macOS 15; Apple Clang only | `dev`, `release` |
-| FreeBSD, x86_64 | yes | no | no | FreeBSD 14.5 in a virtual machine; the base system's Clang | `dev`, `release` |
+| FreeBSD, x86_64 | yes | yes | no | FreeBSD 14.5 in a virtual machine; the base system's Clang | `dev`, `release` |
 
-Each CI tree is built and run with `ctest`. On Linux that is `heap_test`,
-`model_test` and the tests that preload `libnalloc.so`; on macOS and FreeBSD it
-is `heap_test` and `model_test`. These run on Linux only:
+Each CI tree is built and run with `ctest`. On Linux and FreeBSD that is
+`heap_test`, `model_test` and the tests that preload `libnalloc.so`; on macOS
+it is `heap_test` and `model_test`. These run on Linux only:
 
 - the `sanitize` and `tsan` presets;
 - the `check` target (format, clang-tidy, size), on x86_64 with Clang 22 in the
@@ -81,7 +81,7 @@ cmake --build --preset dev --target check
 
 | File | Target | Contents |
 |---|---|---|
-| `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. Linux only. |
+| `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. Linux and FreeBSD only. |
 | `libnalloc_core.a` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
 | `malloc_probe`, `pressure_probe`, `thread_probe`, `floor_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |

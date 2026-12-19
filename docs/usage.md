@@ -2,7 +2,7 @@
 
 nalloc has two interfaces. `libnalloc.so` replaces the malloc family and C++
 `operator new` and `operator delete` through symbol interposition with
-`LD_PRELOAD`, on Linux only. The static library `libnalloc_core.a` provides the
+`LD_PRELOAD`, on Linux and FreeBSD. The static library `libnalloc_core.a` provides the
 explicit heap API declared in
 [include/nalloc/nalloc.h](../include/nalloc/nalloc.h), on Linux, macOS and
 FreeBSD ([Platforms](#platforms)).
@@ -30,6 +30,14 @@ LD_PRELOAD="$PWD/build/nano-release/libnalloc.so" your-program
 
 All of them allocate from the process heap. The explicit heap API is not
 exported, so a preloaded program cannot call it.
+
+FreeBSD's libc also exports the jemalloc API of `<malloc_np.h>`: `mallocx`,
+`rallocx`, `xallocx`, `sallocx`, `dallocx`, `sdallocx`, `nallocx`, the
+`mallctl` functions and `malloc_stats_print`. `libnalloc.so` does not replace
+them, so they keep using jemalloc. A pointer from the malloc family must not
+be passed to them, and a pointer from them must not be passed to `free` or
+`realloc`. `reallocarray` and `reallocf` call `realloc` and `free`, so they use
+nalloc.
 
 ## The heap size
 
@@ -418,13 +426,13 @@ is fixed at 20 ms, because `libnalloc.so` does not export `nalloc_heap_retain`.
 `libnalloc.so` defines the scalar and array forms of `operator new` and
 `operator delete` (`_Znwm`, `_Znam`, `_ZdlPv`, `_ZdaPv`), and the sized
 forms of `operator delete` (`_ZdlPvm`, `_ZdaPvm`). They share the code paths
-of `malloc` and `free`, without the libstdc++ wrappers. When an allocation
-fails, `operator new` calls the next definition of `_Znwm` in symbol lookup
-order, normally the libstdc++ one, which runs the new-handler and throws
-`std::bad_alloc`.
+of `malloc` and `free`, without the wrappers of the C++ library (libstdc++
+on Linux, libc++ on FreeBSD). When an allocation fails, `operator new` calls
+the next definition of `_Znwm` in symbol lookup order, normally the C++
+library's, which runs the new-handler and throws `std::bad_alloc`.
 
-The aligned and `nothrow` forms are not replaced. libstdc++ implements them
-on top of the malloc family, so they still allocate from nalloc.
+The aligned and `nothrow` forms are not replaced. The C++ library implements
+them on top of the malloc family, so they still allocate from nalloc.
 
 ## Alignment
 
@@ -458,7 +466,7 @@ FreeBSD, with these differences:
 
 | | Linux | macOS | FreeBSD |
 |---|---|---|---|
-| `libnalloc.so` and `LD_PRELOAD` | yes | no | no |
+| `libnalloc.so` and `LD_PRELOAD` | yes | no | yes |
 | Reservation | `MAP_NORESERVE` | plain anonymous mapping | plain anonymous mapping |
 | Release of free pages | `madvise(MADV_DONTNEED)` | a fresh mapping over them | a fresh mapping over them |
 | Huge-page advice | `MADV_HUGEPAGE`, `MADV_NOHUGEPAGE` | none | none |
@@ -470,7 +478,8 @@ every platform.
 ## Limits
 
 - nalloc requires 64-bit Linux, macOS or FreeBSD with lock-free 64-bit
-  atomics. The malloc replacement, `libnalloc.so`, is Linux only.
+  atomics. The malloc replacement, `libnalloc.so`, is built on Linux and
+  FreeBSD.
 - A heap's size is fixed at creation, between 1 MiB and 128 TiB.
 - A single allocation is at most 1 TiB. The limit applies only in larger
   heaps.

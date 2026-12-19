@@ -393,8 +393,9 @@ and writes every byte. It then waits until all threads hold their objects,
 and until the main thread releases them. Before it records the start, the
 main thread allocates, writes and frees two 20 MiB blocks, so that the pages
 an allocator retains from those blocks are part of the start and not counted
-against the threads. It records the RSS from `/proc/self/statm` at four
-points, printed as KiB per thread above the start:
+against the threads. It records the RSS from `/proc/self/statm` (on FreeBSD,
+from the `kern.proc.pid` sysctl) at four points, printed as KiB per thread
+above the start:
 
 - `alive`: all threads hold their objects.
 - `settled`: the threads are still alive, after a 300 ms sleep and the same
@@ -481,7 +482,8 @@ After each stage, the probe reports:
 - the live requested bytes;
 - the minor page faults of the stage, and the major page faults so far;
 - the current RSS and `AnonHugePages` of the process, from
-  `/proc/self/smaps_rollup`;
+  `/proc/self/smaps_rollup`; on FreeBSD, the RSS from the `kern.proc.pid`
+  sysctl, and `AnonHugePages` as 0;
 - the peak RSS reported by the kernel through `getrusage`.
 
 The probe performs no heap allocation while it reports. It uses a fixed

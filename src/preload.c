@@ -54,7 +54,9 @@ int posix_memalign(void **result, size_t alignment, size_t size) {
   return error;
 }
 
-size_t malloc_usable_size(void *pointer) {
+/* glibc declares the pointer without const, FreeBSD with it. */
+size_t usable_size(const void *pointer) __asm__("malloc_usable_size");
+size_t usable_size(const void *pointer) {
   return nalloc_heap_usable_size(NULL, pointer);
 }
 
@@ -77,9 +79,9 @@ void free_sized(void *pointer, size_t size) __attribute__((alias("free")));
 void free_aligned_sized(void *pointer, size_t alignment, size_t size)
     __attribute__((alias("free")));
 
-/* C++ new and delete go straight to the same fast paths, without libstdc++'s
- * wrappers. When an allocation fails, libstdc++'s own operator runs the new
- * handler and throws. Array forms and sized delete are the same code. */
+/* C++ new and delete go straight to the same fast paths, without the C++
+ * library's wrappers. When an allocation fails, the library's operator runs the
+ * new handler and throws. Array forms and sized delete are the same code. */
 static __attribute__((noinline, cold)) void *new_failed(size_t size) {
   void *(*next)(size_t) = NULL;
   *(void **)&next = dlsym(RTLD_NEXT, "_Znwm");

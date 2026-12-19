@@ -6,6 +6,7 @@
 //
 
 #define _GNU_SOURCE
+#include "binding.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,15 +31,7 @@ static int count;
 static pthread_barrier_t done, stop;
 
 static long resident_kb(void) {
-  long pages = 0, resident = 0;
-  FILE *file = fopen("/proc/self/statm", "r");
-  if (file != NULL) {
-    if (fscanf(file, "%ld %ld", &pages, &resident) != 2) {
-      resident = 0;
-    }
-    fclose(file);
-  }
-  return resident * sysconf(_SC_PAGESIZE) / 1024;
+  return resident_pages() * sysconf(_SC_PAGESIZE) / 1024;
 }
 
 static void *run(void *argument) {

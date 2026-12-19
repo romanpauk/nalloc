@@ -32,6 +32,8 @@ static long faults(void) {
 static void report(const char *stage, size_t live, long before) {
   struct rusage usage;
   require(getrusage(RUSAGE_SELF, &usage) == 0);
+  size_t rss = 0, huge = 0;
+#ifdef __linux__
   char text[4096];
   int file = open("/proc/self/smaps_rollup", O_RDONLY);
   require(file >= 0);
@@ -39,11 +41,13 @@ static void report(const char *stage, size_t live, long before) {
   require(length > 0 && (size_t)length < sizeof(text) - 1);
   text[length] = '\0';
   require(close(file) == 0);
-  size_t rss = 0, huge = 0;
   char *field = strstr(text, "\nRss:");
   require(field != NULL && sscanf(field, "\nRss: %zu", &rss) == 1);
   field = strstr(text, "\nAnonHugePages:");
   require(field != NULL && sscanf(field, "\nAnonHugePages: %zu", &huge) == 1);
+#else /* no huge-page count */
+  rss = (size_t)resident_pages() * (size_t)getpagesize() / 1024;
+#endif
   printf("%s,%zu,%ld,%ld,%zu,%ld,%zu\n", stage, live, usage.ru_minflt - before,
          usage.ru_majflt, rss, usage.ru_maxrss, huge);
 }

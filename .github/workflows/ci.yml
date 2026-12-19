@@ -8,10 +8,11 @@
 #
 # The macos jobs build the Debug and Release trees on macOS 15 and run the test
 # suite: on arm64 with Apple Clang and with Homebrew's LLVM, on x86_64 with
-# Apple Clang only, since Homebrew has no prebuilt LLVM for Intel Macs; the
-# freebsd job builds both trees with the base system's Clang in a FreeBSD
-# x86_64 virtual machine and runs the suite. There nalloc builds the explicit
-# heap API only: no preload library and none of the programs that preload it.
+# Apple Clang only, since Homebrew has no prebuilt LLVM for Intel Macs. There
+# nalloc builds the explicit heap API only: no preload library and none of the
+# programs that preload it. The freebsd job builds both trees with the base
+# system's Clang in a FreeBSD x86_64 virtual machine and runs the suite, the
+# preload tests included.
 #
 # The coverage job builds the coverage preset (Clang 22 source-based coverage),
 # runs the test suite with a profile per process, and prints the line, function

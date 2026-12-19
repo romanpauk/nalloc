@@ -34,8 +34,8 @@ target_link_libraries(nalloc_core PUBLIC Threads::Threads)
 set(nalloc_targets nalloc_core)
 set(nalloc_sources ${nalloc_c} include/nalloc/nalloc.h src/internal.h src/class.h)
 # Sanitizer runtimes own malloc interposition; instrument the explicit core.
-# The malloc ABI is preloaded only on Linux.
-if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# The malloc ABI is preloaded on Linux and FreeBSD.
+if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$")
   # Compile the same source with LTO into the malloc-family library.
   add_library(nalloc SHARED src/preload.c ${nalloc_c})
   target_include_directories(nalloc PRIVATE include src)
