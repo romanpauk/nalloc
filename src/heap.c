@@ -1122,14 +1122,9 @@ heap_free_foreign(nalloc_heap *heap, thread *t, void *p, unsigned c) {
   heap_free_bare(heap, t, p, c);
 }
 
-/* t is the caller's record in the heap, or NULL if it has none. The address
- * check lets NULL and pointers of no heap fall through. */
+/* t is the caller's record in the heap, or NULL if it has none. */
 static inline __attribute__((always_inline)) void
-heap_give_back(nalloc_heap *heap, thread *t, void *p) {
-  uintptr_t off = (uintptr_t)p - (uintptr_t)heap->base;
-  if (off >= heap->size) {
-    return;
-  }
+heap_give_back_at(nalloc_heap *heap, thread *t, void *p, uintptr_t off) {
   uint64_t tag = atomic_load_explicit(&heap->tag[off >> SHIFT],
                                       memory_order_relaxed),
            c = tag - (uintptr_t)t; /* the class if t owns the span */
@@ -1146,6 +1141,14 @@ heap_give_back(nalloc_heap *heap, thread *t, void *p) {
       }
     }
     heap_free_foreign(heap, t, p, (unsigned)(tag & 63));
+  }
+}
+
+static inline __attribute__((always_inline)) void
+heap_give_back(nalloc_heap *heap, thread *t, void *p) {
+  uintptr_t off = (uintptr_t)p - (uintptr_t)heap->base;
+  if (off < heap->size) {
+    heap_give_back_at(heap, t, p, off);
   }
 }
 
@@ -1184,6 +1187,12 @@ static inline thread *heap_here(void) {
 static inline nalloc_heap *heap_pick(nalloc_heap *heap) {
   return heap != NULL ? heap : &process;
 }
+
+#ifdef NALLOC_WINDOWS_DLL
+void heap_free_process(void *p, uintptr_t offset) {
+  heap_give_back_at(&process, heap_here(), p, offset);
+}
+#endif
 
 void *nalloc_heap_alloc(nalloc_heap *heap, size_t size) {
   if (heap == NULL) {

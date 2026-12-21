@@ -184,7 +184,9 @@ enum { DEEPAREA = DEEPEST + MEM_PAGE_SIZE / sizeof(void *) };
 
 extern nalloc_heap process;
 #ifdef NALLOC_WINDOWS_DLL
-extern _Atomic bool process_ready;
+extern _Atomic uintptr_t process_base;
+extern _Atomic size_t process_extent;
+void heap_free_process(void *p, uintptr_t offset);
 #endif
 
 /* pool.c: the blocks of a heap, taken and given back in runs. */

@@ -15,14 +15,23 @@
 #include <crtdbg.h>
 #endif
 
-_Atomic bool process_ready;
+_Atomic uintptr_t process_base;
+_Atomic size_t process_extent;
 
 /* Only callers that link nalloc's import library bind to these exports. The
  * DLL itself still imports the CRT so it can return CRT-owned pointers to it.
  */
+static inline bool owned_offset(const void *p, uintptr_t *offset) {
+  /* The zero extent rejects every pointer until the range is published. */
+  size_t extent = atomic_load_explicit(&process_extent, memory_order_acquire);
+  uintptr_t base = atomic_load_explicit(&process_base, memory_order_relaxed);
+  *offset = (uintptr_t)p - base;
+  return *offset < extent;
+}
+
 static inline bool owns(const void *p) {
-  return atomic_load_explicit(&process_ready, memory_order_acquire) &&
-         (uintptr_t)p - (uintptr_t)process.base < process.size;
+  uintptr_t offset;
+  return owned_offset(p, &offset);
 }
 
 void *win_malloc(size_t size) { return nalloc_heap_alloc(NULL, size); }
@@ -32,8 +41,9 @@ void *win_calloc(size_t count, size_t size) {
 }
 
 void win_free(void *p) {
-  if (owns(p)) {
-    nalloc_heap_free(NULL, p);
+  uintptr_t offset;
+  if (owned_offset(p, &offset)) {
+    heap_free_process(p, offset);
   } else {
     free(p);
   }
@@ -43,8 +53,9 @@ void win_free(void *p) {
 /* The Debug CRT's operator delete calls _free_dbg. */
 #pragma comment(linker, "/EXPORT:_free_dbg=win_free_dbg")
 void win_free_dbg(void *p, int block_type) {
-  if (owns(p)) {
-    nalloc_heap_free(NULL, p);
+  uintptr_t offset;
+  if (owned_offset(p, &offset)) {
+    heap_free_process(p, offset);
   } else {
     _free_dbg(p, block_type);
   }
@@ -96,8 +107,9 @@ void *win_aligned_malloc(size_t size, size_t align) {
 }
 
 void win_aligned_free(void *p) {
-  if (owns(p)) {
-    nalloc_heap_free(NULL, p);
+  uintptr_t offset;
+  if (owned_offset(p, &offset)) {
+    heap_free_process(p, offset);
   } else {
     _aligned_free(p);
   }

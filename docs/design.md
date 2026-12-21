@@ -98,6 +98,10 @@ unsigned offset `p - base` is compared with the heap size. NULL and pointers
 from other allocators fail this check, so `free` ignores them. A free on the
 common paths reads the block's `tag` and loads `route` only on its slow paths.
 
+The Windows DLL publishes the process heap's base and size after reservation.
+A zero size sends frees to the CRT during initialization. For nalloc
+allocations, free passes the checked offset through to the tag lookup.
+
 ## The block pool
 
 The block pool is the heap's bitmap of blocks in use (`bits`), and it is

@@ -161,6 +161,10 @@ on any shrink, since that copies nothing.
 
 ## Layout and code generation
 
+**One range check on Windows DLL frees.** The dispatch to nalloc or the CRT
+uses the process heap size as its readiness test. Passing the checked offset
+to the free path saves another range check and offset calculation.
+
 **`-falign-functions=64`.** Code placement alone changes the fast paths by
 several cycles with identical instructions. Builds that differ in flags are
 therefore not comparable.

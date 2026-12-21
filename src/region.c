@@ -102,8 +102,11 @@ static void region_boot_process(void) {
   }
   region_reserve(&process, size, (size_t)1 << PROCESS_SHIFT);
 #ifdef NALLOC_WINDOWS_DLL
-  atomic_store_explicit(&process_ready, process.base != NULL,
-                        memory_order_release);
+  if (process.base != NULL) {
+    atomic_store_explicit(&process_base, (uintptr_t)process.base,
+                          memory_order_relaxed);
+    atomic_store_explicit(&process_extent, process.size, memory_order_release);
+  }
 #endif
 }
 

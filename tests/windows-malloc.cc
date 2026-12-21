@@ -34,8 +34,14 @@ static bool uses_nalloc(const void *p, size_t size) {
 }
 
 static struct Startup {
-  char *p = static_cast<char *>(std::malloc(22));
+  char *p;
   Startup() {
+#ifdef _DLL
+    char *crt = _strdup("allocated before nalloc starts");
+    check(crt != nullptr, "startup CRT allocation");
+    std::free(crt);
+#endif
+    p = static_cast<char *>(std::malloc(22));
     if (p) {
       std::memcpy(p, "allocated before main", 22);
     }
