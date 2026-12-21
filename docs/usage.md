@@ -480,7 +480,7 @@ with room in the reservation. The retention clock has the granularity of
 ## Limits
 
 - nalloc requires 64-bit Linux, macOS or FreeBSD with lock-free 64-bit atomics,
-  or x86_64 Windows with POPCNT.
+  or Windows on x86_64 with POPCNT or arm64.
 - A heap's size is fixed at creation, between 1 MiB and 128 TiB.
 - A single allocation is at most 1 TiB. The limit applies only in larger
   heaps.

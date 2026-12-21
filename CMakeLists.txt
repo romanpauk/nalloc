@@ -10,7 +10,7 @@ set_property(CACHE NALLOC_SANITIZER PROPERTY STRINGS "" address thread fuzzer)
 option(NALLOC_BUILD_BENCHMARKS "Build nbench allocator workloads" OFF)
 option(NALLOC_LTO "Optimize the shared allocator across source files" ON)
 
-if(MSVC AND NALLOC_SANITIZER STREQUAL "address")
+if(WIN32 AND NALLOC_SANITIZER STREQUAL "address")
   set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
 endif()
 
@@ -24,12 +24,11 @@ endif()
 # for a fifth of the text cost, and was 1.6 cycles faster at 518 and 831-byte
 # batches; 64 is used as margin for other cores. MSVC's cl has no such option
 # and takes <stdatomic.h> as an experiment; Windows has no initial-exec TLS.
-if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+if(WIN32)
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    message(FATAL_ERROR "nalloc on Windows requires the MSVC compiler (cl)")
+  endif()
   set(nalloc_core_options /experimental:c11atomics)
-elseif(MSVC)
-  set(nalloc_core_options /clang:-falign-functions=64)
-elseif(WIN32)
-  set(nalloc_core_options -falign-functions=64)
 else()
   set(nalloc_core_options -ftls-model=initial-exec -falign-functions=64)
 endif()
@@ -81,6 +80,9 @@ endfunction()
 
 if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   enable_language(CXX)
+  if(WIN32 AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    message(FATAL_ERROR "nalloc on Windows requires the MSVC C++ compiler (cl)")
+  endif()
   find_package(Threads REQUIRED)
   include(FetchContent)
 endif()
@@ -242,60 +244,31 @@ if(TARGET malloc_test OR TARGET nalloc_bench)
   list(APPEND nalloc_sources experiments/binding.h)
 endif()
 
-if(MSVC AND NALLOC_SANITIZER STREQUAL "address")
+if(WIN32 AND NALLOC_SANITIZER STREQUAL "address")
   foreach(language C CXX)
     string(REGEX REPLACE "[/-]RTC[1su]" "" CMAKE_${language}_FLAGS_DEBUG
       "${CMAKE_${language}_FLAGS_DEBUG}")
   endforeach()
-  if(TARGET heap_test AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    # CMake invokes the linker directly, so clang-cl cannot add its runtime.
-    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:-print-resource-dir
-      OUTPUT_VARIABLE clang_resource OUTPUT_STRIP_TRAILING_WHITESPACE
-      COMMAND_ERROR_IS_FATAL ANY)
-    set(asan_paths "${clang_resource}/lib/x86_64-pc-windows-msvc"
-      "${clang_resource}/lib/windows")
-    find_file(asan_dll NAMES clang_rt.asan_dynamic.dll clang_rt.asan_dynamic-x86_64.dll
-      PATHS ${asan_paths} NO_DEFAULT_PATH NO_CACHE REQUIRED)
-    find_file(asan_import NAMES clang_rt.asan_dynamic.lib clang_rt.asan_dynamic-x86_64.lib
-      PATHS ${asan_paths} NO_DEFAULT_PATH NO_CACHE REQUIRED)
-    find_file(asan_thunk NAMES clang_rt.asan_dynamic_runtime_thunk.lib
-      clang_rt.asan_dynamic_runtime_thunk-x86_64.lib
-      PATHS ${asan_paths} NO_DEFAULT_PATH NO_CACHE REQUIRED)
-    add_custom_target(nalloc_asan_runtime
-      COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:heap_test>"
-      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${asan_dll}"
-        "$<TARGET_FILE_DIR:heap_test>" VERBATIM)
-  endif()
 endif()
 
 foreach(target IN LISTS nalloc_targets)
-  if(target MATCHES "^(nalloc|nalloc_core)$" AND
+  if(NOT WIN32 AND target MATCHES "^(nalloc|nalloc_core)$" AND
       CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     # Include atomic instructions in the measured core, without runtime dispatch.
     target_compile_options(${target} PRIVATE -mno-outline-atomics)
   endif()
-  if(MSVC) # C's standard functions without the CRT's _s variants
+  if(WIN32) # C's standard functions without the CRT's _s variants
     target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
-  endif()
-  if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
     target_compile_options(${target} PRIVATE /W4 /WX)
-  elseif(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /WX -Wpedantic -Wconversion)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Werror)
   endif()
   if(target MATCHES "_test$" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(${target} PRIVATE -Wno-c11-extensions)
   endif()
-  if(NALLOC_SANITIZER STREQUAL "address" AND MSVC)
+  if(NALLOC_SANITIZER STREQUAL "address" AND WIN32)
     target_compile_options(${target} PRIVATE /fsanitize=address)
     target_link_options(${target} PRIVATE /INCREMENTAL:NO)
-    if(asan_dll AND target MATCHES "_test$")
-      target_link_libraries(${target} PRIVATE "${asan_import}")
-      target_link_options(${target} PRIVATE "/WHOLEARCHIVE:${asan_thunk}"
-        /INCLUDE:__asan_seh_interceptor /INFERASANLIBS:NO)
-      add_dependencies(${target} nalloc_asan_runtime)
-    endif()
   elseif(NALLOC_SANITIZER STREQUAL "address")
     target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
     target_link_options(${target} PRIVATE -fsanitize=address,undefined)

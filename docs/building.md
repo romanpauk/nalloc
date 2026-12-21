@@ -3,10 +3,11 @@
 ## Requirements
 
 - Linux, macOS or FreeBSD with lock-free 64-bit atomics, or Windows on x86_64
-  with POPCNT.
+  with POPCNT or arm64.
 - CMake 3.25 or newer, and Ninja.
-- GCC, Clang or MSVC, with both the C and C++ compiler. The allocator is C17.
-  The tests and benchmarks are C++20. MSVC uses `/experimental:c11atomics`.
+- GCC or Clang on POSIX, or MSVC on Windows, with both the C and C++ compiler.
+  The allocator is C17 and the tests and benchmarks are C++20. MSVC uses
+  `/experimental:c11atomics`.
 - clang-format and clang-tidy. The configure step fails without them.
 - `size` from GNU binutils, or `llvm-size`.
 - For the preload library, a linker with link-time optimization (LTO):
@@ -24,7 +25,7 @@
 | Linux, x86_64 and arm64 | yes | yes | yes | Ubuntu 26.04; GCC 14 and 15, Clang 20 and 22 | `dev`, `release`, `sanitize`, `tsan` |
 | macOS, arm64 and x86_64 | yes | no | no | macOS 15; Apple Clang | `dev`, `release` |
 | FreeBSD, x86_64 | yes | yes | no | FreeBSD 14.5 in a virtual machine; the base system's Clang | `dev`, `release` |
-| Windows, x86_64 | yes | no | no | Windows Server 2025 with MSVC, clang-cl, MSYS2 UCRT64 GCC and CLANG64 Clang | `dev`, `release`, `sanitize` with MSVC and clang-cl |
+| Windows, x86_64 and arm64 | yes | no | no | MSVC on Windows Server 2025 (x86_64) and Windows 11 (arm64) | `dev`, `release`, `sanitize` |
 
 Each CI tree is built and run with `ctest`. On Linux and FreeBSD that is
 `heap_test`, `model_test` and the tests that preload `libnalloc.so`. On macOS
@@ -67,18 +68,14 @@ compilers at the configure step:
 cmake --preset dev -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 ```
 
-For MSVC on Windows, run from an x64 Developer Command Prompt with the
-LLVM tools, CMake and Ninja on `PATH`:
+On Windows, run from an x64 or ARM64 Developer Command Prompt for MSVC
+with the LLVM tools, CMake and Ninja on `PATH`:
 
 ```bat
 cmake --preset release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
 cmake --build --preset release
 ctest --preset release
 ```
-
-Use `clang-cl` for both compilers from the same prompt, or the UCRT64
-(`gcc`, `g++`) or CLANG64 (`clang`, `clang++`) shell with the native
-MinGW tools. Use a separate build directory per compiler.
 
 The development cycle:
 
@@ -148,7 +145,7 @@ They build the allocator and `heap_test` with sanitizer instrumentation.
 They do not build `libnalloc.so` or the programs that preload it, because
 the sanitizer runtime interposes `malloc` itself, and a preloaded
 `libnalloc.so` would conflict with it. On Windows, the `sanitize` preset
-enables AddressSanitizer with MSVC or clang-cl. Instrumented builds are
+enables AddressSanitizer with MSVC. Instrumented builds are
 correctness checks only.
 
 ## Random testing, fuzzing and coverage

@@ -642,6 +642,10 @@ NTEST_F(Heap, "Heap.CallocZerosExactlyTheRequestAndChecksOverflow") {
   errno = 0;
   NTEST_CHECK_EQ(nalloc_heap_calloc(heap, SIZE_MAX / 2, 3), nullptr);
   NTEST_CHECK_EQ(errno, ENOMEM);
+  errno = 0;
+  constexpr size_t factor = size_t{1} << 32;
+  NTEST_CHECK_EQ(nalloc_heap_calloc(heap, factor, factor), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
 }
 
 NTEST_F(Heap, "Heap.ReallocKeepsContentsAndCapacity") {

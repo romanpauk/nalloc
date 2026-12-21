@@ -13,8 +13,8 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #ifdef _WIN32
-#if !defined(_M_X64) && !defined(__x86_64__)
-#error Windows requires x86-64
+#if !defined(_M_X64) && !defined(_M_ARM64)
+#error Windows requires x86-64 or ARM64
 #endif
 #include <errno.h>
 #define WIN32_LEAN_AND_MEAN
@@ -25,7 +25,7 @@
 #include <time.h>
 #endif
 
-#if defined(_MSC_VER) && !defined(__clang__)
+#ifdef _WIN32
 /* MSVC's cl: the GCC extensions the source uses, in its terms. */
 #include <intrin.h>
 #pragma warning(disable : 4068) /* the GCC pragmas */
@@ -37,7 +37,7 @@
 #define __asm__(...) /* a register barrier: none */
 #define __builtin_expect(x, v) (x)
 #define __builtin_unreachable() __assume(0)
-#define __builtin_popcountll(x) ((int)__popcnt64(x)) /* x64 with POPCNT */
+#define __builtin_popcountll(x) ((int)__popcnt64(x))
 #define __builtin_ctzll(x) msvc_ctz(x)
 #define __builtin_clzll(x) (63 ^ msvc_bsr(x))
 #define __builtin_mul_overflow(a, b, product) msvc_mul(a, b, product)
@@ -52,9 +52,8 @@ static __forceinline int msvc_bsr(uint64_t x) {
   return (int)i;
 }
 static __forceinline bool msvc_mul(size_t a, size_t b, size_t *product) {
-  uint64_t high;
-  *product = _umul128(a, b, &high);
-  return high != 0;
+  *product = a * b;
+  return __umulh(a, b) != 0;
 }
 /* Relaxed loads and stores of words that other threads read: plain moves. */
 #define __ATOMIC_RELAXED 0
@@ -63,16 +62,16 @@ static __forceinline bool msvc_mul(size_t a, size_t b, size_t *product) {
 #define __atomic_store_n(p, v, order)                                          \
   _Generic(*(p), uint64_t: msvc_store64, uint32_t: msvc_store32)(p, v)
 static __forceinline uint64_t msvc_load64(const volatile uint64_t *p) {
-  return *p;
+  return (uint64_t)__iso_volatile_load64((const volatile int64_t *)p);
 }
 static __forceinline uint32_t msvc_load32(const volatile uint32_t *p) {
-  return *p;
+  return (uint32_t)__iso_volatile_load32((const volatile int32_t *)p);
 }
 static __forceinline void msvc_store64(volatile uint64_t *p, uint64_t v) {
-  *p = v;
+  __iso_volatile_store64((volatile int64_t *)p, (int64_t)v);
 }
 static __forceinline void msvc_store32(volatile uint32_t *p, uint32_t v) {
-  *p = v;
+  __iso_volatile_store32((volatile int32_t *)p, (int32_t)v);
 }
 #endif
 

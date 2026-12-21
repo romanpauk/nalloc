@@ -107,10 +107,9 @@ x86_64 Clang 22 jobs also run the `check` target in `dev` and the shuffled
 repetition of `heap_test` in `release`. A separate job builds the benchmarks
 and runs `nalloc_bench-smoke`.
 
-The Windows jobs run `heap_test` and `model_test` in Debug and Release with
-MSVC, clang-cl and MinGW (GCC and Clang), and with AddressSanitizer on MSVC
-and clang-cl. They repeat the Release heap tests
-in shuffled order. The `heap-commit-limit` CTest entry runs in its own
+The Windows jobs run `heap_test` and `model_test` with MSVC on x64 and
+ARM64 in Debug, Release and AddressSanitizer builds. They repeat the Release
+heap tests in shuffled order. The `heap-commit-limit` CTest entry runs in its own
 Windows Job object with a commit limit, then checks that a failed allocation
 leaves the original allocation and the free blocks usable.
 On Windows the model bounds its large probes so they do not depend on the
