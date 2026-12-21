@@ -18,6 +18,10 @@ extern "C" {
 #include <new>
 #include <thread>
 
+#ifdef _DEBUG
+#include <crtdbg.h>
+#endif
+
 static void check(bool passed, const char *description) {
   if (!passed) {
     std::fprintf(stderr, "%s\n", description);
@@ -30,12 +34,17 @@ static bool uses_nalloc(const void *p, size_t size) {
 }
 
 static struct Startup {
-  char *p = _strdup("allocated before main");
+  char *p = static_cast<char *>(std::malloc(22));
+  Startup() {
+    if (p) {
+      std::memcpy(p, "allocated before main", 22);
+    }
+  }
   ~Startup() { std::free(p); }
 } startup;
 
 static void test_malloc() {
-  check(uses_nalloc(startup.p, 22), "startup strdup must use nalloc");
+  check(uses_nalloc(startup.p, 22), "startup malloc must use nalloc");
   check(std::strcmp(startup.p, "allocated before main") == 0, "startup data");
   void *p = std::malloc(71);
   check(uses_nalloc(p, 71), "malloc must use nalloc");
@@ -65,6 +74,20 @@ static void test_aligned() {
         "aligned realloc preserves data and alignment");
   check(_aligned_msize(q, 256, 7) >= 4097, "aligned msize");
   _aligned_free(q);
+#ifdef _DLL
+  p = _aligned_malloc(300, 256);
+  check(uses_nalloc(p, 300), "_aligned_malloc must use nalloc");
+  std::memset(p, 19, 300);
+  q = static_cast<unsigned char *>(_aligned_realloc(p, 4200, 256));
+  check(uses_nalloc(q, 4200) && reinterpret_cast<uintptr_t>(q) % 256 == 0 &&
+            q[299] == 19,
+        "_aligned_realloc preserves nalloc data and alignment");
+  q = static_cast<unsigned char *>(_aligned_recalloc(q, 2, 6000, 256));
+  check(uses_nalloc(q, 12000) && reinterpret_cast<uintptr_t>(q) % 256 == 0 &&
+            q[299] == 19 && q[11999] == 0,
+        "_aligned_recalloc preserves nalloc data and clears growth");
+  _aligned_free(q);
+#endif
 }
 
 static void test_new() {
@@ -77,6 +100,9 @@ static void test_new() {
   auto alignment = std::align_val_t{256};
   p = ::operator new(257, alignment);
   check(reinterpret_cast<uintptr_t>(p) % 256 == 0, "aligned operator new");
+#ifdef _DLL
+  check(uses_nalloc(p, 257), "aligned operator new must use nalloc");
+#endif
   ::operator delete(p, size_t{257}, alignment);
   volatile size_t huge = size_t{1} << 50;
   errno = 0;
@@ -96,8 +122,36 @@ static void test_new() {
   check(retries == 1, "throwing new runs the new handler");
 }
 
+#ifdef _DLL
+extern "C" void *peer_alloc(size_t size);
+extern "C" void peer_free(void *p);
+
+static void test_dll() {
+  void *p = peer_alloc(70);
+  check(uses_nalloc(p, 70), "peer DLL shares nalloc's process heap");
+  std::free(p);
+  peer_free(std::malloc(90));
+
+  auto *original = _strdup("allocated by the CRT DLL");
+  check(original && !uses_nalloc(original, 1), "strdup uses the CRT heap");
+  auto *resized = static_cast<char *>(std::realloc(original, 4096));
+  check(resized && std::strcmp(resized, "allocated by the CRT DLL") == 0,
+        "realloc preserves CRT allocation data");
+  std::free(resized);
+}
+#endif
+
 int main() {
+#ifdef _DEBUG
+  _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+  _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+  _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+  _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+#endif
   test_malloc();
   test_aligned();
   test_new();
+#ifdef _DLL
+  test_dll();
+#endif
 }

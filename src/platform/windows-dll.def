@@ -1,0 +1,27 @@
+EXPORTS
+  malloc=win_malloc
+  calloc=win_calloc
+  realloc=win_realloc
+  free=win_free
+  _msize=win_msize
+  _expand=win_expand
+  _recalloc=win_recalloc
+  _aligned_malloc=win_aligned_malloc
+  _aligned_free=win_aligned_free
+  _aligned_msize=win_aligned_msize
+  _aligned_realloc=win_aligned_realloc
+  _aligned_recalloc=win_aligned_recalloc
+  _aligned_offset_realloc=win_aligned_offset_realloc
+  _aligned_offset_recalloc=win_aligned_offset_recalloc
+  nalloc_heap_create
+  nalloc_heap_destroy
+  nalloc_heap_alloc
+  nalloc_heap_aligned_alloc
+  nalloc_heap_calloc
+  nalloc_heap_realloc
+  nalloc_heap_usable_size
+  nalloc_heap_free
+  nalloc_heap_collect
+  nalloc_heap_retain
+  nalloc_heap_detach
+  nalloc_heap_reset

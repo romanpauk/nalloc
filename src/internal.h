@@ -183,6 +183,9 @@ enum { DEEPAREA = DEEPEST + MEM_PAGE_SIZE / sizeof(void *) };
 #define STACK_BYTES (STACK_DEEP + SMALL * DEEPAREA * sizeof(void *))
 
 extern nalloc_heap process;
+#ifdef NALLOC_WINDOWS_DLL
+extern _Atomic bool process_ready;
+#endif
 
 /* pool.c: the blocks of a heap, taken and given back in runs. */
 bool pool_claim(nalloc_heap *heap, size_t i, size_t n);

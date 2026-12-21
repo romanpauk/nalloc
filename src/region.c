@@ -101,6 +101,10 @@ static void region_boot_process(void) {
     size = size <= SIZE_MAX >> shift ? size << shift : SIZE_MAX;
   }
   region_reserve(&process, size, (size_t)1 << PROCESS_SHIFT);
+#ifdef NALLOC_WINDOWS_DLL
+  atomic_store_explicit(&process_ready, process.base != NULL,
+                        memory_order_release);
+#endif
 }
 
 /* The process heap is reserved by its first allocation. */
