@@ -2,14 +2,14 @@
 
 ## Requirements
 
-- Linux, macOS or FreeBSD on a 64-bit architecture with lock-free 64-bit
-  atomics. The configure step fails on other systems.
+- Linux, macOS or FreeBSD with lock-free 64-bit atomics, or Windows on x86_64
+  with POPCNT.
 - CMake 3.25 or newer, and Ninja.
-- GCC or Clang, with both the C and the C++ compiler. The allocator is C17;
-  the tests and benchmarks are C++20.
+- GCC, Clang or MSVC, with both the C and C++ compiler. The allocator is C17.
+  The tests and benchmarks are C++20. MSVC uses `/experimental:c11atomics`.
 - clang-format and clang-tidy. The configure step fails without them.
 - `size` from GNU binutils, or `llvm-size`.
-- A linker with support for the compiler's link-time optimization (LTO):
+- For the preload library, a linker with link-time optimization (LTO):
   LLVMgold or LLD for Clang, or the GNU LTO linker plugin for GCC. Set
   `NALLOC_LTO=OFF` to build without LTO.
 - Git and network access during the configure step. The build fetches
@@ -19,21 +19,20 @@
 
 ## Platforms
 
-| Platform | Explicit heaps and the process heap (`libnalloc_core.a`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
+| Platform | Explicit heaps and the process heap (`nalloc_core`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
 |---|---|---|---|---|---|
 | Linux, x86_64 and arm64 | yes | yes | yes | Ubuntu 26.04; GCC 14 and 15, Clang 20 and 22 | `dev`, `release`, `sanitize`, `tsan` |
 | macOS, arm64 and x86_64 | yes | no | no | macOS 15; Apple Clang | `dev`, `release` |
 | FreeBSD, x86_64 | yes | yes | no | FreeBSD 14.5 in a virtual machine; the base system's Clang | `dev`, `release` |
+| Windows, x86_64 | yes | no | no | Windows Server 2025 with MSVC, clang-cl, MSYS2 UCRT64 GCC and CLANG64 Clang | `dev`, `release`, `sanitize` with MSVC and clang-cl |
 
 Each CI tree is built and run with `ctest`. On Linux and FreeBSD that is
-`heap_test`, `model_test` and the tests that preload `libnalloc.so`; on macOS
-it is `heap_test` and `model_test`. These run on Linux only:
+`heap_test`, `model_test` and the tests that preload `libnalloc.so`. On macOS
+and Windows it is `heap_test` and `model_test`. These run on Linux only:
 
-- the `sanitize` and `tsan` presets;
+- the `tsan` preset;
 - the `check` target (format, clang-tidy, size), on x86_64 with Clang 22 in the
   `dev` tree;
-- 30 shuffled repetitions of `heap_test`, on x86_64 with Clang 22 in the
-  `release` tree;
 - the `fuzz` preset (libFuzzer, Clang 20 and 22 on both architectures) and the
   five-minute `long` model runs;
 - the `coverage` preset and the `benchmark` preset's smoke test.
@@ -41,7 +40,8 @@ it is `heap_test` and `model_test`. These run on Linux only:
 Where `libnalloc.so` is not built, neither are the programs that preload it
 (`malloc_test` and the probes), and `ctest` runs `heap_test` and
 `model_test`. On macOS and FreeBSD, `heap_test` skips the cases that read the
-huge-page advice from `/proc`. The differences in behavior are listed in
+huge-page advice from `/proc`. Windows skips those cases and the cases that
+use `fork`. The differences in behavior are listed in
 [Using nalloc](usage.md#platforms).
 
 ## Presets
@@ -67,6 +67,19 @@ compilers at the configure step:
 cmake --preset dev -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 ```
 
+For MSVC on Windows, run from an x64 Developer Command Prompt with the
+LLVM tools, CMake and Ninja on `PATH`:
+
+```bat
+cmake --preset release -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+cmake --build --preset release
+ctest --preset release
+```
+
+Use `clang-cl` for both compilers from the same prompt, or the UCRT64
+(`gcc`, `g++`) or CLANG64 (`clang`, `clang++`) shell with the native
+MinGW tools. Use a separate build directory per compiler.
+
 The development cycle:
 
 ```sh
@@ -81,7 +94,7 @@ cmake --build --preset dev --target check
 | File | Target | Contents |
 |---|---|---|
 | `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. Linux and FreeBSD only. |
-| `libnalloc_core.a` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
+| `libnalloc_core.a` or `nalloc_core.lib` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
 | `malloc_probe`, `pressure_probe`, `thread_probe`, `floor_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |
 | `nalloc_bench` | | The benchmark cases, with `NALLOC_BUILD_BENCHMARKS=ON`. |
@@ -99,7 +112,7 @@ malloc ABI.
 | `NALLOC_BUILD_BENCHMARKS` | `OFF` | Fetch nbench, build `nalloc_bench`, and build mimalloc and jemalloc from source for comparison. |
 | `NALLOC_SANITIZER` | empty | `address` for AddressSanitizer and UndefinedBehaviorSanitizer, or `thread` for ThreadSanitizer. |
 | `BUILD_TESTING` | `ON` | Fetch ntest and build the tests and probes. |
-| `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER` | `clang`, `clang++` | The compilers. The tests require GCC or Clang. |
+| `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER` | `clang`, `clang++` | The compilers. The tests use GCC, Clang or MSVC. |
 | `NALLOC_FORMAT`, `NALLOC_TIDY`, `NALLOC_SIZE` | found on `PATH` | Paths of the clang-format, clang-tidy and size executables. |
 | `FETCHCONTENT_SOURCE_DIR_NTEST`, `FETCHCONTENT_SOURCE_DIR_NBENCH` | unset | A local source tree of ntest or nbench, used instead of the commit pinned in [CMakeLists.txt](../CMakeLists.txt). |
 
@@ -134,8 +147,9 @@ ctest --preset tsan
 They build the allocator and `heap_test` with sanitizer instrumentation.
 They do not build `libnalloc.so` or the programs that preload it, because
 the sanitizer runtime interposes `malloc` itself, and a preloaded
-`libnalloc.so` would conflict with it. Instrumented builds are correctness
-checks only. They are not valid for performance measurement.
+`libnalloc.so` would conflict with it. On Windows, the `sanitize` preset
+enables AddressSanitizer with MSVC or clang-cl. Instrumented builds are
+correctness checks only.
 
 ## Random testing, fuzzing and coverage
 

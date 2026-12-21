@@ -11,7 +11,9 @@
 # explicit heap API only: no preload library and none of the programs that
 # preload it. The freebsd job builds both trees with the base system's Clang in
 # a FreeBSD x86_64 virtual machine and runs the suite, the preload tests
-# included.
+# included. The Windows jobs build the static core and run the heap and model
+# tests in Debug and Release with MSVC, clang-cl and MinGW (GCC and Clang).
+# The MSVC and clang-cl jobs also run AddressSanitizer.
 #
 # The coverage job builds the coverage preset (Clang 22 source-based coverage),
 # runs the test suite with a profile per process, and prints the line, function
@@ -191,6 +193,78 @@ jobs:
               cmake --build --preset "$preset"
               ctest --preset "$preset" --output-on-failure
             done
+
+  windows:
+    name: windows / x64 / ${{ matrix.compiler }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [cl, clang-cl]
+    steps:
+      - uses: actions/checkout@v7.0.0
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build and test
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($preset in 'dev', 'release', 'sanitize') {
+            cmake --preset $preset -DCMAKE_C_COMPILER=${{ matrix.compiler }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+            cmake --build --preset $preset
+            ctest --preset $preset
+          }
+          build/nano-release/heap_test.exe --repeat 30 --shuffle
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-windows-${{ matrix.compiler }}
+          if-no-files-found: ignore
+          path: build/nano-*/Testing/Temporary
+
+  mingw:
+    name: windows / x64 / MinGW ${{ matrix.cc }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: UCRT64
+            cc: gcc
+            cxx: g++
+          - system: CLANG64
+            cc: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@v7.0.0
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: ${{ matrix.system }}
+          update: true
+          install: git
+          pacboy: >-
+            cmake:p ninja:p ${{ matrix.cc }}:p
+            clang-tools-extra:p llvm-tools:p
+      - name: Build and test
+        shell: msys2 {0}
+        run: |
+          set -e
+          for preset in dev release; do
+            cmake --preset "$preset" \
+              -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+            cmake --build --preset "$preset"
+            ctest --preset "$preset"
+          done
+          build/nano-release/heap_test.exe --repeat 30 --shuffle
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-windows-mingw-${{ matrix.cc }}
+          if-no-files-found: ignore
+          path: build/nano-*/Testing/Temporary
 
   benchmark:
     name: benchmark / clang-22

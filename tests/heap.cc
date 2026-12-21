@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <functional>
 #include <iterator>
@@ -25,11 +26,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
 
 // The geometry the tests rely on; see docs/design.md.
 static constexpr size_t BLOCK = 65536;
@@ -43,9 +39,7 @@ static uint32_t next(uint32_t *seed) {
 
 // Sleep for at least the requested time, even when a signal interrupts it.
 static void sleep_ms(long milliseconds) {
-  struct timespec left = {milliseconds / 1000, milliseconds % 1000 * 1000000L};
-  while (nanosleep(&left, &left) != 0 && errno == EINTR) {
-  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(milliseconds));
 }
 
 // Every test runs in its own heap, so nothing carries over between them.
@@ -576,7 +570,7 @@ NTEST_F(Heap, "Heap.GrownObjectsShrinkAndOtherThreadsObjectsAreMoved") {
   char *mine = static_cast<char *>(nalloc_heap_realloc(heap, theirs, 100));
   NTEST_REQUIRE_NE(mine, nullptr);
   NTEST_CHECK_NE(mine, theirs);
-  NTEST_CHECK_EQ(mine[99], char(0x88));
+  NTEST_CHECK_EQ(static_cast<unsigned char>(mine[99]), 0x88);
   release(mine);
 }
 
@@ -1715,11 +1709,10 @@ NTEST_F(Heap, "Heap.FreeBlocksAreGivenBackOnceTheyHaveBeenFreeForTheDelay") {
   NTEST_CHECK_EQ(resident(young, size), size / PAGE);
 }
 
-// On huge pages blocks go back only as whole huge pages, since the kernel
-// would fill a partly given back one again: the one a freed run shares with a
-// live run stays until that is freed too.
-NTEST_F(Heap, "Heap.HugePagesGoBackWhole") {
-  const size_t size = 9 << 20, huge = 2 << 20; // runs past the one kept
+// The portion of a huge page shared with a live run stays until both runs
+// are freed. Windows can decommit the whole freed run immediately.
+NTEST_F(Heap, "Heap.PurgePreservesTheNeighboringLiveRun") {
+  const size_t size = 9 << 20;    // runs past the one kept
   void *filler = alloc(16 << 20); // a heap that used 8 MiB asks for huge pages
   char *first = static_cast<char *>(alloc(size));
   char *second = static_cast<char *>(alloc(size));
@@ -1728,8 +1721,13 @@ NTEST_F(Heap, "Heap.HugePagesGoBackWhole") {
   memset(second, 1, size);
   release(first);
   nalloc_heap_retain(heap, 0);
-  size_t shared = (reinterpret_cast<uintptr_t>(second) % huge) / PAGE;
+#ifdef _WIN32
+  size_t shared = 0;
+#else
+  size_t shared = (reinterpret_cast<uintptr_t>(second) % (2 << 20)) / PAGE;
+#endif
   NTEST_CHECK_EQ(resident(first, size), shared);
+  NTEST_CHECK_EQ(resident(second, size), size / PAGE);
   release(second);
   nalloc_heap_retain(heap, 0);
   NTEST_CHECK_EQ(resident(first, 2 * size), 0U);
@@ -1763,6 +1761,37 @@ NTEST_F(Heap, "Heap.CallocOfLargeRunsWritesOnlyBlocksThatWereUsed") {
   NTEST_CHECK(zeroed(kept, 3 * BLOCK + 1));
   release(kept);
 }
+
+#ifdef _WIN32
+// CTest isolates the job's commit limit in a separate process.
+NTEST("SizedHeap.FailedCommitReleasesTheClaim") {
+  if (getenv("NALLOC_TEST_COMMIT_LIMIT") == nullptr) {
+    NTEST_SKIP("requires the isolated commit-limit test");
+  }
+  constexpr size_t mib = 1 << 20;
+  nalloc_heap *heap = nalloc_heap_create(32 * mib);
+  NTEST_REQUIRE_NE(heap, nullptr);
+  char *first = static_cast<char *>(nalloc_heap_alloc(heap, mib));
+  NTEST_REQUIRE_NE(first, nullptr);
+  first[0] = 'a';
+  NTEST_REQUIRE(limit_commit(12 * mib));
+
+  errno = 0;
+  NTEST_CHECK_EQ(nalloc_heap_realloc(heap, first, 32 * mib), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
+  NTEST_CHECK_EQ(first[0], 'a');
+  errno = 0;
+  NTEST_CHECK_EQ(nalloc_heap_alloc(heap, 31 * mib), nullptr);
+  NTEST_CHECK_EQ(errno, ENOMEM);
+
+  void *next_run = nalloc_heap_alloc(heap, mib);
+  NTEST_CHECK_EQ(next_run, first + mib);
+  nalloc_heap_free(heap, next_run);
+  nalloc_heap_free(heap, first);
+  NTEST_CHECK(nalloc_heap_detach(heap));
+  NTEST_CHECK(nalloc_heap_destroy(heap));
+}
+#endif
 
 struct Held {
   char *run;
@@ -2048,7 +2077,7 @@ NTEST("Create.FailsCleanlyWhenNoThreadKeyIsLeft") {
   std::vector<nalloc_heap *> heaps;
   std::vector<void *> objects;
   errno = 0;
-  for (int i = 0; i < 2048; ++i) {
+  for (int i = 0; i < 8192; ++i) { // Windows has some 4000 keys
     nalloc_heap *heap = nalloc_heap_create(size_t(1) << 20);
     if (heap == nullptr) {
       break;
@@ -2056,15 +2085,18 @@ NTEST("Create.FailsCleanlyWhenNoThreadKeyIsLeft") {
     heaps.push_back(heap);
   }
   NTEST_CHECK_EQ(errno, EAGAIN);
-  NTEST_CHECK_LT(heaps.size(), size_t(2048));
+  NTEST_CHECK_LT(heaps.size(), size_t(8192));
   for (size_t i = 0; i < heaps.size(); ++i) {
     void *pointer = nalloc_heap_alloc(heaps[i], 100);
-    NTEST_REQUIRE_NE_MSG(pointer, nullptr, "i=", i);
+    if (pointer == nullptr) {
+      NTEST_CHECK_NE_MSG(pointer, nullptr, "i=", i, " errno=", errno);
+      break;
+    }
     NTEST_CHECK_NE(nalloc_heap_usable_size(heaps[i], pointer), size_t(0));
     memset(pointer, static_cast<int>(i % 251 + 1), 100);
     objects.push_back(pointer);
   }
-  for (size_t i = 0; i < heaps.size(); ++i) {
+  for (size_t i = 0; i < objects.size(); ++i) {
     const unsigned char *bytes = static_cast<unsigned char *>(objects[i]);
     for (size_t k = 0; k < 100; ++k) {
       NTEST_CHECK_EQ_MSG(bytes[k], i % 251 + 1, "i=", i);
@@ -2137,7 +2169,7 @@ NTEST("SizedHeap.HoldsNoMoreThanItsSize") {
 NTEST("SizedHeap.LargeRunsGoOnHugePagesSmallSpansDoNot") {
 #ifndef __linux__
   NTEST_SKIP("only Linux takes huge-page advice");
-#endif
+#else
   nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
   NTEST_REQUIRE_NE(heap, nullptr);
   void *small = nalloc_heap_alloc(heap, 16);
@@ -2162,6 +2194,7 @@ NTEST("SizedHeap.LargeRunsGoOnHugePagesSmallSpansDoNot") {
   nalloc_heap_free(heap, run);
   NTEST_CHECK(nalloc_heap_detach(heap));
   NTEST_CHECK(nalloc_heap_destroy(heap));
+#endif
 }
 
 // A class that fills its first span goes on huge pages, unless one span is half
@@ -2170,7 +2203,7 @@ NTEST("SizedHeap.LargeRunsGoOnHugePagesSmallSpansDoNot") {
 NTEST("SizedHeap.SpansOfBigSlotsStayOnSmallPages") {
 #ifndef __linux__
   NTEST_SKIP("only Linux takes huge-page advice");
-#endif
+#else
   nalloc_heap *heap = nalloc_heap_create(size_t(256) << 20);
   NTEST_REQUIRE_NE(heap, nullptr);
   void *early =
@@ -2199,13 +2232,16 @@ NTEST("SizedHeap.SpansOfBigSlotsStayOnSmallPages") {
   nalloc_heap_free(heap, early);
   NTEST_CHECK(nalloc_heap_detach(heap));
   NTEST_CHECK(nalloc_heap_destroy(heap));
+#endif
 }
 
 NTEST("SizedHeap.RunsLargerThanATebibyteFailInALargerHeap") {
   const size_t tebibyte = size_t(1) << 40;
-  nalloc_heap *heap = nalloc_heap_create(2 * tebibyte);
+  nalloc_heap *heap = commit_available() < tebibyte + tebibyte / 32
+                          ? nullptr
+                          : nalloc_heap_create(2 * tebibyte);
   if (heap == nullptr) {
-    NTEST_SKIP("no room for a 2 TiB reservation");
+    NTEST_SKIP("no room for a 2 TiB reservation or a TiB of memory");
   }
   errno = 0;
   NTEST_CHECK_EQ(nalloc_heap_alloc(heap, tebibyte), nullptr);
@@ -2576,11 +2612,12 @@ NTEST_F(Heap, "Heap.ThreadsExchangingBlocksNeverCorruptEachOther") {
   NTEST_CHECK_EQ(bad.load(), 0);
 }
 
-// Run with NALLOC_HEAP_SIZE=1M by its own ctest entry; skipped otherwise.
+// CTest sets NALLOC_HEAP_SIZE to 1 MiB using either suffix.
 NTEST("ProcessHeap.SizeComesFromTheEnvironment") {
   const char *size = getenv("NALLOC_HEAP_SIZE");
-  if (size == nullptr || strcmp(size, "1M") != 0) {
-    NTEST_SKIP("needs NALLOC_HEAP_SIZE=1M");
+  if (size == nullptr ||
+      (strcmp(size, "1M") != 0 && strcmp(size, "1024K") != 0)) {
+    NTEST_SKIP("needs NALLOC_HEAP_SIZE=1M or 1024K");
   }
   errno = 0;
   NTEST_CHECK_EQ(nalloc_heap_alloc(nullptr, (size_t(1) << 20) + 1), nullptr);
@@ -2595,6 +2632,9 @@ NTEST("ProcessHeap.SizeComesFromTheEnvironment") {
 }
 
 NTEST("ProcessHeap.NullSelectsTheProcessHeapWhichSurvivesFork") {
+  if (!forks()) {
+    NTEST_SKIP("no fork");
+  }
   void *pointer = nalloc_heap_alloc(nullptr, 100);
   NTEST_REQUIRE_NE(pointer, nullptr);
   NTEST_CHECK_EQ(nalloc_heap_usable_size(nullptr, pointer), 112U);
@@ -2609,21 +2649,18 @@ NTEST("ProcessHeap.NullSelectsTheProcessHeapWhichSurvivesFork") {
     }
   });
   for (int i = 0; i < 50; ++i) {
-    pid_t child = fork();
-    if (child == 0) {
-      for (int k = 0; k < 2000; ++k) {
-        void *p =
-            nalloc_heap_alloc(nullptr, 1 + static_cast<size_t>(k) * 7 % 200000);
-        if (p == nullptr) {
-          _exit(1);
-        }
-        nalloc_heap_free(nullptr, p);
-      }
-      _exit(0);
-    }
-    int status = 0;
-    NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
-    NTEST_REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    NTEST_REQUIRE_EQ(in_child([] {
+                       for (int k = 0; k < 2000; ++k) {
+                         void *p = nalloc_heap_alloc(
+                             nullptr, 1 + static_cast<size_t>(k) * 7 % 200000);
+                         if (p == nullptr) {
+                           return 1;
+                         }
+                         nalloc_heap_free(nullptr, p);
+                       }
+                       return 0;
+                     }),
+                     0);
   }
   stop = true;
   noise.join();
@@ -2669,6 +2706,9 @@ static int reuse_in_child(void *const *objects, int count) {
 // freed there, and its spans are adopted, emptied and reused: resident memory
 // stays near what the child already had instead of doubling.
 NTEST("ProcessHeap.ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork") {
+  if (!forks()) {
+    NTEST_SKIP("no fork");
+  }
   constexpr int count = 20000;
   static void *objects[count];
   std::atomic<bool> ready = false, done = false;
@@ -2685,14 +2725,7 @@ NTEST("ProcessHeap.ChildAdoptsTheSpansOfThreadsThatDoNotSurviveFork") {
   while (!ready) {
     sleep_ms(1);
   }
-  pid_t child = fork();
-  if (child == 0) {
-    _exit(reuse_in_child(objects, count));
-  }
-  int status = 0;
-  NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
-  NTEST_CHECK_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-                  "status=", status);
+  NTEST_CHECK_EQ(in_child([] { return reuse_in_child(objects, count); }), 0);
   done = true;
   other.join();
   for (void *pointer : objects) {
@@ -2763,21 +2796,25 @@ NTEST("ProcessHeap.EveryClassWorksBeforeRegisteringAndAfterDetaching") {
 }
 
 NTEST("ProcessHeap.ChildAdoptsSpansAbandonedBeforeTheFork") {
+  if (!forks()) {
+    NTEST_SKIP("no fork");
+  }
   void *kept = nullptr;
   std::thread([&] { kept = nalloc_heap_alloc(nullptr, 100); }).join();
-  pid_t child = fork();
-  if (child == 0) {
-    alarm(10);
-    void *pointer = nalloc_heap_alloc(nullptr, 100);
-    _exit(pointer != nullptr && pointer != kept ? 0 : 1);
-  }
-  int status = 0;
-  NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
-  NTEST_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+  NTEST_CHECK_EQ(in_child(
+                     [kept] {
+                       void *pointer = nalloc_heap_alloc(nullptr, 100);
+                       return pointer != nullptr && pointer != kept ? 0 : 1;
+                     },
+                     10),
+                 0);
   nalloc_heap_free(nullptr, kept);
 }
 
 NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
+  if (!forks()) {
+    NTEST_SKIP("no fork");
+  }
   std::atomic<bool> stop = false;
   std::vector<std::thread> churners;
   for (unsigned id = 1; id <= 4; ++id) {
@@ -2785,14 +2822,7 @@ NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
   }
   for (int i = 0; i < 30; ++i) {
     sleep_ms(2);
-    pid_t child = fork();
-    if (child == 0) {
-      _exit(child_work());
-    }
-    int status = 0;
-    NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
-    NTEST_REQUIRE_MSG(WIFEXITED(status) && WEXITSTATUS(status) == 0,
-                      "status=", status);
+    NTEST_REQUIRE_EQ(in_child(child_work), 0);
   }
   stop = true;
   for (auto &churner : churners) {
@@ -2804,26 +2834,25 @@ NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
 // kernel without huge pages refuses, are not the caller's errors. In a child,
 // since the limit is the process's: the address space it has, and 8 GiB more.
 NTEST("Errno.ASuccessfulFirstAllocationLeavesItAlone") {
-  pid_t child = fork();
-  if (child == 0) {
-    long mapped = process_kib(true);
-    if (mapped < 0) {
-      _exit(2);
-    }
-    rlim_t limit = static_cast<rlim_t>(mapped) * 1024 + (rlim_t(8) << 30);
-    struct rlimit rlimit = {limit, limit};
-    if (setrlimit(RLIMIT_AS, &rlimit) != 0) {
-      _exit(4);
-    }
-    errno = EDOM;
-    nalloc_heap *heap = nalloc_heap_create(0);
-    void *pointer = heap != nullptr ? nalloc_heap_alloc(heap, 16) : nullptr;
-    _exit(pointer == nullptr ? 3 : errno == EDOM ? 0 : 1);
+  if (!forks()) {
+    NTEST_SKIP("no fork");
   }
-  int status = 0;
-  NTEST_REQUIRE_EQ(waitpid(child, &status, 0), child);
-  NTEST_CHECK(WIFEXITED(status));
-  NTEST_CHECK_EQ(WEXITSTATUS(status), 0);
+  NTEST_CHECK_EQ(in_child([] {
+                   long mapped = process_kib(true);
+                   if (mapped < 0) {
+                     return 2;
+                   }
+                   if (!limit_address_space(static_cast<size_t>(mapped) * 1024 +
+                                            (size_t(8) << 30))) {
+                     return 4;
+                   }
+                   errno = EDOM;
+                   nalloc_heap *heap = nalloc_heap_create(0);
+                   void *pointer =
+                       heap != nullptr ? nalloc_heap_alloc(heap, 16) : nullptr;
+                   return pointer == nullptr ? 3 : errno == EDOM ? 0 : 1;
+                 }),
+                 0);
 }
 
 // Free is not allowed to touch errno, whether or not the pages come back: a
@@ -2834,12 +2863,12 @@ NTEST_F(Heap, "Errno.FreeLeavesItAloneWhenTheKernelRefusesThePages") {
   char *run = static_cast<char *>(alloc(size));
   NTEST_REQUIRE_NE(run, nullptr);
   memset(run, 1, size);
-  if (mlock(run + (4 << 20), 4096) != 0) {
+  if (!lock_page(run + (4 << 20), true)) {
     release(run);
     NTEST_SKIP("cannot lock a page");
   }
   errno = EDOM;
   release(run);
   NTEST_CHECK_EQ(errno, EDOM);
-  munlock(run + (4 << 20), 4096);
+  lock_page(run + (4 << 20), false);
 }

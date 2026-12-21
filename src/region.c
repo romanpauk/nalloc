@@ -17,8 +17,7 @@ nalloc_heap process = {.delay = DELAY};
  * (EINVAL otherwise), or for size 0 the largest of fallback halved down to
  * 1 GiB that maps. The map starts with room for a heap's struct, then the
  * metadata. The base is aligned to the largest power of two up to 1 GiB that
- * fits in the size. The reservation is not memory: nothing is committed or
- * touched until used. */
+ * fits in the size. The heap header and bitmap must be usable from creation. */
 static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
   if (size != 0 && (size < (1 << 20) || size > (size_t)1 << 47)) {
     errno = EINVAL;
@@ -49,17 +48,27 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->ret = (_Atomic uint64_t *)(heap->desc + blocks);
     heap->loc = (uint64_t *)(heap->ret + blocks * 64);
     heap->bits = (_Atomic uint64_t *)(heap->loc + blocks * 64);
+#ifdef _WIN32
+    if (!os_commit(heap->map, sizeof *heap) ||
+        !os_commit((void *)heap->bits, (blocks + 63) / 64 * sizeof(uint64_t))) {
+      os_release(heap->map, heap->length);
+      errno = ENOMEM;
+      return false;
+    }
+#endif
     heap->grps = (grp *)(heap->bits + (blocks + 63) / 64);
     /* Last: with an odd count of blocks it would misalign what follows. */
     heap->freed = (_Atomic uint32_t *)(heap->grps + blocks + GROUPS);
-    os_commit(heap->map, sizeof *heap);
-    os_commit((void *)heap->bits, (blocks + 63) / 64 * sizeof(uint64_t));
     heap->gmax = blocks + GROUPS;
     heap->blocks = blocks;
     heap->size = size;
     heap->align = align;
     heap->base = (char *)(((uintptr_t)heap->map + meta + align - 1) &
                           ~(uintptr_t)(align - 1));
+#ifdef _WIN32
+    heap->split = blocks;
+    heap->hint[1] = blocks;
+#else
     /* Past a sixteenth, between 64 MiB and 4 GiB, blocks ask for huge pages;
      * a heap with fewer than four huge pages left has none. */
     size_t small = blocks / 16 < 1024    ? 1024
@@ -70,9 +79,10 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
       os_huge(heap->base + (heap->split << SHIFT), (blocks - heap->split)
                                                        << SHIFT);
     }
+#endif
   }
   errno = heap->base != NULL ? saved : errno; /* failed maps and advice */
-  int err = heap->base != NULL ? pthread_key_create(&heap->key, heap_exit) : 0;
+  int err = heap->base != NULL ? os_key_create(&heap->key, heap_exit) : 0;
   if (err != 0) {
     os_release(heap->map, heap->length);
     heap->base = NULL;
@@ -84,11 +94,11 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
 /* NALLOC_HEAP_SIZE sizes the process heap: bytes, with an optional K, M, G or
  * T suffix for powers of 1024. */
 static void region_boot_process(void) {
-  const char *text = getenv("NALLOC_HEAP_SIZE"), *unit;
+  const char *text = getenv("NALLOC_HEAP_SIZE"), *units = "KMGT", *unit;
   char *end = NULL;
   size_t size = text != NULL ? strtoull(text, &end, 10) : 0;
-  if (size != 0 && *end != '\0' && (unit = strchr("KMGT", *end)) != NULL) {
-    unsigned shift = (unsigned)(unit - "KMGT" + 1) * 10;
+  if (size != 0 && *end != '\0' && (unit = strchr(units, *end)) != NULL) {
+    unsigned shift = (unsigned)(unit - units + 1) * 10;
     size = size <= SIZE_MAX >> shift ? size << shift : SIZE_MAX;
   }
   region_reserve(&process, size, (size_t)1 << PROCESS_SHIFT);
@@ -96,9 +106,9 @@ static void region_boot_process(void) {
 
 /* The process heap is reserved by its first allocation. */
 bool region_boot(nalloc_heap *heap) {
-  static pthread_once_t once = PTHREAD_ONCE_INIT;
+  static os_once_t once = OS_ONCE_INIT;
   if (heap == &process) {
-    pthread_once(&once, region_boot_process);
+    os_once(&once, region_boot_process);
   }
   return heap->base != NULL;
 }
@@ -118,7 +128,7 @@ bool nalloc_heap_destroy(nalloc_heap *heap) {
     errno = EBUSY;
     return false;
   }
-  pthread_key_delete(heap->key);
+  os_key_delete(heap->key);
   os_release(heap->map, heap->length); /* the map holds the struct */
   return true;
 }

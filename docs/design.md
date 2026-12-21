@@ -25,8 +25,9 @@ functions carry the prefix `nalloc_heap_`.
 
 ## Reservation
 
-A heap (`nalloc_heap`) reserves its address space with one anonymous `mmap`,
-with `MAP_NORESERVE` on Linux. The reservation holds the metadata arrays,
+A heap (`nalloc_heap`) reserves its address space with one anonymous `mmap`
+on POSIX (`MAP_NORESERVE` on Linux) or `VirtualAlloc(MEM_RESERVE)` on
+Windows. The reservation holds the metadata arrays,
 followed by the data area that starts at `base`. Its size depends on how the
 heap is created:
 
@@ -35,12 +36,20 @@ heap is created:
   from the `NALLOC_HEAP_SIZE` environment variable. It must be between 1 MiB and
   128 TiB. The heap never allocates beyond its size.
 - An unsized heap reserves 256 GiB for the process heap and 16 GiB otherwise.
-  If `mmap` fails, the heap halves the size and retries, down to 1 GiB.
+  If the reservation fails, the heap halves the size and retries, down to 1 GiB.
 
 `base` is aligned to the largest power of two that is at most 1 GiB and at
 most the heap size. The data area is divided into 64 KiB blocks (`BLOCK`), and
 block i starts at `base + (i << 16)`. The process heap is reserved by its first
-allocation, under `pthread_once`.
+allocation, under `pthread_once` or `InitOnceExecuteOnce` on Windows.
+
+Windows commits the header and block bitmap at creation. The block pool
+commits the other per-block arrays in batches of 64 before advancing `top`.
+It also commits an allocated run that contains a clean block. If the commit
+fails, the pool returns the bitmap claim and the request can fail with
+`ENOMEM`. Each new group is committed before its number is handed out.
+Registration commits the pages of the thread record and lanes. A row commits
+more pages as it grows. Committed pages become resident on first access.
 
 ### Block metadata
 
@@ -201,8 +210,11 @@ first used, its `end` is NULL and its `top` points just past a NULL word.
   pointer `here`. Until the thread registers, `here` points to a shared record
   (`idle`) that is never written and is not `live`. Every class's `top` in it
   is just past one shared NULL word, and its `end` is NULL.
-- For any other heap, the record is found through a `pthread` key, with a
-  one-entry thread-local cache (`last`).
+- For any other heap, a thread-specific key and a one-entry thread-local cache
+  (`last`) locate the record. The key is a pthread key on POSIX and a
+  fiber-local storage key on Windows. The Windows callback skips cleanup
+  during process shutdown, when other threads can no longer finish posting
+  their remote frees.
 
 ### The row
 
@@ -480,7 +492,7 @@ Spans of big slots with a stride from two pages, 8 KiB with 4 KiB pages,
 decommit the pages of free slots while the span is live. `loc` words 1 to 3 of
 the span's first block record which slots were free at the last sweep, which
 were free at the sweep before, and which have been decommitted. A sweep
-decommits the whole pages inside the slots that have been free at three
+releases the whole pages inside the slots that have been free at three
 consecutive sweeps, and marks them; the slots stay usable, and nothing relies
 on their contents. Detaching a word, or claiming
 slots to grow an object, clears their marks.
@@ -492,7 +504,8 @@ pages stay committed.
 ### The retention delay
 
 Each block records the time it was freed (`freed`, in ms of
-`CLOCK_MONOTONIC_COARSE`, `CLOCK_MONOTONIC` on macOS, never 0). A free block
+`CLOCK_MONOTONIC_COARSE`, `CLOCK_MONOTONIC` on macOS, or `GetTickCount64`
+on Windows, never 0). A free block
 stays committed for 20 ms (`DELAY`). When blocks are freed to the pool, the pool
 also runs a purge check, at most once per quarter of the delay (5 ms); the
 thread whose compare-and-swap on `checked` succeeds runs it. The check first
@@ -510,6 +523,12 @@ huge-page part, the purge decommits only whole, aligned huge pages (see
 reused later faults its pages back in, one page at a time. Last, the check
 releases the pages of the thread slots that threads have left (see [Thread
 slots](#thread-slots)).
+
+Windows decommits whole free blocks, drained rows and vacated thread slots
+with `VirtualFree(MEM_DECOMMIT)`. Recommitted blocks read as zero.
+`DiscardVirtualMemory` releases pages inside free slots of a live span while
+keeping them accessible. All blocks on Windows are below `split`, so the
+purge can release any run of free blocks.
 
 `nalloc_heap_retain(ms)` first does what `nalloc_heap_collect` does for the
 calling thread. It then sets the delay (`SIZE_MAX` means never) and decommits

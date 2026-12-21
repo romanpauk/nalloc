@@ -10,25 +10,36 @@ set_property(CACHE NALLOC_SANITIZER PROPERTY STRINGS "" address thread fuzzer)
 option(NALLOC_BUILD_BENCHMARKS "Build nbench allocator workloads" OFF)
 option(NALLOC_LTO "Optimize the shared allocator across source files" ON)
 
-if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|FreeBSD)$")
-  message(FATAL_ERROR "nalloc builds on Linux, macOS and FreeBSD")
+if(MSVC AND NALLOC_SANITIZER STREQUAL "address")
+  set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
 endif()
 
+if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin|FreeBSD|Windows)$")
+  message(FATAL_ERROR "nalloc builds on Linux, macOS, FreeBSD and Windows")
+endif()
 # Hot entries must not depend on where the linker places them: at the default
 # 4-byte alignment, moving code changed 16-byte rolling cost by up to 9 cycles per
 # pair (18.6 to 27.7) with identical instructions. Cache-line alignment holds the
 # five matrix sizes within 0.5 cycles. 16 bytes did as well on the measured core
 # for a fifth of the text cost, and was 1.6 cycles faster at 518 and 831-byte
-# batches; 64 is used as margin for other cores.
-set(nalloc_align_options -falign-functions=64)
+# batches; 64 is used as margin for other cores. MSVC's cl has no such option
+# and takes <stdatomic.h> as an experiment; Windows has no initial-exec TLS.
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+  set(nalloc_core_options /experimental:c11atomics)
+elseif(MSVC)
+  set(nalloc_core_options /clang:-falign-functions=64)
+elseif(WIN32)
+  set(nalloc_core_options -falign-functions=64)
+else()
+  set(nalloc_core_options -ftls-model=initial-exec -falign-functions=64)
+endif()
 
 set(nalloc_c src/heap.c src/pool.c src/region.c src/stack.c)
 add_library(nalloc_core STATIC ${nalloc_c})
 target_include_directories(nalloc_core PUBLIC include PRIVATE src)
 set_target_properties(nalloc_core PROPERTIES POSITION_INDEPENDENT_CODE ON
   C_VISIBILITY_PRESET hidden)
-target_compile_options(nalloc_core PRIVATE -ftls-model=initial-exec
-  ${nalloc_align_options})
+target_compile_options(nalloc_core PRIVATE ${nalloc_core_options})
 find_package(Threads REQUIRED)
 target_link_libraries(nalloc_core PUBLIC Threads::Threads)
 set(nalloc_targets nalloc_core)
@@ -41,8 +52,7 @@ if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$
   target_include_directories(nalloc PRIVATE include src)
   target_link_libraries(nalloc PRIVATE Threads::Threads)
   set_source_files_properties(src/preload.c PROPERTIES COMPILE_OPTIONS -fno-builtin)
-  target_compile_options(nalloc PRIVATE -ftls-model=initial-exec
-    ${nalloc_align_options})
+  target_compile_options(nalloc PRIVATE ${nalloc_core_options})
   if(NALLOC_LTO)
     # Full LTO keeps the small library compact; no bitcode archive is needed.
     target_compile_options(nalloc PRIVATE -flto)
@@ -75,9 +85,9 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   include(FetchContent)
 endif()
 if(BUILD_TESTING)
-  if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang|GNU" OR
-      NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    message(FATAL_ERROR "tests require GNU or Clang C/C++ compilers")
+  if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang|GNU|MSVC" OR
+      NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|MSVC")
+    message(FATAL_ERROR "tests require GNU, Clang or MSVC C/C++ compilers")
   endif()
   # Compile ntest once, outside the tests' clang-tidy runs.
   set(NTEST_HEADER_ONLY OFF CACHE BOOL "" FORCE)
@@ -96,6 +106,15 @@ if(BUILD_TESTING)
   add_test(NAME heap-size-environment COMMAND "${CMAKE_COMMAND}" -E env
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
     --run ProcessHeap.SizeComesFromTheEnvironment)
+  add_test(NAME heap-size-environment-kib COMMAND "${CMAKE_COMMAND}" -E env
+    NALLOC_HEAP_SIZE=1024K $<TARGET_FILE:heap_test>
+    --run ProcessHeap.SizeComesFromTheEnvironment)
+  if(WIN32)
+    add_test(NAME heap-commit-limit COMMAND "${CMAKE_COMMAND}" -E env
+      NALLOC_TEST_COMMIT_LIMIT=1 $<TARGET_FILE:heap_test>
+      --run SizedHeap.FailedCommitReleasesTheClaim)
+    set_tests_properties(heap-commit-limit PROPERTIES TIMEOUT 60)
+  endif()
   list(APPEND nalloc_targets heap_test)
   list(APPEND nalloc_sources tests/heap.cc tests/support.cc tests/support.h)
   # Model-based random tester: a seeded run here, libFuzzer in the fuzzer mode.
@@ -126,6 +145,8 @@ if(BUILD_TESTING)
   add_test(NAME model-long CONFIGURATIONS long
     COMMAND model_test --threads --seconds 300 --seed 0)
   set_tests_properties(model-long PROPERTIES LABELS long TIMEOUT 900)
+  set_tests_properties(model model-mixed model-pressure model-churn model-long
+    PROPERTIES ENVIRONMENT "NALLOC_MODEL_FAILURE=${CMAKE_BINARY_DIR}/Testing/Temporary/model-failure.bin")
   list(APPEND nalloc_targets model_test)
   list(APPEND nalloc_sources tests/model.cc)
   if(NALLOC_SANITIZER STREQUAL "fuzzer")
@@ -221,17 +242,61 @@ if(TARGET malloc_test OR TARGET nalloc_bench)
   list(APPEND nalloc_sources experiments/binding.h)
 endif()
 
+if(MSVC AND NALLOC_SANITIZER STREQUAL "address")
+  foreach(language C CXX)
+    string(REGEX REPLACE "[/-]RTC[1su]" "" CMAKE_${language}_FLAGS_DEBUG
+      "${CMAKE_${language}_FLAGS_DEBUG}")
+  endforeach()
+  if(TARGET heap_test AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    # CMake invokes the linker directly, so clang-cl cannot add its runtime.
+    execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:-print-resource-dir
+      OUTPUT_VARIABLE clang_resource OUTPUT_STRIP_TRAILING_WHITESPACE
+      COMMAND_ERROR_IS_FATAL ANY)
+    set(asan_paths "${clang_resource}/lib/x86_64-pc-windows-msvc"
+      "${clang_resource}/lib/windows")
+    find_file(asan_dll NAMES clang_rt.asan_dynamic.dll clang_rt.asan_dynamic-x86_64.dll
+      PATHS ${asan_paths} NO_DEFAULT_PATH NO_CACHE REQUIRED)
+    find_file(asan_import NAMES clang_rt.asan_dynamic.lib clang_rt.asan_dynamic-x86_64.lib
+      PATHS ${asan_paths} NO_DEFAULT_PATH NO_CACHE REQUIRED)
+    find_file(asan_thunk NAMES clang_rt.asan_dynamic_runtime_thunk.lib
+      clang_rt.asan_dynamic_runtime_thunk-x86_64.lib
+      PATHS ${asan_paths} NO_DEFAULT_PATH NO_CACHE REQUIRED)
+    add_custom_target(nalloc_asan_runtime
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:heap_test>"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${asan_dll}"
+        "$<TARGET_FILE_DIR:heap_test>" VERBATIM)
+  endif()
+endif()
+
 foreach(target IN LISTS nalloc_targets)
   if(target MATCHES "^(nalloc|nalloc_core)$" AND
       CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     # Include atomic instructions in the measured core, without runtime dispatch.
     target_compile_options(${target} PRIVATE -mno-outline-atomics)
   endif()
-  target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Werror)
+  if(MSVC) # C's standard functions without the CRT's _s variants
+    target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
+  endif()
+  if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    target_compile_options(${target} PRIVATE /W4 /WX)
+  elseif(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /WX -Wpedantic -Wconversion)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Werror)
+  endif()
   if(target MATCHES "_test$" AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(${target} PRIVATE -Wno-c11-extensions)
   endif()
-  if(NALLOC_SANITIZER STREQUAL "address")
+  if(NALLOC_SANITIZER STREQUAL "address" AND MSVC)
+    target_compile_options(${target} PRIVATE /fsanitize=address)
+    target_link_options(${target} PRIVATE /INCREMENTAL:NO)
+    if(asan_dll AND target MATCHES "_test$")
+      target_link_libraries(${target} PRIVATE "${asan_import}")
+      target_link_options(${target} PRIVATE "/WHOLEARCHIVE:${asan_thunk}"
+        /INCLUDE:__asan_seh_interceptor /INFERASANLIBS:NO)
+      add_dependencies(${target} nalloc_asan_runtime)
+    endif()
+  elseif(NALLOC_SANITIZER STREQUAL "address")
     target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
     target_link_options(${target} PRIVATE -fsanitize=address,undefined)
   elseif(NALLOC_SANITIZER STREQUAL "thread")

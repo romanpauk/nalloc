@@ -8,7 +8,8 @@
 // A model-based random tester for the explicit-heap API. One input is the life
 // of one or two small heaps: its bytes pick the heap sizes, the mode and a
 // sequence of operations. Every result is checked against a model of the live
-// blocks and against the contract in nalloc/nalloc.h, and any violation aborts.
+// blocks and against the contract in nalloc/nalloc.h, and any violation fails
+// the run.
 // The same entry point is driven by libFuzzer (NALLOC_FUZZER) and by the seeded
 // generator in main.
 //
@@ -47,7 +48,6 @@
 #include <memory>
 #include <mutex>
 #include <random>
-#include <sched.h>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -89,6 +89,13 @@ static constexpr size_t SPREAD = 16;
 // raises to millions in a heap of terabytes, and it runs after every free that
 // comes a quarter delay after the last check.
 static constexpr size_t BIG_HEAP = size_t{1} << 30;
+// Untouched allocations charge Windows commit. Keep the probes bounded so
+// the whole-heap check does not depend on the machine's available commit.
+#ifdef _WIN32
+static constexpr size_t PROBE_LIMIT = 256 * MIB;
+#else
+static constexpr size_t PROBE_LIMIT = SIZE_MAX;
+#endif
 // A calloc of more than ZEROED bytes first gives the free blocks back, since
 // the heap zeroes blocks that were freed and are still resident with stores
 // (design.md, Limits). Blocks that another thread frees in between would be
@@ -143,8 +150,7 @@ static size_t g_input_size;
   return fclose(file) == 0 && written;
 }
 
-// Saves the input that failed, to replay it with --repeat, and aborts. Under
-// libFuzzer, which saves it itself, it only aborts.
+// Saves the failed input for replay. libFuzzer saves it on abort itself.
 [[noreturn]] static void die() {
 #ifndef NALLOC_FUZZER
   const char *path = std::getenv("NALLOC_MODEL_FAILURE");
@@ -155,7 +161,13 @@ static size_t g_input_size;
     fprintf(stderr, "model: cannot save the input to %s\n", path);
   }
 #endif
+#if defined(_WIN32) && !defined(NALLOC_FUZZER)
+  // The Debug CRT can turn abort into a modal dialog.
+  std::fflush(stderr);
+  std::_Exit(EXIT_FAILURE);
+#else
   std::abort();
+#endif
 }
 
 struct Block {
@@ -325,9 +337,10 @@ static std::vector<size_t> boundary_sizes(size_t heap_size, size_t whole) {
   for (size_t c = 8; c < 56; ++c) {
     sizes.push_back((5 + c % 4) << (c / 4 + 3));
   }
+  size_t limit = std::min(heap_size, PROBE_LIMIT);
   for (size_t size :
        {size_t{1024}, size_t{1025}, BLOCK, 2 * BLOCK, 3 * BLOCK, 16 * BLOCK,
-        heap_size / 2, heap_size, heap_size + 1, SIZE_MAX / 2, SIZE_MAX}) {
+        limit / 2, limit, heap_size + 1, SIZE_MAX / 2, SIZE_MAX}) {
     sizes.push_back(size);
   }
   if (whole != 0) {
@@ -364,7 +377,7 @@ struct Heap {
   // size is what it reserves at most, and no request is judged by it.
   size_t size = 0;
   bool sized = false;
-  // The largest request a fresh heap serves, in bytes; see calibrate.
+  // The largest request a fresh heap serves within the probe limit, in bytes.
   size_t whole = 0;
   std::vector<size_t> bounds;
   // The retention delay a thread starts with, in milliseconds.
@@ -378,7 +391,7 @@ struct Heap {
     heap = h;
     size = rounded;
     sized = exact;
-    whole = calibrate(h, rounded);
+    whole = calibrate(h, std::min(rounded, PROBE_LIMIT));
     bounds = boundary_sizes(rounded, whole);
     if (size > BIG_HEAP) {
       delay = SIZE_MAX;
@@ -875,8 +888,8 @@ struct Model {
   }
 
   void do_calloc(Reader &in, size_t count, size_t size) {
-    size_t total = 0;
-    bool overflow = __builtin_mul_overflow(count, size, &total);
+    size_t total = count * size; // wrapped on overflow
+    bool overflow = size != 0 && total / size != count;
     if (!overflow && total > ZEROED && !alone()) {
       return do_alloc(in, total);
     }
@@ -1109,11 +1122,11 @@ struct Model {
     size_t length = in.next();
     begin(Op::Yield, length, 0, nullptr);
     if (length < 64) {
-      sched_yield();
+      std::this_thread::yield();
       return;
     }
     for (size_t i = 0; i < length * 64; ++i) {
-      __asm__ volatile("" ::: "memory");
+      std::atomic_signal_fence(std::memory_order_seq_cst);
     }
   }
 

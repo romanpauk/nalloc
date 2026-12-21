@@ -103,6 +103,12 @@ uses one class touches as well.
 
 ## Reclaiming memory
 
+**Windows commits pages as storage is claimed.** Committing all the process
+heap's metadata at creation would consume gigabytes of commit charge before
+the program allocates anything. Committing when the pool, a group or a thread
+slot grows bounds that charge to storage the allocator has used and keeps
+system calls out of allocation from a row or cell.
+
 **Decommitting big slots that stay free.** Without this, a workload that keeps
 a few hundred large objects and replaces them at random keeps every slot it
 ever touched committed, in spans of five megabytes. With it, and with a row
