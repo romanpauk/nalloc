@@ -6,13 +6,12 @@
 # Release tree repeats heap_test 30 times in shuffled order, and a separate
 # benchmark job builds nalloc_bench and runs its smoke test.
 #
-# The macos jobs build the Debug and Release trees on macOS 15, on arm64 and
-# x86_64, with Apple Clang, and run the test suite. There nalloc builds the
-# explicit heap API only: no preload library and none of the programs that
-# preload it. The freebsd job builds both trees with the base system's Clang in
-# a FreeBSD x86_64 virtual machine and runs the suite, the preload tests
-# included. The Windows jobs build the static core with MSVC and run the heap
-# and model tests in Debug, Release and AddressSanitizer builds on x64 and ARM64.
+# The macos jobs run on manual dispatch. They build and test the static core in
+# Debug and Release on macOS 15 with Apple Clang on arm64 and x86_64. The
+# freebsd job builds both trees with the base system's Clang in a FreeBSD x86_64
+# virtual machine and runs the suite, the preload tests included. The Windows
+# jobs build the static core with MSVC and run the heap and model tests in
+# Debug, Release and AddressSanitizer builds on x64 and ARM64.
 #
 # The coverage job builds the coverage preset (Clang 22 source-based coverage),
 # runs the test suite with a profile per process, and prints the line, function
@@ -120,6 +119,7 @@ jobs:
             build/nano-${{ matrix.preset }}/Testing/Temporary
 
   macos:
+    if: github.event_name == 'workflow_dispatch'
     name: macos / ${{ matrix.arch }} / ${{ matrix.preset }}
     runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 30

@@ -27,6 +27,8 @@
 | FreeBSD, x86_64 | yes | yes | no | FreeBSD 14.5 in a virtual machine; the base system's Clang | `dev`, `release` |
 | Windows, x86_64 and arm64 | yes | no | no | MSVC on Windows Server 2025 (x86_64) and Windows 11 (arm64) | `dev`, `release`, `sanitize` |
 
+The macOS jobs run when the CI workflow is dispatched manually.
+
 Each CI tree is built and run with `ctest`. On Linux and FreeBSD that is
 `heap_test`, `model_test` and the tests that preload `libnalloc.so`. On macOS
 and Windows it is `heap_test` and `model_test`. These run on Linux only:

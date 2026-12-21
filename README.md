@@ -26,7 +26,8 @@ presets.
 
 ## Tested platforms
 
-CI builds and tests nalloc on these platforms.
+CI builds and tests nalloc on these platforms. The macOS jobs run on manual
+dispatch.
 
 | Platform | Architectures | Compilers | Explicit heaps and process heap | `LD_PRELOAD` malloc replacement |
 |---|---|---|---|---|
