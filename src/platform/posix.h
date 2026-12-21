@@ -52,7 +52,7 @@ static inline void *os_reserve(size_t n) {
 }
 
 /* Milliseconds of a clock that never goes back, a coarse one where it is. */
-static inline uint64_t os_ms(void) {
+static inline uint64_t os_time(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
   return (uint64_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000);

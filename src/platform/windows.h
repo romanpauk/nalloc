@@ -75,7 +75,7 @@ enum { PAGE = 4096 };
 #define os_decommit_pages(p, n) (!VirtualFree(p, n, MEM_DECOMMIT))
 #define os_discard(p, n) DiscardVirtualMemory(p, n)
 #define os_release(p, n) VirtualFree(p, 0, MEM_RELEASE)
-#define os_ms GetTickCount64
+#define os_time GetTickCount64
 
 /* NULL and ENOMEM if the reservation fails. */
 static inline void *os_reserve(size_t n) {

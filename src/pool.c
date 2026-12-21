@@ -137,7 +137,7 @@ int os_decommit(void *p, size_t n) {
   return failed;
 }
 
-uint32_t pool_now(void) { return (uint32_t)os_ms() | 1; }
+uint32_t pool_now(void) { return (uint32_t)os_time() | 1; }
 
 /* Give back the free blocks that have been free for the delay, having claimed
  * them so that nobody takes them meanwhile; from split, only whole huge pages,
