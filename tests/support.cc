@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <stdint.h>
@@ -191,7 +192,11 @@ int in_child(const std::function<int()> &work, unsigned seconds) {
 }
 
 bool limit_address_space(size_t bytes) {
-  struct rlimit limit = {bytes, bytes};
+  if (!std::in_range<rlim_t>(bytes)) {
+    return false;
+  }
+  auto budget = static_cast<rlim_t>(bytes);
+  struct rlimit limit = {budget, budget};
   return setrlimit(RLIMIT_AS, &limit) == 0;
 }
 
