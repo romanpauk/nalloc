@@ -48,7 +48,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->ret = (_Atomic uint64_t *)(heap->desc + blocks);
     heap->loc = (uint64_t *)(heap->ret + blocks * 64);
     heap->bits = (_Atomic uint64_t *)(heap->loc + blocks * 64);
-#ifdef _WIN32
+#if OS_COMMITS
     if (!os_commit(heap->map, sizeof *heap) ||
         !os_commit((void *)heap->bits, (blocks + 63) / 64 * sizeof(uint64_t))) {
       os_release(heap->map, heap->length);
@@ -65,21 +65,18 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->align = align;
     heap->base = (char *)(((uintptr_t)heap->map + meta + align - 1) &
                           ~(uintptr_t)(align - 1));
-#ifdef _WIN32
-    heap->split = blocks;
-    heap->hint[1] = blocks;
-#else
     /* Past a sixteenth, between 64 MiB and 4 GiB, blocks ask for huge pages;
      * a heap with fewer than four huge pages left has none. */
     size_t small = blocks / 16 < 1024    ? 1024
                    : blocks / 16 > 65536 ? 65536
                                          : blocks / 16 & ~(size_t)(CHUNK - 1);
-    heap->split = heap->hint[1] = small + 4 * CHUNK <= blocks ? small : blocks;
+    size_t split = small + 4 * CHUNK <= blocks && OS_SPLIT ? small : blocks;
+    heap->hint[1] = split;
+    heap->split = split;
     if (heap->split < blocks) {
       os_huge(heap->base + (heap->split << SHIFT), (blocks - heap->split)
                                                        << SHIFT);
     }
-#endif
   }
   errno = heap->base != NULL ? saved : errno; /* failed maps and advice */
   int err = heap->base != NULL ? os_key_create(&heap->key, heap_exit) : 0;

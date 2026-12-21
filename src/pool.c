@@ -94,11 +94,7 @@ static size_t pool_free_from(const nalloc_heap *heap, size_t k, size_t end) {
  * moves the search past the last busy block of that word, to the next free
  * block. */
 size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
-#ifdef _WIN32
-  huge = false;
-#else
-  huge = huge && heap->top >= DENSE_AFTER;
-#endif
+  huge = OS_SPLIT && huge && heap->top >= DENSE_AFTER;
 #pragma GCC unroll 1
   for (int pass = 0; pass < 2; ++pass) {
     _Atomic size_t *hint = &heap->hint[pass == 0 && huge];
@@ -112,7 +108,7 @@ size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
         j += (size_t)__builtin_popcountll(pool_mask(j, i + n - j));
       }
       int got = taken == 0 ? pool_get(heap, i, n, true) : 0;
-#ifdef _WIN32
+#if OS_COMMITS
       if (got < 0) {
         return SIZE_MAX;
       }
@@ -136,14 +132,7 @@ size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
 /* Free must not change errno. */
 int os_decommit(void *p, size_t n) {
   int saved = errno;
-#if defined(_WIN32)
-  int failed = !VirtualFree(p, n, MEM_DECOMMIT);
-#elif defined(__linux__)
-  int failed = madvise(p, n, MADV_DONTNEED);
-#else
-  int failed = mmap(p, n, PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED;
-#endif
+  int failed = os_decommit_pages(p, n);
   errno = saved;
   return failed;
 }

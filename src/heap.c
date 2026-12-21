@@ -34,7 +34,7 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
   }
 }
 
-#ifndef _WIN32
+#if OS_FORKS
 /* After fork only the calling thread exists in the child, so nothing is in
  * flight and what the others held can be reclaimed: the bitmap is rebuilt from
  * the spans and runs that exist, and the spans of the other threads are
@@ -60,6 +60,9 @@ static __attribute__((cold)) void heap_fork(void) {
   heap->hint[0] = 0;
   heap->hint[1] = heap->split;
 }
+
+/* Registered after the first record: FreeBSD's pthread_atfork allocates. */
+static void heap_forks(void) { os_atfork(heap_fork); }
 #endif
 
 static void heap_release(nalloc_heap *heap, span *s) {
@@ -717,11 +720,6 @@ __attribute__((cold)) void heap_exit(void *argument) {
   stack_release(t);
 }
 
-#ifndef _WIN32
-/* Registered after the first record: FreeBSD's pthread_atfork allocates. */
-static void heap_forks(void) { os_atfork(heap_fork); }
-#endif
-
 /* Register the calling thread, with a record at the start of a slot of its
  * own. A slot taken again holds what the last thread left. Registering may
  * allocate (glibc grows its key table); that reenters through the record set
@@ -731,22 +729,22 @@ static __attribute__((noinline)) thread *heap_attach(nalloc_heap *heap) {
   if (t == NULL) {
     return NULL;
   }
-#ifdef _WIN32
-  if (!os_set(heap->key, t)) {
+  if (OS_EARLY_KEY && !os_set(heap->key, t)) {
     stack_release(t);
     return NULL;
   }
-#endif
   *t = idle;
   t->heap = heap;
   t->live = true;
   atomic_fetch_add_explicit(&heap->threads, 1, memory_order_relaxed);
   here = heap == &process ? t : here;
   last = heap == &process ? last : t;
-#ifndef _WIN32
-  static os_once_t forks = OS_ONCE_INIT;
-  os_set(heap->key, t);
+  if (!OS_EARLY_KEY) {
+    (void)os_set(heap->key, t);
+  }
+#if OS_FORKS
   if (heap == &process) {
+    static os_once_t forks = OS_ONCE_INIT;
     os_once(&forks, heap_forks);
   }
 #endif
@@ -1508,14 +1506,10 @@ __attribute__((cold)) bool nalloc_heap_detach(nalloc_heap *heap) {
   heap = heap_pick(heap);
   thread *t = heap_self(heap);
   if (t != NULL) {
-#ifdef _WIN32
     if (!os_set(heap->key, NULL)) {
       errno = ENOMEM;
       return false;
     }
-#else
-    os_set(heap->key, NULL);
-#endif
     heap_exit(t);
   }
   return true;
