@@ -52,8 +52,14 @@ static __forceinline int msvc_bsr(uint64_t x) {
   return (int)i;
 }
 static __forceinline bool msvc_mul(size_t a, size_t b, size_t *product) {
+#ifdef _M_ARM64
   *product = a * b;
   return __umulh(a, b) != 0;
+#else
+  uint64_t high;
+  *product = _umul128(a, b, &high);
+  return high != 0;
+#endif
 }
 /* Relaxed loads and stores of words that other threads read: plain moves. */
 #define __ATOMIC_RELAXED 0
