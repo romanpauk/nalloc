@@ -19,7 +19,7 @@ with network access during configuration. Tests fetch
 
 ## Platforms
 
-| Platform | Explicit heaps and the process heap (`nallocheap`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
+| Platform | Explicit heaps and the process heap (`nheap`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
 |---|---|---|---|---|---|
 | Linux, x86_64 and arm64 | yes | yes | yes | Ubuntu 26.04; GCC 14 and 15, Clang 20 and 22 | `dev`, `release`, `sanitize`, `tsan` |
 | macOS, arm64 and x86_64 | yes | no | no | macOS 15; Apple Clang | `dev`, `release` |
@@ -91,10 +91,10 @@ cmake --build --preset dev --target check
 
 ```cmake
 add_subdirectory(path/to/nalloc)
-target_link_libraries(your_program PRIVATE nallocheap)
+target_link_libraries(your_program PRIVATE nheap)
 ```
 
-Use `nallocheap` for the heap API in `<nalloc/nalloc.h>`, or `nalloc` for
+Use `nheap` for the heap API in `<nalloc/nalloc.h>`, or `nalloc` for
 allocator replacement on Linux, FreeBSD, and Windows. An embedded project
 builds the libraries it uses by default and skips nalloc's tests, benchmarks,
 quality tools, and size report. The parent project controls its own tests.
@@ -110,7 +110,7 @@ cmake --install build/nano-release --prefix /path/to/prefix
 The install includes the public header and the static heap library on all
 platforms, plus `libnalloc.so` where available. To use the installed package,
 add the prefix to `CMAKE_PREFIX_PATH` and call `find_package(nalloc CONFIG
-REQUIRED)`. Link `nalloc::nallocheap` for the heap API or `nalloc::nalloc` for the
+REQUIRED)`. Link `nalloc::nheap` for the heap API or `nalloc::nalloc` for the
 Linux and FreeBSD replacement. Use `add_subdirectory()` for the Windows
 replacement. An embedding project can set `NALLOC_INSTALL=ON` to include
 nalloc's install rules in its own install.
@@ -150,12 +150,12 @@ The replacement is available in builds without sanitizers.
 | `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. Linux and FreeBSD only. |
 | Object files | `nalloc` | The link-in malloc replacement for MSVC targets using `/MT`. Windows only. |
 | `nalloc.dll` or `nalloc-debug.dll` | `nalloc` | The shared malloc replacement for MSVC targets using `/MD` or `/MDd`. Windows only. |
-| `libnallocheap.a` or `nallocheap.lib` | `nallocheap` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
+| `libnheap.a` or `nheap.lib` | `nheap` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
 | `malloc_probe`, `pressure_probe`, `thread_probe`, `floor_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |
 | `nalloc_bench` | | The benchmark cases, with `NALLOC_BUILD_BENCHMARKS=ON`. |
 
-`libnalloc.so` is compiled from the same sources as `libnallocheap.a`, with
+`libnalloc.so` is compiled from the same sources as `libnheap.a`, with
 full LTO by default. The version script
 [src/preload.map](../src/preload.map) limits its exported symbols to the
 malloc ABI.
@@ -187,7 +187,7 @@ malloc ABI.
   `HEAD` when the source tree is a Git work tree;
 - the line totals of `tests/`, `experiments/`, `benchmarks/` and the build
   files;
-- the sections of `libnallocheap.a` and `libnalloc.so`, including the
+- the sections of `libnheap.a` and `libnalloc.so`, including the
   thread-local storage sections, and the total size of their `.text`.
 
 ## Sanitizer builds

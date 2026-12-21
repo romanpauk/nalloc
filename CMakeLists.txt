@@ -39,15 +39,15 @@ else()
 endif()
 
 set(nalloc_c src/heap.c src/pool.c src/region.c src/stack.c)
-add_library(nallocheap STATIC ${nalloc_c})
-target_include_directories(nallocheap
+add_library(nheap STATIC ${nalloc_c})
+target_include_directories(nheap
   PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" PRIVATE src)
-set_target_properties(nallocheap PROPERTIES POSITION_INDEPENDENT_CODE ON
+set_target_properties(nheap PROPERTIES POSITION_INDEPENDENT_CODE ON
   C_VISIBILITY_PRESET hidden)
-target_compile_options(nallocheap PRIVATE ${nalloc_compile_options})
+target_compile_options(nheap PRIVATE ${nalloc_compile_options})
 find_package(Threads REQUIRED)
-target_link_libraries(nallocheap PUBLIC Threads::Threads)
-set(nalloc_targets nallocheap)
+target_link_libraries(nheap PUBLIC Threads::Threads)
+set(nalloc_targets nheap)
 set(nalloc_sources ${nalloc_c} include/nalloc/nalloc.h src/internal.h src/class.h
   src/platform/freebsd.h src/platform/linux.h src/platform/macos.h
   src/platform/posix.h src/platform/windows.h)
@@ -156,7 +156,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
   add_executable(heap_test tests/heap.cc tests/support.cc)
   target_compile_features(heap_test PRIVATE cxx_std_20)
   set_target_properties(heap_test PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(heap_test PRIVATE nallocheap ntest::main Threads::Threads)
+  target_link_libraries(heap_test PRIVATE nheap ntest::main Threads::Threads)
   ntest_discover_tests(heap_test DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 60)
   add_test(NAME heap-size-environment COMMAND "${CMAKE_COMMAND}" -E env
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
@@ -197,7 +197,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
   add_executable(model_test tests/model.cc)
   target_compile_features(model_test PRIVATE cxx_std_20)
   set_target_properties(model_test PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(model_test PRIVATE nallocheap)
+  target_link_libraries(model_test PRIVATE nheap)
   # Runs per profile: mixed, pressure, churn; fewer under TSan.
   if(NALLOC_SANITIZER STREQUAL "thread")
     set(model_runs 40 10 6)
@@ -234,7 +234,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
     target_compile_definitions(model_fuzz PRIVATE NALLOC_FUZZER)
     target_compile_features(model_fuzz PRIVATE cxx_std_20)
     set_target_properties(model_fuzz PROPERTIES CXX_EXTENSIONS OFF)
-    target_link_libraries(model_fuzz PRIVATE nallocheap)
+    target_link_libraries(model_fuzz PRIVATE nheap)
     target_link_options(model_fuzz PRIVATE -fsanitize=fuzzer)
     list(APPEND nalloc_targets model_fuzz)
   endif()
@@ -334,7 +334,7 @@ if(WIN32 AND NALLOC_SANITIZER STREQUAL "address")
 endif()
 
 foreach(target IN LISTS nalloc_targets)
-  if(NOT WIN32 AND target MATCHES "^(nalloc|nallocheap)$" AND
+  if(NOT WIN32 AND target MATCHES "^(nalloc|nheap)$" AND
       CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     # Include atomic instructions in the measured core, without runtime dispatch.
     target_compile_options(${target} PRIVATE -mno-outline-atomics)
@@ -370,11 +370,11 @@ if(NALLOC_INSTALL AND NOT CMAKE_SKIP_INSTALL_RULES)
   include(GNUInstallDirs)
   include(CMakePackageConfigHelpers)
   set(nalloc_install_dir "${CMAKE_INSTALL_LIBDIR}/cmake/nalloc")
-  set(nalloc_install_targets nallocheap)
+  set(nalloc_install_targets nheap)
   if(TARGET nalloc AND NOT WIN32)
     list(APPEND nalloc_install_targets nalloc)
   endif()
-  target_include_directories(nallocheap PUBLIC "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+  target_include_directories(nheap PUBLIC "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
   install(TARGETS ${nalloc_install_targets} EXPORT nalloc-targets
     ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
     LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
@@ -394,7 +394,7 @@ endif()
 if(PROJECT_IS_TOP_LEVEL)
   include(cmake/quality.cmake)
   find_program(NALLOC_SIZE NAMES llvm-size size REQUIRED)
-  set(nalloc_size_artifacts nallocheap)
+  set(nalloc_size_artifacts nheap)
   set(nalloc_shared_size "")
   if(TARGET nalloc AND NOT WIN32)
     list(APPEND nalloc_size_artifacts nalloc)
@@ -402,7 +402,7 @@ if(PROJECT_IS_TOP_LEVEL)
   endif()
   add_custom_target(size-report ALL
     COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
-      "-DARCHIVE=$<TARGET_FILE:nallocheap>" "-DSIZE=${NALLOC_SIZE}"
+      "-DARCHIVE=$<TARGET_FILE:nheap>" "-DSIZE=${NALLOC_SIZE}"
       ${nalloc_shared_size}
       -P "${PROJECT_SOURCE_DIR}/cmake/size.cmake"
     DEPENDS ${nalloc_size_artifacts}

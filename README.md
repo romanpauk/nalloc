@@ -41,7 +41,7 @@ each platform runs.
 
 ## Explicit heaps
 
-Include `<nalloc/nalloc.h>` and link the `nallocheap` static library. Any
+Include `<nalloc/nalloc.h>` and link the `nheap` static library. Any
 number of threads can use a heap, and a program can free it whole:
 
 ```c
