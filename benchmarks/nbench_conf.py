@@ -23,6 +23,7 @@ import re
 import string
 import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from nbench import (Command, Config, Metric, Native, Programs, Variant, cmake,
                     same_file)
@@ -219,6 +220,43 @@ def write_graph(path):
     Path(path).write_text("\n".join(lines) + "\n")
 
 
+def write_bat_input(path):
+    source = (ROOT / "benchmarks/programs/compile.cc").read_bytes()
+    path.write_bytes((source + b"\n") * 900)
+
+
+def write_cargo_workspace(path):
+    with TemporaryDirectory(dir=path.parent) as directory:
+        workspace = Path(directory) / path.name
+        workspace.mkdir()
+        (workspace / "Cargo.toml").write_text(
+            '[workspace]\nresolver = "2"\nmembers = ["package-*"]\n')
+        for i in range(240):
+            package = workspace / f"package-{i:03d}"
+            (package / "src").mkdir(parents=True)
+            (package / "src/lib.rs").write_text(f"pub fn id() -> u32 {{ {i} }}\n")
+            dependencies = sorted({j for j in (i - 1, i - 5, i // 2, i // 5)
+                                   if 0 <= j < i})
+            (package / "Cargo.toml").write_text(
+                f'[package]\nname = "package_{i:03d}"\nversion = "0.1.0"\n'
+                'edition = "2021"\n\n[dependencies]\n'
+                + "".join(f'package_{j:03d} = {{ path = "../package-{j:03d}" }}\n'
+                          for j in dependencies))
+        subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=workspace,
+                       env={**os.environ, "CARGO_HOME": str(workspace / ".cargo-home")},
+                       check=True)
+        workspace.rename(path)
+
+
+def build_rust_churn(path):
+    source = ROOT / "benchmarks/programs/rust_churn.rs"
+    with TemporaryDirectory(dir=path.parent) as directory:
+        binary = Path(directory) / path.name
+        subprocess.run(["rustc", "--edition=2021", "-O", str(source), "-o", str(binary)],
+                       check=True)
+        binary.rename(path)
+
+
 P = "{programs}"
 PROGRAMS = {
     "clang++ -O2": f"clang++ -std=c++20 -O2 -c {P}/compile.cc -o /dev/null",
@@ -227,6 +265,17 @@ PROGRAMS = {
         f"clang++ -std=c++20 -O2 -c {P}/templates.cc -o /dev/null",
     "g++ -O2, templates":
         f"g++ -std=c++20 -O2 -c {P}/templates.cc -o /dev/null",
+    "bat syntax highlighting":
+        ('bat --no-config --color=always --paging=never --style=plain '
+         '--wrap=never --language=cpp "{bat_input}"', "bat"),
+    "cargo metadata":
+        ('CARGO_HOME="{cargo_workspace}/.cargo-home" cargo metadata --offline '
+         '--locked --format-version 1 --manifest-path "{cargo_workspace}/Cargo.toml"',
+         "cargo", "rustc"),
+    "rustc -O":
+        (f'rustc --edition=2021 -O --crate-type=lib --emit=obj "{P}/compile.rs" '
+         '--out-dir "{rust_output}"', "rustc"),
+    "rust collection churn": ('"{rust_churn}"', "rustc"),
     "python": f"python3 {P}/objects.py",
     "python, PYTHONMALLOC=malloc": f"PYTHONMALLOC=malloc python3 {P}/objects.py",
     "gawk word count":
@@ -262,7 +311,9 @@ config = Config(
                           "-DCMAKE_CXX_COMPILER=clang++", "-DBUILD_TESTING=OFF"],
                  targets=["nalloc"])],
     fixtures={"text": write_text, "json": write_json, "graph": write_graph,
-              "repo": write_repo},
+              "repo": write_repo, "bat_input": write_bat_input,
+              "cargo_workspace": write_cargo_workspace,
+              "rust_output": Path.mkdir, "rust_churn": build_rust_churn},
     suites=[
         # one thread's patterns; an operation is an allocate/free pair
         Native("allocation", "{bench}", title="Allocation",

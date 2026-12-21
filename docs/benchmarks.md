@@ -429,6 +429,10 @@ the programs' output.
 |---|---|---|
 | `clang++` and `g++ -O2` | [compile.cc](../benchmarks/programs/compile.cc) | Standard headers, containers, regex and variant instantiated over several types. |
 | `clang++` and `g++ -O2` | [templates.cc](../benchmarks/programs/templates.cc) | Recursive variadic templates, constexpr tables, variant visits and tuples. Dominated by the compiler's own allocations. |
+| `bat` | Repeated copies of [compile.cc](../benchmarks/programs/compile.cc) | C++ syntax highlighting with color enabled. |
+| `cargo metadata` | A generated workspace of 240 local packages | Loading manifests and resolving metadata from a locked workspace, offline. |
+| `rustc -O` | [compile.rs](../benchmarks/programs/compile.rs) | Optimized object code for modules that instantiate Rust collections with distinct key types. |
+| Rust collection churn | [rust_churn.rs](../benchmarks/programs/rust_churn.rs) | Replacing live records containing strings and byte buffers through `std::alloc::System`. |
 | `python3` | [objects.py](../benchmarks/programs/objects.py) | Construction and destruction of dicts, lists and strings, a JSON round trip, and sorting. |
 | `python3` | [json_objects.py](../benchmarks/programs/json_objects.py) | 300,000 JSON records constructed and round-tripped. |
 | `perl` | [nested.pl](../benchmarks/programs/nested.pl) | Hashes of arrays of hashes. |
@@ -449,9 +453,11 @@ Each Python workload runs twice: once with Python's small-object allocator
 `USE_ZEND_ALLOC=0`. With these settings, every object allocation goes
 through the allocator under test.
 
-A program that is not installed is skipped. The programs run sequentially,
-alone on the machine, because a memory-bound program is sensitive to
-concurrent load.
+A program that is not installed is skipped. For the Rust programs, use tools
+built with the system allocator so that `LD_PRELOAD` can select the allocator.
+The churn executable is compiled once before measurement. The programs run
+sequentially, alone on the machine, because a memory-bound program is
+sensitive to concurrent load.
 
 Each program runs under `/usr/bin/time` and, if available, `perf stat`. The
 report gives the wall-clock time of the best repetition and, for that run:
