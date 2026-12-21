@@ -7,14 +7,25 @@
 
 #include "support.h"
 #include <algorithm>
+#include <cinttypes>
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <stdint.h>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <psapi.h>
+#else
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
+#endif
 #if defined(__APPLE__)
 #include <mach/mach.h>
 #elif defined(__FreeBSD__)
@@ -23,7 +34,15 @@
 #include <sys/user.h>
 #endif
 
+#if defined(_WIN32)
+size_t page_size() {
+  SYSTEM_INFO info;
+  GetSystemInfo(&info);
+  return info.dwPageSize;
+}
+#else
 size_t page_size() { return static_cast<size_t>(sysconf(_SC_PAGESIZE)); }
+#endif
 
 // Pages of [pointer, pointer + bytes) that are resident.
 size_t resident(const void *pointer, size_t bytes) {
@@ -32,15 +51,28 @@ size_t resident(const void *pointer, size_t bytes) {
   size_t length =
       (reinterpret_cast<uintptr_t>(pointer) + bytes - begin + page - 1) &
       ~(page - 1);
-#ifdef __linux__
+#if defined(_WIN32) // the pages in the working set
+  std::vector<PSAPI_WORKING_SET_EX_INFORMATION> pages(length / page);
+  for (size_t i = 0; i < pages.size(); ++i) {
+    pages[i].VirtualAddress = reinterpret_cast<void *>(begin + i * page);
+  }
+  NTEST_CHECK(
+      QueryWorkingSetEx(GetCurrentProcess(), pages.data(),
+                        static_cast<DWORD>(pages.size() * sizeof(pages[0]))));
+  return static_cast<size_t>(
+      std::count_if(pages.begin(), pages.end(),
+                    [](auto p) { return p.VirtualAttributes.Valid != 0; }));
+#elif defined(__linux__)
   std::vector<unsigned char> vec(length / page);
 #else
   std::vector<char> vec(length / page); // the BSDs' mincore takes char
 #endif
+#if !defined(_WIN32)
   NTEST_CHECK_EQ(mincore(reinterpret_cast<void *>(begin), length, vec.data()),
                  0);
   return static_cast<size_t>(
       std::count_if(vec.begin(), vec.end(), [](auto c) { return c & 1; }));
+#endif
 }
 
 // The kernel's flags for the mapping that holds an address: "hg" when it asks
@@ -51,7 +83,8 @@ std::string page_flags(const void *address) {
   bool inside = false;
   for (std::string line; std::getline(smaps, line);) {
     uintptr_t low = 0, high = 0;
-    if (std::sscanf(line.c_str(), "%lx-%lx ", &low, &high) == 2) {
+    if (std::sscanf(line.c_str(), "%" SCNxPTR "-%" SCNxPTR " ", &low, &high) ==
+        2) {
       inside = low <= at && at < high;
     } else if (inside && line.rfind("VmFlags:", 0) == 0) {
       return line;
@@ -63,7 +96,13 @@ std::string page_flags(const void *address) {
 // The process's resident memory, or with mapped its address space, in KiB; -1
 // if it cannot be read.
 long process_kib(bool mapped) {
-#if defined(__APPLE__)
+#if defined(_WIN32) // KiB of address space overflow a long
+  PROCESS_MEMORY_COUNTERS counters;
+  return !mapped && GetProcessMemoryInfo(GetCurrentProcess(), &counters,
+                                         sizeof counters)
+             ? static_cast<long>(counters.WorkingSetSize / 1024)
+             : -1;
+#elif defined(__APPLE__)
   mach_task_basic_info_data_t info;
   mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
   if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO,
@@ -95,3 +134,73 @@ long process_kib(bool mapped) {
   return pages < 0 ? -1 : pages * (sysconf(_SC_PAGESIZE) / 1024);
 #endif
 }
+
+#if defined(_WIN32)
+size_t commit_available() {
+  MEMORYSTATUSEX status = {};
+  status.dwLength = sizeof status;
+  return GlobalMemoryStatusEx(&status) ? status.ullAvailPageFile : 0;
+}
+
+bool limit_commit(size_t extra) {
+  HANDLE process = GetCurrentProcess();
+  PROCESS_MEMORY_COUNTERS_EX usage = {};
+  if (!GetProcessMemoryInfo(process,
+                            reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&usage),
+                            sizeof usage)) {
+    return false;
+  }
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (job == nullptr) {
+    return false;
+  }
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {};
+  limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+  limit.ProcessMemoryLimit = usage.PrivateUsage + extra;
+  bool limited = SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                         &limit, sizeof limit) &&
+                 AssignProcessToJobObject(job, process);
+  CloseHandle(job);
+  return limited;
+}
+
+bool forks() { return false; }
+
+int in_child(const std::function<int()> &, unsigned) { return -1; }
+
+bool limit_address_space(size_t) { return false; }
+
+bool lock_page(void *page, bool lock) {
+  return (lock ? VirtualLock(page, page_size())
+               : VirtualUnlock(page, page_size())) != 0;
+}
+#else
+size_t commit_available() { return SIZE_MAX; }
+
+bool forks() { return true; }
+
+int in_child(const std::function<int()> &work, unsigned seconds) {
+  pid_t child = fork();
+  if (child == 0) {
+    alarm(seconds);
+    _exit(work());
+  }
+  int status = 0;
+  return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status)
+             ? WEXITSTATUS(status)
+             : -1;
+}
+
+bool limit_address_space(size_t bytes) {
+  if (!std::in_range<rlim_t>(bytes)) {
+    return false;
+  }
+  auto budget = static_cast<rlim_t>(bytes);
+  struct rlimit limit = {budget, budget};
+  return setrlimit(RLIMIT_AS, &limit) == 0;
+}
+
+bool lock_page(void *page, bool lock) {
+  return (lock ? mlock(page, page_size()) : munlock(page, page_size())) == 0;
+}
+#endif

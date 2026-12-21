@@ -35,8 +35,8 @@ static void stack_reserve(void) {
 
 /* The lowest free slot, claimed; NULL if none is free. */
 char *stack_claim(void) {
-  static pthread_once_t once = PTHREAD_ONCE_INIT;
-  pthread_once(&once, stack_reserve);
+  static os_once_t once = OS_ONCE_INIT;
+  os_once(&once, stack_reserve);
   for (size_t w = 0; w < stacks.count / 64; ++w) {
     uint64_t bits = stacks.used[w]; /* claim the lowest clear bit */
     while (~bits != 0 && !atomic_compare_exchange_weak(&stacks.used[w], &bits,
@@ -45,8 +45,11 @@ char *stack_claim(void) {
     if (~bits != 0) {
       char *slot =
           stacks.base + (w * 64 + (size_t)__builtin_ctzll(~bits)) * STACKS;
-      os_commit(slot, STACK_DEEP); /* the record and the lanes */
-      return slot;
+      if (os_commit(slot, STACK_DEEP)) { /* the record and the lanes */
+        return slot;
+      }
+      atomic_fetch_and(&stacks.used[w], ~(~bits & (bits + 1)));
+      return NULL;
     }
   }
   return NULL;

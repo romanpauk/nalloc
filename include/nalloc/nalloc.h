@@ -54,7 +54,8 @@ void nalloc_heap_collect(nalloc_heap *heap);
  * blocks already free for that long now. Blocks that outlive the delay are
  * given back by a later free, not by a timer. */
 void nalloc_heap_retain(nalloc_heap *heap, size_t milliseconds);
-/* Unregisters this thread from the heap, as thread exit does. */
+/* Unregisters this thread from the heap, as thread exit does. ENOMEM if the
+ * system cannot clear the thread-specific registration on Windows. */
 bool nalloc_heap_detach(nalloc_heap *heap);
 /* Frees every allocation of the heap at once; the heap keeps its reservation
  * and the caller stays registered. EBUSY, and the heap stays unchanged, while

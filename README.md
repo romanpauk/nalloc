@@ -4,8 +4,8 @@
 [![fuzz](https://github.com/romanpauk/nalloc/actions/workflows/fuzz.yml/badge.svg?branch=master)](https://github.com/romanpauk/nalloc/actions/workflows/fuzz.yml)
 [![coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/romanpauk/nalloc/badges/coverage.json)](https://github.com/romanpauk/nalloc/actions/workflows/ci.yml)
 
-nalloc is a portable C17 memory allocator. It runs on Linux, macOS and
-FreeBSD ([tested platforms](#tested-platforms)). On Linux and FreeBSD it
+nalloc is a portable C17 memory allocator. It runs on Linux, macOS, FreeBSD
+and Windows ([tested platforms](#tested-platforms)). On Linux and FreeBSD it
 implements the malloc ABI for symbol interposition through `LD_PRELOAD`, and
 on every platform it has first-class explicit heaps: a program creates heaps
 with their own size limits, allocates from them on any thread, and frees
@@ -33,14 +33,15 @@ CI builds and tests nalloc on these platforms.
 | Linux, Ubuntu 26.04 | x86_64, arm64 | GCC 14 and 15, Clang 20 and 22 | yes | yes |
 | macOS 15 | arm64, x86_64 | Apple Clang | yes | no |
 | FreeBSD 14.5 | x86_64 | the base system's Clang | yes | yes |
+| Windows Server 2025 and Windows 11 | x86_64, arm64 | MSVC | yes | no |
 
 [Building nalloc](docs/building.md#platforms) lists the presets and tests that
 each platform runs.
 
 ## Explicit heaps
 
-Include `<nalloc/nalloc.h>` and link `libnalloc_core.a`. A heap is used like
-the process heap, by any number of threads, and is freed whole:
+Include `<nalloc/nalloc.h>` and link the `nalloc_core` static library. Any
+number of threads can use a heap, and a program can free it whole:
 
 ```c
 nalloc_heap *heap = nalloc_heap_create(64 << 20); /* at most 64 MiB */

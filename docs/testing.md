@@ -25,7 +25,7 @@ build/nano-dev/heap_test --repeat 30 --shuffle
 Run the shuffled repetition, and the `sanitize` and `tsan` presets, after
 any change to threads, spans or retention.
 
-The tests are C++20 and build with GCC or Clang. They include only the
+The tests are C++20 and build with GCC, Clang or MSVC. They include only the
 public header
 [include/nalloc/nalloc.h](../include/nalloc/nalloc.h), with C linkage through
 [tests/support.h](../tests/support.h). Release builds keep every check
@@ -106,6 +106,15 @@ preload tests, because the sanitizer runtime interposes `malloc` itself.
 x86_64 Clang 22 jobs also run the `check` target in `dev` and the shuffled
 repetition of `heap_test` in `release`. A separate job builds the benchmarks
 and runs `nalloc_bench-smoke`.
+
+The Windows jobs run `heap_test` and `model_test` with MSVC on x64 and
+ARM64 in Debug, Release and AddressSanitizer builds. They repeat the Release
+heap tests in shuffled order. The `heap-commit-limit` CTest entry runs in its own
+Windows Job object with a commit limit, then checks that a failed allocation
+leaves the original allocation and the free blocks usable.
+On Windows the model bounds its large probes so they do not depend on the
+machine's commit budget. A model failure prints the check, saves the replay
+input, and exits with a failure status without opening a dialog.
 
 [.github/workflows/bench.yml](../.github/workflows/bench.yml) runs the quick
 benchmark suite on every push to master and on every pull request, and

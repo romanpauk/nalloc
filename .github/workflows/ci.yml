@@ -11,7 +11,8 @@
 # explicit heap API only: no preload library and none of the programs that
 # preload it. The freebsd job builds both trees with the base system's Clang in
 # a FreeBSD x86_64 virtual machine and runs the suite, the preload tests
-# included.
+# included. The Windows jobs build the static core with MSVC and run the heap
+# and model tests in Debug, Release and AddressSanitizer builds on x64 and ARM64.
 #
 # The coverage job builds the coverage preset (Clang 22 source-based coverage),
 # runs the test suite with a profile per process, and prints the line, function
@@ -191,6 +192,37 @@ jobs:
               cmake --build --preset "$preset"
               ctest --preset "$preset" --output-on-failure
             done
+
+  windows:
+    name: windows / ${{ matrix.arch }} / msvc
+    runs-on: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v7.0.0
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+      - name: Build and test
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          foreach ($preset in 'dev', 'release', 'sanitize') {
+            cmake --preset $preset -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+            cmake --build --preset $preset
+            ctest --preset $preset
+          }
+          build/nano-release/heap_test.exe --repeat 30 --shuffle
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: failure-windows-${{ matrix.arch }}
+          if-no-files-found: ignore
+          path: build/nano-*/Testing/Temporary
 
   benchmark:
     name: benchmark / clang-22

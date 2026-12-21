@@ -7,6 +7,7 @@
 
 #ifndef NALLOC_TEST_SUPPORT_H
 #define NALLOC_TEST_SUPPORT_H
+#include <functional>
 #include <ntest/test.hpp>
 #include <string>
 
@@ -35,4 +36,26 @@ std::string page_flags(const void *address);
 // The process's resident memory, or with mapped its address space, in KiB; -1
 // if it cannot be read.
 long process_kib(bool mapped);
+
+// The bytes the system can still commit, or SIZE_MAX when commit is deferred
+// to first touch.
+size_t commit_available();
+
+#ifdef _WIN32
+// Allow only this much more commit in the current test process.
+bool limit_commit(size_t extra);
+#endif
+
+// Whether the system forks; Windows does not, and the tests that fork skip.
+bool forks();
+
+// Run work in a forked child, killed after seconds unless 0: its exit status,
+// what work returned, or -1 if it did not exit.
+int in_child(const std::function<int()> &work, unsigned seconds = 0);
+
+// Limit the process's address space to bytes; false if it cannot.
+bool limit_address_space(size_t bytes);
+
+// Lock the page at an address in memory, or unlock it; false if it cannot.
+bool lock_page(void *page, bool lock);
 #endif

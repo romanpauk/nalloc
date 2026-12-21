@@ -22,6 +22,9 @@ way, take no huge-page advice, and give pages back by mapping fresh ones over
 them, since their `madvise` keeps the contents
 ([Reservation](design.md#reservation), [The retention
 delay](design.md#the-retention-delay)).
+Windows reserves with `VirtualAlloc` and commits pages when the allocator
+obtains blocks, metadata or thread storage. The common paths use the same
+rows, cells and bitmaps.
 
 ## 1. One reservation
 
@@ -458,8 +461,8 @@ layers together are in [Limits](design.md#limits).
 
 `malloc`, `free` and the C++ operators inline the process heap's fast paths
 (`flatten` in `preload.c`) and reach the thread record with one load of
-`here`. An explicit heap finds the record through a `pthread` key with a
-one-entry thread-local cache; the paths after that are the same.
+`here`. An explicit heap finds its record through a thread-specific key
+with a one-entry thread-local cache.
 
 - Allocation: compute the class; pop the row; else take the lowest bit of the
   cell; else refill, out of line ([Refill](design.md#refill)).
