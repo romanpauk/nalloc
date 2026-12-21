@@ -19,7 +19,8 @@ functions carry the prefix `nalloc_heap_`.
 | `region.c` | The reservation of a heap's address space and metadata. |
 | `stack.c` | The thread slots, which hold each thread's rows. |
 | `class.h` | Size classes, strides and stride reciprocals. |
-| `internal.h` | The types and constants that the files above share, and the system calls (`os_*`) that differ between platforms. |
+| `internal.h` | The types and constants that the core files share and the selection of a platform header. |
+| `platform/` | Memory, thread, and clock primitives for each operating system, with common POSIX operations in `posix.h`. |
 | [`include/nalloc/nalloc.h`](../include/nalloc/nalloc.h) | The public API. |
 | `preload.c` | The malloc ABI and the C++ operators of the preload library. |
 

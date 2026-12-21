@@ -12,193 +12,28 @@
 
 #include <stdatomic.h>
 #include <stdint.h>
-#ifdef _WIN32
-#if !defined(_M_X64) && !defined(_M_ARM64)
-#error Windows requires x86-64 or ARM64
-#endif
-#include <errno.h>
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <pthread.h>
-#include <sys/mman.h>
-#include <time.h>
-#endif
-
-#ifdef _WIN32
-/* MSVC's cl: the GCC extensions the source uses, in its terms. */
-#include <intrin.h>
-#pragma warning(disable : 4068) /* the GCC pragmas */
-#define __attribute__(x) MSVC_ATTRIBUTE x
-#define MSVC_ATTRIBUTE(x) MSVC_##x
-#define MSVC_noinline __declspec(noinline)
-#define MSVC_always_inline __forceinline
-#define MSVC_cold
-#define __asm__(...) /* a register barrier: none */
-#define __builtin_expect(x, v) (x)
-#define __builtin_unreachable() __assume(0)
-#define __builtin_popcountll(x) ((int)__popcnt64(x))
-#define __builtin_ctzll(x) msvc_ctz(x)
-#define __builtin_clzll(x) (63 ^ msvc_bsr(x))
-#define __builtin_mul_overflow(a, b, product) msvc_mul(a, b, product)
-static __forceinline int msvc_ctz(uint64_t x) {
-  unsigned long i;
-  _BitScanForward64(&i, x);
-  return (int)i;
-}
-static __forceinline int msvc_bsr(uint64_t x) {
-  unsigned long i;
-  _BitScanReverse64(&i, x);
-  return (int)i;
-}
-static __forceinline bool msvc_mul(size_t a, size_t b, size_t *product) {
-#ifdef _M_ARM64
-  *product = a * b;
-  return __umulh(a, b) != 0;
-#else
-  uint64_t high;
-  *product = _umul128(a, b, &high);
-  return high != 0;
-#endif
-}
-/* Relaxed loads and stores of words that other threads read: plain moves. */
-#define __ATOMIC_RELAXED 0
-#define __atomic_load_n(p, order)                                              \
-  _Generic(*(p), uint64_t: msvc_load64, uint32_t: msvc_load32)(p)
-#define __atomic_store_n(p, v, order)                                          \
-  _Generic(*(p), uint64_t: msvc_store64, uint32_t: msvc_store32)(p, v)
-static __forceinline uint64_t msvc_load64(const volatile uint64_t *p) {
-  return (uint64_t)__iso_volatile_load64((const volatile int64_t *)p);
-}
-static __forceinline uint32_t msvc_load32(const volatile uint32_t *p) {
-  return (uint32_t)__iso_volatile_load32((const volatile int32_t *)p);
-}
-static __forceinline void msvc_store64(volatile uint64_t *p, uint64_t v) {
-  __iso_volatile_store64((volatile int64_t *)p, (int64_t)v);
-}
-static __forceinline void msvc_store32(volatile uint32_t *p, uint32_t v) {
-  __iso_volatile_store32((volatile int32_t *)p, (int32_t)v);
-}
+#if defined(_WIN32)
+#include "platform/windows.h"
+#elif defined(__linux__)
+#include "platform/linux.h"
+#elif defined(__APPLE__)
+#include "platform/macos.h"
+#elif defined(__FreeBSD__)
+#include "platform/freebsd.h"
 #endif
 
 #pragma GCC visibility push(hidden)
 
-/* The system. os_reserve maps address space that nothing commits; os_commit
+/* The system. mem_reserve maps address space that nothing commits; mem_commit
  * makes a range of it usable, false if it cannot, which POSIX systems do at
- * first touch and Windows before it (OS_COMMITS). os_decommit gives pages
- * back, 0 if it did, and they read zero when touched or committed again:
- * calloc writes no block marked clean. os_discard gives back pages that stay
+ * first touch and Windows before it (NEEDS_EXPLICIT_COMMIT). mem_decommit gives
+ * pages back, 0 if it did, and they read zero when touched or committed again:
+ * calloc writes no block marked clean. mem_discard gives back pages that stay
  * usable and whose contents do not matter. MADV_DONTNEED zeroes private
  * anonymous pages only on Linux; elsewhere madvise may keep them, and a fresh
- * mapping replaces them. Only Linux takes huge-page advice. PAGE: the page
- * size, which every range given back is cut to. */
-#ifdef __linux__
-#define os_huge(p, n) madvise(p, n, MADV_HUGEPAGE)
-#define os_small(p, n) madvise(p, n, MADV_NOHUGEPAGE)
-#else
-#define os_huge(p, n) ((void)0)
-#define os_small(p, n) ((void)0)
-#endif
-int os_decommit(void *p, size_t n); /* in pool.c, errno left alone */
-#ifdef _WIN32
-enum { OS_COMMITS = 1, PAGE = 4096 };
-#define os_commit(p, n) (VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE) != NULL)
-#define os_discard(p, n) DiscardVirtualMemory(p, n)
-#define os_release(p, n) VirtualFree(p, 0, MEM_RELEASE)
-#define os_ms GetTickCount64
-
-/* NULL and ENOMEM if the reservation fails. */
-static inline void *os_reserve(size_t n) {
-  void *p = VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_READWRITE);
-  if (p == NULL) {
-    errno = ENOMEM;
-  }
-  return p;
-}
-
-/* A thread's key: a fiber-local slot, whose callback runs at thread exit. */
-typedef DWORD os_key_t;
-typedef INIT_ONCE os_once_t;
-#define OS_ONCE_INIT INIT_ONCE_STATIC_INIT
-#define os_key_delete FlsFree
-#define os_get FlsGetValue
-#define os_set FlsSetValue
-static inline BOOL CALLBACK os_run(INIT_ONCE *once, void *run, void **out) {
-  (void)once, (void)out;
-  (*(void (**)(void))run)();
-  return TRUE;
-}
-#define os_once(once, run)                                                     \
-  InitOnceExecuteOnce(once, os_run, &(void (*)(void)){run}, NULL)
-
-/* At process exit the other threads have been ended wherever they were, and an
- * exit could wait for one of them: then the thread leaves what it holds. */
-void heap_exit(void *argument);
-static inline void WINAPI os_exit(void *t) {
-  BOOLEAN(WINAPI * ending)(void) =
-      (BOOLEAN(WINAPI *)(void))(void (*)(void))GetProcAddress(
-          GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress");
-  if (ending == NULL || !ending()) {
-    heap_exit(t);
-  }
-}
-
-/* EAGAIN if no slot is left. The callback is in the module that holds nalloc,
- * which stays loaded from then on. */
-static inline int os_key_create(os_key_t *key, void (*callback)(void *)) {
-  HMODULE self;
-  (void)callback;
-  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                              GET_MODULE_HANDLE_EX_FLAG_PIN,
-                          (LPCWSTR)(uintptr_t)os_exit, &self)) {
-    return EAGAIN;
-  }
-  return (*key = FlsAlloc(os_exit)) == FLS_OUT_OF_INDEXES ? EAGAIN : 0;
-}
-#else
-enum { OS_COMMITS = 0 };
-/* Elsewhere madvise may leave the pages resident. */
-#define os_discard os_decommit
-#define os_release(p, n) munmap(p, n)
-#define os_atfork(child) pthread_atfork(NULL, NULL, child)
-static inline bool os_commit(void *p, size_t n) {
-  return (void)p, (void)n, true;
-}
-typedef pthread_key_t os_key_t;
-typedef pthread_once_t os_once_t;
-#define OS_ONCE_INIT PTHREAD_ONCE_INIT
-#define os_once pthread_once
-#define os_key_create pthread_key_create
-#define os_key_delete pthread_key_delete
-#define os_get pthread_getspecific
-#define os_set pthread_setspecific
-#ifndef CLOCK_MONOTONIC_COARSE /* macOS has none */
-#define CLOCK_MONOTONIC_COARSE CLOCK_MONOTONIC
-#endif
-#ifndef MAP_NORESERVE /* FreeBSD's mappings reserve no swap anyway */
-#define MAP_NORESERVE 0
-#endif
-#if defined(__APPLE__) && defined(__aarch64__)
-enum { PAGE = 16384 };
-#else
-enum { PAGE = 4096 };
-#endif
-
-/* n bytes of address space on small pages, untouched until used; NULL if the
- * map fails. */
-static inline void *os_reserve(size_t n) {
-  void *p = mmap(NULL, n, PROT_READ | PROT_WRITE,
-                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-  return p == MAP_FAILED ? NULL : (os_small(p, n), p);
-}
-
-/* Milliseconds of a clock that never goes back, a coarse one where it is. */
-static inline uint64_t os_ms(void) {
-  struct timespec now;
-  clock_gettime(CLOCK_MONOTONIC_COARSE, &now);
-  return (uint64_t)(now.tv_sec * 1000 + now.tv_nsec / 1000000);
-}
-#endif
+ * mapping replaces them. Only Linux takes huge-page advice. MEM_PAGE_SIZE: the
+ * page size, which every range given back is cut to. */
+int mem_decommit(void *p, size_t n); /* in pool.c, errno left alone */
 
 /* A heap is one reserved region of 64-KiB blocks. A span is a run of blocks
  * holding slots of one size class, owned by one thread; a large allocation is
@@ -268,7 +103,7 @@ typedef struct grp {
 } grp;
 
 struct nalloc_heap {
-  os_key_t key;
+  thread_key_t key;
   _Atomic uint32_t delay; /* Milliseconds a free block stays. */
   char *base, *map;
   size_t size, blocks, length, align; /* align: of the base */
@@ -341,9 +176,10 @@ typedef struct lane {
 /* A thread's slot in the reservation: its record, a lane for every class, then
  * from the next page DEEPAREA words, whole pages, for each class below SMALL:
  * giving back the pages of a deep row never reaches another class's words. */
-enum { DEEPAREA = DEEPEST + PAGE / sizeof(void *) };
+enum { DEEPAREA = DEEPEST + MEM_PAGE_SIZE / sizeof(void *) };
 #define STACK_DEEP                                                             \
-  ((sizeof(thread) + CLASSES * sizeof(lane) + PAGE - 1) & ~(size_t)(PAGE - 1))
+  ((sizeof(thread) + CLASSES * sizeof(lane) + MEM_PAGE_SIZE - 1) &             \
+   ~(size_t)(MEM_PAGE_SIZE - 1))
 #define STACK_BYTES (STACK_DEEP + SMALL * DEEPAREA * sizeof(void *))
 
 extern nalloc_heap process;

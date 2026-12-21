@@ -34,7 +34,7 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
   }
 }
 
-#ifndef _WIN32
+#if HAS_FORK
 /* After fork only the calling thread exists in the child, so nothing is in
  * flight and what the others held can be reclaimed: the bitmap is rebuilt from
  * the spans and runs that exist, and the spans of the other threads are
@@ -60,6 +60,9 @@ static __attribute__((cold)) void heap_fork(void) {
   heap->hint[0] = 0;
   heap->hint[1] = heap->split;
 }
+
+/* Registered after the first record: FreeBSD's pthread_atfork allocates. */
+static void heap_forks(void) { thread_atfork(heap_fork); }
 #endif
 
 static void heap_release(nalloc_heap *heap, span *s) {
@@ -183,12 +186,12 @@ static uint32_t heap_galloc(nalloc_heap *heap) {
   }
   size_t id = (uint32_t)h;
   if (id == 0) {
-    if (OS_COMMITS) {
+    if (NEEDS_EXPLICIT_COMMIT) {
       size_t top = heap->gtop;
       do {
         id = top + 1;
         if (id > heap->gmax ||
-            !os_commit(heap_g(heap, (uint32_t)id), sizeof(grp))) {
+            !mem_commit(heap_g(heap, (uint32_t)id), sizeof(grp))) {
           return 0;
         }
       } while (!atomic_compare_exchange_weak(&heap->gtop, &top, id));
@@ -418,7 +421,7 @@ static void heap_remote(nalloc_heap *heap, thread *t, unsigned c) {
  * block's next three words, the slots that were free at the last pass, at the
  * one before, and those whose pages went back (given). */
 static inline bool heap_trimmable(const span *s) {
-  return s->cls >= SMALL && s->stride >= 2 * PAGE;
+  return s->cls >= SMALL && s->stride >= 2 * MEM_PAGE_SIZE;
 }
 
 /* Slots that stayed free through three passes give their pages back, in the
@@ -434,9 +437,11 @@ static void heap_trim(nalloc_heap *heap, span *s) {
   for (uint64_t m = cold; m != 0; m &= m - 1) {
     uintptr_t slot = (uintptr_t)heap_start(heap, s) +
                      (size_t)__builtin_ctzll(m) * s->stride,
-              from = (slot + PAGE - 1) & ~(uintptr_t)(PAGE - 1),
-              to = (slot + class_size(s->cls)) & ~(uintptr_t)(PAGE - 1);
-    os_discard((void *)from, to - from);
+              from =
+                  (slot + MEM_PAGE_SIZE - 1) & ~(uintptr_t)(MEM_PAGE_SIZE - 1),
+              to =
+                  (slot + class_size(s->cls)) & ~(uintptr_t)(MEM_PAGE_SIZE - 1);
+    mem_discard((void *)from, to - from);
   }
   bits[3] |= cold;
   bits[2] = bits[1] & bits[0];
@@ -523,10 +528,10 @@ static void heap_drain(nalloc_heap *heap, thread *t, unsigned c) {
   t->dry &= ~(UINT64_C(1) << c);
   if (row !=
       heap_front(t, c)) { /* back to the front, the deep row's pages go */
-    uintptr_t from = (uintptr_t)row & ~(uintptr_t)(PAGE - 1),
-              to = ((uintptr_t)(row + depth) + PAGE - 1) &
-                   ~(uintptr_t)(PAGE - 1);
-    os_decommit((void *)from, to - from);
+    uintptr_t from = (uintptr_t)row & ~(uintptr_t)(MEM_PAGE_SIZE - 1),
+              to = ((uintptr_t)(row + depth) + MEM_PAGE_SIZE - 1) &
+                   ~(uintptr_t)(MEM_PAGE_SIZE - 1);
+    mem_decommit((void *)from, to - from);
     t->top[c] = heap_front(t, c);
     t->end[c] = t->top[c] + first;
   } else {
@@ -717,11 +722,6 @@ __attribute__((cold)) void heap_exit(void *argument) {
   stack_release(t);
 }
 
-#ifndef _WIN32
-/* Registered after the first record: FreeBSD's pthread_atfork allocates. */
-static void heap_forks(void) { os_atfork(heap_fork); }
-#endif
-
 /* Register the calling thread, with a record at the start of a slot of its
  * own. A slot taken again holds what the last thread left. Registering may
  * allocate (glibc grows its key table); that reenters through the record set
@@ -731,23 +731,23 @@ static __attribute__((noinline)) thread *heap_attach(nalloc_heap *heap) {
   if (t == NULL) {
     return NULL;
   }
-#ifdef _WIN32
-  if (!os_set(heap->key, t)) {
+  if (SET_KEY_BEFORE_PUBLISH && !thread_key_set(heap->key, t)) {
     stack_release(t);
     return NULL;
   }
-#endif
   *t = idle;
   t->heap = heap;
   t->live = true;
   atomic_fetch_add_explicit(&heap->threads, 1, memory_order_relaxed);
   here = heap == &process ? t : here;
   last = heap == &process ? last : t;
-#ifndef _WIN32
-  static os_once_t forks = OS_ONCE_INIT;
-  os_set(heap->key, t);
+  if (!SET_KEY_BEFORE_PUBLISH) {
+    (void)thread_key_set(heap->key, t);
+  }
+#if HAS_FORK
   if (heap == &process) {
-    os_once(&forks, heap_forks);
+    static thread_once_t forks = THREAD_ONCE_INIT;
+    thread_once(&forks, heap_forks);
   }
 #endif
   return t;
@@ -1038,7 +1038,7 @@ static __attribute__((noinline)) void heap_spill(nalloc_heap *heap, thread *t,
       t->dry &= ~(UINT64_C(1) << c);
       void **row = heap_row(t, c);
       depth += depth * 2 <= class_most(c) ? depth : class_most(c) - depth;
-      if (os_commit(heap_deep(t, c) - 1, (depth + 1) * sizeof(void *))) {
+      if (mem_commit(heap_deep(t, c) - 1, (depth + 1) * sizeof(void *))) {
         if (depth > ROW && row == heap_front(t, c)) { /* to its own area */
           void **deep = heap_deep(t, c);
           size_t held = (size_t)(t->top[c] - row);
@@ -1155,7 +1155,7 @@ static thread *heap_self(nalloc_heap *heap) {
     return here->live ? here : NULL;
   }
   if (last == NULL || last->heap != heap) {
-    thread *t = os_get(heap->key);
+    thread *t = thread_key_get(heap->key);
     last = t != NULL ? t : last;
     return t;
   }
@@ -1508,14 +1508,10 @@ __attribute__((cold)) bool nalloc_heap_detach(nalloc_heap *heap) {
   heap = heap_pick(heap);
   thread *t = heap_self(heap);
   if (t != NULL) {
-#ifdef _WIN32
-    if (!os_set(heap->key, NULL)) {
+    if (!thread_key_set(heap->key, NULL)) {
       errno = ENOMEM;
       return false;
     }
-#else
-    os_set(heap->key, NULL);
-#endif
     heap_exit(t);
   }
   return true;

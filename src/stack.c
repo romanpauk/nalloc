@@ -27,7 +27,7 @@ static struct {
 static void stack_reserve(void) {
   int saved = errno;
   for (size_t n = THREADS; stacks.base == NULL && n >= 64; n /= 2) {
-    stacks.base = os_reserve(n * STACKS);
+    stacks.base = mem_reserve(n * STACKS);
     stacks.count = stacks.base != NULL ? n : 0;
   }
   errno = saved;
@@ -35,8 +35,8 @@ static void stack_reserve(void) {
 
 /* The lowest free slot, claimed; NULL if none is free. */
 char *stack_claim(void) {
-  static os_once_t once = OS_ONCE_INIT;
-  os_once(&once, stack_reserve);
+  static thread_once_t once = THREAD_ONCE_INIT;
+  thread_once(&once, stack_reserve);
   for (size_t w = 0; w < stacks.count / 64; ++w) {
     uint64_t bits = stacks.used[w]; /* claim the lowest clear bit */
     while (~bits != 0 && !atomic_compare_exchange_weak(&stacks.used[w], &bits,
@@ -45,7 +45,7 @@ char *stack_claim(void) {
     if (~bits != 0) {
       char *slot =
           stacks.base + (w * 64 + (size_t)__builtin_ctzll(~bits)) * STACKS;
-      if (os_commit(slot, STACK_DEEP)) { /* the record and the lanes */
+      if (mem_commit(slot, STACK_DEEP)) { /* the record and the lanes */
         return slot;
       }
       atomic_fetch_and(&stacks.used[w], ~(~bits & (bits + 1)));
@@ -75,9 +75,9 @@ void stack_purge(void) {
     }
     if (take != 0) {
       for (uint64_t m = take; m != 0; m &= m - 1) {
-        os_decommit(stacks.base +
-                        (w * 64 + (size_t)__builtin_ctzll(m)) * STACKS,
-                    STACKS);
+        mem_decommit(stacks.base +
+                         (w * 64 + (size_t)__builtin_ctzll(m)) * STACKS,
+                     STACKS);
       }
       atomic_fetch_and(&stacks.left[w], ~take);
       atomic_fetch_and(&stacks.used[w], ~take);

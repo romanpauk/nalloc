@@ -42,7 +42,9 @@ target_compile_options(nalloc_core PRIVATE ${nalloc_core_options})
 find_package(Threads REQUIRED)
 target_link_libraries(nalloc_core PUBLIC Threads::Threads)
 set(nalloc_targets nalloc_core)
-set(nalloc_sources ${nalloc_c} include/nalloc/nalloc.h src/internal.h src/class.h)
+set(nalloc_sources ${nalloc_c} include/nalloc/nalloc.h src/internal.h src/class.h
+  src/platform/freebsd.h src/platform/linux.h src/platform/macos.h
+  src/platform/posix.h src/platform/windows.h)
 # Sanitizer runtimes own malloc interposition; instrument the explicit core.
 # The malloc ABI is preloaded on Linux and FreeBSD.
 if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$")
