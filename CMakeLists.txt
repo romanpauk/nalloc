@@ -67,6 +67,19 @@ if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$
 endif()
 
 include(CTest)
+if(WIN32 AND NALLOC_SANITIZER STREQUAL "")
+  # Put the replacement objects before the static CRT archives at link time.
+  add_library(nalloc OBJECT EXCLUDE_FROM_ALL
+    ${nalloc_c} src/platform/windows-malloc.c)
+  set_target_properties(nalloc PROPERTIES
+    MSVC_RUNTIME_LIBRARY MultiThreaded)
+  target_include_directories(nalloc PUBLIC include PRIVATE src)
+  target_compile_options(nalloc PRIVATE ${nalloc_core_options})
+  target_link_libraries(nalloc PUBLIC Threads::Threads)
+  list(APPEND nalloc_targets nalloc)
+  list(APPEND nalloc_sources src/platform/windows-malloc.c)
+endif()
+
 # Identical binaries, selected only by the child's environment.
 function(add_allocator_test name target)
   add_test(NAME ${name}-system COMMAND "${CMAKE_COMMAND}" -E env
@@ -121,6 +134,17 @@ if(BUILD_TESTING)
   endif()
   list(APPEND nalloc_targets heap_test)
   list(APPEND nalloc_sources tests/heap.cc tests/support.cc tests/support.h)
+  if(WIN32 AND TARGET nalloc)
+    add_executable(windows_malloc_test tests/windows-malloc.cc)
+    target_compile_features(windows_malloc_test PRIVATE cxx_std_20)
+    set_target_properties(windows_malloc_test PROPERTIES
+      MSVC_RUNTIME_LIBRARY MultiThreaded CXX_EXTENSIONS OFF)
+    target_link_libraries(windows_malloc_test PRIVATE nalloc)
+    add_test(NAME windows-malloc COMMAND windows_malloc_test)
+    set_tests_properties(windows-malloc PROPERTIES TIMEOUT 20)
+    list(APPEND nalloc_targets windows_malloc_test)
+    list(APPEND nalloc_sources tests/windows-malloc.cc)
+  endif()
   # Model-based random tester: a seeded run here, libFuzzer in the fuzzer mode.
   add_executable(model_test tests/model.cc)
   target_compile_features(model_test PRIVATE cxx_std_20)
@@ -166,7 +190,7 @@ if(BUILD_TESTING)
     target_link_options(model_fuzz PRIVATE -fsanitize=fuzzer)
     list(APPEND nalloc_targets model_fuzz)
   endif()
-  if(TARGET nalloc)
+  if(TARGET nalloc AND NOT WIN32)
     add_executable(malloc_probe experiments/malloc.c)
     target_compile_options(malloc_probe PRIVATE -fno-builtin)
     target_link_libraries(malloc_probe PRIVATE ${CMAKE_DL_LIBS})
@@ -202,7 +226,7 @@ if(BUILD_TESTING)
   endif()
 endif()
 
-if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc)
+if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc AND NOT WIN32)
   # The nbench harness: no heap of its own, so the allocator under test serves
   # only the cases.
   FetchContent_Declare(nbench
@@ -298,7 +322,7 @@ include(cmake/quality.cmake)
 find_program(NALLOC_SIZE NAMES llvm-size size REQUIRED)
 set(nalloc_size_artifacts nalloc_core)
 set(nalloc_shared_size "")
-if(TARGET nalloc)
+if(TARGET nalloc AND NOT WIN32)
   list(APPEND nalloc_size_artifacts nalloc)
   set(nalloc_shared_size "-DSHARED=$<TARGET_FILE:nalloc>")
 endif()

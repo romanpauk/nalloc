@@ -88,11 +88,34 @@ ctest --preset dev
 cmake --build --preset dev --target check
 ```
 
+## Linking the malloc replacement on Windows
+
+Link the CMake target `nalloc` into the executable and use the MSVC static
+release CRT (`/MT`) for the executable and its static libraries.
+
+```cmake
+add_subdirectory(path/to/nalloc)
+add_executable(your_program main.cpp)
+set_property(TARGET your_program PROPERTY MSVC_RUNTIME_LIBRARY MultiThreaded)
+target_link_libraries(your_program PRIVATE nalloc)
+```
+
+Ordinary `malloc`, `calloc`, `realloc`, and `free` calls use nalloc's process
+heap. The static CRT's aligned allocation functions and C++ `new` and `delete`
+use the same heap. For memory obtained through the CRT's `_aligned_malloc`
+family, use `_aligned_free` as usual.
+
+This target covers allocation calls linked into that executable. Keep memory
+returned by a DLL or system API with the deallocator that API specifies. For
+example, use a DLL's paired free function to release its allocations. The
+replacement is available in builds without sanitizers.
+
 ## Build outputs
 
 | File | Target | Contents |
 |---|---|---|
 | `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. Linux and FreeBSD only. |
+| Object files | `nalloc` | The link-in malloc replacement for MSVC executables using `/MT`. Windows only. |
 | `libnalloc_core.a` or `nalloc_core.lib` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
 | `malloc_probe`, `pressure_probe`, `thread_probe`, `floor_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |

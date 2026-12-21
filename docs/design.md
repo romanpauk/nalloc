@@ -23,6 +23,7 @@ functions carry the prefix `nalloc_heap_`.
 | `platform/` | Memory, thread, and clock primitives for each operating system, with common POSIX operations in `posix.h`. |
 | [`include/nalloc/nalloc.h`](../include/nalloc/nalloc.h) | The public API. |
 | `preload.c` | The malloc ABI and the C++ operators of the preload library. |
+| `platform/windows-malloc.c` | The malloc entry points for the static MSVC CRT. Its C++ operators use these entry points. |
 
 ## Reservation
 
