@@ -39,6 +39,22 @@ be passed to them, and a pointer from them must not be passed to `free` or
 `realloc`. `reallocarray` and `reallocf` call `realloc` and `free`, so they use
 nalloc.
 
+## Linking on Linux and FreeBSD
+
+When building an application with CMake, link the `nalloc` target
+to make `libnalloc.so` a runtime dependency of the executable.
+
+```cmake
+add_subdirectory(path/to/nalloc)
+target_link_libraries(your_program PRIVATE nalloc)
+```
+
+The executable uses the same allocation entry points as a preloaded program.
+Keep `libnalloc.so` on the runtime library search path when distributing it.
+If the linker uses `--as-needed` and all allocation calls come from shared
+dependencies, keep the nalloc dependency with `--no-as-needed`. The
+jemalloc-specific API on FreeBSD retains the ownership rules described above.
+
 ## The heap size
 
 The process heap reserves a fixed range of virtual address space at the

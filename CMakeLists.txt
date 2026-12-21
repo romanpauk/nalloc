@@ -182,12 +182,20 @@ if(BUILD_TESTING)
     add_executable(floor_probe experiments/floor.c)
     target_link_libraries(floor_probe PRIVATE Threads::Threads)
     add_allocator_test(floor-probe floor_probe 8 1)
-    add_executable(malloc_test tests/malloc.cc)
-    target_compile_features(malloc_test PRIVATE cxx_std_20)
-    target_compile_options(malloc_test PRIVATE -fno-builtin)
-    target_link_libraries(malloc_test PRIVATE ntest::ntest Threads::Threads ${CMAKE_DL_LIBS})
+    foreach(target malloc_test malloc_link_test)
+      add_executable(${target} tests/malloc.cc)
+      target_compile_features(${target} PRIVATE cxx_std_20)
+      target_compile_options(${target} PRIVATE -fno-builtin)
+      target_link_libraries(${target} PRIVATE ntest::ntest Threads::Threads ${CMAKE_DL_LIBS})
+    endforeach()
     add_allocator_test(malloc malloc_test)
-    list(APPEND nalloc_targets malloc_test malloc_probe pressure_probe
+    target_link_libraries(malloc_link_test PRIVATE nalloc)
+    add_test(NAME malloc-linked COMMAND "${CMAKE_COMMAND}" -E env
+      --unset=LD_PRELOAD "ALLOCATOR_EXPECT_LIBRARY=$<TARGET_FILE:nalloc>"
+      $<TARGET_FILE:malloc_link_test>)
+    set_tests_properties(malloc-linked PROPERTIES TIMEOUT 60
+      FAIL_REGULAR_EXPRESSION "ERROR OCCURRED")
+    list(APPEND nalloc_targets malloc_test malloc_link_test malloc_probe pressure_probe
       thread_probe floor_probe)
     list(APPEND nalloc_sources tests/malloc.cc experiments/malloc.c
       experiments/pressure.c experiments/threads.c experiments/floor.c)
