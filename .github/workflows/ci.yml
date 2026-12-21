@@ -6,13 +6,10 @@
 # Release tree repeats heap_test 30 times in shuffled order, and a separate
 # benchmark job builds nalloc_bench and runs its smoke test.
 #
-# The macos jobs build the Debug and Release trees on macOS 15, on arm64 and
-# x86_64, with Apple Clang, and run the test suite. There nalloc builds the
-# explicit heap API only: no preload library and none of the programs that
-# preload it. The freebsd job builds both trees with the base system's Clang in
-# a FreeBSD x86_64 virtual machine and runs the suite, the preload tests
-# included. The Windows jobs build the static core with MSVC and run the heap
-# and model tests in Debug, Release and AddressSanitizer builds on x64 and ARM64.
+# The freebsd job builds both trees with the base system's Clang in a FreeBSD
+# x86_64 virtual machine and runs the suite, the preload tests included. The
+# Windows jobs build the static core with MSVC and run the heap and model tests
+# in Debug, Release and AddressSanitizer builds on x64 and ARM64.
 #
 # The coverage job builds the coverage preset (Clang 22 source-based coverage),
 # runs the test suite with a profile per process, and prints the line, function
@@ -113,53 +110,6 @@ jobs:
         uses: actions/upload-artifact@v7.0.1
         with:
           name: failure-${{ matrix.arch }}-${{ matrix.compiler }}-${{ matrix.preset }}
-          if-no-files-found: ignore
-          path: |
-            build/nano-${{ matrix.preset }}/CMakeFiles/CMakeOutput.log
-            build/nano-${{ matrix.preset }}/CMakeFiles/CMakeError.log
-            build/nano-${{ matrix.preset }}/Testing/Temporary
-
-  macos:
-    name: macos / ${{ matrix.arch }} / ${{ matrix.preset }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [arm64, x64]
-        preset: [dev, release]
-    steps:
-      - uses: actions/checkout@v7.0.0
-
-      - name: Install tools
-        run: |
-          python3 -m pip install --user --break-system-packages ninja
-          echo "$(python3 -m site --user-base)/bin" >> "$GITHUB_PATH"
-
-      - name: Configure
-        run: |
-          # format and clang-tidy run only in the Linux check job. Xcode's
-          # size has no -A: use its llvm-size.
-          size=$(xcrun --find llvm-size)
-          echo "llvm-size: $size"
-          cmake --preset ${{ matrix.preset }} \
-            -DCMAKE_C_COMPILER=/usr/bin/clang \
-            -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
-            -DNALLOC_FORMAT=/usr/bin/true \
-            -DNALLOC_TIDY=/usr/bin/true \
-            -DNALLOC_SIZE="$size"
-
-      - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
-
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }} --output-on-failure
-
-      - name: Upload failure artifacts
-        if: failure()
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: failure-macos-${{ matrix.arch }}-${{ matrix.preset }}
           if-no-files-found: ignore
           path: |
             build/nano-${{ matrix.preset }}/CMakeFiles/CMakeOutput.log

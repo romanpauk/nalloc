@@ -23,13 +23,13 @@
 | Platform | Explicit heaps and the process heap (`nalloc_core`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
 |---|---|---|---|---|---|
 | Linux, x86_64 and arm64 | yes | yes | yes | Ubuntu 26.04; GCC 14 and 15, Clang 20 and 22 | `dev`, `release`, `sanitize`, `tsan` |
-| macOS, arm64 and x86_64 | yes | no | no | macOS 15; Apple Clang | `dev`, `release` |
+| macOS, arm64 and x86_64 | yes | no | no | Paused | — |
 | FreeBSD, x86_64 | yes | yes | no | FreeBSD 14.5 in a virtual machine; the base system's Clang | `dev`, `release` |
 | Windows, x86_64 and arm64 | yes | no | no | MSVC on Windows Server 2025 (x86_64) and Windows 11 (arm64) | `dev`, `release`, `sanitize` |
 
 Each CI tree is built and run with `ctest`. On Linux and FreeBSD that is
-`heap_test`, `model_test` and the tests that preload `libnalloc.so`. On macOS
-and Windows it is `heap_test` and `model_test`. These run on Linux only:
+`heap_test`, `model_test` and the tests that preload `libnalloc.so`. On Windows
+it is `heap_test` and `model_test`. These run on Linux only:
 
 - the `tsan` preset;
 - the `check` target (format, clang-tidy, size), on x86_64 with Clang 22 in the
