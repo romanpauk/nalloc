@@ -6,8 +6,8 @@
 //
 
 #ifdef __aarch64__
-enum { PAGE = 16384 };
+enum { MEM_PAGE_SIZE = 16384 };
 #else
-enum { PAGE = 4096 };
+enum { MEM_PAGE_SIZE = 4096 };
 #endif
 #include "posix.h"

@@ -20,7 +20,7 @@ functions carry the prefix `nalloc_heap_`.
 | `stack.c` | The thread slots, which hold each thread's rows. |
 | `class.h` | Size classes, strides and stride reciprocals. |
 | `internal.h` | The types and constants that the core files share and the selection of a platform header. |
-| `platform/` | One header per operating system for `os_*` primitives, with common POSIX operations in `posix.h`. |
+| `platform/` | Memory, thread, and clock primitives for each operating system, with common POSIX operations in `posix.h`. |
 | [`include/nalloc/nalloc.h`](../include/nalloc/nalloc.h) | The public API. |
 | `preload.c` | The malloc ABI and the C++ operators of the preload library. |
 

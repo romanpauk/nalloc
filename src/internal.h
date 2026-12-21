@@ -24,16 +24,16 @@
 
 #pragma GCC visibility push(hidden)
 
-/* The system. os_reserve maps address space that nothing commits; os_commit
+/* The system. mem_reserve maps address space that nothing commits; mem_commit
  * makes a range of it usable, false if it cannot, which POSIX systems do at
- * first touch and Windows before it (OS_COMMITS). os_decommit gives pages
- * back, 0 if it did, and they read zero when touched or committed again:
- * calloc writes no block marked clean. os_discard gives back pages that stay
+ * first touch and Windows before it (NEEDS_EXPLICIT_COMMIT). mem_decommit gives
+ * pages back, 0 if it did, and they read zero when touched or committed again:
+ * calloc writes no block marked clean. mem_discard gives back pages that stay
  * usable and whose contents do not matter. MADV_DONTNEED zeroes private
  * anonymous pages only on Linux; elsewhere madvise may keep them, and a fresh
- * mapping replaces them. Only Linux takes huge-page advice. PAGE: the page
- * size, which every range given back is cut to. */
-int os_decommit(void *p, size_t n); /* in pool.c, errno left alone */
+ * mapping replaces them. Only Linux takes huge-page advice. MEM_PAGE_SIZE: the
+ * page size, which every range given back is cut to. */
+int mem_decommit(void *p, size_t n); /* in pool.c, errno left alone */
 
 /* A heap is one reserved region of 64-KiB blocks. A span is a run of blocks
  * holding slots of one size class, owned by one thread; a large allocation is
@@ -103,7 +103,7 @@ typedef struct grp {
 } grp;
 
 struct nalloc_heap {
-  os_key_t key;
+  thread_key_t key;
   _Atomic uint32_t delay; /* Milliseconds a free block stays. */
   char *base, *map;
   size_t size, blocks, length, align; /* align: of the base */
@@ -176,9 +176,10 @@ typedef struct lane {
 /* A thread's slot in the reservation: its record, a lane for every class, then
  * from the next page DEEPAREA words, whole pages, for each class below SMALL:
  * giving back the pages of a deep row never reaches another class's words. */
-enum { DEEPAREA = DEEPEST + PAGE / sizeof(void *) };
+enum { DEEPAREA = DEEPEST + MEM_PAGE_SIZE / sizeof(void *) };
 #define STACK_DEEP                                                             \
-  ((sizeof(thread) + CLASSES * sizeof(lane) + PAGE - 1) & ~(size_t)(PAGE - 1))
+  ((sizeof(thread) + CLASSES * sizeof(lane) + MEM_PAGE_SIZE - 1) &             \
+   ~(size_t)(MEM_PAGE_SIZE - 1))
 #define STACK_BYTES (STACK_DEEP + SMALL * DEEPAREA * sizeof(void *))
 
 extern nalloc_heap process;

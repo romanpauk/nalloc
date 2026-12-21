@@ -39,7 +39,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
         blocks * (sizeof(span *) + 8 + sizeof(span) + 1024 + sizeof(uint32_t)) +
         (blocks + 63) / 64 * sizeof(uint64_t) + (blocks + GROUPS) * sizeof(grp);
     heap->length = meta + size + align;
-    if ((heap->map = os_reserve(heap->length)) == NULL) {
+    if ((heap->map = mem_reserve(heap->length)) == NULL) {
       continue;
     }
     heap->route = (span **)(heap->map + sizeof *heap);
@@ -48,10 +48,11 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->ret = (_Atomic uint64_t *)(heap->desc + blocks);
     heap->loc = (uint64_t *)(heap->ret + blocks * 64);
     heap->bits = (_Atomic uint64_t *)(heap->loc + blocks * 64);
-#if OS_COMMITS
-    if (!os_commit(heap->map, sizeof *heap) ||
-        !os_commit((void *)heap->bits, (blocks + 63) / 64 * sizeof(uint64_t))) {
-      os_release(heap->map, heap->length);
+#if NEEDS_EXPLICIT_COMMIT
+    if (!mem_commit(heap->map, sizeof *heap) ||
+        !mem_commit((void *)heap->bits,
+                    (blocks + 63) / 64 * sizeof(uint64_t))) {
+      mem_release(heap->map, heap->length);
       errno = ENOMEM;
       return false;
     }
@@ -70,18 +71,19 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     size_t small = blocks / 16 < 1024    ? 1024
                    : blocks / 16 > 65536 ? 65536
                                          : blocks / 16 & ~(size_t)(CHUNK - 1);
-    size_t split = small + 4 * CHUNK <= blocks && OS_SPLIT ? small : blocks;
+    size_t split =
+        small + 4 * CHUNK <= blocks && SPLIT_DENSE_REGION ? small : blocks;
     heap->hint[1] = split;
     heap->split = split;
     if (heap->split < blocks) {
-      os_huge(heap->base + (heap->split << SHIFT), (blocks - heap->split)
-                                                       << SHIFT);
+      mem_advise_huge(heap->base + (heap->split << SHIFT),
+                      (blocks - heap->split) << SHIFT);
     }
   }
   errno = heap->base != NULL ? saved : errno; /* failed maps and advice */
-  int err = heap->base != NULL ? os_key_create(&heap->key, heap_exit) : 0;
+  int err = heap->base != NULL ? thread_key_create(&heap->key, heap_exit) : 0;
   if (err != 0) {
-    os_release(heap->map, heap->length);
+    mem_release(heap->map, heap->length);
     heap->base = NULL;
     errno = err;
   }
@@ -103,9 +105,9 @@ static void region_boot_process(void) {
 
 /* The process heap is reserved by its first allocation. */
 bool region_boot(nalloc_heap *heap) {
-  static os_once_t once = OS_ONCE_INIT;
+  static thread_once_t once = THREAD_ONCE_INIT;
   if (heap == &process) {
-    os_once(&once, region_boot_process);
+    thread_once(&once, region_boot_process);
   }
   return heap->base != NULL;
 }
@@ -125,7 +127,7 @@ bool nalloc_heap_destroy(nalloc_heap *heap) {
     errno = EBUSY;
     return false;
   }
-  os_key_delete(heap->key);
-  os_release(heap->map, heap->length); /* the map holds the struct */
+  thread_key_delete(heap->key);
+  mem_release(heap->map, heap->length); /* the map holds the struct */
   return true;
 }

@@ -66,19 +66,20 @@ static __forceinline void msvc_store32(volatile uint32_t *p, uint32_t v) {
   __iso_volatile_store32((volatile int32_t *)p, (int32_t)v);
 }
 
-#define OS_COMMITS 1
-#define OS_FORKS 0
-enum { OS_SPLIT = 0, OS_EARLY_KEY = 1 };
-enum { PAGE = 4096 };
-#define os_huge(p, n) ((void)0)
-#define os_commit(p, n) (VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE) != NULL)
-#define os_decommit_pages(p, n) (!VirtualFree(p, n, MEM_DECOMMIT))
-#define os_discard(p, n) DiscardVirtualMemory(p, n)
-#define os_release(p, n) VirtualFree(p, 0, MEM_RELEASE)
-#define os_time GetTickCount64
+#define NEEDS_EXPLICIT_COMMIT 1
+#define HAS_FORK 0
+enum { SPLIT_DENSE_REGION = 0, SET_KEY_BEFORE_PUBLISH = 1 };
+enum { MEM_PAGE_SIZE = 4096 };
+#define mem_advise_huge(p, n) ((void)0)
+#define mem_commit(p, n)                                                       \
+  (VirtualAlloc(p, n, MEM_COMMIT, PAGE_READWRITE) != NULL)
+#define mem_decommit_pages(p, n) (!VirtualFree(p, n, MEM_DECOMMIT))
+#define mem_discard(p, n) DiscardVirtualMemory(p, n)
+#define mem_release(p, n) VirtualFree(p, 0, MEM_RELEASE)
+#define monotonic_ms GetTickCount64
 
 /* NULL and ENOMEM if the reservation fails. */
-static inline void *os_reserve(size_t n) {
+static inline void *mem_reserve(size_t n) {
   void *p = VirtualAlloc(NULL, n, MEM_RESERVE, PAGE_READWRITE);
   if (p == NULL) {
     errno = ENOMEM;
@@ -87,24 +88,25 @@ static inline void *os_reserve(size_t n) {
 }
 
 /* A thread's key: a fiber-local slot, whose callback runs at thread exit. */
-typedef DWORD os_key_t;
-typedef INIT_ONCE os_once_t;
-#define OS_ONCE_INIT INIT_ONCE_STATIC_INIT
-#define os_key_delete FlsFree
-#define os_get FlsGetValue
-#define os_set FlsSetValue
-static inline BOOL CALLBACK os_run(INIT_ONCE *once, void *run, void **out) {
+typedef DWORD thread_key_t;
+typedef INIT_ONCE thread_once_t;
+#define THREAD_ONCE_INIT INIT_ONCE_STATIC_INIT
+#define thread_key_delete FlsFree
+#define thread_key_get FlsGetValue
+#define thread_key_set FlsSetValue
+static inline BOOL CALLBACK init_once_callback(INIT_ONCE *once, void *run,
+                                               void **out) {
   (void)once, (void)out;
   (*(void (**)(void))run)();
   return TRUE;
 }
-#define os_once(once, run)                                                     \
-  InitOnceExecuteOnce(once, os_run, &(void (*)(void)){run}, NULL)
+#define thread_once(once, run)                                                 \
+  InitOnceExecuteOnce(once, init_once_callback, &(void (*)(void)){run}, NULL)
 
 /* At process exit the other threads have been ended wherever they were, and an
  * exit could wait for one of them: then the thread leaves what it holds. */
 void heap_exit(void *argument);
-static inline void WINAPI os_exit(void *t) {
+static inline void WINAPI fls_exit_callback(void *t) {
   BOOLEAN(WINAPI * ending)(void) =
       (BOOLEAN(WINAPI *)(void))(void (*)(void))GetProcAddress(
           GetModuleHandleW(L"ntdll.dll"), "RtlDllShutdownInProgress");
@@ -115,13 +117,15 @@ static inline void WINAPI os_exit(void *t) {
 
 /* EAGAIN if no slot is left. The callback is in the module that holds nalloc,
  * which stays loaded from then on. */
-static inline int os_key_create(os_key_t *key, void (*callback)(void *)) {
+static inline int thread_key_create(thread_key_t *key,
+                                    void (*callback)(void *)) {
   HMODULE self;
   (void)callback;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                               GET_MODULE_HANDLE_EX_FLAG_PIN,
-                          (LPCWSTR)(uintptr_t)os_exit, &self)) {
+                          (LPCWSTR)(uintptr_t)fls_exit_callback, &self)) {
     return EAGAIN;
   }
-  return (*key = FlsAlloc(os_exit)) == FLS_OUT_OF_INDEXES ? EAGAIN : 0;
+  return (*key = FlsAlloc(fls_exit_callback)) == FLS_OUT_OF_INDEXES ? EAGAIN
+                                                                    : 0;
 }

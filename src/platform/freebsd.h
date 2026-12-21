@@ -5,5 +5,5 @@
 // SPDX-License-Identifier: MIT
 //
 
-enum { PAGE = 4096 };
+enum { MEM_PAGE_SIZE = 4096 };
 #include "posix.h"

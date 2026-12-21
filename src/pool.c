@@ -35,17 +35,18 @@ static bool pool_commit(nalloc_heap *heap, size_t top, size_t i, size_t n) {
   size_t from = (top + 63) & ~(size_t)63, to = (i + n + 63) & ~(size_t)63, k;
   to = to < heap->blocks ? to : heap->blocks;
   if (from < to &&
-      !(os_commit(heap->route + from, (to - from) * sizeof(span *)) &&
-        os_commit((void *)(heap->tag + from), (to - from) * sizeof(uint64_t)) &&
-        os_commit(heap->desc + from, (to - from) * sizeof(span)) &&
-        os_commit((void *)(heap->ret + from * 64), (to - from) * 512) &&
-        os_commit(heap->loc + from * 64, (to - from) * 512) &&
-        os_commit((void *)(heap->freed + from), (to - from) * 4))) {
+      !(mem_commit(heap->route + from, (to - from) * sizeof(span *)) &&
+        mem_commit((void *)(heap->tag + from),
+                   (to - from) * sizeof(uint64_t)) &&
+        mem_commit(heap->desc + from, (to - from) * sizeof(span)) &&
+        mem_commit((void *)(heap->ret + from * 64), (to - from) * 512) &&
+        mem_commit(heap->loc + from * 64, (to - from) * 512) &&
+        mem_commit((void *)(heap->freed + from), (to - from) * 4))) {
     return false;
   }
   for (k = i; k < i + n && heap->freed[k] != 0; ++k) {
   }
-  return k == i + n || os_commit(heap->base + (i << SHIFT), n << SHIFT);
+  return k == i + n || mem_commit(heap->base + (i << SHIFT), n << SHIFT);
 }
 
 /* 1 if the run is claimed, 0 if a block of it is taken, -1 if it cannot be
@@ -64,7 +65,7 @@ static int pool_get(nalloc_heap *heap, size_t i, size_t n, bool commit) {
     }
   }
   size_t top = heap->top;
-  if (OS_COMMITS && commit && !pool_commit(heap, top, i, n)) {
+  if (NEEDS_EXPLICIT_COMMIT && commit && !pool_commit(heap, top, i, n)) {
     pool_unclaim(heap, i, n);
     return -1;
   }
@@ -94,7 +95,7 @@ static size_t pool_free_from(const nalloc_heap *heap, size_t k, size_t end) {
  * moves the search past the last busy block of that word, to the next free
  * block. */
 size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
-  huge = OS_SPLIT && huge && heap->top >= DENSE_AFTER;
+  huge = SPLIT_DENSE_REGION && huge && heap->top >= DENSE_AFTER;
 #pragma GCC unroll 1
   for (int pass = 0; pass < 2; ++pass) {
     _Atomic size_t *hint = &heap->hint[pass == 0 && huge];
@@ -108,7 +109,7 @@ size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
         j += (size_t)__builtin_popcountll(pool_mask(j, i + n - j));
       }
       int got = taken == 0 ? pool_get(heap, i, n, true) : 0;
-#if OS_COMMITS
+#if NEEDS_EXPLICIT_COMMIT
       if (got < 0) {
         return SIZE_MAX;
       }
@@ -130,14 +131,14 @@ size_t pool_take(nalloc_heap *heap, size_t n, size_t align, bool huge) {
 }
 
 /* Free must not change errno. */
-int os_decommit(void *p, size_t n) {
+int mem_decommit(void *p, size_t n) {
   int saved = errno;
-  int failed = os_decommit_pages(p, n);
+  int failed = mem_decommit_pages(p, n);
   errno = saved;
   return failed;
 }
 
-uint32_t pool_now(void) { return (uint32_t)os_time() | 1; }
+uint32_t pool_now(void) { return (uint32_t)monotonic_ms() | 1; }
 
 /* Give back the free blocks that have been free for the delay, having claimed
  * them so that nobody takes them meanwhile; from split, only whole huge pages,
@@ -155,7 +156,7 @@ void pool_purge(nalloc_heap *heap, uint32_t now) {
     if (j == i) {
       j = i + (i % 64 == 0 && heap->bits[i / 64] == UINT64_MAX ? 64 : 1);
     } else if (from < to && pool_get(heap, from, to - from, false) > 0) {
-      if (os_decommit(heap->base + (from << SHIFT), (to - from) << SHIFT) ==
+      if (mem_decommit(heap->base + (from << SHIFT), (to - from) << SHIFT) ==
           0) {
         for (size_t k = from; k < to; ++k) {
           atomic_store_explicit(&heap->freed[k], 0, memory_order_relaxed);
