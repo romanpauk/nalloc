@@ -1,14 +1,19 @@
 cmake_minimum_required(VERSION 3.25)
 project(nalloc VERSION 0.1.0 LANGUAGES C)
 
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 set(NALLOC_SANITIZER "" CACHE STRING "Sanitizer: empty, address, thread, or fuzzer")
 set_property(CACHE NALLOC_SANITIZER PROPERTY STRINGS "" address thread fuzzer)
-option(NALLOC_BUILD_BENCHMARKS "Build nbench allocator workloads" OFF)
+option(NALLOC_INSTALL "Install the public headers and libraries" ${PROJECT_IS_TOP_LEVEL})
 option(NALLOC_LTO "Optimize the shared allocator across source files" ON)
+
+if(PROJECT_IS_TOP_LEVEL)
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+  option(NALLOC_BUILD_BENCHMARKS "Build nbench allocator workloads" OFF)
+  include(CTest)
+endif()
 
 if(WIN32 AND NALLOC_SANITIZER STREQUAL "address")
   set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
@@ -28,20 +33,21 @@ if(WIN32)
   if(NOT CMAKE_C_COMPILER_ID STREQUAL "MSVC")
     message(FATAL_ERROR "nalloc on Windows requires the MSVC compiler (cl)")
   endif()
-  set(nalloc_core_options /experimental:c11atomics)
+  set(nalloc_compile_options /experimental:c11atomics)
 else()
-  set(nalloc_core_options -ftls-model=initial-exec -falign-functions=64)
+  set(nalloc_compile_options -ftls-model=initial-exec -falign-functions=64)
 endif()
 
 set(nalloc_c src/heap.c src/pool.c src/region.c src/stack.c)
-add_library(nalloc_core STATIC ${nalloc_c})
-target_include_directories(nalloc_core PUBLIC include PRIVATE src)
-set_target_properties(nalloc_core PROPERTIES POSITION_INDEPENDENT_CODE ON
+add_library(nheap STATIC ${nalloc_c})
+target_include_directories(nheap
+  PUBLIC "$<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>" PRIVATE src)
+set_target_properties(nheap PROPERTIES POSITION_INDEPENDENT_CODE ON
   C_VISIBILITY_PRESET hidden)
-target_compile_options(nalloc_core PRIVATE ${nalloc_core_options})
+target_compile_options(nheap PRIVATE ${nalloc_compile_options})
 find_package(Threads REQUIRED)
-target_link_libraries(nalloc_core PUBLIC Threads::Threads)
-set(nalloc_targets nalloc_core)
+target_link_libraries(nheap PUBLIC Threads::Threads)
+set(nalloc_targets nheap)
 set(nalloc_sources ${nalloc_c} include/nalloc/nalloc.h src/internal.h src/class.h
   src/platform/freebsd.h src/platform/linux.h src/platform/macos.h
   src/platform/posix.h src/platform/windows.h)
@@ -53,7 +59,7 @@ if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$
   target_include_directories(nalloc PRIVATE include src)
   target_link_libraries(nalloc PRIVATE Threads::Threads)
   set_source_files_properties(src/preload.c PROPERTIES COMPILE_OPTIONS -fno-builtin)
-  target_compile_options(nalloc PRIVATE ${nalloc_core_options})
+  target_compile_options(nalloc PRIVATE ${nalloc_compile_options})
   if(NALLOC_LTO)
     # Full LTO keeps the small library compact; no bitcode archive is needed.
     target_compile_options(nalloc PRIVATE -flto)
@@ -66,7 +72,6 @@ if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$
   list(APPEND nalloc_sources src/preload.c)
 endif()
 
-include(CTest)
 if(WIN32 AND NALLOC_SANITIZER STREQUAL "")
   # Put the replacement objects before the static CRT archives at link time.
   add_library(nalloc_mt OBJECT EXCLUDE_FROM_ALL
@@ -74,7 +79,7 @@ if(WIN32 AND NALLOC_SANITIZER STREQUAL "")
   set_target_properties(nalloc_mt PROPERTIES
     MSVC_RUNTIME_LIBRARY MultiThreaded)
   target_include_directories(nalloc_mt PRIVATE include src)
-  target_compile_options(nalloc_mt PRIVATE ${nalloc_core_options})
+  target_compile_options(nalloc_mt PRIVATE ${nalloc_compile_options})
 
   foreach(runtime md mdd)
     set(target nalloc_${runtime})
@@ -82,7 +87,7 @@ if(WIN32 AND NALLOC_SANITIZER STREQUAL "")
       src/platform/windows-dll.c src/platform/windows-dll.def)
     target_include_directories(${target} PRIVATE include src)
     target_compile_definitions(${target} PRIVATE NALLOC_WINDOWS_DLL)
-    target_compile_options(${target} PRIVATE ${nalloc_core_options})
+    target_compile_options(${target} PRIVATE ${nalloc_compile_options})
     target_link_libraries(${target} PRIVATE Threads::Threads)
     if(runtime STREQUAL "md")
       set_target_properties(${target} PROPERTIES
@@ -126,7 +131,7 @@ function(add_allocator_test name target)
     FAIL_REGULAR_EXPRESSION "ERROR OCCURRED")
 endfunction()
 
-if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
+if(PROJECT_IS_TOP_LEVEL AND (BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS))
   enable_language(CXX)
   if(WIN32 AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     message(FATAL_ERROR "nalloc on Windows requires the MSVC C++ compiler (cl)")
@@ -134,7 +139,7 @@ if(BUILD_TESTING OR NALLOC_BUILD_BENCHMARKS)
   find_package(Threads REQUIRED)
   include(FetchContent)
 endif()
-if(BUILD_TESTING)
+if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
   if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang|GNU|MSVC" OR
       NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU|MSVC")
     message(FATAL_ERROR "tests require GNU, Clang or MSVC C/C++ compilers")
@@ -151,7 +156,7 @@ if(BUILD_TESTING)
   add_executable(heap_test tests/heap.cc tests/support.cc)
   target_compile_features(heap_test PRIVATE cxx_std_20)
   set_target_properties(heap_test PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(heap_test PRIVATE nalloc_core ntest::main Threads::Threads)
+  target_link_libraries(heap_test PRIVATE nheap ntest::main Threads::Threads)
   ntest_discover_tests(heap_test DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 60)
   add_test(NAME heap-size-environment COMMAND "${CMAKE_COMMAND}" -E env
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>
@@ -192,7 +197,7 @@ if(BUILD_TESTING)
   add_executable(model_test tests/model.cc)
   target_compile_features(model_test PRIVATE cxx_std_20)
   set_target_properties(model_test PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(model_test PRIVATE nalloc_core)
+  target_link_libraries(model_test PRIVATE nheap)
   # Runs per profile: mixed, pressure, churn; fewer under TSan.
   if(NALLOC_SANITIZER STREQUAL "thread")
     set(model_runs 40 10 6)
@@ -229,7 +234,7 @@ if(BUILD_TESTING)
     target_compile_definitions(model_fuzz PRIVATE NALLOC_FUZZER)
     target_compile_features(model_fuzz PRIVATE cxx_std_20)
     set_target_properties(model_fuzz PROPERTIES CXX_EXTENSIONS OFF)
-    target_link_libraries(model_fuzz PRIVATE nalloc_core)
+    target_link_libraries(model_fuzz PRIVATE nheap)
     target_link_options(model_fuzz PRIVATE -fsanitize=fuzzer)
     list(APPEND nalloc_targets model_fuzz)
   endif()
@@ -269,7 +274,7 @@ if(BUILD_TESTING)
   endif()
 endif()
 
-if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc AND NOT WIN32)
+if(PROJECT_IS_TOP_LEVEL AND NALLOC_BUILD_BENCHMARKS AND TARGET nalloc AND NOT WIN32)
   # The nbench harness: no heap of its own, so the allocator under test serves
   # only the cases.
   FetchContent_Declare(nbench
@@ -329,7 +334,7 @@ if(WIN32 AND NALLOC_SANITIZER STREQUAL "address")
 endif()
 
 foreach(target IN LISTS nalloc_targets)
-  if(NOT WIN32 AND target MATCHES "^(nalloc|nalloc_core)$" AND
+  if(NOT WIN32 AND target MATCHES "^(nalloc|nheap)$" AND
       CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
     # Include atomic instructions in the measured core, without runtime dispatch.
     target_compile_options(${target} PRIVATE -mno-outline-atomics)
@@ -361,18 +366,45 @@ foreach(target IN LISTS nalloc_targets)
   endif()
 endforeach()
 
-include(cmake/quality.cmake)
-find_program(NALLOC_SIZE NAMES llvm-size size REQUIRED)
-set(nalloc_size_artifacts nalloc_core)
-set(nalloc_shared_size "")
-if(TARGET nalloc AND NOT WIN32)
-  list(APPEND nalloc_size_artifacts nalloc)
-  set(nalloc_shared_size "-DSHARED=$<TARGET_FILE:nalloc>")
+if(NALLOC_INSTALL AND NOT CMAKE_SKIP_INSTALL_RULES)
+  include(GNUInstallDirs)
+  include(CMakePackageConfigHelpers)
+  set(nalloc_install_dir "${CMAKE_INSTALL_LIBDIR}/cmake/nalloc")
+  set(nalloc_install_targets nheap)
+  if(TARGET nalloc AND NOT WIN32)
+    list(APPEND nalloc_install_targets nalloc)
+  endif()
+  target_include_directories(nheap PUBLIC "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+  install(TARGETS ${nalloc_install_targets} EXPORT nalloc-targets
+    ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+    LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+  install(FILES include/nalloc/nalloc.h DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/nalloc")
+  install(EXPORT nalloc-targets NAMESPACE nalloc:: DESTINATION "${nalloc_install_dir}")
+  configure_package_config_file(cmake/nalloc-config.cmake.in nalloc-config.cmake
+    INSTALL_DESTINATION "${nalloc_install_dir}")
+  write_basic_package_version_file(nalloc-config-version.cmake
+    COMPATIBILITY SameMinorVersion)
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/nalloc-config.cmake"
+    "${CMAKE_CURRENT_BINARY_DIR}/nalloc-config-version.cmake"
+    DESTINATION "${nalloc_install_dir}")
+elseif(NOT PROJECT_IS_TOP_LEVEL)
+  set_target_properties(${nalloc_targets} PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
-add_custom_target(size-report ALL
-  COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
-    "-DARCHIVE=$<TARGET_FILE:nalloc_core>" "-DSIZE=${NALLOC_SIZE}"
-    ${nalloc_shared_size}
-    -P "${PROJECT_SOURCE_DIR}/cmake/size.cmake"
-  DEPENDS ${nalloc_size_artifacts}
-  VERBATIM)
+
+if(PROJECT_IS_TOP_LEVEL)
+  include(cmake/quality.cmake)
+  find_program(NALLOC_SIZE NAMES llvm-size size REQUIRED)
+  set(nalloc_size_artifacts nheap)
+  set(nalloc_shared_size "")
+  if(TARGET nalloc AND NOT WIN32)
+    list(APPEND nalloc_size_artifacts nalloc)
+    set(nalloc_shared_size "-DSHARED=$<TARGET_FILE:nalloc>")
+  endif()
+  add_custom_target(size-report ALL
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
+      "-DARCHIVE=$<TARGET_FILE:nheap>" "-DSIZE=${NALLOC_SIZE}"
+      ${nalloc_shared_size}
+      -P "${PROJECT_SOURCE_DIR}/cmake/size.cmake"
+    DEPENDS ${nalloc_size_artifacts}
+    VERBATIM)
+endif()

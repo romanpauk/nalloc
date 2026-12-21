@@ -2,7 +2,7 @@
 
 nalloc has two interfaces. `libnalloc.so` replaces the malloc family and C++
 `operator new` and `operator delete` through symbol interposition with
-`LD_PRELOAD`, on Linux and FreeBSD. The static library `nalloc_core` provides the
+`LD_PRELOAD`, on Linux and FreeBSD. The static library `nheap` provides the
 explicit heap API declared in
 [include/nalloc/nalloc.h](../include/nalloc/nalloc.h), on Linux, macOS,
 FreeBSD and Windows ([Platforms](#platforms)).
@@ -93,8 +93,8 @@ into **spans**. Each span is owned by one thread and divided into **slots** of
 one size class. Each allocation occupies one slot, or a run of blocks for large
 sizes.
 
-Include `<nalloc/nalloc.h>` and link the static library `libnalloc_core.a`
-(CMake target `nalloc_core`), which exports `include/` as its public include
+Include `<nalloc/nalloc.h>` and link the static library `libnheap.a`
+(CMake target `nheap`), which exports `include/` as its public include
 directory. C++ code includes the header inside `extern "C"`, as
 [tests/support.h](../tests/support.h) does.
 

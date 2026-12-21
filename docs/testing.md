@@ -1,7 +1,7 @@
 # Testing nalloc
 
-The tests use [ntest](https://github.com/romanpauk/ntest), which the build
-fetches when `BUILD_TESTING` is `ON` (the default). They use the standard
+The tests use [ntest](https://github.com/romanpauk/ntest), which a standalone
+build fetches when `BUILD_TESTING` is `ON` (the default). They use the standard
 ntest macros, `NTEST`, `NTEST_F`, `NTEST_CHECK_*` and `NTEST_REQUIRE_*`,
 without a project-specific assertion layer.
 

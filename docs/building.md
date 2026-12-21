@@ -5,22 +5,21 @@
 - Linux, macOS or FreeBSD with lock-free 64-bit atomics, or Windows on x86_64
   with POPCNT or arm64.
 - CMake 3.25 or newer, and Ninja.
-- GCC or Clang on POSIX, or MSVC on Windows, with both the C and C++ compiler.
-  The allocator is C17 and the tests and benchmarks are C++20. MSVC uses
+- GCC or Clang on POSIX, or MSVC on Windows. The allocator is C17. MSVC uses
   `/experimental:c11atomics`.
-- clang-format and clang-tidy. The configure step fails without them.
-- `size` from GNU binutils, or `llvm-size`.
 - For the preload library, a linker with link-time optimization (LTO):
   LLVMgold or LLD for Clang, or the GNU LTO linker plugin for GCC. Set
   `NALLOC_LTO=OFF` to build without LTO.
-- Git and network access during the configure step. The build fetches
-  [ntest](https://github.com/romanpauk/ntest) for the tests and, for the
-  benchmarks, [nbench](https://github.com/romanpauk/nbench), mimalloc and
-  jemalloc.
+
+A standalone build also requires clang-format, clang-tidy, and either GNU
+`size` or `llvm-size`. Tests and benchmarks require a C++20 compiler and Git
+with network access during configuration. Tests fetch
+[ntest](https://github.com/romanpauk/ntest). Benchmarks fetch
+[nbench](https://github.com/romanpauk/nbench) and build mimalloc and jemalloc.
 
 ## Platforms
 
-| Platform | Explicit heaps and the process heap (`nalloc_core`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
+| Platform | Explicit heaps and the process heap (`nheap`) | malloc replacement (`libnalloc.so`) | Huge-page advice | CI runner and compilers | CI presets |
 |---|---|---|---|---|---|
 | Linux, x86_64 and arm64 | yes | yes | yes | Ubuntu 26.04; GCC 14 and 15, Clang 20 and 22 | `dev`, `release`, `sanitize`, `tsan` |
 | macOS, arm64 and x86_64 | yes | no | no | macOS 15; Apple Clang | `dev`, `release` |
@@ -88,6 +87,34 @@ ctest --preset dev
 cmake --build --preset dev --target check
 ```
 
+## Adding nalloc to a CMake project
+
+```cmake
+add_subdirectory(path/to/nalloc)
+target_link_libraries(your_program PRIVATE nheap)
+```
+
+Use `nheap` for the heap API in `<nalloc/nalloc.h>`, or `nalloc` for
+allocator replacement on Linux, FreeBSD, and Windows. An embedded project
+builds the libraries it uses by default and skips nalloc's tests, benchmarks,
+quality tools, and size report. The parent project controls its own tests.
+
+## Installing nalloc
+
+```sh
+cmake --preset release -DBUILD_TESTING=OFF
+cmake --build --preset release
+cmake --install build/nano-release --prefix /path/to/prefix
+```
+
+The install includes the public header and the static heap library on all
+platforms, plus `libnalloc.so` where available. To use the installed package,
+add the prefix to `CMAKE_PREFIX_PATH` and call `find_package(nalloc CONFIG
+REQUIRED)`. Link `nalloc::nheap` for the heap API or `nalloc::nalloc` for the
+Linux and FreeBSD replacement. Use `add_subdirectory()` for the Windows
+replacement. An embedding project can set `NALLOC_INSTALL=ON` to include
+nalloc's install rules in its own install.
+
 ## Linking the malloc replacement on Windows
 
 Link the CMake target `nalloc` into each MSVC executable or DLL that should
@@ -123,12 +150,12 @@ The replacement is available in builds without sanitizers.
 | `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. Linux and FreeBSD only. |
 | Object files | `nalloc` | The link-in malloc replacement for MSVC targets using `/MT`. Windows only. |
 | `nalloc.dll` or `nalloc-debug.dll` | `nalloc` | The shared malloc replacement for MSVC targets using `/MD` or `/MDd`. Windows only. |
-| `libnalloc_core.a` or `nalloc_core.lib` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
+| `libnheap.a` or `nheap.lib` | `nheap` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
 | `malloc_probe`, `pressure_probe`, `thread_probe`, `floor_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |
 | `nalloc_bench` | | The benchmark cases, with `NALLOC_BUILD_BENCHMARKS=ON`. |
 
-`libnalloc.so` is compiled from the same sources as `libnalloc_core.a`, with
+`libnalloc.so` is compiled from the same sources as `libnheap.a`, with
 full LTO by default. The version script
 [src/preload.map](../src/preload.map) limits its exported symbols to the
 malloc ABI.
@@ -137,10 +164,11 @@ malloc ABI.
 
 | Option | Default | Description |
 |---|---|---|
+| `NALLOC_INSTALL` | `ON` standalone, `OFF` when embedded | Install the public header, libraries and CMake package. |
 | `NALLOC_LTO` | `ON` | Build `libnalloc.so` with full LTO (`-flto`). |
 | `NALLOC_BUILD_BENCHMARKS` | `OFF` | Fetch nbench, build `nalloc_bench`, and build mimalloc and jemalloc from source for comparison. |
 | `NALLOC_SANITIZER` | empty | `address` for AddressSanitizer and UndefinedBehaviorSanitizer, or `thread` for ThreadSanitizer. |
-| `BUILD_TESTING` | `ON` | Fetch ntest and build the tests and probes. |
+| `BUILD_TESTING` | `ON` standalone | Fetch ntest and build the tests and probes in a standalone build. |
 | `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER` | `clang`, `clang++` | The compilers. The tests use GCC, Clang or MSVC. |
 | `NALLOC_FORMAT`, `NALLOC_TIDY`, `NALLOC_SIZE` | found on `PATH` | Paths of the clang-format, clang-tidy and size executables. |
 | `FETCHCONTENT_SOURCE_DIR_NTEST`, `FETCHCONTENT_SOURCE_DIR_NBENCH` | unset | A local source tree of ntest or nbench, used instead of the commit pinned in [CMakeLists.txt](../CMakeLists.txt). |
@@ -159,7 +187,7 @@ malloc ABI.
   `HEAD` when the source tree is a Git work tree;
 - the line totals of `tests/`, `experiments/`, `benchmarks/` and the build
   files;
-- the sections of `libnalloc_core.a` and `libnalloc.so`, including the
+- the sections of `libnheap.a` and `libnalloc.so`, including the
   thread-local storage sections, and the total size of their `.text`.
 
 ## Sanitizer builds
