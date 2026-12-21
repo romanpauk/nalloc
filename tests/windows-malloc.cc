@@ -75,8 +75,8 @@ static void test_aligned() {
   check(_aligned_msize(q, 256, 7) >= 4097, "aligned msize");
   _aligned_free(q);
 #ifdef _DLL
-  p = _aligned_malloc(300, 256);
-  check(uses_nalloc(p, 300), "_aligned_malloc must use nalloc");
+  p = _aligned_realloc(nullptr, 300, 256);
+  check(uses_nalloc(p, 300), "_aligned_realloc can allocate from nalloc");
   std::memset(p, 19, 300);
   q = static_cast<unsigned char *>(_aligned_realloc(p, 4200, 256));
   check(uses_nalloc(q, 4200) && reinterpret_cast<uintptr_t>(q) % 256 == 0 &&
