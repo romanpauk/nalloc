@@ -88,11 +88,41 @@ ctest --preset dev
 cmake --build --preset dev --target check
 ```
 
+## Linking the malloc replacement on Windows
+
+Link the CMake target `nalloc` into each MSVC executable or DLL that should
+use nalloc for `malloc`, `calloc`, `realloc`, `free`, and C++ `new` and `delete`.
+
+```cmake
+add_subdirectory(path/to/nalloc)
+add_executable(your_program main.cpp)
+target_link_libraries(your_program PRIVATE nalloc)
+```
+
+The target follows the consumer's `MSVC_RUNTIME_LIBRARY`. With `/MD` or `/MDd`,
+deploy `nalloc.dll` or `nalloc-debug.dll` beside the executable, respectively.
+Executables and DLLs that link the same nalloc DLL share one allocator and can
+free each other's nalloc allocations.
+
+With `/MT` (`MSVC_RUNTIME_LIBRARY MultiThreaded`), the allocator is linked into
+each executable or DLL and each module owns its allocations. Use the same CRT
+setting for all objects linked into a module. For a build that uses the static
+CRT in Debug, select `/MT`; the `/MTd` debug heap is unsupported.
+
+Use the deallocator specified by a library or system API for memory it returns.
+With the DLL CRT, functions such as `_strdup` and `_aligned_offset_malloc` still
+allocate in the CRT and the replacement routes their pointers back to the CRT.
+Use `_aligned_free` for `_aligned_malloc` family allocations. CRT debug heap
+tracking applies to allocations made through the CRT's debug allocation APIs.
+The replacement is available in builds without sanitizers.
+
 ## Build outputs
 
 | File | Target | Contents |
 |---|---|---|
 | `libnalloc.so` | `nalloc` | The preload library, which implements the malloc ABI. Linux and FreeBSD only. |
+| Object files | `nalloc` | The link-in malloc replacement for MSVC targets using `/MT`. Windows only. |
+| `nalloc.dll` or `nalloc-debug.dll` | `nalloc` | The shared malloc replacement for MSVC targets using `/MD` or `/MDd`. Windows only. |
 | `libnalloc_core.a` or `nalloc_core.lib` | `nalloc_core` | The allocator with the API in [include/nalloc/nalloc.h](../include/nalloc/nalloc.h). |
 | `heap_test`, `malloc_test` | | The test programs. See [Testing nalloc](testing.md). |
 | `malloc_probe`, `pressure_probe`, `thread_probe`, `floor_probe` | | Memory-footprint probes. See [Benchmarks](benchmarks.md). |

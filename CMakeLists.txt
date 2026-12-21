@@ -67,6 +67,52 @@ if(NALLOC_SANITIZER STREQUAL "" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$
 endif()
 
 include(CTest)
+if(WIN32 AND NALLOC_SANITIZER STREQUAL "")
+  # Put the replacement objects before the static CRT archives at link time.
+  add_library(nalloc_mt OBJECT EXCLUDE_FROM_ALL
+    ${nalloc_c} src/platform/windows-malloc.c)
+  set_target_properties(nalloc_mt PROPERTIES
+    MSVC_RUNTIME_LIBRARY MultiThreaded)
+  target_include_directories(nalloc_mt PRIVATE include src)
+  target_compile_options(nalloc_mt PRIVATE ${nalloc_core_options})
+
+  foreach(runtime md mdd)
+    set(target nalloc_${runtime})
+    add_library(${target} SHARED EXCLUDE_FROM_ALL ${nalloc_c}
+      src/platform/windows-dll.c src/platform/windows-dll.def)
+    target_include_directories(${target} PRIVATE include src)
+    target_compile_definitions(${target} PRIVATE NALLOC_WINDOWS_DLL)
+    target_compile_options(${target} PRIVATE ${nalloc_core_options})
+    target_link_libraries(${target} PRIVATE Threads::Threads)
+    if(runtime STREQUAL "md")
+      set_target_properties(${target} PROPERTIES
+        MSVC_RUNTIME_LIBRARY MultiThreadedDLL OUTPUT_NAME nalloc)
+    else()
+      set_target_properties(${target} PROPERTIES
+        MSVC_RUNTIME_LIBRARY MultiThreadedDebugDLL OUTPUT_NAME nalloc-debug)
+    endif()
+  endforeach()
+
+  # Resolve the runtime in the consuming target's context. CMake defaults to
+  # /MDd in Debug and /MD in the other configurations when the property is unset.
+  set(runtime "$<GENEX_EVAL:$<TARGET_PROPERTY:MSVC_RUNTIME_LIBRARY>>")
+  set(use_mt "$<STREQUAL:${runtime},MultiThreaded>")
+  set(use_mdd "$<IF:$<STREQUAL:${runtime},>,$<CONFIG:Debug>,$<STREQUAL:${runtime},MultiThreadedDebugDLL>>")
+  add_library(nalloc INTERFACE)
+  target_include_directories(nalloc INTERFACE include)
+  target_link_libraries(nalloc INTERFACE Threads::Threads
+    "$<${use_mt}:$<TARGET_OBJECTS:nalloc_mt>>"
+    "$<$<NOT:${use_mt}>:$<IF:${use_mdd},nalloc_mdd,nalloc_md>>"
+    "$<$<STREQUAL:${runtime},MultiThreadedDebug>:nalloc::unsupported_MT_debug_CRT>")
+  # Resolve the C++ operators' imports before the runtime archives are read,
+  # including for applications whose only allocation calls are new and delete.
+  target_link_options(nalloc INTERFACE
+    "$<$<NOT:${use_mt}>:/INCLUDE:__imp_malloc;/INCLUDE:__imp_free;/INCLUDE:__imp__aligned_malloc;/INCLUDE:__imp__aligned_free>"
+    "$<${use_mdd}:/INCLUDE:__imp__free_dbg>")
+  list(APPEND nalloc_targets nalloc_mt nalloc_md nalloc_mdd)
+  list(APPEND nalloc_sources src/platform/windows-malloc.c src/platform/windows-dll.c)
+endif()
+
 # Identical binaries, selected only by the child's environment.
 function(add_allocator_test name target)
   add_test(NAME ${name}-system COMMAND "${CMAKE_COMMAND}" -E env
@@ -121,6 +167,27 @@ if(BUILD_TESTING)
   endif()
   list(APPEND nalloc_targets heap_test)
   list(APPEND nalloc_sources tests/heap.cc tests/support.cc tests/support.h)
+  if(WIN32 AND TARGET nalloc)
+    foreach(mode mt md)
+      set(target windows_malloc_${mode}_test)
+      add_executable(${target} tests/windows-malloc.cc)
+      target_compile_features(${target} PRIVATE cxx_std_20)
+      set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+      target_link_libraries(${target} PRIVATE nalloc)
+      add_test(NAME windows-malloc-${mode} COMMAND ${target})
+      set_tests_properties(windows-malloc-${mode} PROPERTIES TIMEOUT 20)
+      list(APPEND nalloc_targets ${target})
+    endforeach()
+    add_library(windows_malloc_peer SHARED tests/windows-malloc-peer.c)
+    target_link_libraries(windows_malloc_peer PRIVATE nalloc)
+    target_link_libraries(windows_malloc_md_test PRIVATE windows_malloc_peer)
+    set_target_properties(windows_malloc_mt_test PROPERTIES
+      MSVC_RUNTIME_LIBRARY MultiThreaded)
+    set_target_properties(windows_malloc_md_test windows_malloc_peer PROPERTIES
+      MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+    list(APPEND nalloc_targets windows_malloc_peer)
+    list(APPEND nalloc_sources tests/windows-malloc.cc tests/windows-malloc-peer.c)
+  endif()
   # Model-based random tester: a seeded run here, libFuzzer in the fuzzer mode.
   add_executable(model_test tests/model.cc)
   target_compile_features(model_test PRIVATE cxx_std_20)
@@ -166,7 +233,7 @@ if(BUILD_TESTING)
     target_link_options(model_fuzz PRIVATE -fsanitize=fuzzer)
     list(APPEND nalloc_targets model_fuzz)
   endif()
-  if(TARGET nalloc)
+  if(TARGET nalloc AND NOT WIN32)
     add_executable(malloc_probe experiments/malloc.c)
     target_compile_options(malloc_probe PRIVATE -fno-builtin)
     target_link_libraries(malloc_probe PRIVATE ${CMAKE_DL_LIBS})
@@ -202,7 +269,7 @@ if(BUILD_TESTING)
   endif()
 endif()
 
-if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc)
+if(NALLOC_BUILD_BENCHMARKS AND TARGET nalloc AND NOT WIN32)
   # The nbench harness: no heap of its own, so the allocator under test serves
   # only the cases.
   FetchContent_Declare(nbench
@@ -298,7 +365,7 @@ include(cmake/quality.cmake)
 find_program(NALLOC_SIZE NAMES llvm-size size REQUIRED)
 set(nalloc_size_artifacts nalloc_core)
 set(nalloc_shared_size "")
-if(TARGET nalloc)
+if(TARGET nalloc AND NOT WIN32)
   list(APPEND nalloc_size_artifacts nalloc)
   set(nalloc_shared_size "-DSHARED=$<TARGET_FILE:nalloc>")
 endif()
