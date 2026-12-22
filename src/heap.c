@@ -945,8 +945,8 @@ static __attribute__((noinline)) void *heap_refill(nalloc_heap *heap, thread *t,
 
 static inline __attribute__((always_inline)) void *
 heap_serve(nalloc_heap *heap, thread *t, size_t n) {
-  unsigned c;
-  if (n <= 1024) {
+  size_t c;
+  if (__builtin_expect(n <= 1024, 1)) {
     c = class_small[(n + 15) >> 4];
   } else if (n <= MAX_FIXED) {
     c = class_of(n);
@@ -954,9 +954,10 @@ heap_serve(nalloc_heap *heap, thread *t, size_t n) {
     return heap_large(heap, t, n, 1, false);
   }
   void **q = t->top[c];
-  if (q[-1] != NULL) {
+  void *p = q[-1];
+  if (p != NULL) {
     t->top[c] = q - 1;
-    return q[-1];
+    return p;
   }
   cell *e = &t->cel[c];
   uint64_t m = e->m;
@@ -964,7 +965,7 @@ heap_serve(nalloc_heap *heap, thread *t, size_t n) {
     e->m = m & (m - 1);
     return e->p + (size_t)__builtin_ctzll(m) * e->stride;
   }
-  return heap_refill(heap, t, c);
+  return heap_refill(heap, t, (unsigned)c);
 }
 
 /* A free of a slot with no record to keep it in, or of a large run: a slot goes

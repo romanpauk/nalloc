@@ -161,6 +161,11 @@ on any shrink, since that copies nothing.
 
 ## Layout and code generation
 
+**Small allocations fall through to the row pop.** The row pop returns the
+non-null pointer it checked, so C++ `new` can return it directly. A taken
+jump on a row hit increases branch misses in the hash-table fill loop on
+x86-64.
+
 **`-falign-functions=64`.** Code placement alone changes the fast paths by
 several cycles with identical instructions. Builds that differ in flags are
 therefore not comparable.
