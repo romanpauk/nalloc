@@ -53,6 +53,11 @@ bool forks();
 // what work returned, or -1 if it did not exit.
 int in_child(const std::function<int()> &work, unsigned seconds = 0);
 
+// Call hook once, when this thread next reads a clock with clock_gettime, as a
+// release does before it gives blocks back. The hook must live until then. Only
+// where the system forks.
+void on_clock(const std::function<void()> *hook);
+
 // Limit the process's address space to bytes; false if it cannot.
 bool limit_address_space(size_t bytes);
 

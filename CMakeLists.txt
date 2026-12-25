@@ -156,7 +156,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING)
   add_executable(heap_test tests/heap.cc tests/support.cc)
   target_compile_features(heap_test PRIVATE cxx_std_20)
   set_target_properties(heap_test PROPERTIES CXX_EXTENSIONS OFF)
-  target_link_libraries(heap_test PRIVATE nheap ntest::main Threads::Threads)
+  target_link_libraries(heap_test PRIVATE nheap ntest::main Threads::Threads ${CMAKE_DL_LIBS})
   ntest_discover_tests(heap_test DISCOVERY_TIMEOUT 30 PROPERTIES TIMEOUT 60)
   add_test(NAME heap-size-environment COMMAND "${CMAKE_COMMAND}" -E env
     NALLOC_HEAP_SIZE=1M $<TARGET_FILE:heap_test>

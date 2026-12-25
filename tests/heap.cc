@@ -2834,6 +2834,92 @@ NTEST("ProcessHeap.ForkWhileThreadsChurnLeavesAWorkingChild") {
   }
 }
 
+// More than a thread keeps, so that its free gives it back.
+static constexpr size_t LONG_RUN = 16 * MAX_FIXED + BLOCK;
+
+// The child's part: zeroed runs and slots of 32 KiB, all filled, so that memory
+// that is dirty or handed out twice shows. 0 if none is.
+static int fill_in_child() {
+  std::vector<std::pair<unsigned char *, size_t>> held;
+  auto filled = [](const unsigned char *p, size_t size, size_t value) {
+    return p[0] == value && memcmp(p, p + 1, size - 1) == 0;
+  };
+  for (int k = 0; k < 36; ++k) {
+    size_t size = k < 4 ? LONG_RUN : 32768;
+    auto *p = static_cast<unsigned char *>(
+        k < 4 ? nalloc_heap_calloc(nullptr, 1, size)
+              : nalloc_heap_alloc(nullptr, size));
+    if (p == nullptr) {
+      return 1;
+    }
+    if (k < 4 && !filled(p, size, 0)) {
+      return 2;
+    }
+    held.emplace_back(p, size);
+    memset(p, static_cast<int>(held.size()), size);
+  }
+  for (size_t k = 0; k < held.size(); ++k) {
+    if (!filled(held[k].first, held[k].second, k + 1)) {
+      return 3;
+    }
+    nalloc_heap_free(nullptr, held[k].first);
+  }
+  return 0;
+}
+
+// Fork while another thread is held as it gives back blocks that were clean
+// until it filled them: those of the last count of its objects of size bytes.
+static void fork_during_release(size_t size, size_t count) {
+  if (!forks()) {
+    NTEST_SKIP("no fork");
+  }
+  nalloc_heap_retain(nullptr, 0); // what earlier tests used is clean again
+  nalloc_heap_retain(nullptr, 20);
+  // The first run takes the heap past its first blocks: long runs, and spans of
+  // a class that has one, now come from the same part.
+  void *first = nalloc_heap_alloc(nullptr, LONG_RUN);
+  std::atomic<bool> held = false, done = false;
+  std::thread other([&] {
+    std::vector<void *> objects;
+    for (size_t k = 0; k < 2 * count; ++k) {
+      objects.push_back(nalloc_heap_alloc(nullptr, size));
+      memset(objects.back(), 0xAA, size);
+    }
+    const std::function<void()> hold = [&] {
+      held = true;
+      while (!done) {
+        sleep_ms(1);
+      }
+    };
+    on_clock(&hold);
+    while (!objects.empty()) {
+      nalloc_heap_free(nullptr, objects.back());
+      objects.pop_back();
+      if (objects.size() == count) {
+        nalloc_heap_collect(nullptr);
+      }
+    }
+  });
+  while (!held) {
+    sleep_ms(1);
+  }
+  NTEST_CHECK_EQ(in_child(fill_in_child), 0);
+  done = true;
+  other.join();
+  nalloc_heap_free(nullptr, first);
+}
+
+// A calloc in the child skips only blocks that are clean, whatever another
+// thread was giving back at the fork: a run...
+NTEST("ProcessHeap.ChildZeroesARunWhoseReleaseTheForkInterrupted") {
+  fork_during_release(LONG_RUN, 1);
+}
+
+// ...or an emptied span, whose slots the child must not use either.
+NTEST("ProcessHeap.ChildZeroesASpanWhoseReleaseTheForkInterrupted") {
+  fork_during_release(32768, 16);
+}
+
 // The maps that fail while a reservation is halved to fit, and the advice a
 // kernel without huge pages refuses, are not the caller's errors. In a child,
 // since the limit is the process's: the address space it has, and 8 GiB more.

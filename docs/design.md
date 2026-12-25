@@ -108,7 +108,9 @@ lock-free:
   claimed are released. A claim that extends past the blocks ever used raises
   `top` with a compare-and-swap.
 - A run is freed by clearing its bits with an atomic AND, after `freed` is set
-  for each of its blocks.
+  for each of its blocks and then the route of the first is cleared. A child
+  forked in between finds the run still in use, or free blocks marked as not
+  clean (see [Fork](#fork)).
 - The search is first-fit from a hint, the lowest block that may be free.
   `hint[0]` covers the whole heap and `hint[1]` the huge-page part (see
   [Huge-page placement](#huge-page-placement)). Freeing a run lowers `hint[0]`,

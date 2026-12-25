@@ -176,6 +176,11 @@ __attribute__((noinline)) void pool_give(nalloc_heap *heap, size_t i,
   for (size_t k = 0; k < n; ++k) { /* ordered by unclaim's read-modify-write */
     atomic_store_explicit(&heap->freed[i + k], now, memory_order_relaxed);
   }
+  /* Not before the stamps: a child forked here takes blocks without a route for
+   * free, and free ones without a stamp for clean. The routes of the run's
+   * other blocks stay until reused, but are never read. */
+  atomic_store_explicit((_Atomic(span *) *)&heap->route[i], NULL,
+                        memory_order_release);
   pool_unclaim(heap, i, n);
   for (int part = 0; part < 1 + (i >= heap->split); ++part) {
     size_t hint = heap->hint[part];
