@@ -21,9 +21,11 @@
 
 #include <psapi.h>
 #else
+#include <dlfcn.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 #if defined(__APPLE__)
@@ -168,6 +170,8 @@ bool forks() { return false; }
 
 int in_child(const std::function<int()> &, unsigned) { return -1; }
 
+void on_clock(const std::function<void()> *) {}
+
 bool limit_address_space(size_t) { return false; }
 
 bool lock_page(void *page, bool lock) {
@@ -189,6 +193,22 @@ int in_child(const std::function<int()> &work, unsigned seconds) {
   return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status)
              ? WEXITSTATUS(status)
              : -1;
+}
+
+// A pointer: threads read the clock as they exit, after their destructors.
+static thread_local const std::function<void()> *clock_hook = nullptr;
+
+void on_clock(const std::function<void()> *hook) { clock_hook = hook; }
+
+// Stands in for the system's, which it calls.
+extern "C" int clock_gettime(clockid_t id, struct timespec *now) noexcept(
+    noexcept(::clock_gettime(id, now))) {
+  static const auto system = reinterpret_cast<int (*)(clockid_t, timespec *)>(
+      dlsym(RTLD_NEXT, "clock_gettime"));
+  if (const auto *hook = std::exchange(clock_hook, nullptr)) {
+    (*hook)();
+  }
+  return system(id, now);
 }
 
 bool limit_address_space(size_t bytes) {

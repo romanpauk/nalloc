@@ -70,7 +70,6 @@ static void heap_release(nalloc_heap *heap, span *s) {
   for (uint64_t m = s->mask; m != 0; m &= m - 1) {
     heap->loc[i * 64 + (size_t)__builtin_ctzll(m)] = 0; /* clean for reuse */
   }
-  heap->route[i] = NULL; /* the rest name s until reused, but are never read */
   atomic_store_explicit(&heap->tag[i], 0, memory_order_relaxed);
   pool_give(heap, i, s->blocks);
 }
