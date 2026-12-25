@@ -292,8 +292,9 @@ of changes in the high half, which every push and pop increments. A free
 group's queue is closed and empty, so its `tail` holds the link to the next
 free group, and the queue reopens at its `head`. When the list is empty, a
 group never used is taken by an increment of `gtop`. A heap has one group per
-block plus 4096 (`GROUPS`); a span that finds no group is not opened or
-adopted.
+block plus 4096 (`GROUPS`), but no more than 2^26 - 1, the largest number that
+fits `sid`; this limits heaps of about 4 TiB and more. A span that finds no
+group is not opened or adopted.
 
 ### Bitmap hierarchy
 
