@@ -13,6 +13,12 @@
 
 nalloc_heap process = {.delay = DELAY};
 
+/* The groups of a heap: no more than a span's sid can name. */
+static size_t region_groups(size_t blocks) {
+  size_t groups = blocks + GROUPS, most = UINT32_MAX / GROUP;
+  return groups < most ? groups : most;
+}
+
 /* Reserve the region: size bytes rounded up to a block, 1 MiB to 128 TiB
  * (EINVAL otherwise), or for size 0 the largest of fallback halved down to
  * 1 GiB that maps. The map starts with room for a heap's struct, then the
@@ -60,7 +66,7 @@ static bool region_reserve(nalloc_heap *heap, size_t size, size_t fallback) {
     heap->grps = (grp *)(heap->bits + (blocks + 63) / 64);
     /* Last: with an odd count of blocks it would misalign what follows. */
     heap->freed = (_Atomic uint32_t *)(heap->grps + blocks + GROUPS);
-    heap->gmax = blocks + GROUPS;
+    heap->gmax = region_groups(blocks);
     heap->blocks = blocks;
     heap->size = size;
     heap->align = align;
