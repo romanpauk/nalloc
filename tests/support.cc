@@ -219,7 +219,7 @@ extern "C" int clock_gettime(clockid_t id, struct timespec *now) noexcept(
 // Not under a sanitizer: a step may be inside its runtime, with its locks held,
 // and the many more steps take long.
 #if defined(__linux__) && defined(__x86_64__) &&                               \
-    !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+    !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
 static const std::function<void()> *step_hook = nullptr;
 
 bool single_step(const std::function<void()> &work,

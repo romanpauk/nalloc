@@ -2953,15 +2953,15 @@ static void fork_at_each_step(const std::function<void()> &prepare,
   NTEST_CHECK_NE(steps, 0);
 }
 
-// Whether the next count allocations of size bytes include all of the pointers.
-static bool comes_back(const std::vector<void *> &pointers, size_t size,
-                       size_t count) {
-  std::set<void *> again;
-  for (size_t k = 0; k < count; ++k) {
-    again.insert(nalloc_heap_alloc(nullptr, size));
+// Whether allocations of 4000 bytes give all of the slots again, after what
+// earlier tests left free. For slots of spans that are not empty: an empty one
+// is released, and its memory can serve something else.
+static bool comes_back(const std::vector<void *> &slots) {
+  std::set<void *> missing(slots.begin(), slots.end());
+  for (int k = 0; k < 100000 && !missing.empty(); ++k) {
+    missing.erase(nalloc_heap_alloc(nullptr, 4000));
   }
-  return std::all_of(pointers.begin(), pointers.end(),
-                     [&](void *p) { return again.contains(p); });
+  return missing.empty();
 }
 
 // The thread that forked can detach in the child, whatever another thread was
@@ -2982,13 +2982,13 @@ NTEST("ProcessHeap.ChildDetachesWhenTheForkInterruptedAPostToItsQueue") {
       [] { return nalloc_heap_detach(nullptr) ? 0 : 1; });
 }
 
-// Allocate count slots of size bytes in a thread that stays until done.
-static std::thread lend(std::vector<void *> &slots, size_t size,
+// Allocate the slots, of 4000 bytes, in a thread that stays until done.
+static std::thread lend(std::vector<void *> &slots,
                         const std::atomic<bool> &done) {
   std::atomic<bool> ready = false;
   std::thread owner([&] {
     for (void *&slot : slots) {
-      slot = nalloc_heap_alloc(nullptr, size);
+      slot = nalloc_heap_alloc(nullptr, 4000);
     }
     const std::atomic<bool> &stop = done;
     ready = true;
@@ -3008,17 +3008,18 @@ NTEST("ProcessHeap.ChildReusesSlotsBesideOneWhoseReturnTheForkInterrupted") {
   if (!forks()) {
     NTEST_SKIP("no fork");
   }
-  std::vector<void *> slots(2);
+  std::vector<void *> slots(3); // the last one stays in use
   std::atomic<bool> done = false;
-  std::thread owner = lend(slots, 4000, done);
+  std::thread owner = lend(slots, done);
   fork_at_each_step([] {}, [&] { nalloc_heap_free(nullptr, slots[0]); },
                     [&] {
                       nalloc_heap_free(nullptr, slots[1]);
-                      return comes_back({slots[1]}, 4000, 64) ? 0 : 1;
+                      return comes_back({slots[1]}) ? 0 : 1;
                     });
   done = true;
   owner.join();
   nalloc_heap_free(nullptr, slots[1]);
+  nalloc_heap_free(nullptr, slots[2]);
 }
 
 // Slots given back to a thread that is not in the child, and that it had not
@@ -3027,18 +3028,21 @@ NTEST("ProcessHeap.ChildReusesSlotsQueuedToThreadsThatDoNotSurviveFork") {
   if (!forks()) {
     NTEST_SKIP("no fork");
   }
-  std::vector<void *> slots(64);
+  std::vector<void *> slots(128), freed;
   std::atomic<bool> done = false;
-  std::thread owner = lend(slots, 4000, done);
+  std::thread owner = lend(slots, done);
   nalloc_heap_free(nullptr, nalloc_heap_alloc(nullptr, 1)); // registered
-  for (void *slot : slots) {
-    nalloc_heap_free(nullptr, slot);
+  for (size_t i = 0; i < slots.size(); i += 2) { // the others stay in use
+    nalloc_heap_free(nullptr, slots[i]);
+    freed.push_back(slots[i]);
   }
   nalloc_heap_collect(nullptr); // posts the last ones, too
-  NTEST_CHECK_EQ(
-      in_child([&] { return comes_back(slots, 4000, 256) ? 0 : 1; }, 10), 0);
+  NTEST_CHECK_EQ(in_child([&] { return comes_back(freed) ? 0 : 1; }, 10), 0);
   done = true;
   owner.join();
+  for (size_t i = 1; i < slots.size(); i += 2) {
+    nalloc_heap_free(nullptr, slots[i]);
+  }
 }
 
 // The maps that fail while a reservation is halved to fit, and the advice a
