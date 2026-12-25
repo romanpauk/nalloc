@@ -34,27 +34,57 @@ static void heap_tag(nalloc_heap *heap, span *s, thread *owner) {
   }
 }
 
+static inline grp *heap_g(const nalloc_heap *heap, uint32_t id) {
+  return &heap->grps[id - 1];
+}
+
 #if HAS_FORK
-/* After fork only the calling thread exists in the child, so nothing is in
- * flight and what the others held can be reclaimed: the bitmap is rebuilt from
- * the spans and runs that exist, and the spans of the other threads are
- * abandoned for the caller to adopt. */
+/* After fork only the calling thread exists in the child, and the others may
+ * have been stopped anywhere. What they held is reclaimed: the bitmap is
+ * rebuilt from the spans and runs that exist, their spans are abandoned for the
+ * caller to adopt, and what they had posted is found again. The queues move to
+ * the ret words, without the places that were reserved and never filled, and
+ * the spans and the caller's groups are told of every ret word that has bits.
+ */
 static __attribute__((cold)) void heap_fork(void) {
   nalloc_heap *heap = &process;
   memset((void *)heap->bits, 0, (heap->top + 63) / 64 * sizeof(uint64_t));
   memset((void *)heap->orphans, 0, sizeof heap->orphans); /* rebuilt below */
+  for (uint32_t id = 1; id <= heap->gtop && id <= heap->gmax; ++id) {
+    grp *q = heap_g(heap, id);
+    for (size_t k = 0; k < MAIL; ++k) {
+      if (q->cell[k].bits != 0) {
+        heap->ret[q->cell[k].loc] |= q->cell[k].bits;
+        q->cell[k].bits = 0;
+      }
+    }
+    if ((q->tail & MAIL_OPEN) != 0) {
+      q->tail = MAIL_OPEN | q->head;
+    }
+  }
   for (size_t i = 0; i < heap->top; ++i) {
     span *s = heap->route[i];
     if (s != &heap->desc[i]) {
       continue;
     }
     pool_claim(heap, i, s->blocks);
+    const _Atomic uint64_t *ret = &heap->ret[i * 64];
     i += s->blocks - 1;
-    if (s->cls != LARGE && s->owner != here) {
+    if (s->cls == LARGE) {
+      continue;
+    }
+    for (size_t w = 0; w * 64 < s->slots; ++w) {
+      if (ret[w] != 0) {
+        s->returned |= UINT64_C(1) << w;
+      }
+    }
+    if (s->owner != here) {
       s->owner = NULL;
       heap_tag(heap, s, NULL);
       s->next = heap->orphans[s->cls];
       heap->orphans[s->cls] = s;
+    } else if (s->returned != 0) {
+      heap_g(heap, s->sid >> 6)->rpend |= UINT64_C(1) << (s->sid & 63);
     }
   }
   heap->hint[0] = 0;
@@ -103,10 +133,6 @@ static __attribute__((noinline)) void **heap_row(const thread *t, unsigned c) {
   return c >= SMALL || (t->end[c] > front && t->end[c] <= front + ROW)
              ? front
              : heap_deep(t, c);
-}
-
-static inline grp *heap_g(const nalloc_heap *heap, uint32_t id) {
-  return &heap->grps[id - 1];
 }
 
 static inline char *heap_start(const nalloc_heap *heap, const span *s) {

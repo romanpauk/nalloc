@@ -22,6 +22,7 @@
 #include <psapi.h>
 #else
 #include <dlfcn.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -172,6 +173,10 @@ int in_child(const std::function<int()> &, unsigned) { return -1; }
 
 void on_clock(const std::function<void()> *) {}
 
+bool single_step(const std::function<void()> &, const std::function<void()> &) {
+  return false;
+}
+
 bool limit_address_space(size_t) { return false; }
 
 bool lock_page(void *page, bool lock) {
@@ -210,6 +215,32 @@ extern "C" int clock_gettime(clockid_t id, struct timespec *now) noexcept(
   }
   return system(id, now);
 }
+
+// Not under a sanitizer: a step may be inside its runtime, with its locks held,
+// and the many more steps take long.
+#if defined(__linux__) && defined(__x86_64__) &&                               \
+    !__has_feature(address_sanitizer) && !__has_feature(thread_sanitizer)
+static const std::function<void()> *step_hook = nullptr;
+
+bool single_step(const std::function<void()> &work,
+                 const std::function<void()> &hook) {
+  struct sigaction action = {}, old = {};
+  action.sa_handler = [](int) { (*step_hook)(); };
+  step_hook = &hook;
+  if (sigaction(SIGTRAP, &action, &old) != 0) {
+    return false;
+  }
+  constexpr unsigned long long trap = 0x100; // the flags' TF
+  __builtin_ia32_writeeflags_u64(__builtin_ia32_readeflags_u64() | trap);
+  work();
+  __builtin_ia32_writeeflags_u64(__builtin_ia32_readeflags_u64() & ~trap);
+  return sigaction(SIGTRAP, &old, nullptr) == 0;
+}
+#else
+bool single_step(const std::function<void()> &, const std::function<void()> &) {
+  return false;
+}
+#endif
 
 bool limit_address_space(size_t bytes) {
   if (!std::in_range<rlim_t>(bytes)) {

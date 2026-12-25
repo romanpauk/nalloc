@@ -58,6 +58,12 @@ int in_child(const std::function<int()> &work, unsigned seconds = 0);
 // where the system forks.
 void on_clock(const std::function<void()> *hook);
 
+// Run work and call hook before each of its instructions, on this thread and in
+// a signal handler; false, with nothing run, where the processor's single-step
+// flag cannot be set or a sanitizer runs.
+bool single_step(const std::function<void()> &work,
+                 const std::function<void()> &hook);
+
 // Limit the process's address space to bytes; false if it cannot.
 bool limit_address_space(size_t bytes);
 
