@@ -2920,6 +2920,127 @@ NTEST("ProcessHeap.ChildZeroesASpanWhoseReleaseTheForkInterrupted") {
   fork_during_release(32768, 16);
 }
 
+// Another thread runs prepare, and then work with a fork at each of its
+// instructions: child is called in the child and returns 0 at all of them.
+static void fork_at_each_step(const std::function<void()> &prepare,
+                              const std::function<void()> &work,
+                              const std::function<int()> &child) {
+  std::atomic<bool> held = false, over = false, stepped = true;
+  std::thread other([&] {
+    prepare();
+    stepped = single_step(work, [&] {
+      held = true;
+      while (held) {
+      }
+    });
+    over = true;
+  });
+  int steps = 0, status = 0, failed = 0;
+  while (!over) {
+    if (held) {
+      ++steps;
+      if (status == 0 && (status = in_child(child, 10)) != 0) {
+        failed = steps;
+      }
+      held = false;
+    }
+  }
+  other.join();
+  if (!stepped) {
+    NTEST_SKIP("no single steps");
+  }
+  NTEST_CHECK_EQ_MSG(status, 0, "at instruction ", failed, " of ", steps);
+  NTEST_CHECK_NE(steps, 0);
+}
+
+// Whether the next count allocations of size bytes include all of the pointers.
+static bool comes_back(const std::vector<void *> &pointers, size_t size,
+                       size_t count) {
+  std::set<void *> again;
+  for (size_t k = 0; k < count; ++k) {
+    again.insert(nalloc_heap_alloc(nullptr, size));
+  }
+  return std::all_of(pointers.begin(), pointers.end(),
+                     [&](void *p) { return again.contains(p); });
+}
+
+// The thread that forked can detach in the child, whatever another thread was
+// doing at the fork to give it back a slot.
+NTEST("ProcessHeap.ChildDetachesWhenTheForkInterruptedAPostToItsQueue") {
+  if (!forks()) {
+    NTEST_SKIP("no fork");
+  }
+  void *first = nalloc_heap_alloc(nullptr, 100);
+  void *second = nalloc_heap_alloc(nullptr, 5000);
+  fork_at_each_step(
+      [first] {
+        // Registered, it keeps the first until it frees one of another word.
+        nalloc_heap_free(nullptr, nalloc_heap_alloc(nullptr, 1));
+        nalloc_heap_free(nullptr, first);
+      },
+      [second] { nalloc_heap_free(nullptr, second); },
+      [] { return nalloc_heap_detach(nullptr) ? 0 : 1; });
+}
+
+// Allocate count slots of size bytes in a thread that stays until done.
+static std::thread lend(std::vector<void *> &slots, size_t size,
+                        const std::atomic<bool> &done) {
+  std::atomic<bool> ready = false;
+  std::thread owner([&] {
+    for (void *&slot : slots) {
+      slot = nalloc_heap_alloc(nullptr, size);
+    }
+    const std::atomic<bool> &stop = done;
+    ready = true;
+    while (!stop) {
+      sleep_ms(1);
+    }
+  });
+  while (!ready) {
+    sleep_ms(1);
+  }
+  return owner;
+}
+
+// A slot that the child frees comes back, whatever another thread was doing at
+// the fork to give back one of the same word.
+NTEST("ProcessHeap.ChildReusesSlotsBesideOneWhoseReturnTheForkInterrupted") {
+  if (!forks()) {
+    NTEST_SKIP("no fork");
+  }
+  std::vector<void *> slots(2);
+  std::atomic<bool> done = false;
+  std::thread owner = lend(slots, 4000, done);
+  fork_at_each_step([] {}, [&] { nalloc_heap_free(nullptr, slots[0]); },
+                    [&] {
+                      nalloc_heap_free(nullptr, slots[1]);
+                      return comes_back({slots[1]}, 4000, 64) ? 0 : 1;
+                    });
+  done = true;
+  owner.join();
+  nalloc_heap_free(nullptr, slots[1]);
+}
+
+// Slots given back to a thread that is not in the child, and that it had not
+// taken in, come back there.
+NTEST("ProcessHeap.ChildReusesSlotsQueuedToThreadsThatDoNotSurviveFork") {
+  if (!forks()) {
+    NTEST_SKIP("no fork");
+  }
+  std::vector<void *> slots(64);
+  std::atomic<bool> done = false;
+  std::thread owner = lend(slots, 4000, done);
+  nalloc_heap_free(nullptr, nalloc_heap_alloc(nullptr, 1)); // registered
+  for (void *slot : slots) {
+    nalloc_heap_free(nullptr, slot);
+  }
+  nalloc_heap_collect(nullptr); // posts the last ones, too
+  NTEST_CHECK_EQ(
+      in_child([&] { return comes_back(slots, 4000, 256) ? 0 : 1; }, 10), 0);
+  done = true;
+  owner.join();
+}
+
 // The maps that fail while a reservation is halved to fit, and the advice a
 // kernel without huge pages refuses, are not the caller's errors. In a child,
 // since the limit is the process's: the address space it has, and 8 GiB more.

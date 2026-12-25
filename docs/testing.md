@@ -66,8 +66,11 @@ The cases cover these areas:
   limit, their limits on alignment and run size, and `NALLOC_HEAP_SIZE`.
 - **Fork:** the process heap across `fork` while another thread allocates;
   a child that adopts and reuses the memory of threads that do not exist in
-  it; and 30 forks while four threads allocate and free concurrently, in
-  which each child allocates, verifies and frees.
+  it; 30 forks while four threads allocate and free concurrently, in
+  which each child allocates, verifies and frees; slots queued to a thread
+  that does not exist in the child; and, on x86-64 Linux, a fork at every
+  instruction of another thread's free, in which the child detaches or reuses
+  the slot beside the freed one.
 
 ## The preload tests
 

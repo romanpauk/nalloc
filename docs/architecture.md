@@ -347,7 +347,7 @@ zero page. Nothing is unmapped before `nalloc_heap_destroy`.
 | Data from `split` up | First touch of a 2 MiB range, which with transparent huge pages commits all of it | Only dense memory is placed there (below) | [Huge-page placement](design.md#huge-page-placement) |
 | Thread record | Registration copies `idle` into the slot | The record shares the slot's first page with the first lanes; a thread that never allocates claims no slot | [Thread slots](design.md#thread-slots) |
 | Lanes and rows | A class's first use clears its lane; row entries are written as the row fills | An unused class touches nothing; a grown row's area spans whole pages and fills from its base, so it commits pages up to the depth reached | [The row](design.md#the-row) |
-| Fork | The child handler rewrites `bits` up to `top`, and the descriptors and tags of the spans it abandons | Copy-on-write faults on those pages, once per `fork`, in the child | [Fork](design.md#fork) |
+| Fork | The child handler rewrites `bits` up to `top`, the descriptors and tags of the spans it abandons, and the `tail` of each open queue | Copy-on-write faults on those pages, once per `fork`, in the child | [Fork](design.md#fork) |
 
 A decommitted page faults again when it is reused:
 

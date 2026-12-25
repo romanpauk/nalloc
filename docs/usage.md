@@ -471,8 +471,8 @@ alignment.
 The process heap registers a `pthread_atfork` child handler. In the child,
 only the thread that called `fork` exists. The handler reclaims the spans
 of the other threads, so that the child can reuse their memory. Only the
-slots those threads had cached and their spare large runs remain allocated
-in the child.
+slots those threads had cached or were just giving back and their spare large
+runs remain allocated in the child.
 
 Heaps created by `nalloc_heap_create` have no fork handler. In the child, the
 memory that other threads held in such a heap remains allocated.

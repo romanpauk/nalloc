@@ -746,17 +746,28 @@ the preloaded `malloc` and `free`.
 
 ### Fork
 
-In the child of a `fork`, only the calling thread exists, so no operation is in
-flight. A fork handler reclaims what the other threads held:
+In the child of a `fork`, only the calling thread exists. The others may have
+been stopped anywhere, also in the middle of an operation. A fork handler
+reclaims what they held:
 
 - It rebuilds the block bitmap from the existing spans and large runs. This
   frees the blocks that the vanished threads had claimed.
 - It abandons their spans, so that the child adopts and reuses them.
+- It empties the queues of all groups into the `ret` words and lets each open
+  queue start again at its `head`. An entry that a producer had reserved and
+  not written holds no bits and is passed over; consuming the queue to its end
+  would wait for that producer forever.
+- It sets the bit in `returned` for each `ret` word that holds bits, and the bit
+  in `rpend` for each such span of the caller. A producer sets them only when
+  it finds the word or the mask empty, so a word of which nobody was told would
+  stay unread, with all that is returned to it later.
 
 The following remain lost in the child:
 
 - the rows and cells of the vanished threads, whose slots count as in use in
   their spans;
+- the slots that a vanished thread was moving at the fork and had in neither a
+  queue nor a `ret` word nor a `loc` word;
 - their thread slots, which the handler cannot distinguish from the caller's
   own slots in other heaps;
 - the large run each of them cached;
